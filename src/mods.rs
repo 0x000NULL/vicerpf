@@ -4198,6 +4198,29 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// An entry that is written whole from one edited file takes one mod's: the second mod does not go in, and the first stays.
+    #[test]
+    fn a_second_edit_of_a_network_or_a_menu_is_refused() {
+        use vicerpf_core::rpf::{COL_LOC, COL_NAME};
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-one-edit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let g = game(&ctx, &dir);
+        let net = crate::movenet::from_json(&crate::movenet::tests::made_up().to_string()).unwrap();
+        let hud = crate::menu::tests::sample();
+        crate::modpack::tests::archive(&ctx, &g.join("c.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("hud", None, hud.clone()), ("net", None, net.clone())]);
+        let json = crate::movenet::to_json(&net, &crate::psin::Dict(&|_| None)).unwrap();
+        let swf = crate::menu::to_swf(&hud).unwrap();
+        for (file, bytes, ext) in [("c.rpf/net.json", json.as_bytes(), ".json"), ("c.rpf/hud.swf", &swf[..], ".swf")] {
+            let root = dir.join(format!("mods{ext}"));
+            install(&ctx, &g, &root, &a_mod(&dir, "xa", &[(file, bytes)]), false).unwrap();
+            let e = install(&ctx, &g, &root, &a_mod(&dir, "xb", &[(file, bytes)]), false).unwrap_err();
+            assert!(format!("{e:#}").contains(&format!("more than one {ext} file for this entry")), "{e:#}");
+            assert_eq!(State::load(&root).unwrap().mods.len(), 1);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn the_conflict_report_says_what_deploy_does() {
         let m = |l: &[(&str, bool)]| outcome(&l.iter().map(|(n, c)| (n.to_string(), *c)).collect::<Vec<_>>());

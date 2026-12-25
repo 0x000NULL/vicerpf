@@ -8,7 +8,7 @@
 
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{Map, Number, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use vicerpf_core::hash::joaat;
 
 type Obj = Map<String, Value>;
@@ -193,7 +193,7 @@ fn parse(k: K, v: &Value) -> Result<u32> {
             ensure!(x.is_finite(), "{n} is too big for a 32-bit number");
             x.to_bits()
         }
-        Value::Number(n) => n.as_u64().and_then(|x| u32::try_from(x).ok()).with_context(|| format!("{n} is not a whole number from 0 to 4294967295"))?,
+        Value::Number(n) if k != K::Bool => n.as_u64().and_then(|x| u32::try_from(x).ok()).with_context(|| format!("{n} is not a whole number from 0 to 4294967295"))?,
         Value::String(s) if s.starts_with("0x") => u32::from_str_radix(&s[2..], 16).ok().with_context(|| format!("{s} is not a hash"))?,
         Value::String(s) if matches!(k, K::Hash | K::Word) => joaat(s),
         _ => bail!("{v} does not fit here"),
@@ -202,7 +202,10 @@ fn parse(k: K, v: &Value) -> Result<u32> {
 
 /// The number that a `"type"` starts with.
 fn kind_of(m: &mut Obj, radix: u32) -> Result<u16> {
-    let v = m.remove("type").context("no \"type\"")?;
+    kind(&m.remove("type").context("no \"type\"")?, radix)
+}
+
+fn kind(v: &Value, radix: u32) -> Result<u16> {
     let s = v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string());
     u16::from_str_radix(s.split(' ').next().unwrap_or(""), radix).ok().with_context(|| format!("\"type\" {v} does not start with a number"))
 }
@@ -714,7 +717,7 @@ impl Io<'_> {
         let mut w = [0u32; 4];
         if let (true, Some(p)) = (self.write, m.get("parameters")) {
             for (key, v) in p.as_object().context("\"parameters\" is not an object")? {
-                let i: usize = key.parse().ok().filter(|&i| i < count).with_context(|| format!("the class has no parameter {key}, only 00 to {:02}", count - 1))?;
+                let i: usize = key.parse().ok().filter(|&i| i < count).with_context(|| format!("the class has no parameter {key}: it has {count}, from 00 on"))?;
                 ensure!(*key == format!("{i:02}"), "write parameter {key} as {i:02}");
                 w[i / 16] |= form(Some(v)).with_context(|| format!("parameter {key}"))? << (i % 16 * 2);
             }
@@ -1074,9 +1077,164 @@ pub fn to_json(data: &[u8], dict: &crate::psin::Dict) -> Result<String> {
     Ok(out)
 }
 
-/// The file for an edited JSON. Sizes, counts and offsets are worked out again, so nodes can be added, moved and taken out.
+/// What [`number`] needs of a node. Other nodes are named by their place in the list.
+struct Node {
+    number: u32,
+    t: u16,
+    /// The `id` and, for a state, the `nodes` it was given
+    id: u32,
+    nodes: u32,
+    /// Its inputs, or a state's top node
+    links: Vec<usize>,
+    states: Vec<usize>,
+}
+
+/// The nodes as [`number`] wants them, or nothing when one of them is wrong. Writing them says what is wrong then.
+fn outline(nodes: &[Value]) -> Option<Vec<Node>> {
+    let int = |o: &Obj, key: &str| o.get(key).map_or(Some(0), |v| parse(K::Int, v).ok());
+    let place = nodes.iter().enumerate().map(|(i, n)| Some((parse(K::Int, n.get("node")?).ok()?, i))).collect::<Option<HashMap<u32, usize>>>()?;
+    let link = |v: &Value| place.get(&parse(K::Int, v.get("node").unwrap_or(v)).ok()?).copied();
+    let list = |o: &Obj, key: &str| o.get(key).map_or(Some(Vec::new()), |v| v.as_array()?.iter().map(link).collect::<Option<Vec<usize>>>());
+    if place.len() < nodes.len() {
+        return None;
+    }
+    nodes.iter().map(|n| {
+        let o = n.as_object()?;
+        let t = kind(o.get("type")?, 16).ok()?;
+        let mut links = list(o, "inputs")?;
+        for key in ["input", "first"] {
+            if let Some(v) = o.get(key).filter(|_| key == "input" || t == 0x16) {
+                links.push(link(v)?);
+            }
+        }
+        Some(Node { number: int(o, "node")?, t, id: int(o, "id")?, nodes: if t == 0x16 { int(o, "nodes")? } else { 0 }, links, states: list(o, "states")? })
+    }).collect()
+}
+
+/// Which state each node is in.
+struct Owners {
+    of: Vec<Option<usize>>,
+    /// The ids that the nodes of a state came with
+    ids: HashSet<(usize, u32)>,
+}
+
+impl Owners {
+    /// `from` and all that goes into it is in `state`. A machine in between is as well, but not what its own states have.
+    fn take(&mut self, ns: &[Node], from: &[usize], state: usize) -> Result<()> {
+        let mut todo = from.to_vec();
+        while let Some(i) = todo.pop() {
+            match self.of[i] {
+                _ if ns[i].t == 0x16 => {}
+                Some(s) => ensure!(s == state, "node {} is used in state node {} and in state node {}: give one of them a copy with a \"node\" number of its own", ns[i].number, ns[s].number, ns[state].number),
+                None => {
+                    self.of[i] = Some(state);
+                    if ns[i].t != 2 {
+                        self.ids.insert((state, ns[i].id));
+                    }
+                    todo.extend(&ns[i].links);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A state says how many nodes it has, and each of those has an `id`: its place among them, which the state's wiring names it by. A state's
+/// own `id` is its place in its machine. This works all of them out, for nodes that came, went or moved. All 4,716 states of the game's
+/// files have the numbers that this gives them. Type 02 stands for an input of a motion machine: it is not counted and its `id` is 0.
+fn number(m: &mut Obj) -> Result<()> {
+    let Some(Value::Array(nodes)) = m.get_mut("nodes") else { return Ok(()) };
+    let Some(ns) = outline(nodes) else { return Ok(()) };
+    let mut machine: Vec<Option<usize>> = vec![None; ns.len()];
+    let mut id = vec![None; ns.len()];
+    for (i, n) in ns.iter().enumerate() {
+        for (k, &s) in n.states.iter().enumerate() {
+            ensure!(machine[s].replace(i).is_none(), "node {} is more than once in the \"states\" of a machine", ns[s].number);
+            id[s] = Some(k as u32);
+        }
+    }
+    let mut own = Owners { of: vec![None; ns.len()], ids: HashSet::new() };
+    for (i, n) in ns.iter().enumerate().filter(|x| x.1.t == 0x16) {
+        own.take(&ns, &n.links, i)?;
+    }
+    // a node that nothing uses is counted too: in the state whose nodes it stands behind, or in one further out when its id has no place there
+    let mut last: Option<usize> = None;
+    for (i, n) in ns.iter().enumerate() {
+        if let (None, Some(last), false) = (own.of[i], last, matches!(n.t, 1 | 2 | 0x16)) {
+            let (mut state, mut steps) = (Some(last), 0..ns.len());
+            while let Some(s) = state.filter(|&s| n.id >= ns[s].nodes || own.ids.contains(&(s, n.id))) {
+                state = steps.next().and_then(|_| own.of[machine[s]?]);
+            }
+            own.take(&ns, &[i], state.unwrap_or(last))?;
+        }
+        last = if n.t == 0x16 { Some(i) } else { own.of[i].or(last) };
+    }
+    let mut count = vec![0; ns.len()];
+    let mut now: HashMap<(usize, u32), Vec<usize>> = HashMap::new();
+    for (i, n) in ns.iter().enumerate() {
+        if let Some(s) = own.of[i] {
+            id[i] = Some(0);
+            if n.t != 2 {
+                id[i] = Some(count[s]);
+                count[s] += 1;
+                now.entry((s, n.id)).or_default().push(i);
+            }
+        }
+    }
+    for (i, v) in nodes.iter_mut().enumerate() {
+        if let Some(id) = id[i] {
+            v["id"] = id.into();
+        }
+        if ns[i].t != 0x16 {
+            continue;
+        }
+        v["nodes"] = count[i].into();
+        for w in v.get_mut("wiring").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
+            let Ok(old) = w.get("id").map_or(Ok(0), |x| parse(K::Int, x)) else { continue };
+            let to = match now.get(&(i, old)).map_or(&[][..], |x| x) {
+                &[to] => to,
+                [] => bail!("the \"wiring\" of node {} has a record for \"id\" {old}, and none of the state's nodes has that one: take the record out", ns[i].number),
+                &[a, b, ..] => bail!("nodes {} and {} of state node {} both have the \"id\" {old}, which is in the state's \"wiring\": give the new one an \"id\" that is not used in the state", ns[a].number, ns[b].number, ns[i].number),
+            };
+            w.insert("id".into(), id[to].into());
+        }
+    }
+    Ok(())
+}
+
+/// Whether an object in `text`, which is `v`, has a key twice. Reading keeps only the last one.
+fn twice(text: &str, v: &Value) -> bool {
+    fn keys(v: &Value) -> usize {
+        match v {
+            Value::Array(a) => a.iter().map(keys).sum(),
+            Value::Object(o) => o.len() + o.values().map(keys).sum::<usize>(),
+            _ => 0,
+        }
+    }
+    let (mut colons, mut quoted, mut escaped) = (0, false, false);
+    for b in text.bytes() {
+        match b {
+            _ if escaped => escaped = false,
+            b'\\' => escaped = true,
+            b'"' => quoted = !quoted,
+            b':' if !quoted => colons += 1,
+            _ => {}
+        }
+    }
+    colons != keys(v)
+}
+
+/// The file for an edited JSON. Sizes, counts, offsets and the ids in a state are worked out again, so nodes can be added, moved and
+/// taken out.
 pub fn from_json(text: &str) -> Result<Vec<u8>> {
-    let Value::Object(mut m) = serde_json::from_str(text).context("not JSON")? else { bail!("not a JSON object") };
+    let v = serde_json::from_str(text).context("not JSON")?;
+    ensure!(!twice(text, &v), "an object in it has the same key twice");
+    let Value::Object(mut m) = v else { bail!("not a JSON object") };
+    number(&mut m)?;
+    written(m)
+}
+
+fn written(mut m: Obj) -> Result<Vec<u8>> {
     let none = |_: u32| None;
     let mut w = io(true, Vec::new(), &none);
     w.file(&mut m)?;
@@ -1162,20 +1320,20 @@ pub(crate) fn print(v: &Value, depth: usize, out: &mut String) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const NONE: &dyn Fn(u32) -> Option<String> = &|_| None;
 
     /// A network that has every type of node a file of the game has, and the ones only the game's code reads.
-    fn made_up() -> Value {
+    pub(crate) fn made_up() -> Value {
         let mut nodes = serde_json::json!([
             { "type": "01", "id": 1, "name": "main", "first": 1, "+14": 7, "states": [{ "name": "idle", "node": 1 }, { "name": "go", "node": 2 }],
               "transitions": [{ "flags": "0x55414002", "name": "t", "to": 2, "seconds": 0.25, "+38": true, "conditions": [
                 { "type": "0", "name": "speed", "from": -0.5, "to": 0.1, "+10": 1 }, { "type": "2 request", "name": "start" }, { "type": "3 flag", "x": 1, "name": "wet" },
                 { "type": "5 parameter", "name": "speed", "value": 1.5 }, { "type": "10", "value": 0.2 }, { "type": "12", "name": "left", "value": 1 }, { "type": "14 name", "name": "gait", "value": "run" }] }],
               "edges": [{ "to": 1, "x": 3, "conditions": [{ "type": "4 event", "name": "done" }] }, { "to": 2 }] },
-            { "type": "16", "name": "idle", "first": 3, "nodes": 1, "wiring": [{ "id": 1, "signals": [{ "name": "s", "slot": 2 }],
+            { "type": "16", "name": "idle", "first": 3, "nodes": 1, "wiring": [{ "signals": [{ "name": "s", "slot": 2 }],
                 "inputs": [{ "name": "speed", "slot": 2, "+08": "sub", "+0C": 5 }], "outputs": [{ "name": "phase", "slot": 1 }], "events": [{ "name": "done", "+04": 1 }],
                 "operations": [{ "+00": 2, "+06": 1, "steps": [{ "kind": 2, "name": "speed" }, { "kind": 5, "+0C": 1.0, "points": [[0, 0.5, 2.0, 0.0], [0, 1.0, 0, 1.0]] }, { "kind": 4 }], "end": 0 }] }] },
             { "type": "16", "id": 1, "name": "go", "first": 4, "transitions": [{ "name": "back", "to": 1 }] },
@@ -1266,6 +1424,48 @@ mod tests {
         assert_eq!(back["nodes"][4]["inputs"], serde_json::json!([6, 7]));
     }
 
+    /// A state's count and its nodes' ids follow the nodes that are there, and its wiring follows the ids.
+    #[test]
+    fn a_state_counts_its_nodes() {
+        let clip = |node: u32| serde_json::json!({ "type": "0B", "node": node, "clip": { "source": 1, "dictionary": "walks", "clip": "new" } });
+        let edit = |f: &dyn Fn(&mut Vec<Value>)| {
+            let mut v = serde_json::from_str(&text(&from_json(&made_up().to_string()).unwrap(), NONE)).unwrap();
+            let Value::Object(m) = &mut v else { unreachable!() };
+            f(m["nodes"].as_array_mut().unwrap());
+            from_json(&v.to_string()).map(|d| serde_json::from_str::<Value>(&text(&d, NONE)).unwrap()["nodes"].take())
+        };
+        let of = |n: &Value, i: usize| (n[i]["nodes"].as_u64().unwrap_or(0), n[i]["wiring"][0]["id"].as_u64().unwrap_or(0));
+        let n = edit(&|_| {}).unwrap();
+        assert_eq!((of(&n, 1), &n[2]["id"], n[3].get("id"), &n[5]["id"]), ((1, 0), &1.into(), None, &1.into()));
+        // two more in the state, one on each side of the one that has the wiring
+        let more = |id: u32| edit(&|list| {
+            list[1]["first"] = 900.into();
+            list.insert(3, serde_json::json!({ "type": "04", "node": 900, "id": id, "flags": "0x0", "inputs": [3, 901] }));
+            list.push(clip(901));
+            list.last_mut().unwrap()["id"] = 41.into();
+        });
+        let n = more(40).unwrap();
+        assert_eq!((of(&n, 1), n[3].get("id"), &n[4]["id"], &n.as_array().unwrap().last().unwrap()["id"]), ((3, 1), None, &1.into(), &2.into()));
+        let e = more(0).unwrap_err().to_string();
+        assert!(e.contains("nodes 900 and 3 of state node 1 both have the \"id\" 0"), "{e}");
+        // one that nothing uses is counted where it stands
+        let n = edit(&|list| {
+            list.insert(4, clip(900));
+            list[4]["id"] = 9.into();
+        }).unwrap();
+        assert_eq!((of(&n, 1), &n[4]["id"]), ((2, 0), &1.into()));
+    }
+
+    #[test]
+    fn a_key_that_is_there_twice_is_an_error() {
+        let t = made_up().to_string();
+        let v = serde_json::from_str(&t).unwrap();
+        assert!(!twice(&t, &v));
+        assert!(!twice(r#"{ "a:\"b:": ":\\" }"#, &serde_json::json!({ "a:\"b:": ":\\" })));
+        let e = from_json(&t.replacen("\"phase\":0.0", "\"phase\":0.5,\"phase\":0.0", 1)).unwrap_err().to_string();
+        assert!(e.contains("same key twice"), "{e}");
+    }
+
     #[test]
     fn a_wrong_edit_says_what_is_wrong() {
         for (path, value, says) in [
@@ -1276,8 +1476,12 @@ mod tests {
             ("/nodes/0/first", 3.into(), "not one of the machine's states"),
             ("/nodes/3/type", "0E".into(), "no node of type 0E"),
             ("/nodes/3/node", 2.into(), "two nodes have the number 2"),
-            ("/nodes/3/id", 70000.into(), "does not fit in 2 bytes"),
+            ("/nodes/0/id", 70000.into(), "does not fit in 2 bytes"),
             ("/nodes/3/phase", "fast".into(), "does not fit here"),
+            ("/nodes/3/f12", 1.into(), "1 does not fit here"),
+            ("/nodes/2/first", 3.into(), "node 3 is used in state node 1 and in state node 2"),
+            ("/nodes/7/states/0/node", 1.into(), "node 1 is more than once"),
+            ("/nodes/1/wiring/0/id", 4.into(), "a record for \"id\" 4"),
             ("/nodes/9/parameters/40", 1.into(), "no parameter 40"),
             ("/nodes/0/transitions/0/conditions/0/type", "17".into(), "no condition of type 17"),
             ("/nodes/12/v3", serde_json::json!([1]), "has 1 entries and not 4"),
@@ -1303,7 +1507,9 @@ mod tests {
                 let mut b = d.clone();
                 b[i] ^= x;
                 if let Ok(v) = read(&b, NONE) {
-                    assert_eq!(from_json(&v.to_string()).unwrap_or_else(|e| panic!("0x{i:X}: {e:#}")), b, "0x{i:X}");
+                    let Value::Object(m) = v else { unreachable!() };
+                    assert_eq!(written(m.clone()).unwrap_or_else(|e| panic!("0x{i:X}: {e:#}")), b, "0x{i:X}");
+                    let _ = from_json(&Value::Object(m).to_string());
                 }
             }
         }

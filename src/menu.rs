@@ -12,7 +12,7 @@ const MADE: u16 = 1000;
 const PICTURE: u16 = 1009;
 const SPRITE: u16 = 39;
 /// The most a compressed movie may unpack to (the largest menu of the game is 9 MB).
-const MOST: u64 = 256 << 20;
+const MOST: u64 = 64 << 20;
 
 pub fn is_menu(d: &[u8]) -> bool {
     d.starts_with(GFX)
@@ -89,11 +89,45 @@ pub fn from_swf(old: &[u8], file: &[u8]) -> Result<Vec<u8>> {
     for (k, what) in [(MADE, "the tag every menu begins with"), (PICTURE, "the tags that name the menu's pictures")] {
         ensure!(!has(&was, k) || has(&now, k), "the program that saved it left out {what} ({k}): use one that keeps tags it does not know");
     }
+    for c in moved(&was, &now) {
+        eprintln!("warning: the .swf {c}. The game may not find those pictures: use a program that keeps tags it does not know where they are");
+    }
     Ok(out)
 }
 
+/// What an edited movie did to the tags only the game knows: a first tag that is no longer the first, picture tags that are
+/// gone, and ones that are now in another frame (each tag 1 shows one).
+fn moved(was: &[(u16, &[u8])], now: &[(u16, &[u8])]) -> Vec<String> {
+    let pictures = |l: &[(u16, &[u8])]| {
+        let (mut frame, mut at) = (0, std::collections::BTreeMap::<Vec<u8>, Vec<usize>>::new());
+        for (k, b) in l {
+            match *k {
+                1 => frame += 1,
+                PICTURE => at.entry(b.to_vec()).or_default().push(frame),
+                _ => {}
+            }
+        }
+        at
+    };
+    let (old, new) = (pictures(was), pictures(now));
+    let mut out = Vec::new();
+    if was.first().is_some_and(|t| t.0 == MADE) && now.first().is_none_or(|t| t.0 != MADE) {
+        out.push(format!("does not begin with the tag every menu begins with ({MADE})"));
+    }
+    let count: usize = old.values().map(Vec::len).sum();
+    let gone: usize = old.iter().map(|(b, f)| f.len().saturating_sub(new.get(b).map_or(0, Vec::len))).sum();
+    if gone > 0 {
+        out.push(format!("has {gone} of the menu's {count} picture tags ({PICTURE}) no more, or changed"));
+    }
+    let other = old.iter().filter(|(b, f)| new.get(*b).is_some_and(|n| n.len() == f.len() && n != *f)).count();
+    if other > 0 {
+        out.push(format!("has {other} of the menu's {count} picture tags ({PICTURE}) in another frame"));
+    }
+    out
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn tag(kind: u16, body: &[u8]) -> Vec<u8> {
@@ -126,7 +160,7 @@ mod tests {
         tag(SPRITE, &b)
     }
 
-    fn sample() -> Vec<u8> {
+    pub(crate) fn sample() -> Vec<u8> {
         menu(&[tag(MADE, &[1, 4]), tag(PICTURE, &[0; 70]), sprite(true), tag(1, &[]), tag(0, &[])])
     }
 
@@ -159,6 +193,22 @@ mod tests {
             let e = from_swf(&d, &s).unwrap_err().to_string();
             assert!(e.contains(k), "{e}");
         }
+    }
+
+    #[test]
+    fn tags_that_moved_are_told() {
+        let (made, a, b, show, end) = (tag(MADE, &[1, 4]), tag(PICTURE, &[1; 70]), tag(PICTURE, &[2; 70]), tag(1, &[]), tag(0, &[]));
+        let old = menu(&[made.clone(), a.clone(), b.clone(), show.clone(), end.clone()]);
+        let of = |l: &[&Vec<u8>]| {
+            let new = menu(&l.iter().map(|t| t.to_vec()).collect::<Vec<_>>());
+            moved(&movie(&old).unwrap(), &movie(&new).unwrap())
+        };
+        assert!(of(&[&made, &a, &b, &show, &end]).is_empty());
+        // a tag of the editor's own in between, and one more picture, are fine
+        assert!(of(&[&made, &tag(9, &[1, 2, 3]), &b, &a, &tag(PICTURE, &[3; 70]), &show, &end]).is_empty());
+        assert_eq!(of(&[&a, &made, &b, &show, &end]), ["does not begin with the tag every menu begins with (1000)"]);
+        assert_eq!(of(&[&made, &a, &show, &end]), ["has 1 of the menu's 2 picture tags (1009) no more, or changed"]);
+        assert_eq!(of(&[&made, &a, &show, &b, &end]), ["has 1 of the menu's 2 picture tags (1009) in another frame"]);
     }
 
     #[test]

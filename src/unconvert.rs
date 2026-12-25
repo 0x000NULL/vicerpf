@@ -75,9 +75,13 @@ pub fn entry(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
         _ => m.clone(),
     };
     let files: Vec<(String, PathBuf)> = files.iter().map(|(m, p)| (lower(m), p.clone())).collect();
+    let more = |ext: &str| format!("{name}: more than one {ext} file for this entry ({}); only one can be applied", files.iter().map(|f| f.1.display().to_string()).collect::<Vec<_>>().join(", "));
     match &files[..] {
         // PSIN values are written in place from one file; two would leave the first one's edits out
-        _ if files.iter().filter(|f| f.0 == ".xml").count() > 1 => bail!("{name}: more than one .xml file for this entry ({}); only one can be applied", files.iter().map(|f| f.1.display().to_string()).collect::<Vec<_>>().join(", ")),
+        _ if files.iter().filter(|f| f.0 == ".xml").count() > 1 => bail!(more(".xml")),
+        // these are written whole from one file
+        _ if files.iter().filter(|f| f.0 == ".json").count() > 1 && crate::movenet::is_network(data) => bail!(more(".json")),
+        _ if files.iter().filter(|f| f.0 == ".swf").count() > 1 && crate::menu::is_menu(data) => bail!(more(".swf")),
         // several (one per mod): applied in order, each changing only the texts it differs from the game in
         _ if files.iter().all(|f| f.0 == ".json") && texttable::is_table(data) => {
             let mut edits = Vec::new();
@@ -94,7 +98,7 @@ pub fn entry(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
             let xml = utf8(&read(p)?, p)?;
             crate::rbf::apply(&xml).with_context(|| name.to_string())
         }
-        _ if files.iter().filter(|f| f.0 == ".glb").count() > 1 => bail!("{name}: more than one .glb file for this entry ({}); only one can be applied", files.iter().map(|f| f.1.display().to_string()).collect::<Vec<_>>().join(", ")),
+        _ if files.iter().filter(|f| f.0 == ".glb").count() > 1 => bail!(more(".glb")),
         [(m, p)] if m == ".json" && crate::movenet::is_network(data) => {
             crate::movenet::from_json(&utf8(&read(p)?, p)?).with_context(|| format!("{name}: {}", p.display()))
         }
@@ -108,7 +112,10 @@ pub fn entry(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
             // the glTF animation `convert --clip` named after the clip, edited, back into the clip's values
             let stem = name.rsplit(['/', '\\']).next().unwrap_or(name).trim_end_matches(&platform.ext("cd")).trim_end_matches(&platform.ext("ad"));
             let mut anims = crate::clip::animations(&data[..virt as usize]).with_context(|| name.to_string())?;
-            crate::clip::from_glb(&read(p)?, &mut anims, stem).with_context(|| format!("{name}: {}", p.display()))?;
+            let (_, missing) = crate::clip::from_glb(&read(p)?, &mut anims, stem).with_context(|| format!("{name}: {}", p.display()))?;
+            for m in missing {
+                eprintln!("warning: {name}: {} has no animation named {m}, so that part of the clip stays as it was", p.display());
+            }
             crate::clip::replace(data, virt as usize, &anims).with_context(|| name.to_string())
         }
         _ if name.ends_with(&platform.ext("td")) && virt > 0 => {

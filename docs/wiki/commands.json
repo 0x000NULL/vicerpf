@@ -96,7 +96,7 @@
     },
     {
      "name": "--clip <ENTRY>",
-     "text": "An animation clip (a .zcd entry, by its full path) to add to each model written, as a glTF animation: the bone rotations and translations of the bones the model has (a ped's walk on its skeleton)",
+     "text": "An animation clip (a .zcd or .zad entry, by its full path) to add to each model written, as a glTF animation: the bone rotations and translations of the bones the model has (a ped's walk on its skeleton)",
      "since": "0.5.0"
     }
    ]

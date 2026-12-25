@@ -290,7 +290,7 @@ impl R<'_> {
 
     fn text(&mut self, o: usize) -> Result<Option<String>> {
         let Some(at) = self.ptr(o)? else { return Ok(None) };
-        let len = self.d[at..].iter().position(|&b| b == 0).context("a text without an end")?;
+        let len = self.d[at..].iter().take(256).position(|&b| b == 0).context("a text without an end")?;
         if self.shared.insert(at) {
             self.take(at, len + 1, "a text")?;
         }
@@ -323,12 +323,15 @@ impl R<'_> {
     fn curve(&mut self, o: usize) -> Result<Option<Value>> {
         let keys = self.keys(o + 8)?;
         let (id, flags) = (u32_at(self.d, o + 0x28)?, u32_at(self.d, o + 0x30)?);
+        let mut v = Obj::new();
+        v.insert("id".into(), format!("0x{id:08X}").into());
+        if flags != 0 {
+            v.insert("flags".into(), flags.into());
+        }
+        self.rest(&mut v, &Known::new(o, 0x40, &[(8, 0x10), (0x28, 4), (0x30, 4)]))?;
         Ok(keys.as_array().is_some_and(|k| !k.is_empty()).then(|| {
-            let mut v = json!({ "id": format!("0x{id:08X}"), "keys": keys });
-            if flags != 0 {
-                v["flags"] = flags.into();
-            }
-            v
+            v.insert("keys".into(), keys);
+            v.into()
         }))
     }
 
@@ -360,6 +363,10 @@ impl R<'_> {
                 v.insert("evolution".into(), names.get(by).with_context(|| format!("evolution {by} of {}", names.len()))?.as_str().into());
                 v.insert("keys".into(), self.keys(c)?);
                 self.rest(&mut v, &Known::new(c, 0x30, &[(0, 0x10), (0x20, 4)]))?;
+                let row = u32_at(self.d, p + 0x14)?;
+                if row != 0 {
+                    v.insert("+14 of its row".into(), word(row));
+                }
                 changed.push(v);
             }
         }
@@ -473,7 +480,7 @@ impl R<'_> {
             events.push(self.event(e, i as u32).with_context(|| format!("event {i}"))?);
         }
         m.insert("events".into(), events.into());
-        let k = Known::new(at, 0x240, &[(0x20, 0x10), (0x38, 0x1C), (0xC0, 0x150)]).same(self, 0x10, 1)?;
+        let k = Known::new(at, 0x240, &[(0x20, 8), (0x38, 0x1C), (0xC0, 0x150)]).same(self, 0x10, 1)?;
         self.rest(&mut m, &k.same(self, 0x18, 4.2f32.to_bits())?.same(self, 0x23C, 100f32.to_bits())?)?;
         Ok(m.into())
     }
@@ -526,7 +533,7 @@ impl R<'_> {
         let mut spawns = Vec::new();
         for i in 0..3 {
             let o = 0x68 + 0x70 * i;
-            known.push((o, 0x10));
+            known.push((o + 8, 8));
             if let Some(effect) = self.text(at + o + 8)?.filter(|t| !t.is_empty()) {
                 spawns.push(json!({ "slot": i, "effect": effect }));
             }
@@ -680,7 +687,9 @@ fn read(d: &[u8], virt: usize, names: &dyn Fn(u32) -> Option<String>) -> Result<
 
 pub fn to_json(d: &[u8], virt: usize, dict: &crate::psin::Dict) -> Result<String> {
     let mut out = String::new();
-    crate::movenet::print(&read(d, virt, dict.0)?.0, 0, &mut out);
+    let (v, left) = read(d, virt, dict.0)?;
+    ensure!(left.is_none(), "a byte at 0x{:X} belongs to nothing", left.unwrap_or(0));
+    crate::movenet::print(&v, 0, &mut out);
     out.push('\n');
     Ok(out)
 }
@@ -899,7 +908,7 @@ mod tests {
         let p = &v["particles"][0];
         assert_eq!((&p["draws"], &p["spawns"]), (&json!("model"), &json!([{ "slot": 0, "effect": "smoke" }])));
         assert_eq!(p["behaviours"][0], json!({ "type": "ptxu_Age", "frameBased": 1 }));
-        assert_eq!(p["behaviours"][1]["0x3C1E19CC"], Value::Null);
+        assert_eq!((&p["behaviours"][1]["0x201910D2"]["keys"], &p["behaviours"][1]["0xFF1B84BE"]), (&json!([[0.0, 0.5, 0.5, 0.0, 0.0]]), &json!(2.0)));
         assert_eq!(p["behaviours"][1]["type"], "ptxu_Size");
         assert_eq!((&p["models"], &p["links"][0]["name"]), (&json!([{ "model": "vfx/leaf", "chance": 0.75 }]), &json!("wind")));
         let s = &p["shader"];

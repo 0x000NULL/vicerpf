@@ -81,9 +81,9 @@ pub fn of_clip(d: &[u8]) -> Result<Vec<AnimDict>> {
 
 /// How many animations the dictionaries hold, when every value of each decodes.
 pub fn count(d: &[u8], dicts: &[AnimDict]) -> Result<usize> {
-    let mut n = 0;
+    let (mut n, mut size) = (0, 0);
     for (path, at) in dicts.iter().flat_map(|x| &x.anims) {
-        crate::clip::animation(d, *at).with_context(|| path.clone())?;
+        crate::clip::add(&mut size, &animation(d, *at).with_context(|| path.clone())?)?;
         n += 1;
     }
     Ok(n)
@@ -111,11 +111,12 @@ pub fn to_json(d: &[u8], dicts: &[AnimDict], names: &Dict) -> Result<String> {
     let kinds: Vec<(u32, &str)> = KINDS.iter().map(|k| (joaat(k), *k)).collect();
     let q = |s: &str| serde_json::Value::from(s).to_string();
     let named = |h: u32| (names.0)(h).unwrap_or_else(|| format!("0x{h:08X}"));
-    let mut out = Vec::new();
+    let (mut out, mut size) = (Vec::new(), 0);
     for dict in dicts {
         let mut anims = Vec::new();
         for (path, x) in &dict.anims {
             let a = animation(d, *x).with_context(|| path.clone())?;
+            crate::clip::add(&mut size, &a)?;
             let tracks: Vec<String> = a.tracks.iter().enumerate().map(|(i, &(bone, kind, format))| {
                 let kind = kinds.iter().find(|k| k.0 == kind).map_or_else(|| named(kind), |k| k.1.to_string());
                 let bone = if bone == 0 { String::new() } else { named(bone) };
@@ -256,6 +257,8 @@ pub(crate) mod tests {
                 bump(format!("{ext}: named as its file {}", dicts.first().is_some_and(|x| file.trim_end_matches(&format!(".{ext}")) == x.name)), 1);
                 let count: usize = dicts.iter().map(|x| x.anims.len()).sum();
                 let found = crate::clip::animations(d)?;
+                let size: usize = found.iter().map(|a| a.frames * a.tracks.len() * 4).sum();
+                bump(format!("{ext}: fewer than 2^{:02} values", size.max(1).ilog2() + 1), 1);
                 ensure!(count == found.len(), "{count} animations in the dictionary, {} by their shape", found.len());
                 bump(format!("{ext}: animations"), count);
                 if let Some(cut) = crate::clip::cut_sequence(&data, e.virt as usize) {

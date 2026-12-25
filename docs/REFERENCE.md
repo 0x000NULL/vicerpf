@@ -779,7 +779,8 @@ UTF-8. A refusal names the file and says what to give instead.
   track's frames, and tracks with no channel keep their values. The clip keeps its bones,
   frames and length; a sequence whose values did not change keeps its bytes, so a glb you did not edit gives
   the clip's own bytes. A changed sequence is written again whole with static and 16-bit channels, also the
-  tracks in it you did not touch (a camera's too): those keep their values to about 0.0001, and a rotation
+  tracks in it you did not touch (a camera's too): those keep their values to about 0.0001 (less exact
+  when a track moves more than 13 units: to a 130,000th of how far it moves), and a rotation
   close to half a turn to about half a degree. It goes at the end of the clip, so the clip grows (a female
   walk with one arm turned: 128 KiB to 320 KiB, a whole 64 KiB block, as the page map has no slot for a
   second). Bake cubic splines to linear keys first. A changed clip plays in the
@@ -790,7 +791,9 @@ UTF-8. A refusal names the file and says what to give instead.
   tool or in the game yet.
 - `<entry>.json`, an animation network (`.mrf`): the file written again. Sizes and offsets are worked out, so nodes, states and
   transitions can be added or taken out: give a new node a number of its own and use that where others point at it. The first
-  node stays the first. A dictionary that a clip comes from should be in `dictionaries` too, as in the game's files. A key that is not known is an error. An unedited
+  node stays the first. How many nodes a state has and their ids are worked out too. A node belongs to one state. In a state
+  with `wiring`, give a new node an `id` that no other node of that state has, and when you take a node out, take its record out of
+  `wiring` too. A dictionary that a clip comes from should be in `dictionaries` too, as in the game's files. A key that is not known is an error. An unedited
   one gives back the entry's own bytes. Not tried in the game yet.
 - A sound from any common file: `<NNN_hash>.wav` (PCM of 8 to 32 bits, or float, any rate and channels),
   `.ogg` (Ogg Vorbis), `.flac` or `.mp3` is decoded (lewton, claxon, puremp3), given the stream's channels
@@ -2366,6 +2369,7 @@ and `list` name the entries more than one mod changes. When one entry gets both 
 and converted edits (png, json, xml, opus, wav), the mod order decides: converted edits from a later mod are
 applied on top of the raw file; a raw file from a later mod replaces the entry and the earlier edits are
 dropped. The conflict report says which. Two `.xml` files for one entry are an error, and so are two
+`.glb` or `.swf` files, two `.json` files for one animation network, two
 `.opus` or `.wav` files for one sound in one mod's folder (an old and a new `NNN_hash` name of one stream) and a
 whole file for an archive together with files that go inside it. Uninstalling the last mod leaves nothing behind.
 
@@ -2510,7 +2514,7 @@ On the whole Xbox Series 1.0.2.1 package (22 archives, 4,373 with the nested one
 |---|---|
 | `verify` (every table, signature and entry location) | 1.7 s |
 | `verify --data` (decode every entry) | 2 min 28 s, 0 problems |
-| `verify --deep` (decode every entry and read those vicerpf reads) | 8 min 58 s, 0 problems |
+| `verify --deep` (decode every entry and read those vicerpf reads) | 8 min 58 s, 0 problems (measured before it read clips) |
 | `find` without an index / with one | 1.7 s / 0.7 s |
 | `index` | 2.4 s |
 | `extract common.rpf` (418 entries) | 0.6 s |

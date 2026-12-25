@@ -1678,7 +1678,9 @@ and no edited one was tried in the game. The exact order of every record is in s
 - 01 (817) is a state machine: a link to its first state, its states {u32 name hash, link}, its transitions and its edges, which seem to
   pick the state it begins in. 03 (777) is the same for motion, with links to nodes that feed it and no transitions.
   16 (4,716) is a state: a link to its top node, its own transitions, and a wiring record for each node in it that takes
-  parameters, gives them or raises events. The offset to the transitions of a 01 that has none is right in 271 files' nodes
+  parameters, gives them or raises events. It also has a count of its nodes: the ones its top node leads to, without the states of
+  a machine among them. A 02 is not counted and its id is 0. The others have the ids 0, 1, 2 and so on in the order of the file, and the
+  wiring names a node by that id. That holds in all 4,716. A state's own id is its place in its machine's list, in all 4,655 that are in one. The offset to the transitions of a 01 that has none is right in 271 files' nodes
   and 0 in 435, with no rule found.
 - Transition, 0x4C bytes and its conditions: flags (bits 6 to 9 the number of conditions), name at +0x0C, its size at +0x10,
   the length of the blend at +0x1C (0.25 in 1,900 of 3,966, so it looks like seconds), a parameter for that at +0x20, a filter at +0x24, a link to

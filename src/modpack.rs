@@ -225,7 +225,8 @@ fn contents(pf: &'static Platform, d: &[u8], name: &str, virt: u64, table: bool)
 fn taken(pf: &'static Platform, d: &[u8], name: &str, virt: u64) -> String {
     match () {
         _ if d.starts_with(b"PSIN") || d.starts_with(crate::rbf::MAGIC) || crate::convert::pso_resource(d) => format!("{name}.xml"),
-        _ if texttable::is_table(d) => format!("{name}.json"),
+        _ if texttable::is_table(d) || crate::movenet::is_network(d) => format!("{name}.json"),
+        _ if crate::menu::is_menu(d) => format!("{name}.swf"),
         _ if name.ends_with(&pf.ext("td")) && virt > 0 => format!("{name}/<texture>.png or .dds"),
         _ if ["dr", "dd", "ft", "cd", "ad"].iter().any(|x| name.ends_with(&pf.ext(x))) && virt > 0 => format!("{name}.glb"),
         _ if d.starts_with(b"ADAT") => format!("{name}.opus or .wav, or {name}/<NNN_hash>.opus or .wav for one of its sounds"),
@@ -307,7 +308,7 @@ fn new_problem(ctx: &Ctx, a: Option<&Archive>, rel: &str, ty: Option<u8>, d: &[u
     let hint = if virt.is_none() { ". One with a physical block is added from a loose or sized resource file, which says where its blocks part" } else { "" };
     match contents(pf, d, &rel.to_ascii_lowercase(), v, !crate::convert::pso_resource(d)) {
         Some((k, _, Err(err))) => return Some(format!("the new entry is {k}; the file does not read as one: {err:#}{hint}")),
-        Some((k, what, Ok(0))) if matches!(what, "textures" | "vertex buffers" | "drawables") && !(what == "textures" && crate::texture::empty_dictionary(d, v as usize)) => return Some(format!("the new entry is {k} ({what}); the file holds none{hint}")),
+        Some((k, what, Ok(0))) if matches!(what, "textures" | "vertex buffers" | "drawables" | "animations") && !(what == "textures" && crate::texture::empty_dictionary(d, v as usize)) => return Some(format!("the new entry is {k} ({what}); the file holds none{hint}")),
         Some(_) => return None,
         None => {}
     }

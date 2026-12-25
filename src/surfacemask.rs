@@ -18,7 +18,7 @@ pub fn read(d: &[u8]) -> Result<Mask> {
     let head = d.get(..8).context("the data ends in the header")?;
     ensure!(head[0] == 1 && head[1] == 0 && (1..=4).contains(&head[2]), "a mask of kind {:02x?}", &head[..3]);
     let (height, width) = (u16_at(d, 4)? as usize, u16_at(d, 6)? as usize);
-    ensure!(width > 0 && height > 0 && width * height <= 1 << 24, "a grid of {width} by {height}");
+    ensure!(width > 0 && height > 0 && width * height <= 1 << 22, "a grid of {width} by {height}");
     let (mut at, mut parts) = (8, vec![]);
     for _ in 0..head[2] {
         let columns = u32_at(d, at)? & 1 != 0;

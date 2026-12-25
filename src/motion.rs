@@ -145,8 +145,12 @@ fn motion(d: &[u8], o: usize, named: &dyn Fn(u32) -> String) -> Result<String> {
     let clips: Vec<String> = refs.iter().zip(&info).map(|(&r, &i)| {
         Ok(format!("          {}", json!({"clip": named(u32_at(d, r + 8)?), "dictionary": named(u32_at(d, r + 12)?), "seconds": num(f32_at(d, i)?), "times": curve(d, i + 8)?})))
     }).collect::<Result<_>>()?;
+    let mut all = 0;
     let points: Vec<Value> = list(d, o + 0x90, 16)?.into_iter().map(|p| {
-        list(d, p, 12)?.into_iter().map(|a| {
+        let clips = list(d, p, 12)?;
+        all += clips.len();
+        ensure!(all <= 1 << 18, "a motion whose points name more than {all} clips");
+        clips.into_iter().map(|a| {
             let c = u32_at(d, a)?;
             ensure!((c as usize) < refs.len(), "a point names clip {c} of {}", refs.len());
             Ok(json!([c, num(f32_at(d, a + 4)?), num(f32_at(d, a + 8)?)]))
@@ -181,7 +185,7 @@ pub fn to_json(d: &[u8], names: &Dict) -> Result<String> {
     let dicts: Vec<String> = list(d, 0x70, 16)?.into_iter().map(|a| u32_at(d, a + 8).map(named)).collect::<Result<_>>()?;
     let (buckets, count) = (u32_at(d, 0x50)? as usize, u32_at(d, 0x58)? as usize);
     ensure!(buckets <= d.len() / 8 && count <= d.len() / 24, "{name}: {buckets} buckets, {count} motions");
-    let mut motions = Vec::new();
+    let (mut motions, mut size) = (Vec::new(), 0);
     if buckets > 0 {
         let pb = ptr(d, 0x48).context("motions without their buckets")?;
         for b in 0..buckets {
@@ -189,7 +193,10 @@ pub fn to_json(d: &[u8], names: &Dict) -> Result<String> {
             while let Some(n) = next {
                 ensure!(motions.len() < count, "{name} has more motions than its count, {count}");
                 let o = ptr(d, n + 8).context("a motion that points nowhere")?;
-                motions.push(motion(d, o, &named).with_context(|| format!("{name}: {}", text(d, o + 0x30).unwrap_or("a motion")))?);
+                let m = motion(d, o, &named).with_context(|| format!("{name}: {}", text(d, o + 0x30).unwrap_or("a motion")))?;
+                size += m.len();
+                ensure!(size <= 1 << 28, "{name}: more than {size} bytes of JSON");
+                motions.push(m);
                 next = ptr(d, n + 16);
             }
         }
