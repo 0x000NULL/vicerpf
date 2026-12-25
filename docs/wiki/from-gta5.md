@@ -8,7 +8,7 @@ The easy way is the window: drop the mod, press one button and start the game. [
 |---|---|---|
 | Add-on car | Yes, as a new car: [Add a GTA 5 car to GTA 6](gta5-cars.md). Since 0.10.0, but the guide needs 0.11.0. | Three cars, driven |
 | Add-on van | Yes, as a new van: [Add a GTA 5 van or motorbike to GTA 6](gta5-bikes-vans.md). Since 0.11.0. | One van, driven |
-| Add-on motorbike | Yes, as a new bike, on the same page. Since 0.11.0. | One bike, driven. An earlier build stood on its nose the first time it was spawned. |
+| Add-on motorbike | Yes, as a new bike, on the same page. Since 0.11.0. | Two bikes, driven. An earlier build of one stood on its nose the first time it was spawned. |
 | Truck, trailer, boat or aircraft | Not yet. The commands take cars, vans and motorbikes. | |
 | Add-on ped | Yes, as a new ped: [Add a GTA 5 ped to GTA 6](gta5-peds.md). Since 0.11.0. | 30 peds, spawned in one run |
 | Map mod | Yes, at a spot you pick: [Add a GTA 5 map mod to GTA 6](gta5-maps.md). Since 0.11.0. | One garage. Also a house and a footbridge made step by step. |

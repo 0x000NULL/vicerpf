@@ -1,6 +1,6 @@
 # Add a GTA 5 van or motorbike to GTA 6
 
-Turn a GTA V add-on van or motorbike into a new one in GTA VI. This is early: one van and one bike have been driven in the game. The game's own vans and bikes stay as they are. Read [the limits](#limits) first.
+Turn a GTA V add-on van or motorbike into a new one in GTA VI. This is early: one van and two bikes have been driven in the game. The game's own vans and bikes stay as they are. Read [the limits](#limits) first.
 
 Don't want to type commands? [The window](gta5-window.md) does it with one button. Since 0.12.0.
 
@@ -184,7 +184,7 @@ When a step stops with `error:`, look for the text here. Your own names are in i
 
 ## Limits
 
-What was tried: one van on the `boxville` and one motorbike on the `double` have been driven in the game. That was under larp, with a test version of the mod loader. Yours can go wrong in a way we haven't seen.
+What was tried: one van on the `boxville` and two motorbikes on the `double` have been driven in the game. That was under larp, with a test version of the mod loader. Yours can go wrong in a way we haven't seen.
 
 Both:
 

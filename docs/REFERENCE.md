@@ -1508,13 +1508,14 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   the game with a test loader. When a car's wheelbase is closer to the boxville's, the command says so.
 - `--donor stanier` still works, but it isn't right yet. On a test car in the game the windows couldn't be
   seen. The wheels move more in a crash than the stock car's. How its trim and rims look has not been checked yet.
-- The lights of a converted car haven't been tested.
+- The tail lamps of a converted car stay dark or glow weakly at night. Its turn signals, brake lights and reverse lights
+  haven't been tested.
 - A motorbike goes on the `double`. It has to have two wheels, on the bones `wheel_lf` and `wheel_lr`. The handlebars and
   fork follow the donor's steering, and the swingarm follows the donor's. The parts the shop sells for the double are in
   other files, and this command does not change them. The collision and the rider's place stay the double's too, and the
   handlebars and swingarm can sit a few cm off. All of the bike's extras show at once, and its badges and decals are
-  missing. One bike made this way has been driven in the game. It stood on its nose the first time it was spawned, and
-  that is not fixed yet.
+  missing. Two bikes made this way have been driven in the game. An earlier build of one stood on its nose
+  the first time it was spawned, and that is not fixed yet.
 - `--name` gives the files a new name, for a car added next to the donor. That car needs metadata of its own, and this
   command does not write it.
 - The car is sized by its wheelbase. The donor's wheels then go where the car has its own, with the radius and width of the
@@ -1525,8 +1526,9 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   cage ends before a wheel's new place, it says how far the wheel can jump at most.
 - This works on all five car donors. The bones of the suspension that belongs to one wheel move with it, and so
   does their collision. The donor's visible suspension is folded away with its body. An axle that two wheels share, like both
-  of the boxville's and the stanier's at the back, stays where the donor has it. The banshee's and the stanier's moved
-  wheels have been driven in the game. The zion2's and the boxville's have not been tried yet.
+  of the boxville's and the stanier's at the back, stays where the donor has it. The banshee's, the
+  feroci's and the stanier's moved wheels have been driven in the game. The zion2's and the boxville's have not been tried
+  yet.
 - A bike's wheels are not moved. When a car's can't be moved they stay where the donor has them too. It says why, and
   how far off each one is. It always says how far off each hinge is.
 - The paint, trim, glass and lamps go into geometries of the donor that have the same job. The donor's other geometries

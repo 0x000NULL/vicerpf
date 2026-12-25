@@ -188,7 +188,7 @@ Our test car, van and bike came to 45, 23 and 30 MB.
 - Doors the donor doesn't have stay shut. The banshee has no rear doors, and the feroci does.
 - Extra parts that GTA V shows only on some cars are all there at once.
 - Three of the GTA V cars we tested have clear windows, and their plates sit on the body, front and back. Their head lamps light the road at night, but dimmer than the banshee's. One van has no plate, and its windows have blue streaks.
-- Tail lamps stay dark or glow weakly at night. Small red lights show instead. Turn signals, brake lights, reverse lights and how the windows break haven't been tested. The program still says that the lights haven't been tested.
+- Tail lamps stay dark or glow weakly at night. Small red lights show instead. Turn signals, brake lights, reverse lights and how the windows break haven't been tested.
 - On two of the cars we tested the driver's door doesn't open right. The door panel stays shut and the inner parts swing out.
 - After a hit, a wheel or a number plate can jump. When it can, the command prints how far at most.
 - With `--body`, the wheels and the number plates stay where your models have them.
@@ -201,7 +201,7 @@ On a motorbike, these are different too:
 - The rider sits where the double's rider sits.
 - How it leans, wheelies and stoppies stays the double's.
 - The handlebars and the swingarm turn around the double's hinges. They were 6.5 and 7.0 cm off on our test bike.
-- One bike has been driven in the game, made with this command. An earlier build of it stood on its nose the first time it was spawned. We don't know why, so it can still happen.
+- Two bikes have been driven in the game, made with this command. An earlier build of one stood on its nose the first time it was spawned. We don't know why, so it can still happen.
 
 ### Errors
 
@@ -585,7 +585,7 @@ The donor is the GTA VI car that the new one is built on. It gives the wheels, s
 | `zion2` | cars | `gta5 body --donor` only | 2.77 m | Not tried in the game yet. |
 | `feroci` | cars with four doors | `gta5 addon --to`, `gta5 body --donor` | 2.82 m | One car, driven. All four doors opened. |
 | `boxville` | vans | `gta5 addon --to`, `gta5 body --donor` | 3.57 m | One van, driven. Wheels at a van's own places are not tried in the game yet. |
-| `double` | motorbikes | `gta5 addon --to`, `gta5 body --donor` | 1.40 m | One bike, driven. An earlier build stood on its nose the first time it was spawned. |
+| `double` | motorbikes | `gta5 addon --to`, `gta5 body --donor` | 1.40 m | Two bikes, driven. An earlier build of one stood on its nose the first time it was spawned. |
 | `stanier` | nothing yet | `gta5 addon --to`, `gta5 body --donor` | 2.88 m | One test car. It isn't right yet. |
 
 | Donor | Known limits |

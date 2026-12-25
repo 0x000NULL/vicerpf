@@ -371,7 +371,6 @@ fn differs(w: &Want, came: Option<Came>) -> Vec<String> {
             "Glass, leaves, railings and other see-through parts are left out, so windows are open holes.",
             "Doors don't open, and there is no sound or water.",
             "Things from GTA V itself that the mod only points to are missing.",
-            "Lamps can be missing until you go about 400 m away and come back.",
         ]),
         "handling" => say(&["Grip isn't carried over in full."]),
         kind => {
