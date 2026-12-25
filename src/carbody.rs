@@ -74,8 +74,14 @@ struct Donor {
     /// It has two wheels, and takes only what has two.
     bike: bool,
     wheelbase: f64,
+    /// Panel numbers of its trim that the game can give the colour of the body.
+    tinted: &'static [u8],
     slots: [Slot; 4],
 }
+
+/// The panel numbers for which the double's vehicleinfostr has the colour 0xE5194973. The engine of a bike had 87 and
+/// 88, and it came up in the colour of the body in the game. The others weren't seen on a part of any size.
+const DOUBLE_TINTED: &[u8] = &[7, 13, 18, 38, 42, 65, 87, 88, 91, 94, 95, 105, 106, 143, 163, 164, 165, 166, 249, 250];
 
 /// The shader of the clear covers over the lamps. The far files have no other one for lamps.
 const COVERS: u32 = 0x3892_06D1;
@@ -95,6 +101,7 @@ static DONORS: [Donor; 6] = [
         folds: false,
         bike: false,
         wheelbase: 2.633,
+        tinted: &[],
         slots: [
             Slot { file: 0, level: 0, jobs: [&[(1, 0)], &[(0, 1), (1, 1), (2, 0), (0, 2)], &[(0, 13)], &[(0, 5)]], shaders: NEAR },
             Slot { file: 1, level: 0, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 0), (0, 2)], &[(0, 13)], &[(0, 5)]], shaders: NEAR },
@@ -108,6 +115,7 @@ static DONORS: [Donor; 6] = [
         folds: true,
         bike: false,
         wheelbase: 2.768,
+        tinted: &[],
         slots: [
             Slot { file: 0, level: 0, jobs: [&[(1, 0)], &[(0, 1), (2, 1), (2, 4), (0, 3), (2, 6)], &[(0, 13)], &[(0, 2)]], shaders: NEAR },
             Slot { file: 1, level: 0, jobs: [&[(1, 0)], &[(0, 1), (2, 4), (0, 2), (2, 6)], &[(0, 11)], &[(0, 3)]], shaders: NEAR },
@@ -121,6 +129,7 @@ static DONORS: [Donor; 6] = [
         folds: false,
         bike: false,
         wheelbase: 2.819,
+        tinted: &[],
         slots: [
             Slot { file: 0, level: 0, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 1)], &[(0, 12)], &[(0, 2)]], shaders: NEAR },
             Slot { file: 1, level: 0, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 1)], &[(0, 9)], &[(0, 2)]], shaders: NEAR },
@@ -134,6 +143,7 @@ static DONORS: [Donor; 6] = [
         folds: false,
         bike: false,
         wheelbase: 2.880,
+        tinted: &[],
         slots: [
             Slot { file: 0, level: 0, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 1), (0, 0)], &[(0, 10)], &[(0, 2)]], shaders: NEAR },
             Slot { file: 1, level: 0, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 1), (0, 0)], &[(0, 9)], &[(0, 2)]], shaders: NEAR },
@@ -147,6 +157,7 @@ static DONORS: [Donor; 6] = [
         folds: false,
         bike: false,
         wheelbase: 3.571,
+        tinted: &[],
         slots: [
             Slot { file: 0, level: 0, jobs: [&[(0, 0)], &[(0, 1), (2, 1), (1, 1)], &[(0, 12)], &[(0, 3)]], shaders: NEAR },
             Slot { file: 1, level: 0, jobs: [&[(0, 0)], &[(0, 1), (2, 1), (1, 1)], &[(0, 11)], &[(0, 2)]], shaders: NEAR },
@@ -162,6 +173,7 @@ static DONORS: [Donor; 6] = [
         folds: false,
         bike: true,
         wheelbase: 1.399,
+        tinted: DOUBLE_TINTED,
         slots: [
             Slot { file: 0, level: 0, jobs: [&[(0, 0)], &[(0, 1), (0, 2), (0, 3), (0, 6)], &[(0, 14)], &[(0, 5)]], shaders: NEAR },
             Slot { file: 1, level: 0, jobs: [&[(0, 0)], &[(0, 1), (0, 2), (0, 5)], &[(0, 12)], &[(0, 4)]], shaders: NEAR },
@@ -787,9 +799,10 @@ fn colour(r: &R, g: usize, job: usize, mesh: &Mesh) -> Mesh {
 /// Gives each piece of trim that hangs together one panel number, and never one of the body's. With the numbers of the
 /// donor's closest vertices, a corner can get 0 and the next one another number. Such a triangle has a patch in the
 /// colour of the body. A piece takes the number that covers the most of it, among the closest vertices that aren't the
-/// body's. The body's are 0, and those that `paint`, the first colours of the donor's paint, has more of than the trim.
+/// body's. The body's are 0, the donor's `tinted` ones, and those that `paint`, the first colours of the donor's paint,
+/// has more of than the trim.
 /// The mesh stays as it is when the donor's geometry has no such colours, or none that aren't the body's.
-fn one_panel(r: &R, g: usize, paint: &[[u8; 4]], mesh: &mut Mesh) -> Option<()> {
+fn one_panel(r: &R, g: usize, tinted: &[u8], paint: &[[u8; 4]], mesh: &mut Mesh) -> Option<()> {
     let decl = r.v(r.v(g + 8)? + 0x40)?;
     let own = colours(r, g, 24).filter(|_| r.d.get(decl + 0x104 + 24) == Some(&0x1C))?;
     let share = |of: &[[u8; 4]]| {
@@ -799,7 +812,7 @@ fn one_panel(r: &R, g: usize, paint: &[[u8; 4]], mesh: &mut Mesh) -> Option<()> 
     };
     let (on_paint, on_trim) = (share(paint), share(&own));
     let positions = model::geometry(r, g, 0).ok()?.positions;
-    let free = |c: &[u8; 4]| c[3] != 0 && on_paint[c[3] as usize] <= on_trim[c[3] as usize];
+    let free = |c: &[u8; 4]| c[3] != 0 && !tinted.contains(&c[3]) && on_paint[c[3] as usize] <= on_trim[c[3] as usize];
     let (points, theirs): (Vec<_>, Vec<_>) = positions.iter().zip(&own).filter(|(_, c)| free(c)).map(|(p, c)| (p.map(f64::from), *c)).unzip();
     if points.is_empty() {
         return None;
@@ -894,15 +907,15 @@ struct Level {
 }
 
 /// Writes one level: every job into the first of its geometries that takes it, and the rest of the level folded away.
-/// `blocks` stay as they are when the paint has no place, and `out.from` is None then.
-fn fill(blocks: &mut Vec<u8>, virt: usize, slot: &Slot, jobs: &[Cut; 4], out: &mut Level) -> Result<()> {
+/// `tinted` are the donor's. `blocks` stay as they are when the paint has no place, and `out.from` is None then.
+fn fill(blocks: &mut Vec<u8>, virt: usize, slot: &Slot, tinted: &[u8], jobs: &[Cut; 4], out: &mut Level) -> Result<()> {
     let place = |at: At| Place { level: slot.level, model: at.0, geometry: at.1 };
     let mut new = blocks.clone();
     let mut start = 0;
     if slot.file == 2 {
         // one geometry has it all: the donor's wheels, then the paint, and the trim when there is room. The paint gets
         // its colours as in the near files. The trim gets its panel numbers, and here the paint's are among them, so only
-        // 0 is known to be the body's. The rest is from the donor's closest vertices
+        // 0 and the tinted ones are known to be the body's. The rest is from the donor's closest vertices
         start = 2;
         let at = slot.jobs[PAINT][0];
         let (own, body) = {
@@ -911,7 +924,7 @@ fn fill(blocks: &mut Vec<u8>, virt: usize, slot: &Slot, jobs: &[Cut; 4], out: &m
             let mut body = [PAINT, TRIM].map(|j| jobs[j].meshes.clone());
             body[PAINT].iter_mut().for_each(|m| *m = colour(&r, g, PAINT, m));
             body[TRIM].iter_mut().flat_map(|m| &mut m.vertices).for_each(|v| v.uv = [None; 4]);
-            body[TRIM].iter_mut().for_each(|m| _ = one_panel(&r, g, &[], m));
+            body[TRIM].iter_mut().for_each(|m| _ = one_panel(&r, g, tinted, &[], m));
             (wheels(&r, g, &bones(&r)?)?, body)
         };
         let join = |upto: usize| {
@@ -966,7 +979,7 @@ fn fill(blocks: &mut Vec<u8>, virt: usize, slot: &Slot, jobs: &[Cut; 4], out: &m
                     let g = geometry(&r, slot.level, at)?;
                     let mut out = colour(&r, g, j, mesh);
                     if j == TRIM {
-                        one_panel(&r, g, &paint, &mut out);
+                        one_panel(&r, g, tinted, &paint, &mut out);
                     }
                     out
                 };
@@ -1251,7 +1264,7 @@ fn convert(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, stock: Vec<(V
             }
             let mut tried = Level { from: Some(k), lighter: made, others: sorted.others, wheels: sorted.wheels, flat: sorted.flat, extras: sorted.extras, ..Level::default() };
             let (blocks, virt) = &mut files[slot.file];
-            fill(blocks, *virt, slot, &jobs, &mut tried).with_context(|| format!("{}{} level {}", donor.name, ENDS[slot.file], slot.level))?;
+            fill(blocks, *virt, slot, donor.tinted, &jobs, &mut tried).with_context(|| format!("{}{} level {}", donor.name, ENDS[slot.file], slot.level))?;
             if tried.from.is_none() {
                 let why = tried.left.into_iter().find(|l| l.0.starts_with(JOBS[PAINT])).map(|l| l.1).unwrap_or_default();
                 level.left.push((format!("level {}", SOURCE_NAMES[k]), format!("its paint could not be written: {why}")));
@@ -2185,7 +2198,7 @@ mod tests {
         let mesh = on(cuboid([-0.5; 3], [0.5; 3]), "door_a");
         let n = mesh.triangles.len();
         let cut = |meshes: Vec<Mesh>, rest: usize| Cut { meshes, rest };
-        fill(&mut blocks, JOINTED, &ONE, &[cut(vec![mesh.clone()], 0), Cut::default(), Cut::default(), Cut::default()], &mut level).unwrap();
+        fill(&mut blocks, JOINTED, &ONE, &[], &[cut(vec![mesh.clone()], 0), Cut::default(), Cut::default(), Cut::default()], &mut level).unwrap();
         assert_eq!((level.written, level.puts.len(), level.left.len()), ([n, 0, 0, 0], 1, 0));
         let file = carwrite::to_sized(&blocks, JOINTED);
         read_back(&file, &[(&ONE, &level)]).unwrap();
@@ -2208,7 +2221,7 @@ mod tests {
         // a job with no place is named, and the donor's level stays when it is the paint
         let mut level = Level { from: Some(0), ..Level::default() };
         let mut same = stock.clone();
-        fill(&mut same, JOINTED, &ONE, &[cut(vec![on(mesh.clone(), "no such bone")], 0), Cut::default(), cut(vec![mesh], 5), Cut::default()], &mut level).unwrap();
+        fill(&mut same, JOINTED, &ONE, &[], &[cut(vec![on(mesh.clone(), "no such bone")], 0), Cut::default(), cut(vec![mesh], 5), Cut::default()], &mut level).unwrap();
         assert!(same == stock && level.from.is_none() && level.puts.is_empty());
         assert_eq!(level.left.iter().map(|l| l.0.clone()).collect::<Vec<_>>(), [format!("paint ({n} triangles)"), format!("glass ({} triangles)", n + 5)]);
     }
@@ -2227,15 +2240,16 @@ mod tests {
     /// Stock trim has 0 on some corners. With those of the closest vertices, a triangle had a patch of the body's colour.
     #[test]
     fn a_piece_of_trim_has_one_panel_number() {
-        let given = |numbers: [u8; 4], paint: &[u8], mesh: &Mesh| {
+        let with = |numbers: [u8; 4], tinted: &[u8], paint: &[u8], mesh: &Mesh| {
             let d = panels(numbers);
             let r = R { d: &d, virt: JOINTED };
             let paint: Vec<[u8; 4]> = paint.iter().map(|&n| [0, 0, 0, n]).collect();
             let mut out = mesh.clone();
-            let done = one_panel(&r, geometry(&r, 0, (0, 1)).unwrap(), &paint, &mut out).is_some();
+            let done = one_panel(&r, geometry(&r, 0, (0, 1)).unwrap(), tinted, &paint, &mut out).is_some();
             assert!(out.vertices.iter().all(|v| v.colours[0].is_some() == done && v.colours[1].is_none()));
             out.vertices.iter().filter_map(|v| v.colours[0]).collect::<Vec<_>>()
         };
+        let given = |numbers: [u8; 4], paint: &[u8], mesh: &Mesh| with(numbers, &[], paint, mesh);
         let last = |c: Vec<[u8; 4]>| c.iter().map(|c| c[3]).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
         // corners at 0,0 and 1,0 and 1,1 and 0,1. The box is over all of them
         let whole = cuboid([0.0; 3], [1.0, 1.0, 0.125]);
@@ -2251,6 +2265,10 @@ mod tests {
         // a number that the paint has more of is the body's too, and one that it has less of is not
         assert_eq!(last(given([3, 3, 3, 9], &[3], &whole)), [9]);
         assert_eq!(last(given([3, 3, 3, 9], &[3, 0], &whole)), [3]);
+        // the donor's tinted ones are out, also where they have the most area
+        assert_eq!(last(with([3, 3, 3, 9], &[], &[], &whole)), [3]);
+        assert_eq!(last(with([3, 3, 3, 9], &[3, 4], &[], &whole)), [9]);
+        assert!(with([3, 3, 4, 0], &[3, 4], &[], &whole).is_empty());
         // with nothing left, all stays as it was
         assert!(given([0; 4], &[], &whole).is_empty() && given([3, 3, 3, 0], &[3], &whole).is_empty());
         // two pieces that don't touch have their own. The sides of a box share no vertices, only places
@@ -2262,16 +2280,16 @@ mod tests {
         let mut d = panels([0, 9, 9, 9]);
         d[0x900 + 0x104 + 24] = 0x1E;
         let r = R { d: &d, virt: JOINTED };
-        assert!(one_panel(&r, geometry(&r, 0, (0, 1)).unwrap(), &[], &mut whole.clone()).is_none());
+        assert!(one_panel(&r, geometry(&r, 0, (0, 1)).unwrap(), &[], &[], &mut whole.clone()).is_none());
     }
 
-    /// The trim of a near file is compared with the donor's paint, not with that of the car.
+    /// The trim of a near file is compared with the donor's paint, not with that of the car. A tinted number is left out.
     #[test]
     fn the_trim_that_is_written_has_one_panel_number() {
         let slot = Slot { file: 0, level: 0, jobs: [&[], &[(0, 1)], &[], &[]], shaders: [0, 7, 0, 0] };
         let mesh = on(cuboid([0.0; 3], [1.0, 1.0, 0.1]), "door_a");
-        let (mut blocks, mut level) = (panels([0, 9, 0, 0]), Level { from: Some(0), ..Level::default() });
-        fill(&mut blocks, JOINTED, &slot, &[Cut::default(), Cut { meshes: vec![mesh], rest: 0 }, Cut::default(), Cut::default()], &mut level).unwrap();
+        let (mut blocks, mut level) = (panels([0, 9, 3, 3]), Level { from: Some(0), ..Level::default() });
+        fill(&mut blocks, JOINTED, &slot, &[3], &[Cut::default(), Cut { meshes: vec![mesh], rest: 0 }, Cut::default(), Cut::default()], &mut level).unwrap();
         assert_eq!(level.written[TRIM], 12);
         let r = R { d: &blocks, virt: JOINTED };
         let has = colours(&r, geometry(&r, 0, (0, 1)).unwrap(), 24).unwrap();
@@ -2279,7 +2297,7 @@ mod tests {
     }
 
     /// The far file has one geometry for all of it. Its paint is as plain as in the near files, and the donor's wheels
-    /// and the trim keep what the donor has, but the trim has no 0 for its panel.
+    /// and the trim keep what the donor has, but the trim has no 0 for its panel, and no tinted number.
     #[test]
     fn the_paint_of_the_far_file_is_plain_too() {
         let far = Slot { file: 2, ..ONE };
@@ -2288,10 +2306,10 @@ mod tests {
         let mut stock = donor();
         // the second bone is a wheel, and the first triangle is on it
         stock[0xB90..][..9].copy_from_slice(b"wheel_lf\0");
-        let numbered = panels([0, 9, 0, 0]);
+        let numbered = panels([3, 9, 0, 0]);
         stock[JOINTED..].copy_from_slice(&numbered[JOINTED..]);
         let (mut blocks, mut level) = (stock, Level { from: Some(0), ..Level::default() });
-        fill(&mut blocks, JOINTED, &far, &[one(), one(), Cut::default(), Cut::default()], &mut level).unwrap();
+        fill(&mut blocks, JOINTED, &far, &[3], &[one(), one(), Cut::default(), Cut::default()], &mut level).unwrap();
         assert!(level.left.is_empty() && level.puts.len() == 1, "{:?}", level.left);
         let (all, n) = (&level.puts[0].mesh.vertices, mesh.vertices.len());
         let (wheel, rest) = all.split_at(all.len() - 2 * n);
@@ -2326,7 +2344,7 @@ mod tests {
             }
         }
         let slot = |file| Slot { file, ..ONE };
-        let bike = Donor { name: "made_up", archive: "", folds: false, bike: true, wheelbase: 2.0, slots: [slot(0), slot(1), slot(1), slot(2)] };
+        let bike = Donor { name: "made_up", archive: "", folds: false, bike: true, wheelbase: 2.0, tinted: &[], slots: [slot(0), slot(1), slot(1), slot(2)] };
         let sheet = |shader, n| {
             let mesh = thin::tests::sheet(n).shape;
             part(shader, 0, mesh.vertices.iter().map(|v| v.position.map(|c| c as f32)).collect(), mesh.triangles.into_iter().flatten().collect(), None)
@@ -2355,7 +2373,7 @@ mod tests {
         let two = Slot { file: 0, level: 0, jobs: [&[(0, 0), (0, 1)], &[], &[], &[]], shaders: [5, 0, 0, 0] };
         let mesh = on(cuboid([-0.5; 3], [0.5; 3]), "door_a");
         let mut level = Level { from: Some(0), ..Level::default() };
-        fill(&mut donor(), JOINTED, &two, &[Cut { meshes: vec![mesh], rest: 5 }, Cut::default(), Cut::default(), Cut::default()], &mut level).unwrap();
+        fill(&mut donor(), JOINTED, &two, &[], &[Cut { meshes: vec![mesh], rest: 5 }, Cut::default(), Cut::default(), Cut::default()], &mut level).unwrap();
         // the first geometry can't have it
         assert_eq!(level.puts[0].at, (0, 1));
         assert_eq!(level.left, [("paint (5 triangles)".to_string(), "the donor has no more geometries for it".to_string())]);
@@ -2375,7 +2393,7 @@ mod tests {
         let e = carwrite::write(&donor(), JOINTED, Place { level: 0, model: 0, geometry: 1 }, &mesh, false).unwrap_err();
         assert!(e.is::<carwrite::TooLarge>(), "{e:#}");
         let mut level = Level { from: Some(0), ..Level::default() };
-        fill(&mut donor(), JOINTED, &two, &[Cut { meshes: vec![mesh], rest: 0 }, Cut::default(), Cut::default(), Cut::default()], &mut level).unwrap();
+        fill(&mut donor(), JOINTED, &two, &[], &[Cut { meshes: vec![mesh], rest: 0 }, Cut::default(), Cut::default(), Cut::default()], &mut level).unwrap();
         assert!(level.from.is_none() && level.left[0].1.starts_with("geometry 0-0-1: 65536 triangles"), "{:?}", level.left);
     }
 
