@@ -5,8 +5,8 @@
 //! donor keeps its materials, its other bones and the collision of its body. Its geometries that got nothing are folded
 //! away in place. `carwheels.rs` puts its wheels where the car has them, in the car's sizes.
 
-use crate::carplates::{self, Triangle};
-use crate::carwrite::{self, Mesh, Place, Vertex};
+use crate::carplates::{self, joined, Triangle};
+use crate::carwrite::{self, Mesh, Nearest, Place, Vertex};
 use crate::model::{self, Bone, Geometry, R};
 use crate::{carwheels, modpack, pedwrite, thin, ydr, yft};
 use anyhow::{ensure, Context, Result};
@@ -665,16 +665,21 @@ fn bones(r: &R) -> Result<Vec<Bone>> {
     model::skeleton(r, r.v(drawable(r)? + 0x18).context("the donor's file has no bones")?)
 }
 
-/// The vertices of a geometry with the paint's plain colours: on the body, and in no paint zone.
-fn plain(r: &R, g: usize) -> Option<Vec<usize>> {
+/// The colours of a geometry's vertices in stream 24 or 25, or None when it has none of four bytes there.
+fn colours(r: &R, g: usize, stream: usize) -> Option<Vec<[u8; 4]>> {
     let vb = r.v(g + 8)?;
     let (data, decl) = (r.p(vb + 0x18)?, r.v(vb + 0x40)?);
     let n = (r.u32(decl + 0x138).ok()? >> 10) as usize;
-    let last = |set: usize, v: usize| -> Option<u8> {
-        (*r.d.get(decl + 0xD0 + set)? == 4).then_some(())?;
-        r.d.get(data + r.u32(decl + 4 * set).ok()? as usize + 4 * v + 3).copied()
-    };
-    Some((0..n).filter(|&v| [24, 25].map(|set| last(set, v)) == PLAIN_COLOURS.map(|c| Some(c[3]))).collect())
+    (*r.d.get(decl + 0xD0 + stream)? == 4).then_some(())?;
+    let from = data + r.u32(decl + 4 * stream).ok()? as usize;
+    Some(r.d.get(from..from + 4 * n)?.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect())
+}
+
+/// The vertices of a geometry with the paint's plain colours: on the body, and in no paint zone.
+fn plain(r: &R, g: usize) -> Option<Vec<usize>> {
+    let (first, second) = (colours(r, g, 24)?, colours(r, g, 25)?);
+    let is = |c: &[[u8; 4]], k: usize, v: usize| c[v][3] == PLAIN_COLOURS[k][3];
+    Some((0..first.len()).filter(|&v| is(&first, 0, v) && is(&second, 1, v)).collect())
 }
 
 /// The texture coordinates most of a geometry's vertices are near, in one of its sets, and what part of them that is.
@@ -779,6 +784,46 @@ fn colour(r: &R, g: usize, job: usize, mesh: &Mesh) -> Mesh {
     out
 }
 
+/// Gives each piece of trim that hangs together one panel number, and never one of the body's. With the numbers of the
+/// donor's closest vertices, a corner can get 0 and the next one another number. Such a triangle has a patch in the
+/// colour of the body. A piece takes the number that covers the most of it, among the closest vertices that aren't the
+/// body's. The body's are 0, and those that `paint`, the first colours of the donor's paint, has more of than the trim.
+/// The mesh stays as it is when the donor's geometry has no such colours, or none that aren't the body's.
+fn one_panel(r: &R, g: usize, paint: &[[u8; 4]], mesh: &mut Mesh) -> Option<()> {
+    let decl = r.v(r.v(g + 8)? + 0x40)?;
+    let own = colours(r, g, 24).filter(|_| r.d.get(decl + 0x104 + 24) == Some(&0x1C))?;
+    let share = |of: &[[u8; 4]]| {
+        let mut n = [0usize; 256];
+        of.iter().for_each(|c| n[c[3] as usize] += 1);
+        n.map(|n| n as f64 / of.len().max(1) as f64)
+    };
+    let (on_paint, on_trim) = (share(paint), share(&own));
+    let positions = model::geometry(r, g, 0).ok()?.positions;
+    let free = |c: &[u8; 4]| c[3] != 0 && on_paint[c[3] as usize] <= on_trim[c[3] as usize];
+    let (points, theirs): (Vec<_>, Vec<_>) = positions.iter().zip(&own).filter(|(_, c)| free(c)).map(|(p, c)| (p.map(f64::from), *c)).unzip();
+    if points.is_empty() {
+        return None;
+    }
+    let near = Nearest::new(&points);
+    let mut new: Vec<[u8; 4]> = mesh.vertices.iter().map(|v| theirs[near.find(v.position)]).collect();
+    let corners = |t: &[u32; 3]| t.map(|v| mesh.vertices[v as usize].position);
+    let pieces = joined(mesh.triangles.iter().map(corners));
+    let mut areas = HashMap::<usize, BTreeMap<u8, f64>>::new();
+    for (t, piece) in mesh.triangles.iter().zip(&pieces) {
+        let [a, b, c] = corners(t);
+        let area = long(cross(sub(b, a), sub(c, a)));
+        t.iter().for_each(|&v| *areas.entry(*piece).or_default().entry(new[v as usize][3]).or_default() += area);
+    }
+    // the lowest of two that are equal, so that the same car gives the same file
+    let most = |on: BTreeMap<u8, f64>| on.into_iter().reduce(|a, b| if b.1 > a.1 { b } else { a }).map_or(0, |n| n.0);
+    let numbers: HashMap<usize, u8> = areas.into_iter().map(|(piece, on)| (piece, most(on))).collect();
+    for (t, piece) in mesh.triangles.iter().zip(&pieces) {
+        t.iter().for_each(|&v| new[v as usize][3] = numbers[piece]);
+    }
+    mesh.vertices.iter_mut().zip(new).for_each(|(v, c)| v.colours[0] = Some(c));
+    Some(())
+}
+
 /// The donor's wheels in its far file, whose triangles are among those of the body.
 fn wheels(r: &R, g: usize, bones: &[Bone]) -> Result<Mesh> {
     let g = model::geometry(r, g, 0)?;
@@ -856,7 +901,8 @@ fn fill(blocks: &mut Vec<u8>, virt: usize, slot: &Slot, jobs: &[Cut; 4], out: &m
     let mut start = 0;
     if slot.file == 2 {
         // one geometry has it all: the donor's wheels, then the paint, and the trim when there is room. The paint gets
-        // its colours as in the near files. The rest takes everything from the donor's closest vertices
+        // its colours as in the near files. The trim gets its panel numbers, and here the paint's are among them, so only
+        // 0 is known to be the body's. The rest is from the donor's closest vertices
         start = 2;
         let at = slot.jobs[PAINT][0];
         let (own, body) = {
@@ -865,6 +911,7 @@ fn fill(blocks: &mut Vec<u8>, virt: usize, slot: &Slot, jobs: &[Cut; 4], out: &m
             let mut body = [PAINT, TRIM].map(|j| jobs[j].meshes.clone());
             body[PAINT].iter_mut().for_each(|m| *m = colour(&r, g, PAINT, m));
             body[TRIM].iter_mut().flat_map(|m| &mut m.vertices).for_each(|v| v.uv = [None; 4]);
+            body[TRIM].iter_mut().for_each(|m| _ = one_panel(&r, g, &[], m));
             (wheels(&r, g, &bones(&r)?)?, body)
         };
         let join = |upto: usize| {
@@ -898,6 +945,11 @@ fn fill(blocks: &mut Vec<u8>, virt: usize, slot: &Slot, jobs: &[Cut; 4], out: &m
             }
         }
     }
+    // `new` has the car's paint by the time of the trim
+    let paint: Vec<[u8; 4]> = {
+        let r = R { d: blocks, virt };
+        slot.jobs[PAINT].iter().filter_map(|&at| colours(&r, geometry(&r, slot.level, at).ok()?, 24)).flatten().collect()
+    };
     for j in start..4 {
         let mut free = slot.jobs[j].to_vec();
         let (mut left, mut why) = (jobs[j].rest, "the donor has no more geometries for it".to_string());
@@ -911,7 +963,12 @@ fn fill(blocks: &mut Vec<u8>, virt: usize, slot: &Slot, jobs: &[Cut; 4], out: &m
             for (i, &at) in free.iter().enumerate() {
                 let coloured = {
                     let r = R { d: &new, virt };
-                    colour(&r, geometry(&r, slot.level, at)?, j, mesh)
+                    let g = geometry(&r, slot.level, at)?;
+                    let mut out = colour(&r, g, j, mesh);
+                    if j == TRIM {
+                        one_panel(&r, g, &paint, &mut out);
+                    }
+                    out
                 };
                 match carwrite::write(&new, virt, place(at), &coloured, false) {
                     Ok(b) => {
@@ -2156,8 +2213,73 @@ mod tests {
         assert_eq!(level.left.iter().map(|l| l.0.clone()).collect::<Vec<_>>(), [format!("paint ({n} triangles)"), format!("glass ({} triangles)", n + 5)]);
     }
 
+    /// The panel numbers of the donor's four vertices in the second geometry, which are the corners of a square.
+    fn panels(numbers: [u8; 4]) -> Vec<u8> {
+        let mut d = donor();
+        let at = {
+            let r = R { d: &d, virt: JOINTED };
+            r.p(r.v(geometry(&r, 0, (0, 1)).unwrap() + 8).unwrap() + 0x18).unwrap() + r.u32(0x900 + 4 * 24).unwrap() as usize
+        };
+        numbers.into_iter().enumerate().for_each(|(i, n)| d[at + 4 * i..][..4].copy_from_slice(&[10 + i as u8, 20, 30, n]));
+        d
+    }
+
+    /// Stock trim has 0 on some corners. With those of the closest vertices, a triangle had a patch of the body's colour.
+    #[test]
+    fn a_piece_of_trim_has_one_panel_number() {
+        let given = |numbers: [u8; 4], paint: &[u8], mesh: &Mesh| {
+            let d = panels(numbers);
+            let r = R { d: &d, virt: JOINTED };
+            let paint: Vec<[u8; 4]> = paint.iter().map(|&n| [0, 0, 0, n]).collect();
+            let mut out = mesh.clone();
+            let done = one_panel(&r, geometry(&r, 0, (0, 1)).unwrap(), &paint, &mut out).is_some();
+            assert!(out.vertices.iter().all(|v| v.colours[0].is_some() == done && v.colours[1].is_none()));
+            out.vertices.iter().filter_map(|v| v.colours[0]).collect::<Vec<_>>()
+        };
+        let last = |c: Vec<[u8; 4]>| c.iter().map(|c| c[3]).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+        // corners at 0,0 and 1,0 and 1,1 and 0,1. The box is over all of them
+        let whole = cuboid([0.0; 3], [1.0, 1.0, 0.125]);
+        assert_eq!(last(given([0, 9, 0, 0], &[], &whole)), [9]);
+        // the first three bytes stay those of the closest vertex that counts
+        let mut kinds: Vec<_> = given([0, 9, 9, 0], &[], &whole);
+        kinds.sort();
+        kinds.dedup();
+        assert_eq!(kinds, [[11, 20, 30, 9], [12, 20, 30, 9]]);
+        // the one with the most area, and the lowest of two that are equal
+        assert_eq!(last(given([8, 9, 9, 9], &[], &whole)), [9]);
+        assert_eq!(last(given([9, 8, 8, 9], &[], &whole)), [8]);
+        // a number that the paint has more of is the body's too, and one that it has less of is not
+        assert_eq!(last(given([3, 3, 3, 9], &[3], &whole)), [9]);
+        assert_eq!(last(given([3, 3, 3, 9], &[3, 0], &whole)), [3]);
+        // with nothing left, all stays as it was
+        assert!(given([0; 4], &[], &whole).is_empty() && given([3, 3, 3, 0], &[3], &whole).is_empty());
+        // two pieces that don't touch have their own. The sides of a box share no vertices, only places
+        let mut two = cuboid([0.0; 3], [0.2; 3]);
+        add(&mut two, &cuboid([0.8, 0.0, 0.0], [1.0, 0.2, 0.2]));
+        let has = given([7, 9, 0, 0], &[], &two);
+        assert!(has[..24].iter().all(|c| c[3] == 7) && has[24..].iter().all(|c| c[3] == 9), "{has:?}");
+        // a donor with other bytes there is left alone
+        let mut d = panels([0, 9, 9, 9]);
+        d[0x900 + 0x104 + 24] = 0x1E;
+        let r = R { d: &d, virt: JOINTED };
+        assert!(one_panel(&r, geometry(&r, 0, (0, 1)).unwrap(), &[], &mut whole.clone()).is_none());
+    }
+
+    /// The trim of a near file is compared with the donor's paint, not with that of the car.
+    #[test]
+    fn the_trim_that_is_written_has_one_panel_number() {
+        let slot = Slot { file: 0, level: 0, jobs: [&[], &[(0, 1)], &[], &[]], shaders: [0, 7, 0, 0] };
+        let mesh = on(cuboid([0.0; 3], [1.0, 1.0, 0.1]), "door_a");
+        let (mut blocks, mut level) = (panels([0, 9, 0, 0]), Level { from: Some(0), ..Level::default() });
+        fill(&mut blocks, JOINTED, &slot, &[Cut::default(), Cut { meshes: vec![mesh], rest: 0 }, Cut::default(), Cut::default()], &mut level).unwrap();
+        assert_eq!(level.written[TRIM], 12);
+        let r = R { d: &blocks, virt: JOINTED };
+        let has = colours(&r, geometry(&r, 0, (0, 1)).unwrap(), 24).unwrap();
+        assert!(!has.is_empty() && has.iter().all(|c| *c == [11, 20, 30, 9]), "{has:?}");
+    }
+
     /// The far file has one geometry for all of it. Its paint is as plain as in the near files, and the donor's wheels
-    /// and the trim keep what the donor has.
+    /// and the trim keep what the donor has, but the trim has no 0 for its panel.
     #[test]
     fn the_paint_of_the_far_file_is_plain_too() {
         let far = Slot { file: 2, ..ONE };
@@ -2166,6 +2288,8 @@ mod tests {
         let mut stock = donor();
         // the second bone is a wheel, and the first triangle is on it
         stock[0xB90..][..9].copy_from_slice(b"wheel_lf\0");
+        let numbered = panels([0, 9, 0, 0]);
+        stock[JOINTED..].copy_from_slice(&numbered[JOINTED..]);
         let (mut blocks, mut level) = (stock, Level { from: Some(0), ..Level::default() });
         fill(&mut blocks, JOINTED, &far, &[one(), one(), Cut::default(), Cut::default()], &mut level).unwrap();
         assert!(level.left.is_empty() && level.puts.len() == 1, "{:?}", level.left);
@@ -2174,15 +2298,18 @@ mod tests {
         let (paint, trim) = rest.split_at(n);
         assert!(wheel.len() == 3 && wheel.iter().all(|v| v.bone.as_deref() == Some("wheel_lf")));
         assert!(paint.iter().all(|v| v.uv[1] == Some(PLAIN) && v.colours == PLAIN_COLOURS.map(Some)));
-        assert!(wheel.iter().chain(trim).all(|v| v.uv == [None; 4] && v.colours == [None; 2]));
+        assert!(wheel.iter().chain(trim).all(|v| v.uv == [None; 4] && v.colours[1].is_none()));
+        assert!(wheel.iter().all(|v| v.colours[0].is_none()) && trim.iter().all(|v| v.colours[0] == Some([11, 20, 30, 9])));
         // and that is what the file has
         let r = R { d: &blocks, virt: JOINTED };
         let g = geometry(&r, 0, (0, 1)).unwrap();
         let (vb, decl) = (r.v(g + 8).unwrap(), 0x900);
         for (k, plain) in PLAIN_COLOURS.into_iter().enumerate() {
             let at = r.p(vb + 0x18).unwrap() + r.u32(decl + 4 * (24 + k)).unwrap() as usize;
-            let has: Vec<bool> = (0..all.len()).map(|i| blocks[at + 4 * i..][..4] == plain).collect();
-            assert_eq!(has, all.iter().map(|v| v.colours[k].is_some()).collect::<Vec<_>>(), "{k}");
+            for (i, v) in all.iter().enumerate() {
+                let has = &blocks[at + 4 * i..][..4];
+                assert!(v.colours[k].map_or(has != plain, |c| has == c), "{k} {i} {has:?}");
+            }
         }
     }
 

@@ -71,8 +71,9 @@ fn clip(points: &[[f64; 3]], inside: impl Fn(&[f64; 3]) -> f64) -> Vec<[f64; 3]>
     out
 }
 
-/// The triangles in pieces that hang together. Corners at one place are one corner, whatever else they have.
-fn pieces(triangles: &[Triangle]) -> Vec<Vec<Triangle>> {
+/// For every triangle a number of the piece it is in: those that hang together have the same one. Corners at one place
+/// are one corner, whatever else they have.
+pub(crate) fn joined(triangles: impl Iterator<Item = Triangle>) -> Vec<usize> {
     fn top(of: &mut [usize], mut i: usize) -> usize {
         while of[i] != i {
             of[i] = of[of[i]];
@@ -96,9 +97,14 @@ fn pieces(triangles: &[Triangle]) -> Vec<Vec<Triangle>> {
         }
         first.push(corners[0]);
     }
+    first.into_iter().map(|c| top(&mut of, c)).collect()
+}
+
+/// The triangles in pieces that hang together.
+fn pieces(triangles: &[Triangle]) -> Vec<Vec<Triangle>> {
     let (mut place, mut out) = (HashMap::new(), Vec::<Vec<Triangle>>::new());
-    for (t, c) in triangles.iter().zip(first) {
-        let k = *place.entry(top(&mut of, c)).or_insert_with(|| {
+    for (t, piece) in triangles.iter().zip(joined(triangles.iter().copied())) {
+        let k = *place.entry(piece).or_insert_with(|| {
             out.push(Vec::new());
             out.len() - 1
         });

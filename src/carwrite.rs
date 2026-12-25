@@ -698,7 +698,7 @@ impl Grid {
 }
 
 /// Finds the closest of some points; of several as close, the first.
-struct Nearest<'a> {
+pub(crate) struct Nearest<'a> {
     points: &'a [[f64; 3]],
     /// The one the points are spread the most along: the more they differ, the fewer are looked at.
     axis: usize,
@@ -707,7 +707,7 @@ struct Nearest<'a> {
 }
 
 impl<'a> Nearest<'a> {
-    fn new(points: &'a [[f64; 3]]) -> Self {
+    pub(crate) fn new(points: &'a [[f64; 3]]) -> Self {
         let (lo, hi) = bounds(points.iter().copied());
         let axis = (1..3).fold(0, |m, k| if hi[k] - lo[k] > hi[m] - lo[m] { k } else { m });
         let mut sorted: Vec<usize> = (0..points.len()).collect();
@@ -715,7 +715,7 @@ impl<'a> Nearest<'a> {
         Nearest { points, axis, sorted }
     }
 
-    fn find(&self, p: [f64; 3]) -> usize {
+    pub(crate) fn find(&self, p: [f64; 3]) -> usize {
         let middle = self.sorted.partition_point(|&i| self.points[i][self.axis] < p[self.axis]);
         let mut best = (f64::MAX, usize::MAX);
         let mut look = |i: usize| {

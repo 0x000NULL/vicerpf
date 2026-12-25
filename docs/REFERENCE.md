@@ -1545,6 +1545,9 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
 - The trim, the glass and the lamps each take one spot of the donor's textures, so they have no pictures of their own.
   For glass and lamps it is the spot that covers the most of the donor's. Badges, decals and dials are left out.
   The solid middle some rear lamps have goes with the trim, so it has the trim's colour and doesn't light up.
+- Each piece of trim that hangs together gets one panel number of the donor's trim, and never one the donor's paint
+  uses more. With mixed numbers, seats and plate holders got patches in the colour of the body. The far file only
+  leaves out number 0. This has not been tried in the game yet.
 - Some cars draw their windows with a trim material in the lower levels. Those panes go to the glass too.
 - Parts under a wheel's bone, like a brake caliper, are left out too. It counts them as wheels.
 - GTA V picks which extra parts (`extra_1` and so on) a car has. Here all of them are always there, and it names them.
