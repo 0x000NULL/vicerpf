@@ -275,6 +275,12 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
         let d = data.get(..virt as usize).context("shorter than its virtual block")?;
         write(&with_ext(base, "json"), crate::jointlimit::to_json(d, dict)?.as_bytes())?;
         n.json += 1;
+    } else if (name.ends_with(&pf.ext("mmd")) || name.ends_with(&pf.ext("pmd"))) && virt > 0 {
+        // motion matchers and pose sets: the clips a movement is picked from and what is compared (src/matcher.rs)
+        let d = data.get(..virt as usize).context("shorter than its virtual block")?;
+        let read = if name.ends_with(&pf.ext("mmd")) { crate::matcher::to_json } else { crate::matcher::poses_json };
+        write(&with_ext(base, "json"), read(d, dict, ctx.names.all())?.as_bytes())?;
+        n.json += 1;
     } else if name.ends_with(&pf.ext("sp")) && virt > 0 {
         // where there is free space over a square of the navmesh (src/freespace.rs)
         write(&with_ext(base, "json"), crate::freespace::to_json(&crate::freespace::read(data)?).as_bytes())?;

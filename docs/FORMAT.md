@@ -820,7 +820,7 @@ other PSO resources) does not apply to them, and vicerpf lists them:
 | 66 | gfx | files: menus, Flash movies with another first word (Type 66 and Menus below) | 87 files | 0x145C6C4C0, 0x1465689A0 (0x145C6C480) | 0x144033BD0 | SWF, both ways (src/menu.rs) |
 | 67 | zcd | a resource (Type 67 and Clips below) | 62,384 resources | 0x145BADF30, 0x1461CE500 (0x145BADE10) | 0x14023C3F0 | JSON (src/animdict.rs); takes an edited glTF back |
 | 68 | zld | no entry | none | none | | |
-| 69 | zpmd | a resource: a named dictionary of nodes, as type 78 (Types 78, 69, 109, 67, 70 and 102 below) | 1 resource | 0x145B92B00, 0x1461CF460 (0x145B92AE0) | 0x145AEB550 | lists |
+| 69 | zpmd | a resource: a named dictionary of nodes, as type 78 (Types 78, 69, 109, 67, 70 and 102, and Motion matchers and pose sets, below) | 1 resource | 0x145B92B00, 0x1461CF460 (0x145B92AE0) | 0x145AEB550 | to JSON (src/matcher.rs) |
 | 70 | zpm | a resource: a named dictionary of the shape of type 67 (Types 78, 69, 109, 67, 70 and 102, and Motions, below) | 8,443 resources | 0x145B54EA0, 0x1461D1130 (0x145B54D80) | 0x14088ABA0 | JSON (src/motion.rs) |
 | 71 | zed | no entry | none | none | | |
 | 72 | zpt | a resource: four objects and two tables of chains (Type 72, and Particle effects, below) | 226 resources, 223 with a physical block | 0x145C37770, 0x146306520 (0x145C37660) | 0x1429816E0 | to JSON (src/particles.rs) |
@@ -844,7 +844,7 @@ other PSO resources) does not apply to them, and vicerpf lists them:
 | 99 | zcps | a resource: two records of array pointers (Type 99 below) | 98 resources | 0x145CF1850, 0x14633D7E0 (0x142B94140) | 0x141855600 | to JSON (src/graph.rs) |
 | 100 | zsp | a resource: an octree of free space (Free space (type 100) below) | 27,482 resources | 0x14257B340, 0x1461FD4E0, written by the constructor | 0x1412E82B0 | JSON (src/freespace.rs) |
 | 101 | ztsl | a resource: how the normals of a face follow from its vertices (Face normals (type 101) below) | 5 resources, 5 with a physical block | 0x145B92CD0, 0x14633A6C0 (0x145B92CB0) | 0x14582EA60 | JSON (src/faceshape.rs) |
-| 102 | zmmd | a resource: a named dictionary of the shape of type 67 and one more level (Types 78, 69, 109, 67, 70 and 102 below) | 142 resources | 0x145B40DF0, 0x1461D1380 (0x145B40CD0) | 0x141697CC0 | lists |
+| 102 | zmmd | a resource: a named dictionary of the shape of type 67 and one more level (Types 78, 69, 109, 67, 70 and 102, and Motion matchers and pose sets, below) | 142 resources | 0x145B40DF0, 0x1461D1380 (0x145B40CD0) | 0x141697CC0 | to JSON (src/matcher.rs) |
 | 103 | zfid | a resource: an offset for each vertex of a head (Face shapes (type 103) below) | 6,762 resources, 6,762 with a physical block | 0x145BA6990, 0x14633A570 (0x145BA6960) | 0x140CDF750 | JSON (src/faceshape.rs) |
 | 104 | zmsk | files: the kinds of deep surface on a tile of the map; the store reads them from memory (Types 64, 104 and 105, and Surface mask (type 104), below) | 1,476 files | 0x145BBBB50, 0x1461CEC60 (0x145BBBAF0) | 0x1423CBA60 | PNG and JSON (src/surfacemask.rs) |
 | 105 | zhdat | files: `PAMH`, a 64 x 64 grid over a box and its data; the store reads them from memory (Types 64, 104 and 105 below) | 1,476 files | 0x145BBBD70, 0x146206990 (0x145BBBD10) | 0x14264E210 | converts the highest heights to PNG |
@@ -855,7 +855,7 @@ other PSO resources) does not apply to them, and vicerpf lists them:
 | 111 | zldbmt | a text table, a PSO resource (Type 111 below) | 30,511 resources | 0x141CA01B0, called at 0x145BBDB18; 0x1461CF6B0, written by 0x141CA01B0 | 0x142221460 | to JSON and back |
 | 112 | znmd | no entry | none | none | | |
 | 113 | zkit | a PSO resource: `0DRP` at +0x10 in 20 of 20, root structure id 9 in 18 | 2,715 resources | 0x141CA01B0, called at 0x141ED3AF1; 0x1461CF6B0, written by 0x141CA01B0 | 0x142221460 | to XML and back |
-| 114 | zcgc | a resource: the constants of a compute graph, in the physical or the virtual block (Types 95 and 114, and 101, 103 and 114 below) | 518 resources, 490 with a physical block | 0x145B8D050, 0x14633D6B0 (0x145B8CF70) | 0x141621400 | lists |
+| 114 | zcgc | a resource: the constants of a compute graph, in the physical or the virtual block (Types 95 and 114, and 101, 103 and 114 below) | 518 resources, 490 with a physical block | 0x145B8D050, 0x14633D6B0 (0x145B8CF70) | 0x141621400 | with its graph (src/graph.rs) |
 | 115 | zcov | a PSO resource: `0DRP` at +0x10 in 20 of 20, root structure id 3 in 17 and 2 in 3 | 8,415 resources | 0x141CA01B0, called at 0x1459215EA; 0x1461CF6B0, written by 0x141CA01B0 | 0x142221460 | to XML and back |
 
 - The 19 types without a store (65, 68, 71, 75, 76, 80 to 85, 90, 91, 92, 97, 98, 106, 107, 112; 106 and
@@ -1243,7 +1243,8 @@ called at 0x141697F01), with a last set of buckets at +0xB0 (u32 +0xB8, chained 
 20 read (all 142 are in anim.rpf): the name's joaat at +0x68 in 20 of 20, 11 buckets in each of the first two sets, items
 at +0x70 in 5 (u16 +0x78 is 0 in 15, 1 in 1, 2 in 2 and 4 in 2; over all 142 it is 0 in 114, 1 in 4, 2
 in 16 and 4 in 8), each item with the byte 0, and no item at +0xA0 (u16 +0xA8 is 0 in 20 of 20). Type
-70's motions are in Motions, below. What the nodes' objects of types 69, 102 and 109 hold is not decoded.
+70's motions are in Motions, below, and the objects of types 69 and 102 in Motion matchers and pose sets. What the nodes'
+objects of type 109 hold is not decoded.
 
 #### Free space (type 100) (zsp; src/freespace.rs)
 
@@ -3702,6 +3703,113 @@ The points are numbered from the first one of the part.
 Checked on all 8,440 entries of anim.rpf: a corner's weights sum to 126, 127 or 128, a grid has as many cells as its
 sides give, the dictionaries at +0x70 are the ones the clips name, and the parameters are as many as the kind needs.
 Read from the code and the files, not tried in the game.
+
+### Motion matchers and pose sets (`.zmmd`, type 102, and `.zpmd`, type 69; src/matcher.rs)
+
+A motion matcher picks the clip a movement goes on with. It has one row of numbers for each moment of its clips: where
+some bones are, how they are turned and how fast they move. The game makes the same row from the ped as it is now and
+takes the moment whose row is closest. The roots are those of Types 78, 69, 109 and 67, 70, 102 above: the first set of
+buckets has the matchers (180 in the 142 files), the items at +0x70 name other files. All pointers are to the virtual
+block. An array is `{ u32 count, u32 room, pointer }`, 16 bytes.
+
+Matcher, 0x1C0 bytes (placed by 0x14155A200):
+
+| Offset | Type | Meaning |
+|---|---|---|
+| 0x18 | pointer | back to the root |
+| 0x20 | pointer | the rows and how they are compared, below |
+| 0x28 | 16 bytes | an id |
+| 0x38 | pointer, u16 length | the name, like `pack:/male.motionmatcher`; the joaat of `male` is the node's key and is at +0x188 too |
+| 0x50 | array | the ranges, 0x18 bytes each: f32 start in seconds, f32 rows a second, f32 -1, u32 clip, u64 0 |
+| 0x60 | array | u32 for each range and one more: its first row |
+| 0x70 | array | u16 for each clip and one more: its first range |
+| 0x90 | array | the clips again, 16 bytes: u64 0, u32 joaat of the clip, u32 joaat of the dictionary; in 36 of 180 |
+| 0xA0 | hash table | the clips, 16 bytes: u32 joaat of the clip, u32 hash of the dictionary, u32 clip, u32 0 |
+| 0xB0 | array | a byte for each clip, not known |
+| 0x110 | array | one u32, the number of rows |
+| 0x170 | hash table | entries of 8 bytes, not known |
+| 0x18C | u32 | the joaat of the root's name |
+| 0x190, 0x198 | u32 | not known |
+
+A hash table is `{ u32 groups, u32 entries, pointer }`. A group is 16 bytes, one for each of its places (0x80 is an
+empty one, any other the low 7 bits of the entry's hash), and then the 16 places.
+
+The hash of a dictionary is the joaat of its whole name, only started from 0x9DC4309B and not from 0. It gives a name to
+498 of the 504 dictionaries. Two more are a plain joaat and four have no known name. All 36 matchers with a list at +0x90
+agree.
+
+Row `i` of a range is the moment `round(start * rate) / rate + i / rate` of the clip, in seconds. A half rounds to the even
+number. In the game's files the rates go from 2.5 to 40 rows a second.
+
+The rows (built by 0x144823CF0), 0x128 bytes for kind 1 and 0x158 for kind 3:
+
+| Offset | Type | Meaning |
+|---|---|---|
+| 0x28 | pointer | the skeleton: bones at +0x28, 0x50 bytes each, u16 +0x6C of them (+0x6A when that is 0); a bone has its joaat at +0x1C, its name at +0x30 and its parent at i16 +0x46 |
+| 0x30 | pointer | what the rows are measured from, below; null in all 31 of kind 3 |
+| 0x38 | array | pointers to the features, below |
+| 0x48 | hash table | from a feature's hash to its number |
+| 0x68 | array | none or one u32, not known |
+| 0x7C | u32 | a hash of the features |
+| 0x80, 0x82 | u16 | the bytes of a row's numbers as f32, rounded up to 32 and not |
+| 0x90 | array | u32 flags for each row: a search passes over a row that has none of the flags it wants |
+| 0xA0 | array | what each row was measured from, 0x30 bytes: rotation, position, scale; empty in kind 3 |
+| 0xB0 | array | the weights of the numbers, f32 in steps of 32 bytes; they add up to 1 and the ones left over are 0 |
+| 0xC8 | u8 | the kind: 1 (149 matchers) or 3 (31) |
+| 0xE8 | array | the numbers as half floats, in units of 32 bytes |
+
+How far a row is from the ped is the sum of `weight * (number now - number of the row)^2` (0x141BA8920).
+
+Kind 1 has row after row, each in whole units of 16 numbers. The rows are counted at u32 +0xF8, the numbers of a row at u32
++0xFC and the units of a row at u32 +0x100. 0x14211BFE0 looks at every row.
+
+Kind 3 has units of two numbers of eight rows. The rows are at u32 +0x128, the units for eight rows at u16 +0x12C and the numbers of
+a row at u16 +0x12E. The array at +0xF8 is the order the numbers are in. The array at +0x108 has three levels of 0x20
+bytes, each an array of the least and an array of the most of every number: a box of 4,096, of 256 and of 16 rows. The
+game passes over a box that can't be closer than the best row so far (0x141981AD0). All 31 have the exact least and most of their rows.
+
+What the rows are measured from has its kind at u32 +0x08:
+
+| Kind | Fields |
+|---|---|
+| 1 (56) | the weighted middle of some bones: +0x40 array of their joaats, +0x50 array of f32 weights, u8 +0x60 flags (1: on the ground, 2: turned about the z axis only); rotation, position and scale at +0x10, +0x20 and +0x30 are not used by the rows |
+| 2 (93) | the weighted middle of two bones, turned along the line between them: joaats at +0x10 and +0x14, f32 weights at +0x18 and +0x1C |
+
+A feature has its first number at u32 +0x08, how many at u16 +0x0C and its kind at u16 +0x0E. Its parts are there when
+their flag is, in the order of this table:
+
+| Kind | Flag | Part |
+|---|---|---|
+| 1, a bone (1,842): joaat +0x18, u8 flags +0x1C | 1 | position, 3 numbers |
+| | 8 | rotation, 6 numbers: its x and its y axis |
+| | 2 | velocity, 3 numbers, metres a second |
+| | 4 | angular velocity, 3 numbers; in no file of the game |
+| 5, the path of the ped's root (31): u8 flags +0x3C | 1 | position, 3 numbers |
+| | 2 | facing, 6 numbers |
+| | 4 | direction, 3 numbers |
+| | 0x20 | time, 1 number; in no file of the game |
+
+A path feature also has four hashes at +0x18 to +0x24 whose names are not known, the bone at +0x28 (0 is the root), a time
+at f32 +0x34 and a step at f32 +0x38. Its flag 8 is the other way round, 0x10 counts the time from the clip's end and 0x40
+sets the height to 0. Of the 31, 19 have only the position: how far the clip still goes. 11 have the direction of the
+last 0.166 s. All numbers of a part have the same weight.
+
+The rows were worked out again from the clips and compared: 31,415 of 32,645 positions are within 1 cm, 4,334 of 4,633
+rotations within 0.03, and all 976 rows of path features tried fit. 23,697 of 29,511 velocities are within 5%. The ones that don't fit
+are mostly of the 8 matchers with 40 rows a second and of a few animals, and why is not known.
+
+The pose set (placed by 0x141D82F40) is one, `pack:/male.pmdb`, with 17 poses like sitting, lying and kneeling. It has a
+pointer to pointers to its poses at +0x20 (u16 count +0x28), its 14 bones at +0x30 (u16 count +0x38, 16 bytes each: joaat, f32
+weight, f32 1 / weight, 0), its name at +0x40 and a skeleton at +0x50. A pose has the plain joaats of its dictionary and its
+clip at +0x00 and +0x04 and a pointer to its points at +0x20: `{ pointer to 4 f32 each, u16 count, u16 count, pointer to
+the weights, u16 count }`, then the least and the most of the points at +0x20 and +0x30 and the sum of the weights at +0x40. There are 28
+points, the 14 of the bones twice, the same both times. A point is `pelvis + (bone - pelvis) / weight` at the start of the
+clip (17 of 17 poses).
+
+To compare two poses the game turns one about the z axis and moves it until it fits best (0x1416B4130), and takes the
+weighted mean of the squared distances (0x141A03890).
+
+All 143 files read. Writing a changed matcher back is not done: its rows would have to be made again from its clips.
 
 ### AWC sounds (untyped entries `.awc`, by the magic `ADAT`; src/awc.rs)
 

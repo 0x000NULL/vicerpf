@@ -55,6 +55,7 @@ mod jointlimit;
 mod modpack;
 mod menu;
 mod movenet;
+mod matcher;
 mod model;
 mod modeledit;
 mod mods;

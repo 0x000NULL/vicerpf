@@ -64,6 +64,11 @@ fn joaat_end(mut h: u32) -> u32 {
     h.wrapping_add(h << 15)
 }
 
+/// The joaat of `s` that goes on from the running value `h`: `joaat_from(0, s)` is its joaat.
+pub fn joaat_from(h: u32, s: &str) -> u32 {
+    joaat_end(joaat_more(h, s.as_bytes()))
+}
+
 /// Names made of `stem` and, joined by `_` in every order, at most one of `words`, a counter below 64
 /// and none, one or two of `numbers` (each value of a pair from `numbers`): only those whose joaat is
 /// `joaat` (the hash a map file holds of its own name) reach `f`. Searches up to
