@@ -30,7 +30,7 @@ The examples use larp and a game in `D:\Games\GTA6`. Put your own folders there.
 - **About 6 GB of free space** on the drive with your mods folder.
 - **A free place for the car.** GTA VI has room for 23 more cars.
 
-A mod that only replaces one of GTA V's cars has no `vehicles.meta`. It becomes a new car too, since next. Only its body comes along. The handling, seats and sound are those of the car you build it on. An add-on version of the same car is better, if the mod's page has one. We tried three in the game: a four-door car, a two-door car and a motorbike. All three drive.
+A mod that only replaces one of GTA V's cars has no `vehicles.meta`. It becomes a new car too, since 0.13.0. Only its body comes along. The handling, seats and sound are those of the car you build it on. An add-on version of the same car is better, if the mod's page has one. We tried three in the game: a four-door car, a two-door car and a motorbike. All three drive.
 
 A van or a motorbike has [its own page](gta5-bikes-vans.md).
 
@@ -66,7 +66,7 @@ Your names and numbers are different, and the files can be in other folders.
 | `vehicles.meta` and `.yft` files, and no `dlc.rpf` in front of them | Go to step 3. |
 | The same, and also a `dlc.rpf` | Go to step 3. The `dlc.rpf` is not used. |
 | Those files only with `dlc.rpf/` in front of them | Take them out first, see below. |
-| `.yft` files, but no `vehicles.meta` anywhere | It only replaces a car. Go to step 3, and give the car a name of its own there. Since next. |
+| `.yft` files, but no `vehicles.meta` anywhere | It only replaces a car. Go to step 3, and give the car a name of its own there. Since 0.13.0. |
 
 ### The car is in a dlc.rpf
 

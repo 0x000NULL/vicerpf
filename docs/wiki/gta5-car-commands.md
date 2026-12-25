@@ -113,7 +113,7 @@ It takes a folder. The files can be anywhere in it:
 
 ### A mod that replaces a car
 
-A mod that puts its model in the place of one of GTA V's cars has `.yft` files and no `vehicles.meta`. Since next, it becomes a new car, and no car of the game is replaced. We tried three in the game: a four-door car, a two-door car and a motorbike. All three drive.
+A mod that puts its model in the place of one of GTA V's cars has `.yft` files and no `vehicles.meta`. Since 0.13.0, it becomes a new car, and no car of the game is replaced. We tried three in the game: a four-door car, a two-door car and a motorbike. All three drive.
 
 - Only the body comes from the mod. The car drives, sounds and seats people like the donor, also when the mod has a `handling.meta`.
 - It takes cars with four wheels and motorbikes. It stops at trucks with more than two axles, trailers and planes. A truck with two axles counts as a car, and we haven't tried one.
@@ -208,7 +208,7 @@ On a motorbike, these are different too:
 | Error | What to do |
 |---|---|
 | `no vehicles.meta in it. If the car is a dlc.rpf, take its files out with OpenIV first and give that folder` | Do that. If the mod has no `vehicles.meta` at all, move the `dlc.rpf` out of the folder. See [a mod that replaces a car](#a-mod-that-replaces-a-car). |
-| `... is no car with four wheels and no motorbike, and only these can be converted yet` | It's a truck with more than two axles, a trailer or a plane. Those don't work yet. Since next. |
+| `... is no car with four wheels and no motorbike, and only these can be converted yet` | It's a truck with more than two axles, a trailer or a plane. Those don't work yet. Since 0.13.0. |
 | `The directory name is invalid. (os error 267)` | You gave a file. Give the folder. |
 | `no coolcar.yft in it, the car's model.` | Copy the `.yft` files to the folder too. |
 | `... have the same name: move one of them out of the folder` | The mod has the car twice. Keep one version in the folder. |
