@@ -21,6 +21,8 @@ const HEAD: std::ops::RangeInclusive<i32> = 3..=7;
 const UNDER: u8 = 4;
 /// Under a roof and over its edge, the ground is this many cells down.
 const DOWN: std::ops::RangeInclusive<i32> = 5..=60;
+/// With less than this many cells between them, two layers are one hill. Nobody stands in there.
+const ROOM: i32 = 7;
 /// The ground this many cells down over one side is enough for a roof. A terrace is lower.
 const HIGH: i32 = 10;
 /// Longer triangles are halved before they are looked at, and those partly in at most to this size, in metres.
@@ -106,9 +108,12 @@ pub fn bare(held: &CellMap<Cell, f32>, cut: &Cells, drawn: &Cells) -> Cells {
             piece.extend(beside(c).filter(|n| all.contains(n) && seen.insert(*n)));
         }
         let columns: CellSet<[i32; 2]> = piece.iter().map(|c| [c[0], c[1]]).collect();
-        // what has ground under it is a roof or a ceiling
+        // what has ground under it is a roof or a ceiling, but a hill under the sky can have some too
         let there = |c: Cell| held.contains(&c) || cut.contains(&c) || drawn.contains(&c);
-        let over = piece.iter().filter(|c| DOWN.into_iter().any(|z| there(up(c, -z)))).count();
+        let over = |from: i32| piece.iter().filter(|c| (from..=*DOWN.end()).any(|z| there(up(c, -z)))).count();
+        let sky = piece.iter().filter(|c| !(*HEAD.start()..=*DOWN.end()).any(|z| drawn.contains(&up(c, z)))).count();
+        let hill = sky * 2 > piece.len() && over(ROOM) * 2 <= piece.len();
+        let roof = !hill && over(*DOWN.start()) * 4 > piece.len();
         // the top of a wall has the ground further down over most of its edge, a roof over more than goes on
         let (mut edge, mut on, mut down, mut far) = (0, 0, 0, 0);
         for c in &piece {
@@ -128,7 +133,7 @@ pub fn bare(held: &CellMap<Cell, f32>, cut: &Cells, drawn: &Cells) -> Cells {
                 }
             }
         }
-        if columns.len() >= SMALLEST && down * 2 <= edge && far <= on && over * 4 <= piece.len() {
+        if columns.len() >= SMALLEST && down * 2 <= edge && far <= on && !roof {
             kept.extend(piece);
         }
     }
@@ -343,6 +348,23 @@ mod tests {
         // a terrace is ground
         let high = [sheet([0.0, 0.0], [30.0, 10.0], 0.1), sheet([0.0, 10.0], [30.0, 30.0], 2.1)].concat();
         assert!(made(&high, &[]).iter().flatten().any(|p| p[2] > 2.0));
+    }
+
+    #[test]
+    fn a_hill_with_something_under_a_part_of_it_is_ground() {
+        let hill = sheet([0.0, 0.0], [40.0, 40.0], 3.1);
+        let part = |z| sheet([2.0, 2.0], [38.0, 20.0], z);
+        let left = |cut: &[Face], drawn_: &[Face]| bare(&cells(&hill), &drawn(cut), &drawn(drawn_)).iter().count();
+        let all = left(&[], &[]);
+        assert!(all > 0);
+        // a second layer close under it, all over or not, and a tunnel
+        for cut in [part(1.85), part(-0.9), sheet([2.0, 2.0], [38.0, 38.0], 1.85)] {
+            assert_eq!(left(&cut, &[]), all);
+        }
+        // under a roof that is drawn it's a ceiling
+        assert_eq!(left(&part(-0.9), &sheet([0.0, 0.0], [40.0, 40.0], 6.1)), 0);
+        // and with ground under all of it, it's a roof
+        assert_eq!(left(&sheet([-2.0, -2.0], [42.0, 42.0], -0.9), &[]), 0);
     }
 
     #[test]
