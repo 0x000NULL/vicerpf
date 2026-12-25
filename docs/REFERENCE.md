@@ -399,7 +399,7 @@ What it writes depends on what the entry holds:
   3D Morton order (FORMAT.md). The other 8 (1-, 2- and 4-byte pixels, BC5, more than one level) are left
   out with a message and counted as not converted, not as failed (`convert` of textures.rpf ends with
   status 0), and the rest of their dictionary converts. Of the 132 textures in DXGI 10, 24, 34, 41, 49, 61 and 65, which
-  builds before this one left out, 14 convert now and 118 are volumes.
+  earlier builds left out, 14 are plain textures and convert, and 118 are among those volumes.
 - Loose RDS5 texture stores (`data/ttdb/**/*.ttpf`, BCPack- or zlib-compressed) go to a folder with one
   PNG per texture, named by the name list, else by its label (`names textures`) and its hash, else by the
   16 hex digits of the texture's hash (src/ttpf.rs;

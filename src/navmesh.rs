@@ -197,9 +197,13 @@ pub fn read(d: &[u8], virt: usize) -> Result<Navmesh> {
     Ok(Navmesh { cell: (!vehicle).then(|| cell_of(key)), positions, polygons, links, objects })
 }
 
-/// A list of numbers to the centimetre.
+/// A number to the centimetre. JSON has no word for one that is not finite: null.
+fn num(v: f32) -> String {
+    if v.is_finite() { ((v as f64 * 100.0).round() / 100.0 + 0.0).to_string() } else { "null".into() }
+}
+
 fn list(v: impl IntoIterator<Item = f32>) -> String {
-    let v: Vec<String> = v.into_iter().map(|v| ((v as f64 * 100.0).round() / 100.0 + 0.0).to_string()).collect();
+    let v: Vec<String> = v.into_iter().map(num).collect();
     format!("[{}]", v.join(", "))
 }
 
@@ -247,8 +251,7 @@ pub fn to_json(n: &Navmesh) -> String {
     s.push_str(",\n");
     lines(&mut s, "objects", n.objects.iter().map(|o| {
         let outline: Vec<String> = o.outline.iter().map(|&p| list(p)).collect();
-        let z = |v: f32| (v as f64 * 100.0).round() / 100.0 + 0.0;
-        format!("\"id\": \"{:#x}\", \"position\": {}, \"outline\": [{}], \"bottom\": {}, \"top\": {}, \"grown\": {}", o.id, list(o.position), outline.join(", "), z(o.bottom), z(o.top), o.grown)
+        format!("\"id\": \"{:#x}\", \"position\": {}, \"outline\": [{}], \"bottom\": {}, \"top\": {}, \"grown\": {}", o.id, list(o.position), outline.join(", "), num(o.bottom), num(o.top), o.grown)
     }).collect());
     s.push_str("\n}\n");
     s
@@ -362,6 +365,14 @@ mod tests {
         // the way off it has no end
         assert_eq!(v["links"][1], serde_json::json!({"kind": "drop_down", "from": [-5120, 9984, 0], "to": null, "from_polygon": 0, "to_polygon": null,
             "climb": 0, "drop": 15.75, "heading": 0}));
+    }
+
+    #[test]
+    fn a_number_that_is_not_finite_is_null() {
+        let mut n = read(&made_up(false), made_up(false).len()).unwrap();
+        (n.objects[0].top, n.positions[0][2]) = (f32::NAN, f32::INFINITY);
+        let v: serde_json::Value = serde_json::from_str(&to_json(&n)).unwrap();
+        assert_eq!((&v["objects"][0]["top"], &v["polygons"][1]["corners"][0]), (&serde_json::Value::Null, &serde_json::json!([-5248, 9984, null])));
     }
 
     #[test]

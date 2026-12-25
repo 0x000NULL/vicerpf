@@ -2185,9 +2185,9 @@ A texture's stored bytes are `elements * bytes an element`, both from the header
 decodes have an element of a 4x4 block (8 bytes: DXGI 70 to 72 and 79 to 81; 16 bytes: 73 to 78, 82 to
 84, 94 to 99) or one pixel (8 bytes: 10; 4 bytes: 24, 27 to 32, 34, 41, 87 to 93; 2 bytes: 49, 53 to
 57; 1 byte: 61, 65), and +0x0C gives those sizes in every texture of them (all 6,738). The 132
-textures of DXGI 10, 24, 34, 41, 49, 61 and 65 (9 dictionaries) were left out by earlier builds; 14 of
-them read now, the other 118 are volumes, which vicerpf does not read in any format (177 arrays and
-volumes in all). A texture without a name is named by its hash.
+textures of DXGI 10, 24, 34, 41, 49, 61 and 65 (9 dictionaries) were left out by earlier builds: 14 of
+them are plain textures and 118 are volumes. There are 120 volumes in all, and vicerpf reads the 112
+with one level and 8-byte pixels. A texture without a name is named by its hash.
 
 What a dictionary written from nothing needs (src/ytd.rs), read from 13 dictionaries of the Xbox build with 321
 textures:
