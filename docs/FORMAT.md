@@ -3241,8 +3241,8 @@ clip_male_generic.rpf). Offsets are in the decoded entry; pointers are 0x5000000
   `cameratranslation` 0x6DDEF121, `footcyclephase` 0xAF65CA97; 12 more not named), u32 format (0 quaternion,
   2 vector, 4 float). Track i owns slots 4i to 4i+3.
 - A sequence: a 0x20-byte header (u32 offset of the frames from +0x20 at +0x0C, u16 frames at +0x16, u16 bytes
-  a frame at +0x18, u16 words of type 5 data at +0x1A, u16 quantized bits a frame at +0x1C, without the 32 of
-  each type 3 channel), the channel data from +0x20, the frames, then 11 u16
+  a frame at +0x18, u16 words of type 5 data at +0x1A (5 and the palette's for each channel), u16 quantized bits
+  a frame at +0x1C, without the 32 of each type 3 channel), the channel data from +0x20, the frames, then 11 u16
   counts and a list of slots for each channel type, each list padded to a multiple of 4 entries with the
   part's slot count (4 x tracks). An entry is a slot, 4 x track + component.
 - Channel data, in type order: 0 static quaternion (3 f32, w = sqrt(1 - x2 - y2 - z2)); 1 static vector
@@ -3269,6 +3269,12 @@ Checked: quaternions come out unit length (46,410 in a female walk, `a_walk_clip
 walk's thighs swing in opposite phase; static rotations are the ped's rest pose once turned to glTF's axes (x,
 z, -y, w); 39,413 linear float headers are used to their last bit. Not known: a sequence's root motion data, and two lists of records each clip has (6 and 47 in the sprint landing) that the tracks
 don't need.
+
+The u16 at +0x14 is 2 in all 9,336 sequences read for it (each 40th `.zad` and `.zcd`), with and without linear float
+channels, so it does not say which of types 9 and 10 a sequence has. No type 9 is in them.
+
+A clip can hold two animations that move one bone: 520 of 1,562 `.zcd` and 116 of 638 `.zad` do. No animation has a
+bone's rotation or translation twice.
 
 Writing back (src/clip.rs `replace`): a sequence's u32 at +0x04 is its length after the header, and the u32 at
 +0x10 is 0x20 more than the end of its slot lists. They are equal but in the body part, whose sequence holds

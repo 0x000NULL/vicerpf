@@ -577,7 +577,8 @@ What it writes depends on what the entry holds:
   Blender and other tools play: every bone rotation and translation of the clip for a bone the model has, the
   game's z-up turned to glTF's y-up as the bones are. The root's and the mover's tracks are left out (they hold
   the clip's facing and root motion and would turn the skeleton away from its parts), so the ped animates in
-  place. The format is in FORMAT.md, "Clips".
+  place. A clip can hold two animations that move the same bone (about a third of the `.zcd` do). The second one
+  becomes a glTF animation of its own, `2#<clip>`. The format is in FORMAT.md, "Clips".
 
   ```
   vicerpf convert ... --skeleton $m/metaped_fragments.rpf/ambient_femalebody.zft \
@@ -754,13 +755,16 @@ UTF-8. A refusal names the file and says what to give instead.
   your model has (it says how many it can give). Copy the packed entry under a new name and give it an
   archetype to make a new prop (see `mod pack --loose` under Mods). Limits: the collision stays the donor's, far away
   the donor's lower levels of detail still show, and a model with hollows can show a folded triangle.
-- `<entry>.glb`, an animation clip (`.zcd`) or dictionary (`.zad`, not tried in the game yet): the glTF animation named after the clip (as `convert --clip`
-  adds it to a ped's glb), edited. Each bone's rotation and translation channel sets that bone's track,
-  sampled at the track's frames, and tracks with no channel keep their values. The clip keeps its bones,
+- `<entry>.glb`, an animation clip (`.zcd`) or dictionary (`.zad`, not tried in the game yet): the glTF
+  animation named after the clip (as `convert --clip` adds it to a ped's glb), and `2#<clip>` and so on if it
+  has them, edited. Each bone's rotation and translation channel sets that bone's track, sampled at the
+  track's frames, and tracks with no channel keep their values. The clip keeps its bones,
   frames and length; a sequence whose values did not change keeps its bytes, so a glb you did not edit gives
-  the clip's own bytes. A changed sequence is written again with static and 16-bit channels, at the end of
-  the clip, so the clip grows (a female walk with one arm turned: 128 KiB to 320 KiB, a whole 64 KiB block, as
-  the page map has no slot for a second). Bake cubic splines to linear keys first. A changed clip plays in the
+  the clip's own bytes. A changed sequence is written again whole with static and 16-bit channels, also the
+  tracks in it you did not touch (a camera's too): those keep their values to about 0.0001, and a rotation
+  close to half a turn to about half a degree. It goes at the end of the clip, so the clip grows (a female
+  walk with one arm turned: 128 KiB to 320 KiB, a whole 64 KiB block, as the page map has no slot for a
+  second). Bake cubic splines to linear keys first. A changed clip plays in the
   game (the twenty-ninth to thirty-third launches in [TEST-LOG.md](TEST-LOG.md)); a picture check of the pose is not done yet.
 - `<entry>.swf`, a menu (`.gfx`): the movie, edited in a Flash tool, saved uncompressed or with zlib. An unedited one gives
   back the entry's own bytes. The tool has to keep tags it does not know: the game's menus have two kinds of their own

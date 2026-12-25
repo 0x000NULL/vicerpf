@@ -198,6 +198,8 @@ pub(crate) fn write_sequence(hdr: &[u8], extra: &[u8], tracks: &[(u32, u32, u32)
     out[16..20].copy_from_slice(&((n + 0x20) as u32).to_le_bytes());
     out[0x16..0x18].copy_from_slice(&u16::try_from(nf)?.to_le_bytes());
     out[0x18..0x1A].copy_from_slice(&u16::try_from(flen)?.to_le_bytes());
+    // the words of type 5 data: no channel of that type is written
+    out[0x1A..0x1C].fill(0);
     out[0x1C..0x1E].copy_from_slice(&u16::try_from(bits)?.to_le_bytes());
     out.extend(data);
     out.extend(extra);
@@ -452,8 +454,34 @@ fn linear_float(words: &[u32], nf: usize, lanes: usize) -> Result<Vec<f32>> {
     Ok(out)
 }
 
-/// `glb` (a model with named bone nodes, as `convert` writes it) with `anims` added as one glTF animation named
-/// `name`: each bone rotation and translation track of a bone the model has (but the root's and the mover's), the game's axes (z up) turned to
+/// Which glTF animation each of `anims` goes in, from 0: the first that has no rotation or translation of its bones yet.
+/// The parts of one body share the first. A clip whose animations move the same bone needs more, as a glTF animation
+/// holds one rotation and one translation for each bone. Fails when one animation has a bone twice.
+pub(crate) fn takes(anims: &[Animation]) -> Result<Vec<usize>> {
+    let mut used: Vec<std::collections::HashSet<(u32, u32)>> = Vec::new();
+    anims.iter().map(|a| {
+        let mut mine = std::collections::HashSet::new();
+        for &(b, k, _) in a.tracks.iter().filter(|t| [ROTATION, TRANSLATION].contains(&t.1)) {
+            ensure!(mine.insert((b, k)), "the clip has two tracks of one bone (0x{b:08x}) and kind in one animation, so a glTF channel cannot say which it sets");
+        }
+        let i = used.iter().position(|u| u.is_disjoint(&mine)).unwrap_or(used.len());
+        if i == used.len() {
+            used.push(mine);
+        } else {
+            used[i].extend(mine);
+        }
+        Ok(i)
+    }).collect()
+}
+
+/// The name of glTF animation `i` of the clip `name`. The number comes first, as Blender cuts a long name at its end.
+fn take_name(name: &str, i: usize) -> String {
+    if i == 0 { name.to_string() } else { format!("{}#{name}", i + 1) }
+}
+
+/// `glb` (a model with named bone nodes, as `convert` writes it) with `anims` added as a glTF animation named
+/// `name`, and more (`2#name`) when they move one bone more than once (`takes`): each bone rotation and
+/// translation track of a bone the model has (but the root's and the mover's), the game's axes (z up) turned to
 /// glTF's (y up) as `convert` turns the bones, each quaternion kept in the hemisphere of the frame before it.
 /// Returns the new file and how many channels went in.
 pub fn add_to_glb(glb: &[u8], anims: &[Animation], name: &str) -> Result<(Vec<u8>, usize)> {
@@ -465,7 +493,8 @@ pub fn add_to_glb(glb: &[u8], anims: &[Animation], name: &str) -> Result<(Vec<u8
         _ => Vec::new(),
     };
     let nodes: std::collections::HashMap<u32, usize> = j["nodes"].as_array().into_iter().flatten().enumerate().filter_map(|(i, n)| Some((vicerpf_core::hash::joaat(&n["name"].as_str()?.to_ascii_lowercase()), i))).collect();
-    let (mut samplers, mut channels) = (Vec::<Value>::new(), Vec::<Value>::new());
+    let takes = takes(anims)?;
+    let mut parts = vec![(Vec::<Value>::new(), Vec::<Value>::new()); takes.iter().max().map_or(0, |m| m + 1)];
     let push = |bin: &mut Vec<u8>, j: &mut Value, data: &[f32], ty: &str, minmax: bool| -> usize {
         while bin.len() % 4 != 0 {
             bin.push(0);
@@ -490,7 +519,8 @@ pub fn add_to_glb(glb: &[u8], anims: &[Animation], name: &str) -> Result<(Vec<u8
             j[key] = json!([]);
         }
     }
-    for a in anims {
+    for (a, &take) in anims.iter().zip(&takes) {
+        let (samplers, channels) = &mut parts[take];
         let fps = if a.duration > 0.0 && a.frames > 1 { (a.frames - 1) as f32 / a.duration } else { 30.0 };
         let times: Vec<f32> = (0..a.frames).map(|f| f as f32 / fps).collect();
         let mut input = None;
@@ -532,11 +562,12 @@ pub fn add_to_glb(glb: &[u8], anims: &[Animation], name: &str) -> Result<(Vec<u8
             channels.push(json!({ "sampler": samplers.len() - 1, "target": { "node": node, "path": path } }));
         }
     }
-    if channels.is_empty() {
-        bail!("none of the clip's tracks is a bone of this model");
+    let n = parts.iter().map(|p| p.1.len()).sum();
+    ensure!(n > 0, "none of the clip's tracks is a bone of this model");
+    let mut anims_json = j["animations"].as_array().cloned().unwrap_or_default();
+    for (i, (samplers, channels)) in parts.into_iter().enumerate().filter(|(_, p)| !p.1.is_empty()) {
+        anims_json.push(json!({ "name": take_name(name, i), "samplers": samplers, "channels": channels }));
     }
-    let n = channels.len();
-    let anims_json = j["animations"].as_array().cloned().unwrap_or_default().into_iter().chain([json!({ "name": name, "samplers": samplers, "channels": channels })]).collect::<Vec<_>>();
     j["animations"] = json!(anims_json);
     while bin.len() % 4 != 0 {
         bin.push(0);
@@ -561,8 +592,8 @@ pub fn add_to_glb(glb: &[u8], anims: &[Animation], name: &str) -> Result<(Vec<u8
     Ok((out, n))
 }
 
-/// `anims` (a clip's, as `animations` gives them) with the values of a glTF animation of `glb` put in: the one
-/// named `name`, or the file's only one. Each channel of a bone node sets that bone's rotation or translation
+/// `anims` (a clip's, as `animations` gives them) with the values of the glTF animations of `glb` put in: the ones
+/// `add_to_glb` names, or the file's only one when the clip needs one. Each channel of a bone node sets that bone's rotation or translation
 /// track, sampled at the track's frames (linear, a quaternion normalized), turned back from glTF's axes (y up)
 /// to the game's (z up). Tracks with no channel keep their values. Returns how many tracks were set.
 pub fn from_glb(glb: &[u8], anims: &mut [Animation], name: &str) -> Result<usize> {
@@ -574,11 +605,18 @@ pub fn from_glb(glb: &[u8], anims: &mut [Animation], name: &str) -> Result<usize
         _ => &[][..],
     };
     let all = j["animations"].as_array().cloned().unwrap_or_default();
-    let anim = match all.iter().find(|a| a["name"].as_str() == Some(name)) {
-        Some(a) => a,
-        None if all.len() == 1 => &all[0],
-        None => bail!("the glTF file has {} animations and none is named {name}", all.len()),
-    };
+    let takes = takes(anims)?;
+    let count = takes.iter().max().map_or(0, |m| m + 1);
+    // Blender cuts a name at 63 bytes
+    let named = |a: &Value, want: &str| a["name"].as_str().is_some_and(|n| n == want || n.len() >= 60 && want.starts_with(n));
+    let mut found: Vec<(usize, &Value)> = (0..count).filter_map(|i| Some((i, all.iter().find(|a| named(a, &take_name(name, i)))?))).collect();
+    if found.is_empty() && all.len() == 1 && count == 1 {
+        found.push((0, &all[0]));
+    }
+    if found.is_empty() {
+        let more = if count > 1 { format!(", nor 2#{name} and so on up to {count}") } else { String::new() };
+        bail!("the glTF file has {} animations and none is named {name}{more}", all.len());
+    }
     let floats = |acc: &Value| -> Result<Vec<f32>> {
         let a = &j["accessors"][acc.as_u64().context("an accessor index")? as usize];
         ensure!(a["componentType"] == 5126 && a["sparse"].is_null(), "an animation accessor that is not plain floats");
@@ -590,15 +628,8 @@ pub fn from_glb(glb: &[u8], anims: &mut [Animation], name: &str) -> Result<usize
         Ok(b.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect())
     };
     let nodes = j["nodes"].as_array().cloned().unwrap_or_default();
-    // each (bone, kind) must be one track, or a channel could not say which it sets
-    let mut seen = std::collections::HashSet::new();
-    for a in anims.iter() {
-        for &(b, k, _) in &a.tracks {
-            ensure!(seen.insert((b, k)) || ![ROTATION, TRANSLATION].contains(&k), "the clip has two tracks of one bone (0x{b:08x}) and kind, so a glTF channel cannot say which it sets");
-        }
-    }
     let mut set = 0;
-    for ch in anim["channels"].as_array().into_iter().flatten() {
+    for (take, anim, ch) in found.iter().flat_map(|&(i, a)| a["channels"].as_array().into_iter().flatten().map(move |c| (i, a, c))) {
         let Some(node) = ch["target"]["node"].as_u64().and_then(|n| nodes.get(n as usize)) else { continue };
         let Some(bone) = node["name"].as_str().map(|s| vicerpf_core::hash::joaat(&s.to_ascii_lowercase())) else { continue };
         let (kind, n) = match ch["target"]["path"].as_str() {
@@ -610,7 +641,7 @@ pub fn from_glb(glb: &[u8], anims: &mut [Animation], name: &str) -> Result<usize
         ensure!(s["interpolation"].as_str().unwrap_or("LINEAR") != "CUBICSPLINE", "a cubic spline animation channel: bake it to linear keys first");
         let (times, values) = (floats(&s["input"])?, floats(&s["output"])?);
         ensure!(!times.is_empty() && values.len() == times.len() * n, "an animation channel whose keys and values do not match");
-        for a in anims.iter_mut() {
+        for (a, _) in anims.iter_mut().zip(&takes).filter(|(_, t)| **t == take) {
             let Some(i) = a.tracks.iter().position(|&(b, k, fmt)| b == bone && k == kind && fmt == if n == 4 { 0 } else { 2 }) else { continue };
             let fps = if a.duration > 0.0 && a.frames > 1 { (a.frames - 1) as f32 / a.duration } else { 30.0 };
             for f in 0..a.frames {
@@ -646,13 +677,33 @@ pub fn from_glb(glb: &[u8], anims: &mut [Animation], name: &str) -> Result<usize
     Ok(set)
 }
 
+/// What the header words of each sequence of `d` say beside its lists: whether the u16 at +0x1A is the words of its
+/// type 5 data, and which of types 9 and 10 it has with what u16 at +0x14.
+#[cfg(test)]
+pub(crate) fn header_words(d: &[u8]) -> Result<Vec<(bool, String)>> {
+    heads(d)?.into_iter().flat_map(|(_, s)| s).map(|h| {
+        let (foff, nf, flen) = (u32_at(d, h + 12)? as usize, u16_at(d, h + 0x16)? as usize, u16_at(d, h + 0x18)? as usize);
+        let c = (0..11).map(|t| u16_at(d, h + 0x20 + foff + nf * flen + 2 * t).map(usize::from)).collect::<Result<Vec<_>>>()?;
+        let mut o = h + 0x20 + 12 * c[0] + 12 * c[1] + 4 * c[2] + 12 * c[4];
+        let mut words = 0;
+        for _ in 0..c[5] {
+            let n = u32_at(d, o + 8)? as usize;
+            words += 5 + n;
+            o += 20 + 4 * n;
+        }
+        let b = u16_at(d, h + 0x14)?;
+        Ok((words == u16_at(d, h + 0x1A)? as usize, format!("type 9 {}, type 10 {}, +0x14 {b:04X}", c[9] > 0, c[10] > 0)))
+    }).collect()
+}
+
 /// `convert --clip`: the clip `entry` added to each `.glb` under `out` written since `since`.
 pub fn add_to_written(ctx: &crate::Ctx, entry: &str, out: &std::path::Path, since: std::time::SystemTime) -> Result<()> {
     let (a, e) = ctx.open(entry)?;
     let e = e.with_context(|| format!("{entry} is an archive, not a clip"))?;
     let anims = animations(&a.read(&ctx.exe, &e)?)?;
     ensure!(!anims.is_empty(), "{entry} holds no animation vicerpf reads");
-    let name = entry.rsplit(['/', '\\']).next().unwrap_or(entry).trim_end_matches(".zcd").trim_end_matches(".zad").to_string();
+    let pf = ctx.exe.platform;
+    let name = entry.rsplit(['/', '\\']).next().unwrap_or(entry).trim_end_matches(&pf.ext("cd")).trim_end_matches(&pf.ext("ad")).to_string();
     let mut n = 0;
     for (_, p) in crate::modpack::files(out)? {
         let fresh = std::fs::metadata(&p).and_then(|m| m.modified()).is_ok_and(|t| t >= since);
@@ -715,9 +766,11 @@ mod tests {
             .collect();
         let mut hdr = vec![0u8; 0x20];
         hdr[0x1E] = 11;
+        hdr[0x1A] = 9;
         let s = write_sequence(&hdr, &[], &tracks, &rows).unwrap();
         assert_eq!(u32_at(&s, 4).unwrap() as usize + 0x20, s.len());
         assert_eq!(lists_end(&s, 0).unwrap(), u32_at(&s, 4).unwrap() as usize);
+        assert_eq!(u16_at(&s, 0x1A).unwrap(), 0, "no type 5 words are written");
         let back = sequence(&s, 0, tracks.len()).unwrap();
         assert_eq!(back.len(), rows.len());
         for (f, (a, b)) in rows.iter().zip(&back).enumerate() {
@@ -747,7 +800,8 @@ mod tests {
         glb.extend((json.len() as u32).to_le_bytes());
         glb.extend(b"JSON");
         glb.extend(json);
-        let (glb, n) = add_to_glb(&glb, &[anim()], "walk").unwrap();
+        let plain = glb;
+        let (glb, n) = add_to_glb(&plain, &[anim()], "walk").unwrap();
         assert_eq!(n, 2);
         let mut back = [anim()];
         back[0].slots.iter_mut().for_each(|r| r[..7].fill(0.5));
@@ -757,6 +811,54 @@ mod tests {
                 assert!((r[k] - s[k]).abs() < 1e-5, "slot {k}: {} read, {} wanted", r[k], s[k]);
             }
         }
+
+        // two animations of the clip that move one bone go in two glTF animations, and each gets its own back
+        let other = || {
+            let mut o = anim();
+            o.tracks.truncate(1);
+            o.slots.iter_mut().for_each(|r| { r.truncate(4); r.copy_from_slice(&[0.0, 0.6, 0.0, 0.8]) });
+            o
+        };
+        let long = "walk".repeat(20);
+        let (two, n) = add_to_glb(&plain, &[anim(), other()], &long).unwrap();
+        assert_eq!(n, 3);
+        let names = |g: &[u8]| -> Vec<String> {
+            let jl = u32::from_le_bytes(g[12..16].try_into().unwrap()) as usize;
+            let j: Value = serde_json::from_slice(&g[20..20 + jl]).unwrap();
+            j["animations"].as_array().unwrap().iter().map(|a| a["name"].as_str().unwrap().to_string()).collect()
+        };
+        assert_eq!(names(&two), [long.clone(), format!("2#{long}")]);
+        let near = |x: &Animation, y: &Animation| x.slots.iter().flatten().zip(y.slots.iter().flatten()).all(|(x, y)| x.is_nan() && y.is_nan() || (x - y).abs() < 1e-5);
+        let blank = || {
+            let mut b = [anim(), other()];
+            b.iter_mut().for_each(|a| a.slots.iter_mut().for_each(|r| { let n = r.len().min(7); r[..n].fill(0.5) }));
+            b
+        };
+        let mut back = blank();
+        assert_eq!(from_glb(&two, &mut back, &long).unwrap(), 3);
+        assert!(near(&back[0], &anim()) && near(&back[1], &other()), "{:?}", back.map(|a| a.slots));
+        // names cut at 63 bytes, as Blender does, still match; a glb with the second one only sets only that
+        let cut = |g: &[u8], keep: std::ops::Range<usize>| {
+            let jl = u32::from_le_bytes(g[12..16].try_into().unwrap()) as usize;
+            let mut j: Value = serde_json::from_slice(&g[20..20 + jl]).unwrap();
+            let list = j["animations"].as_array().unwrap()[keep].iter().map(|a| { let mut a = a.clone(); a["name"] = json!(a["name"].as_str().unwrap()[..63]); a }).collect::<Vec<_>>();
+            j["animations"] = json!(list);
+            let mut js = serde_json::to_vec(&j).unwrap();
+            js.resize(js.len().next_multiple_of(4), b' ');
+            [&g[..12], &(js.len() as u32).to_le_bytes(), b"JSON", &js, &g[20 + jl..]].concat()
+        };
+        let mut back = blank();
+        assert_eq!(from_glb(&cut(&two, 0..2), &mut back, &long).unwrap(), 3);
+        assert!(near(&back[0], &anim()) && near(&back[1], &other()));
+        let mut back = blank();
+        assert_eq!(from_glb(&cut(&two, 1..2), &mut back, &long).unwrap(), 1);
+        assert!(near(&back[0], &blank()[0]) && near(&back[1], &other()));
+        // one animation under another name could be either of the two
+        assert!(from_glb(&glb, &mut blank(), &long).is_err());
+        // one bone twice in one animation has no way to say which
+        let mut twice = anim();
+        twice.tracks[1] = twice.tracks[0];
+        assert!(add_to_glb(&plain, &[twice], "walk").is_err());
     }
 
     /// With VICERPF_GAME_DIR: the female walk's values put back unchanged give the clip's own bytes; with one

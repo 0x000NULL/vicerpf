@@ -248,6 +248,15 @@ mod tests {
                 let found = crate::clip::animations(d)?;
                 ensure!(count == found.len(), "{count} animations in the dictionary, {} by their shape", found.len());
                 bump(format!("{ext}: animations"), count);
+                if let Some(cut) = crate::clip::cut_sequence(&data, e.virt as usize) {
+                    anyhow::bail!("{cut}");
+                }
+                let takes = crate::clip::takes(&found)?.into_iter().max().map_or(0, |m| m + 1);
+                bump(format!("{ext}: {takes} glTF animations"), 1);
+                for (words, bits) in crate::clip::header_words(d)? {
+                    bump(format!("{ext}: sequences whose +0x1A is their type 5 words {words}"), 1);
+                    bump(format!("{ext}: sequences with {bits}"), 1);
+                }
                 for a in &found {
                     bump(format!("{ext}: rate {:.2}", (a.frames as f32 - 1.0) / a.duration), 1);
                     for (t, &(_, kind, format)) in a.tracks.iter().enumerate() {
