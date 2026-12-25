@@ -177,7 +177,7 @@ You don't need this if the window works for you. The examples use larp and a gam
    vicerpf mod loader --mods "%LOCALAPPDATA%\larp\mods"
    ```
 
-   Type `y` when it asks. You should see `wrote` and the path of `vicerpf_mods.dll`. You need v0.2.6 or newer. vicerpf 0.11.0 gets v0.2.6. If you got the mod loader with an older vicerpf, run this again.
+   Type `y` when it asks. You should see `wrote` and the path of `vicerpf_mods.dll`. You need v0.2.6 or newer. vicerpf 0.11.0 and newer get one that is new enough. If you got the mod loader with an older vicerpf, run this again.
 
 3. Close the game and install the mod:
 

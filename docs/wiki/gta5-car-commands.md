@@ -179,7 +179,7 @@ Our test car, van and bike came to 45, 23 and 30 MB.
 
 ### Limits
 
-- You need [mod loader](mod-loader.md) v0.2.6 or newer. vicerpf 0.11.0 gets v0.2.6.
+- You need [mod loader](mod-loader.md) v0.2.6 or newer. vicerpf 0.11.0 and newer get one that is new enough.
 - The game has room for 23 more cars, 350 in all.
 - Installing writes `packs.rpf` and `data.rpf` again. Have about 6 GB free.
 - One kind of material, like the paint, can have 65,000 triangles and 65,000 vertices in a level. When the paint has more, it uses a less detailed level. When no level fits, or it's the trim, glass or lamps, it makes that part with fewer triangles. The part gets a little rougher. What still doesn't fit is left out, so it can have holes. It says so each time.
@@ -556,7 +556,7 @@ Put it in the game with: vicerpf mod install "D:\Games\GTA6" "mymod"
 
 **Limits**
 
-- You need [mod loader](mod-loader.md) v0.2.6 or newer. vicerpf 0.11.0 gets v0.2.6.
+- You need [mod loader](mod-loader.md) v0.2.6 or newer. vicerpf 0.11.0 and newer get one that is new enough.
 - The game has 327 cars and room for 23 more.
 - Installing writes `packs.rpf` and `data.rpf` again. Have about 6 GB free.
 - The copy keeps the stock car's wraps, the pictures that go over the whole body. Since 0.12.0. In the game a copy of the banshee kept its stripes, also after the stock one was gone. We haven't seen the wrap of a copied motorbike yet. A copy made with 0.11.0 or older has no wraps. To get them, uninstall it and make it again in a new folder.

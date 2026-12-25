@@ -19,7 +19,7 @@ You do this once. If vicerpf and the mod loader already work for you, go to the 
    vicerpf mod loader --mods "%LOCALAPPDATA%\larp\mods"
    ```
 
-   Type `y` when it asks. You need v0.2.6 or newer. vicerpf 0.11.0 gets v0.2.6. If you got the mod loader with an older vicerpf, run this again.
+   Type `y` when it asks. You need v0.2.6 or newer. vicerpf 0.11.0 and newer get one that is new enough. If you got the mod loader with an older vicerpf, run this again.
 
 The examples use larp and a game in `D:\Games\GTA6`. Put your own folders there. Keep the quotes, they are needed when a folder has a space in its name.
 

@@ -50,7 +50,7 @@ The launcher has to load `.dll` or `.asi` mods from that folder, because [the mo
 
 The mod loader can load [loose files](loose-files.md) on Coroq. It needs mod loader 0.2.7 or newer. Older ones can't find the game there, because Coroq has it in memory before it loads the mods.
 
-vicerpf 0.14.0 still downloads mod loader 0.2.6, so get the newer one by hand:
+vicerpf 0.14.0 and older get mod loader 0.2.6. vicerpf 0.15.0 gets 0.2.7, but we haven't tried its `mod loader` command with Coroq's folder. So get the file by hand:
 
 1. Download `vicerpf_mods.dll` from [the loader's releases](https://github.com/0x000NULL/vicerpf-modloader/releases).
 2. In Coroq, open the game's page and its **Mods** tab. Click **Add a mod…** and pick the file. Coroq copies it into its mods folder and turns it on.

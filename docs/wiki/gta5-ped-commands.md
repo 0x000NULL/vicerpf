@@ -22,7 +22,7 @@ These rules are for all the peds you make with `gta5 addon-ped` and `ped copy`:
 - **One folder.** Give every ped the same `-o`. The second one is added to the first.
 - **One pack.** The game takes one mod with new peds at a time. Two mods that each have a table of outfits don't add up.
 - **One build of the game.** The folder has a copy of the game's whole table of outfits, with yours added. After a game update, make the peds again in a new folder.
-- **Mod loader v0.2.6 or newer.** vicerpf 0.11.0 gets v0.2.6. See [Get the mod loader](mod-loader.md#get-it).
+- **Mod loader v0.2.6 or newer.** vicerpf 0.11.0 and newer get one that is new enough. See [Get the mod loader](mod-loader.md#get-it).
 
 Every command here also takes these options:
 
