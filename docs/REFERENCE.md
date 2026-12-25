@@ -328,7 +328,9 @@ What it writes depends on what the entry holds:
   are a short float (`-1.0f` for -1082130432); else as the number. Over the story package that's 239,120 names and
   49,746 text labels. Names of your own for functions, statics and globals go in a file `VICERPF_SCRIPT_NAMES` points
   at, `program<TAB>token<TAB>name` a line (`native	f_1bb42	speech_request_defaults`, `#` for a comment): the text then
-  uses them (`native.speech_request_defaults(t1)`), the function's line keeping its code offset.
+  uses them (`native.speech_request_defaults(t1)`), the function's line keeping its code offset. `<program>` is the
+  script's name up to its first dot. Where two scripts share that, each has its whole name: `shared` and
+  `shared.story000`.
 - `convert`'s XML, the MCP server's `convert` and the viewer name hashes with the executable's strings and also every
   part and stem of your name list's names: in vehicle_metadata's `common_vehicle.zmt` that names 29,684 more members
   (264,683 in all) and 15,449 more values.

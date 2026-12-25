@@ -583,6 +583,9 @@ pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_t
                     for part in a.label.split('/').chain(name.split('/')) {
                         base.push(crate::safe(part));
                     }
+                    if crate::claim(&base, &format!("{}/{name}", a.label)).is_err() {
+                        continue; // another entry has this file: the loop below says so
+                    }
                     match pk.program(&name, None) {
                         Ok(text) => {
                             write(&with_ext(&base, "c"), text.as_bytes())?;
@@ -622,18 +625,26 @@ fn name_like(t: &str) -> bool {
 }
 
 /// joaat -> name for reading: the executable's strings (`joaat_names`) and every part and stem of the name list's
-/// names. For what people read (convert's XML, the viewer, the decompiler); code that looks for a member by its
-/// hash keeps `joaat_names`.
+/// names. Of two names with one hash the executable's stays, then one without a dot, then the first by the alphabet:
+/// the same one in every run. For what people read (convert's XML, the viewer, the decompiler); code that looks for a
+/// member by its hash keeps `joaat_names`.
 pub fn dictionary(ctx: &Ctx, exe: &Path) -> HashMap<u32, String> {
     let mut joaat = joaat_names(exe).unwrap_or_default();
+    let mut listed: HashMap<u32, &str> = HashMap::new();
     for n in ctx.names.all() {
         for part in n.split('/') {
             for t in [part, part.split('.').next().unwrap_or(part)] {
                 if name_like(t) {
-                    joaat.entry(hash::joaat(t)).or_insert_with(|| t.to_string());
+                    let has = listed.entry(hash::joaat(t)).or_insert(t);
+                    if (t.contains('.'), t) < (has.contains('.'), *has) {
+                        *has = t;
+                    }
                 }
             }
         }
+    }
+    for (h, t) in listed {
+        joaat.entry(h).or_insert_with(|| t.to_string());
     }
     joaat
 }
@@ -687,6 +698,57 @@ fn report(ctx: &Ctx, n: &Count) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two script programs whose names differ only after the first dot, in a made-up archive: each `.c` holds its own.
+    #[test]
+    fn scripts_with_one_first_name_convert_to_their_own_text() {
+        use vicerpf_core::rpf::{COL_LOC, COL_NAME};
+        let mut exts = vec![""; SCRIPT as usize + 1];
+        (exts[0], exts[SCRIPT as usize]) = ("rpf", "zscript");
+        let mut ctx = Ctx { exe: vicerpf_core::exe::Exe::with_exts(&exts), ..crate::modpack::tests::ctx() };
+        for n in ["lib", "lib.extra"] {
+            ctx.names.add(n);
+        }
+        // `return 1;` and `return 2;`
+        let gives = |hash, op| crate::decompile::tests::program(hash, (vec![131, 0, 0, op, 0, 145, 0], Vec::new()), &[]);
+        let dir = std::env::temp_dir().join(format!("vicerpf-script-names-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (path, out) = (dir.join("a.rpf"), dir.join("out"));
+        crate::modpack::tests::archive(&ctx, &path, &[(COL_LOC, 24), (COL_NAME, 8)], vec![("lib", Some(SCRIPT), gives(1, 34)), ("lib.extra", Some(SCRIPT), gives(2, 35))]);
+        run(&ctx, Path::new(""), path.to_str().unwrap(), &out, false, false, false, None).unwrap();
+        let text = |name: &str| {
+            let mut dirs = vec![out.clone()];
+            while let Some(d) = dirs.pop() {
+                for f in std::fs::read_dir(d).unwrap().map(|f| f.unwrap().path()) {
+                    if f.is_dir() {
+                        dirs.push(f);
+                    } else if f.file_name().unwrap() == name {
+                        return std::fs::read_to_string(f).unwrap();
+                    }
+                }
+            }
+            panic!("no {name}");
+        };
+        let (one, two) = (text("lib.zscript.c"), text("lib.extra.zscript.c"));
+        assert!(one.contains("// program 00000001 (lib)") && one.contains("return 1;"), "{one}");
+        assert!(two.contains("// program 00000002 (lib.extra)") && two.contains("return 2;"), "{two}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Two names of the list with one joaat: the text shows the same one in every run, whatever order the list gives.
+    #[test]
+    fn a_hash_two_names_share_reads_the_same_every_time() {
+        let h = hash::joaat("cold_door_29");
+        assert_eq!(h, hash::joaat("red_door_590"));
+        for _ in 0..16 {
+            // each list has an order of its own
+            let mut ctx = crate::modpack::tests::ctx();
+            for n in ["x/red_door_590", "x/cold_door_29"] {
+                ctx.names.add(n);
+            }
+            assert_eq!(dictionary(&ctx, Path::new("")).get(&h).map(String::as_str), Some("cold_door_29"));
+        }
+    }
 
     /// Every texture of every store converts as `convert` writes it, or is one vicerpf does not read (VICERPF_GAME_DIR;
     /// VICERPF_STORES= a part of the stores' paths, to run in parts).
