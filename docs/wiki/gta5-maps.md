@@ -199,7 +199,7 @@ If you didn't save it, open **Teleport**, **Places (the map's regions)**, **Go t
 
 If you end up under the floor or in a wall, use **Up 5 m** on the **Teleport** page. **No-clip** on the same page lets you fly around the map.
 
-GTA VI's own light doesn't reach into an interior. The command hangs ceiling lamps where the mod has a light right under the ceiling. Since 0.12.0. If a room is dark, go about 400 m away and come back. That helped in our runs.
+GTA VI's own light doesn't reach into an interior. The command hangs ceiling lamps where the mod has a light right under the ceiling. Since 0.12.0. If a room is dark, hang a lamp there with [`--lamp`](gta5-map-commands.md#lamps).
 
 If a room has no lamp at all, convert the map again with [`--lamp`](gta5-map-commands.md#lamps) and a point at its ceiling.
 
@@ -241,7 +241,7 @@ In the game:
 | You fall through the floor | The mod has no collision for it, or you left it out with `--skip`. |
 | You walk through a wall or a door | The model has no collision that the game uses. The command names those models. |
 | Something is plain grey | Its picture isn't in the mod. The command names the picture. If it's GTA V's own, [export the `.ytd` that has it](#models-that-are-gta-vs-own). |
-| A room is dark | Go about 400 m away and come back. If it stays dark, hang a lamp there with [`--lamp`](gta5-map-commands.md#lamps). |
+| A room is dark | Hang a lamp there with [`--lamp`](gta5-map-commands.md#lamps). |
 | A lamp hangs where you don't want one | Convert it again with `--no-lamps`, or give the spots yourself with `--lamp`. |
 | It floats, or it's in the ground | Convert it again with another z. |
 
@@ -249,7 +249,7 @@ In the game:
 
 ## What to expect
 
-A garage made with this command was in the game, under larp. The player stood on its floor, and it came and went by distance. A house was in too, and the lamps lit its rooms at night. In some runs, lamps were missing until the player had gone 400 m away and come back. Your map can still go wrong in a way we haven't seen.
+A garage made with this command was in the game, under larp. The player stood on its floor, and it came and went by distance. A house was in too, and the lamps lit its rooms at night. In our last run, all of them were lit on the first visit. Your map can still go wrong in a way we haven't seen.
 
 What will be different from the map in GTA V:
 

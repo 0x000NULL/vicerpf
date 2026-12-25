@@ -84,7 +84,6 @@ A map that does go in isn't the same as in GTA V either:
 - Rooms can be very dark, also by day. The house we looked at had no lamp in it.
 - The place can stand on its own block of ground, above the ground of GTA VI. You can fall off its edge.
 - On a very large map, big parts can be missing, and the window doesn't say so. There may also be nothing near the spot the window gives you.
-- Lamps can be missing until you go about 400 m away and come back.
 
 ### Handling
 

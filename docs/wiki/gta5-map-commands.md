@@ -67,7 +67,7 @@ Since 0.12.0, the command hangs one of the game's ceiling lamps at each light of
 
 To pick the spots yourself, give `--lamp` once for each. The point is one of GTA VI, at the ceiling. Then only those are hung. `--no-lamps` hangs none.
 
-In the game the lamps lit the rooms of a house at night. In some runs, lamps were missing until the player had gone 400 m away and come back. We changed how the lamps load after that, and that change hasn't been in the game yet.
+In the game the lamps lit the rooms of a house at night. In our last run, all 7 rooms were lit on the first visit, and again after the player had gone 480 m away and come back. That was one house.
 
 ### Files from your own GTA V
 
