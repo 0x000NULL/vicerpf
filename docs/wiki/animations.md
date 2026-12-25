@@ -22,6 +22,10 @@ You get one `.glb` with the model, its skeleton and the walk.
 4. Name the file after the clip, with `.glb` at the end, and put it in the clip's folders in your mod: `mymod\anim.rpf\...\<clip>.zcd.glb`.
 5. [Install the folder](how-a-mod-is-laid-out.md#build-and-install-it).
 
+## Cutscenes
+
+Since 0.15.0 this also works with the animations of a cutscene, which end in `.zad`. Give the `.zad` to `--clip` and name your file `<name>.zad.glb`. It hasn't been tried in the game yet.
+
 ## Limits
 
 - The clip keeps its bones, its number of frames and its length.

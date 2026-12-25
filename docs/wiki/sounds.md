@@ -18,7 +18,7 @@ You get files like `000_00919f1e.opus`. The first number is the sound's place in
 
 Save your sound under the same name in the same folder. It can be a `.wav`, `.ogg`, `.flac`, `.mp3` or `.opus` file. vicerpf turns it into what the pack needs. It also measures the loudness again, so your sound plays at its own level.
 
-In 0.9.9 about one sound in three stops vicerpf with `panicked at src\sound.rs`. It depends on the length only. Make the sound 10 ms longer or shorter (480 samples at 48 kHz), or make the `.opus` file yourself.
+In versions before 0.11.0, about one sound in three stops vicerpf with `panicked at src\sound.rs`. It depends on the length only. Make the sound 10 ms longer or shorter (480 samples at 48 kHz), or make the `.opus` file yourself.
 
 Keep only the sounds you changed, then [install the folder](how-a-mod-is-laid-out.md#build-and-install-it). Two files for the same sound are an error, so delete `000_00919f1e.opus` when you add `000_00919f1e.wav`.
 
@@ -39,5 +39,5 @@ A file called `new_<name>.wav` adds a sound to the pack. The game only plays it 
 ## Limits
 
 - Some packs are loaded whole and can't get bigger: 746 of 5,125. A longer or new sound in one of those is refused, and the message says so. Use a sound that's as long or shorter.
-- Two rare sound formats don't convert. vicerpf names the format and writes the other sounds.
+- 1,818 engine sounds come out as `.xma`, and 227 reverbs as `.wav`. That's since 0.15.0. You can't replace them yet. ffmpeg turns an `.xma` into a `.wav`: `ffmpeg -i sound.xma sound.wav`.
 - A change in `audio.rpf` makes a copy of that whole archive, which is about 28.5 GB. Check your free space first. [Loose files](loose-files.md) can avoid that.

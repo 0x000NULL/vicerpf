@@ -25,13 +25,50 @@ vicerpf convert "D:\Games\GTA6\data.rpf\data\lang\american_final.rpf\sfh_taxi.zl
 | Model | glTF, `.glb` | In part, see [Models](models.md) |
 | Clip | glTF with a model, `.glb` | See [Animations](animations.md) |
 | Script | C text and `.asm` | No, see [Scripts](scripts.md) |
+| Collision, `.zbn` | glTF, `.glb` | No |
+| Where people can walk, `.znv` | glTF, `.glb`, and JSON | No |
+| Height map, `.zhdat` | PNG | No |
 | Shader file, `.fxdb` | JSON | No |
+
+## More kinds, since 0.15.0
+
+vicerpf can put these back into the game's files after you edit them. None of them has been tried in the game yet, so keep a copy of your mods folder.
+
+| In the game | You get | What you can change |
+|---|---|---|
+| Menu, `.gfx` | `.swf`, for a Flash tool | The movie. Its pictures are in the `.ztd` with the same name. |
+| Animation network, `.mrf` | JSON | Everything. It says which animations a person plays and how they blend. |
+| Frame filter, `.zfd` | JSON | Everything. It says how much each bone counts in a blend. |
+| Things that break, `.zft` | JSON, beside the model | What it takes to break a piece, its health, and how far a door turns or slides |
+| Particle effects, `.zpt` | JSON | The numbers and textures. You can't add or take out effects. |
+| Cutscene animations, `.zad` | JSON, and `.glb` with `--clip` | The `.glb`, see [Animations](animations.md) |
+
+Put the edited file in your mod under the name `convert` gave it.
+
+These are only to look at. They can't go back in:
+
+| In the game | You get |
+|---|---|
+| Clips as numbers, `.zcd` | JSON. It's about 20 times as big as the clip. |
+| Motions, motion matchers and pose sets, `.zpm`, `.zmmd`, `.zpmd` | JSON |
+| Rigs and joint limits, `.zrd`, `.zjd` | JSON |
+| Face shapes and what moves them, `.zfid`, `.ztsl`, `.zcg`, `.zcps` | JSON |
+| Cloth, ropes and hair, `.zsm`, `.zsmam` | JSON, and `.glb` when there is something to draw |
+| Air, ground and water, `.zsp` | JSON |
+| Ray tracing, `.zbdr`, `.zbft`, `.zbdd` | JSON |
+| Surface masks, `.zmsk` | PNG and JSON |
+| Doors and steering wheels of cars, `.zasd` | JSON |
+| Audio settings, `.dat<number>.rel` | JSON |
+| Small tables, `.ztdup`, `.spsdb`, `.zdatb`, `imposterextents.dat` | JSON |
+
+What some of the values mean isn't known. They show as a hash, a number or bytes.
 
 ## Options
 
 - `--dds` writes textures as DDS with all their sizes.
 - `--wav` writes sounds as WAV.
 - `--join`, `--skeleton` and `--clip` are for people and animations. [Models](models.md) and [Animations](animations.md) show how to use them.
+- `--face` adds the expressions of a head to its model, as shape keys. Only 201 heads have them, and changed expressions can't go back in. Since 0.15.0.
 
 For one texture of a store, put its name after the store:
 
@@ -52,6 +89,6 @@ The last line counts each kind of file. It ends like this:
 ## Limits
 
 - Some textures have no PNG form, like cube maps and those with floating-point colors. They come out as DDS. Eight volume textures and one array don't convert.
-- 2,045 sounds use two rare formats that don't convert.
+- 2,045 sounds use two rare formats. Since 0.15.0 they come out, but [they can't go back in](sounds.md#limits).
 - Hair on people is a simple stand-in.
 - You get the most detailed version of a model, not the ones for far away.
