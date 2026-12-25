@@ -248,6 +248,9 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
         // a small table, known by what is in it (src/tables.rs)
         write(&with_ext(base, "json"), crate::tables::to_json(data, &|h| ctx.names.get(h).map(str::to_string))?.as_bytes())?;
         n.json += 1;
+    } else if name.ends_with(&pf.ext("asd")) {
+        write(&with_ext(base, "json"), crate::zasd::to_json(data, dict)?.as_bytes())?;
+        n.json += 1;
     } else if name.ends_with(&pf.ext("rd")) && virt > 0 {
         // animation rigs: what goes in, what comes out and the program between them (src/rig.rs)
         let d = data.get(..virt as usize).context("shorter than its virtual block")?;

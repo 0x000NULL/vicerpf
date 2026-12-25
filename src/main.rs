@@ -104,6 +104,7 @@ mod ydr;
 mod yft;
 mod ymap;
 mod ytd;
+mod zasd;
 mod zbn;
 
 use vicerpf_core::{exe, hash, names, rpf, verify, write};

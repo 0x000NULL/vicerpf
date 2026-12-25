@@ -839,7 +839,7 @@ other PSO resources) does not apply to them, and vicerpf lists them:
 | 93 | zfc | PSIN files (20 of 20) | 211 files | 0x141CA01B0, called at 0x1459A86BE; 0x1461CF6B0, written by 0x141CA01B0 | 0x142221460 | PSIN to XML and back |
 | 94 | zlfc | PSIN files (20 of 20) | 80 files | 0x141CA01B0, jumped to at 0x1459A86DB; 0x1461CF6B0, written by 0x141CA01B0 | 0x142221460 | PSIN to XML and back |
 | 95 | zcg | a resource: a compute graph, a list of matrix commands (Types 95 and 114 below) | 518 resources | 0x145B8CFA0, 0x14633C920 (0x145B8CF70) | 0x141FCA920 | to JSON (src/graph.rs) |
-| 96 | zasd | a file: an object at its start with a table of 30,683 offsets the store turns into pointers (Type 96 below) | 1 file | 0x145CEFEC0, 0x14633C800 (0x142B8FB20) | 0x145AD02B0 | lists |
+| 96 | zasd | a file: an object at its start with a table of 30,683 offsets the store turns into pointers (Type 96 below) | 1 file | 0x145CEFEC0, 0x14633C800 (0x142B8FB20) | 0x145AD02B0 | to JSON (src/zasd.rs) |
 | 97, 98 | rdb, zfbs | no entry | none | none | | |
 | 99 | zcps | a resource: two records of array pointers (Type 99 below) | 98 resources | 0x145CF1850, 0x14633D7E0 (0x142B94140) | 0x141855600 | to JSON (src/graph.rs) |
 | 100 | zsp | a resource: an octree of free space (Free space (type 100) below) | 27,482 resources | 0x14257B340, 0x1461FD4E0, written by the constructor | 0x1412E82B0 | JSON (src/freespace.rs) |
@@ -1843,13 +1843,36 @@ textures, buffers and constant buffer variables are not in the file; `convert` n
 executable's strings hash to (454 of 18,991 texture and buffer records in final) and writes the rest
 as 0x and the hash.
 
-#### Type 96 (zasd)
+#### Type 96 (zasd; src/zasd.rs)
 
 One file, 2,702,384 bytes, in script.rpf. The place function 0x145AD02B0 builds the object in place at
 the file's start (0x145AD0330: 0x145AD0360 writes the object vtable 0x14655E520), then 0x141D2D910: when
 the u32 +0x10 is 0 (else `int3`, 0x141D2D9B0) it adds the object's address to each of u32 +0x14 u64
 values from +0x28, so that offsets become pointers. In the file +0x10 is 0 and +0x14 is 30,683, and the
-offsets ascend from 0x3BF00, where their table ends, to 0x293C00. What they point at is not decoded.
+offsets ascend from 0x3BF00, where their table ends, to 0x293C00.
+
+The file holds saved script objects. Each offset is an element, and the elements follow each other to the end of the file,
+each filled up with zeros to 16 bytes:
+
+| Offset | Meaning |
+|---|---|
+| 0x00 | u32 the joaat of its name for a root, 0 for the rest |
+| 0x04 | u16 0 |
+| 0x06 | u16 0 to 8 or 0xFFFF on roots, 0 on the rest. Not known. |
+| 0x08 | u32 the hash of its type, or 0x14 for an array |
+| 0x0C | u32 0 |
+| 0x10 | an object: its fields |
+| 0x10 | an array: u32 count, u32 the same count, u32 the bytes of an item, u32 0x10000 when the items are references, u64 0, u32 the type of an item, u32 0, then the items |
+
+A reference is a u32, the offset of an element plus 8, and the u32 0x71717171. It lies on 8 bytes. The file has 30,200 of them,
+each to another element, and none to one of the 483 roots. So each root is a tree of its own.
+
+375 roots have the type 0xC48AB516 and are the vehicles' sets. 294 of their names are known, like `sedna` and `airbus`. The first field
+is the name of a parent set. Below it are the drivers, like how far a door is open, and the joints each one moves, with keys of
+type 0xB066759F: f32 the driver's value from 0 to 1, then 4 floats.
+
+The file has no names or types for the fields. `convert` writes a field as a number when all its values in the file fit one.
+Not known: the u16 at +6 and what the other 22 types of root are for.
 
 #### Types 64, 104 and 105 (mrf, zmsk, zhdat): files the store reads from memory
 
