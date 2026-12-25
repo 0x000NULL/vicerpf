@@ -486,7 +486,8 @@ What it writes depends on what the entry holds:
   or stops, and what it compares to pick one. Each of the `features` is a `bone` with what a difference in its `position`,
   `rotation` or `velocity` costs, or the `root_path`, the way the ped still has to go. `measured_from` is the place on the body
   the bones are measured from. Each of the `clips` has its `dictionary` and the `ranges` that count, `from` and `to` in
-  seconds. The game picks by numbers made from the clips, and those stay the old ones when you change a clip. For reading only.
+  seconds. The game picks by numbers made from the clips, and those stay the old ones when you change a clip. `mod pack` takes changed costs
+  and `flags` back.
 - Pose sets (`.zpmd`) go to `<entry>.json`: the `poses` the game compares a ped with, each with its clip and a point for each
   bone, and the `weights` of the bones. For reading only.
 - Navmeshes (`.znv`, one for each 128 m square, and one for a vehicle peds can walk in) go to `<entry>.glb`, with a part for each kind
@@ -896,6 +897,12 @@ UTF-8. A refusal names the file and says what to give instead.
   twice, as keys and baked into a small texture, and vicerpf bakes a changed one again. The numbers of such a curve go from
   -65504 to 65504, because the texture holds no more. Two mods can each change numbers of one file. An unedited one
   gives back the entry's own bytes. Not tried in the game yet.
+- `<entry>.json`, motion matchers (`.zmmd`): the costs and flags written in place. You can change what a `position`, `rotation`,
+  `velocity` or other part of a feature costs, from 0 up, and the `flags` of a range. A higher cost makes the game look for a clip
+  that is closer in that part. Only how the costs compare counts, so vicerpf scales them to add up to 1 again, and at least one has to be
+  above 0. A range with `flags` 0 is never picked. Any other change is an error: the clips, the ranges, the bones and `measured_from`
+  stay as they are. Two mods can each change numbers of one file. An unedited one gives back the entry's own bytes. Not tried in the
+  game yet.
 - A sound from any common file: `<NNN_hash>.wav` (PCM of 8 to 32 bits, or float, any rate and channels),
   `.ogg` (Ogg Vorbis), `.flac` or `.mp3` is decoded (lewton, claxon, puremp3), given the stream's channels
   (mono is the average) and rate (linear interpolation), and encoded as the stream holds it: Ogg Opus in

@@ -8,6 +8,7 @@
 //! - `<entry>.json` (fragment, `.zft`): the numbers of its pieces, written in place, `fragment::apply`.
 //! - `<entry>.json` (particle effects, `.zpt`): numbers and hashes, written in place, and the curves baked again from
 //!   them, `particles::apply`.
+//! - `<entry>.json` (motion matchers, `.zmmd`): weights and flags, written in place, `matcher::apply`.
 //! - `<entry>.xml` (PSIN data, or a PSO resource that is not a text table): values, written in place,
 //!   `pso::apply`.
 //! - `<entry>.xml` (RBF0 data): the file written again from the XML, `rbf::apply`.
@@ -130,6 +131,16 @@ pub fn entry(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
                 edits.extend(crate::particles::edits(data, virt as usize, &utf8(&read(p)?, p)?).with_context(|| format!("{name}: {}", p.display()))?);
             }
             crate::particles::apply(data, virt as usize, &edits).with_context(|| name.to_string())
+        }
+        _ if virt > 0 && name.ends_with(&platform.ext("mmd")) && !files.is_empty() && files.iter().all(|f| f.0 == ".json") => {
+            let (block, rest) = data.split_at_checked(virt as usize).with_context(|| format!("{name}: shorter than its virtual block"))?;
+            let mut edits = Vec::new();
+            for (_, p) in &files {
+                edits.extend(crate::matcher::edits(block, &utf8(&read(p)?, p)?).with_context(|| format!("{name}: {}", p.display()))?);
+            }
+            let mut out = crate::matcher::apply(block, &edits).with_context(|| name.to_string())?;
+            out.extend_from_slice(rest);
+            Ok(out)
         }
         [(m, p)] if m == ".swf" && crate::menu::is_menu(data) => {
             crate::menu::from_swf(data, &read(p)?).with_context(|| format!("{name}: {}", p.display()))

@@ -3914,9 +3914,11 @@ The rows (built by 0x144823CF0), 0x128 bytes for kind 1 and 0x158 for kind 3:
 | 0x68 | array | none or one u32, not known |
 | 0x7C | u32 | a hash of the features |
 | 0x80, 0x82 | u16 | the bytes of a row's numbers as f32, rounded up to 32 and not |
-| 0x90 | array | u32 flags for each row: a search passes over a row that has none of the flags it wants |
+| 0x90 | array | u32 flags for each row: a search passes over a row that has none of the flags it wants. In the game's files all rows of a range have the same |
 | 0xA0 | array | what each row was measured from, 0x30 bytes: rotation, position, scale; empty in kind 3 |
 | 0xB0 | array | the weights of the numbers, f32 in steps of 32 bytes; they add up to 1 and the ones left over are 0 |
+| 0xC0 | f32 | what the weights added up to before they were scaled to 1: a weight times this is a round number in all 180 |
+| 0xC4 | f32 | 1.0, the distance is multiplied by it |
 | 0xC8 | u8 | the kind: 1 (149 matchers) or 3 (31) |
 | 0xE8 | array | the numbers as half floats, in units of 32 bytes |
 
@@ -3926,7 +3928,7 @@ Kind 1 has row after row, each in whole units of 16 numbers. The rows are counte
 +0xFC and the units of a row at u32 +0x100. 0x14211BFE0 looks at every row.
 
 Kind 3 has units of two numbers of eight rows. The rows are at u32 +0x128, the units for eight rows at u16 +0x12C and the numbers of
-a row at u16 +0x12E. The array at +0xF8 is the order the numbers are in. The array at +0x108 has three levels of 0x20
+a row at u16 +0x12E. The array at +0xF8 is the order the numbers are in, and only decides how soon a box can be passed over. The array at +0x108 has three levels of 0x20
 bytes, each an array of the least and an array of the most of every number: a box of 4,096, of 256 and of 16 rows. The
 game passes over a box that can't be closer than the best row so far (0x141981AD0). All 31 have the exact least and most of their rows.
 
@@ -3971,7 +3973,9 @@ clip (17 of 17 poses).
 To compare two poses the game turns one about the z axis and moves it until it fits best (0x1416B4130), and takes the
 weighted mean of the squared distances (0x141A03890).
 
-All 143 files read. Writing a changed matcher back is not done: its rows would have to be made again from its clips.
+All 143 files read. The weights and the flags of a matcher are written back in place, and all 142 files come back the same when
+nothing is changed. The hash at +0x7C does not cover the weights: 3 of its 23 values have more than one set of them. Changed
+clips, bones or ranges are not written, because the rows would have to be made again from the clips.
 
 ### AWC sounds (untyped entries `.awc`, by the magic `ADAT`; src/awc.rs)
 

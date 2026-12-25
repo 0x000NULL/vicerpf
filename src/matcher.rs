@@ -1,14 +1,15 @@
 //! Motion matchers (`.zmmd`) and pose sets (`.zpmd`), to JSON: which clips the game may pick a movement from, what it
 //! compares to pick one, and the poses it knows a ped by. The layout is in docs/FORMAT.md (Motion matchers and
-//! pose sets). Read only: the rows of a matcher are made from its clips, and they are checked here but not written.
+//! pose sets). The weights of a matcher and the flags of its clips go back into the file, in place. Its rows are made
+//! from its clips: they are checked here but not written.
 
 use crate::animdict::text;
 use crate::clip::{f32_at, ptr, u16_at, u32_at};
 use crate::framefilter::take;
 use crate::psin::Dict;
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use vicerpf_core::hash::joaat;
 use vicerpf_core::names::joaat_from;
 
@@ -56,6 +57,10 @@ struct Range {
     start: f32,
     rate: f32,
     rows: u32,
+    /// A search asks for some bits, and passes over a row that has none of them.
+    flags: u32,
+    /// Where the flags are: the same ones for each row.
+    at: usize,
 }
 
 #[derive(Debug, PartialEq)]
@@ -71,6 +76,8 @@ struct Matcher {
     name: String,
     rows: usize,
     numbers: usize,
+    /// Where the weights are, one for each number.
+    weights: usize,
     /// The rows are in boxes, and a box that is too far off is passed over.
     boxes: bool,
     frame: Option<Frame>,
@@ -196,8 +203,6 @@ fn matchers(d: &[u8]) -> Result<(String, Vec<Matcher>)> {
 
 fn matcher(left: &mut Left, m: usize, name: String) -> Result<Matcher> {
     let d = left.0;
-    let clips = clips(left, m)?;
-    let rows: usize = clips.iter().flat_map(|c| &c.ranges).map(|r| r.rows as usize).sum();
     let s = ptr(d, m + 0x20).context("no rows to search")?;
     let boxes = match d.get(s + 0xC8).context("its rows run past the end")? {
         1 => false,
@@ -205,10 +210,13 @@ fn matcher(left: &mut Left, m: usize, name: String) -> Result<Matcher> {
         k => bail!("rows of kind {k}, which no file of the game has"),
     };
     left.span(s, 1, if boxes { 0x158 } else { 0x128 })?;
+    let flags = left.array(s + 0x90, 4)?;
+    let clips = clips(left, m, flags)?;
+    let rows = flags.0;
     let bones = left.bones(ptr(d, s + 0x28).context("no skeleton")?)?;
     let frame = ptr(d, s + 0x30).map(|f| frame(left, f)).transpose().context("the place its rows are measured from")?;
-    let (blocks, weights) = left.array(s + 0xB0, 32)?;
-    let weights: Vec<f32> = (0..8 * blocks).map(|i| number(d, weights + 4 * i)).collect::<Result<_>>()?;
+    let (blocks, costs) = left.array(s + 0xB0, 32)?;
+    let weights: Vec<f32> = (0..8 * blocks).map(|i| number(d, costs + 4 * i)).collect::<Result<_>>()?;
     let (n, at) = left.array(s + 0x38, 8)?;
     let (mut features, mut numbers) = (Vec::new(), 0);
     for i in 0..n {
@@ -233,16 +241,17 @@ fn matcher(left: &mut Left, m: usize, name: String) -> Result<Matcher> {
         let order: HashSet<u32> = (0..n).map(|i| u32_at(d, at + 4 * i)).collect::<Result<_>>()?;
         ensure!(n == numbers && order.len() == n && order.iter().all(|i| (*i as usize) < n), "the order of its numbers is not one");
     }
-    Ok(Matcher { name, rows, numbers, boxes, frame, features, clips, bones })
+    Ok(Matcher { name, rows, numbers, weights: costs, boxes, frame, features, clips, bones })
 }
 
-/// The clips of the matcher at `m` and the rows made from each.
-fn clips(left: &mut Left, m: usize) -> Result<Vec<Clip>> {
+/// The clips of the matcher at `m` and the rows made from each. `flags` is how many flags there are, one for each row, and where.
+fn clips(left: &mut Left, m: usize, flags: (usize, usize)) -> Result<Vec<Clip>> {
     let d = left.0;
     let (n, at) = left.array(m + 0x50, 0x18)?;
     let (rows, first) = left.array(m + 0x60, 4)?;
     let first: Vec<u32> = (0..rows).map(|i| u32_at(d, first + 4 * i)).collect::<Result<_>>()?;
     ensure!(rows == n + 1 && first[0] == 0 && first.windows(2).all(|w| w[0] < w[1]), "the first rows of its {n} ranges are not in order");
+    ensure!(first[n] as usize == flags.0, "{} rows with {} flags", first[n], flags.0);
     let (ends, start) = left.array(m + 0x70, 2)?;
     let start: Vec<usize> = (0..ends).map(|i| Ok(u16_at(d, start + 2 * i)? as usize)).collect::<Result<_>>()?;
     ensure!(start.first() == Some(&0) && start.last() == Some(&n) && start.windows(2).all(|w| w[0] < w[1]), "the ranges of its clips are not in order");
@@ -264,7 +273,9 @@ fn clips(left: &mut Left, m: usize) -> Result<Vec<Clip>> {
         let ranges = (start[c]..start[c + 1]).map(|i| {
             let o = at + 0x18 * i;
             ensure!(u32_at(d, o + 12)? as usize == c, "range {i} is of another clip");
-            let r = Range { start: number(d, o)?, rate: number(d, o + 4)?, rows: first[i + 1] - first[i] };
+            let (rows, from) = (first[i + 1] - first[i], flags.1 + 4 * first[i] as usize);
+            let r = Range { start: number(d, o)?, rate: number(d, o + 4)?, rows, flags: u32_at(d, from)?, at: from };
+            ensure!(d[from..from + 4 * rows as usize].chunks_exact(4).all(|f| f == &d[from..from + 4]), "range {i} has rows with other flags");
             ensure!(r.rate > 0.0, "range {i} has {} rows a second", r.rate);
             Ok(r)
         }).collect::<Result<_>>()?;
@@ -419,7 +430,7 @@ pub fn to_json<'a>(d: &[u8], names: &Dict, all: impl Iterator<Item = &'a str>) -
             let ranges: Vec<String> = c.ranges.iter().map(|r| {
                 let rate = r.rate as f64;
                 let from = (r.start as f64 * rate).round_ties_even() / rate;
-                format!("{{\"from\": {}, \"to\": {}, \"rate\": {}, \"rows\": {}}}", second(from), second(from + (r.rows - 1) as f64 / rate), r.rate, r.rows)
+                format!("{{\"from\": {}, \"to\": {}, \"rate\": {}, \"rows\": {}, \"flags\": {}}}", second(from), second(from + (r.rows - 1) as f64 / rate), r.rate, r.rows, r.flags)
             }).collect();
             let dict = known(c.dictionary, dicts.get(&c.dictionary).copied());
             format!("{{\"dictionary\": {dict}, \"clip\": {}, \"ranges\": [{}]}}", known(c.name, (names.0)(c.name).as_deref()), ranges.join(", "))
@@ -427,8 +438,137 @@ pub fn to_json<'a>(d: &[u8], names: &Dict, all: impl Iterator<Item = &'a str>) -
         lines.push(format!("\"clips\": {}", block(&clips, '[', ']', "      ")));
         block(&lines, '{', '}', "    ")
     }).collect();
-    let units = "a range of a clip is in seconds; a feature's numbers are what a difference in it costs, of 1 for a whole row";
+    let units = "a range of a clip is in seconds; a feature's numbers are what a difference in it costs, of 1 for a whole row; a search passes over a range that has none of the flags it asks for";
     Ok(format!("{{\n  \"name\": {},\n  \"units\": {},\n  \"matchers\": {}\n}}\n", quoted(&name), quoted(units), block(&out, '[', ']', "  ")))
+}
+
+/// A step into JSON: the name of a member or the place in a list.
+#[derive(Clone, Debug, PartialEq)]
+enum Step {
+    Key(String),
+    At(usize),
+}
+
+/// A number of a matcher that is to be changed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Edit {
+    /// The weights of a matcher from one of its numbers on.
+    Weights { matcher: usize, first: usize, to: Vec<f32> },
+    /// The flags of so many rows, from an offset on.
+    Flags { at: usize, rows: usize, to: u32 },
+}
+
+/// Whether two texts of the JSON say the same: a name says the same as its hash.
+fn says(old: &str, new: &str) -> bool {
+    let hash = |s: &str| s.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok());
+    old == new || hash(old).is_some_and(|h| hash(new).map_or_else(|| [joaat(new), joaat_from(DICTIONARY, new)].contains(&h), |n| n == h))
+}
+
+/// The numbers and texts of `new` that are not those of `old`, each with the way to it. The weights of a part are one of them,
+/// whether they are a number or a list.
+fn changed<'a>(path: &mut Vec<Step>, old: &Value, new: &'a Value, out: &mut Vec<(Vec<Step>, &'a Value)>) -> Result<()> {
+    let part = path.len() == 5 && path[2] == Step::Key("features".into());
+    match (old, new) {
+        (Value::Object(a), Value::Object(b)) => {
+            if let Some(k) = b.keys().find(|k| !a.contains_key(*k)).or_else(|| a.keys().find(|k| !b.contains_key(*k))) {
+                bail!("{}{k} is {}", way(path), if b.contains_key(k) { "not in the game's file" } else { "missing" });
+            }
+            for (k, v) in b {
+                path.push(Step::Key(k.clone()));
+                changed(path, &a[k], v, out)?;
+                path.pop();
+            }
+        }
+        (Value::Array(a), Value::Array(b)) if !part => {
+            ensure!(a.len() == b.len(), "{}a list of {} where the game's file has {}: nothing can be added or taken out", way(path), b.len(), a.len());
+            for (i, (x, y)) in a.iter().zip(b).enumerate() {
+                path.push(Step::At(i));
+                changed(path, x, y, out)?;
+                path.pop();
+            }
+        }
+        (Value::String(a), Value::String(b)) if says(a, b) => {}
+        (Value::Number(a), Value::Number(b)) if a.as_f64() == b.as_f64() => {}
+        _ if old == new => {}
+        _ => out.push((path.clone(), new)),
+    }
+    Ok(())
+}
+
+/// The way to a place of the JSON, for a message.
+fn way(path: &[Step]) -> String {
+    let steps: Vec<String> = path.iter().map(|s| match s { Step::Key(k) => k.clone(), Step::At(i) => i.to_string() }).collect();
+    if steps.is_empty() { String::new() } else { format!("{}: ", steps.join("/")) }
+}
+
+/// What the JSON of a `.zmmd` changes in the file with the virtual block `d`: weights of features and flags of ranges.
+pub fn edits(d: &[u8], text: &str) -> Result<Vec<Edit>> {
+    let old: Value = serde_json::from_str(&to_json(d, &Dict(&|_| None), [].into_iter())?)?;
+    let new: Value = serde_json::from_str(text).context("not JSON")?;
+    let (list, mut found) = (matchers(d)?.1, Vec::new());
+    // the note about the units is not a part of the file
+    let note = |v: &Value| v.as_object().map(|o| Value::Object(o.iter().filter(|x| x.0 != "units").map(|(k, v)| (k.clone(), v.clone())).collect()));
+    let (old, new) = (note(&old).unwrap_or(old), note(&new).context("not the JSON of a motion matcher file")?);
+    changed(&mut Vec::new(), &old, &new, &mut found)?;
+    found.into_iter().map(|(path, v)| {
+        let edit = match &path[..] {
+            [_, Step::At(m), Step::Key(l), Step::At(f), Step::Key(part)] if l == "features" => {
+                let features = &list[*m].features;
+                let before = features[..*f].iter().flat_map(|f| &f.parts).map(|p| p.1.len()).sum::<usize>();
+                let parts = &features[*f].parts;
+                parts.iter().position(|p| p.0 == part).map(|i| {
+                    let n = parts[i].1.len();
+                    let to: Vec<f32> = match v {
+                        Value::Array(l) => l.iter().map(weight).collect::<Result<_>>()?,
+                        v => vec![weight(v)?; n],
+                    };
+                    ensure!(to.len() == n, "{} weights where it has {n} numbers", to.len());
+                    Ok(Edit::Weights { matcher: *m, first: before + parts[..i].iter().map(|p| p.1.len()).sum::<usize>(), to })
+                })
+            }
+            [_, Step::At(m), _, Step::At(c), _, Step::At(r), Step::Key(k)] if k == "flags" => {
+                let r = &list[*m].clips[*c].ranges[*r];
+                let to = v.as_u64().and_then(|x| u32::try_from(x).ok()).ok_or_else(|| anyhow!("{v} is not a whole number from 0 to {}", u32::MAX));
+                Some(to.map(|to| Edit::Flags { at: r.at, rows: r.rows as usize, to }))
+            }
+            _ => None,
+        };
+        edit.unwrap_or_else(|| Err(anyhow!("this cannot be changed: only the weights of features and the flags of ranges go back"))).with_context(|| way(&path).trim_end_matches(": ").to_string())
+    }).collect()
+}
+
+fn weight(v: &Value) -> Result<f32> {
+    v.as_f64().map(|x| x as f32).filter(|x| x.is_finite() && *x >= 0.0).with_context(|| format!("{v} is not a weight, which is a number from 0 up"))
+}
+
+/// The file with the virtual block `d` and these edits. The weights of a matcher add up to 1 in all of the game's files, so
+/// the ones of a changed matcher are scaled until they do.
+pub fn apply(d: &[u8], edits: &[Edit]) -> Result<Vec<u8>> {
+    let (list, mut out, mut touched) = (matchers(d)?.1, d.to_vec(), BTreeSet::new());
+    for e in edits {
+        match e {
+            Edit::Weights { matcher, first, to } => {
+                let at = list[*matcher].weights + 4 * first;
+                to.iter().enumerate().for_each(|(i, w)| out[at + 4 * i..][..4].copy_from_slice(&w.to_le_bytes()));
+                touched.insert(*matcher);
+            }
+            Edit::Flags { at, rows, to } => out[*at..at + 4 * rows].chunks_exact_mut(4).for_each(|f| f.copy_from_slice(&to.to_le_bytes())),
+        }
+    }
+    for m in touched.into_iter().map(|m| &list[m]) {
+        let places = || (0..m.numbers).map(|i| m.weights + 4 * i);
+        let sum: f64 = places().map(|o| f32_at(&out, o).map(f64::from)).sum::<Result<_>>()?;
+        ensure!(sum > 0.0, "{}: all of its weights are 0", m.name);
+        // the game's own are up to 0.000002 off
+        if (sum - 1.0).abs() > 1e-5 {
+            for o in places() {
+                let w = (f32_at(&out, o)? as f64 / sum) as f32;
+                out[o..o + 4].copy_from_slice(&w.to_le_bytes());
+            }
+        }
+    }
+    matchers(&out)?;
+    Ok(out)
 }
 
 /// The pose sets of a `.zpmd` as JSON, a line for each bone and each pose's point. `d` is its virtual block, `all` the names known.
@@ -558,6 +698,7 @@ mod tests {
         let s = room(&mut d, 0x158);
         point(&mut d, m + 0x20, s);
         d[s + 0xC8] = if boxes { 3 } else { 1 };
+        array(&mut d, s + 0x90, 6, &words(&[1, 1, 15, 15, 15, 2]));
         skeleton(&mut d, s + 0x28);
         let f = room(&mut d, 0x70);
         point(&mut d, s + 0x30, f);
@@ -635,8 +776,8 @@ mod tests {
             r#""measured_from": {"middle_of": {"SKEL_Pelvis": 1}, "on_ground": true}"#,
             r#"{"bone": "SKEL_L_Hand", "position": 0.125, "velocity": 0.0625}"#,
             r#"{"root_path": ["from the clip's end"], "seconds": 0, "step": 0.5, "direction_key": "0x0000ABCD", "direction": [0.25, 0.0625, 0.125]}"#,
-            r#"{"dictionary": "move@slow", "clip": "idle", "ranges": [{"from": 0, "to": 0.0333, "rate": 30, "rows": 2}]}"#,
-            r#""clip": "walk", "ranges": [{"from": 0, "to": 0.8, "rate": 2.5, "rows": 3}, {"from": 0.4, "to": 0.4, "rate": 2.5, "rows": 1}]}"#,
+            r#"{"dictionary": "move@slow", "clip": "idle", "ranges": [{"from": 0, "to": 0.0333, "rate": 30, "rows": 2, "flags": 1}]}"#,
+            r#""clip": "walk", "ranges": [{"from": 0, "to": 0.8, "rate": 2.5, "rows": 3, "flags": 15}, {"from": 0.4, "to": 0.4, "rate": 2.5, "rows": 1, "flags": 2}]}"#,
         ] {
             assert!(text.contains(line), "{line}: {text}");
         }
@@ -645,6 +786,70 @@ mod tests {
         assert!(text.contains(r#""search": "boxes""#) && text.contains(r#""measured_from": {"line_between": {"SKEL_Pelvis": 0.75, "SKEL_L_Hand": 0.25}}"#), "{text}");
         assert!(text.contains(&format!(r#"{{"dictionary": "0x{:08X}", "clip": "0x{:08X}", "#, joaat_from(DICTIONARY, "move@slow"), joaat("idle"))), "{text}");
         assert_eq!(count(&made_up(true)).unwrap(), 1);
+    }
+
+    /// The made-up matcher with one place of its JSON changed, put back in the file.
+    fn change(boxes: bool, places: &[(&str, Value)]) -> Result<Vec<u8>> {
+        let d = made_up(boxes);
+        let mut v: Value = serde_json::from_str(&to_json(&d, &Dict(&name), ALL.into_iter())?)?;
+        for (place, to) in places {
+            *v.pointer_mut(&format!("/matchers/0/{place}")).unwrap() = to.clone();
+        }
+        apply(&d, &edits(&d, &v.to_string())?)
+    }
+
+    #[test]
+    fn a_matcher_comes_back_the_same() {
+        for boxes in [false, true] {
+            let d = made_up(boxes);
+            assert!(change(boxes, &[]).unwrap() == d);
+            // names or hashes, it is the same file
+            let text = to_json(&d, &Dict(&|_| None), [].into_iter()).unwrap();
+            assert_eq!(edits(&d, &text).unwrap(), []);
+        }
+    }
+
+    #[test]
+    fn changed_flags_go_to_each_row() {
+        let new = change(false, &[("clips/1/ranges/0/flags", 0.into())]).unwrap();
+        let (old, at) = (made_up(false), matchers(&new).unwrap().1[0].clips[1].ranges[0].at);
+        assert_eq!(new[at - 8..at + 16], words(&[1, 1, 0, 0, 0, 2]));
+        assert!(new[..at] == old[..at] && new[at + 12..] == old[at + 12..]);
+    }
+
+    #[test]
+    fn changed_weights_add_up_to_1() {
+        let parts = |d: &[u8]| matchers(d).unwrap().1[0].features.iter().flat_map(|f| f.parts.clone()).map(|p| p.1).collect::<Vec<_>>();
+        for boxes in [false, true] {
+            // the hand's place counts three times as much: 0.375 more in all, and then each is scaled to 1.75 less
+            let new = change(boxes, &[("features/0/position", 0.375.into())]).unwrap();
+            assert_eq!(parts(&new), [[0.375f32 / 1.75; 3].to_vec(), [0.0625 / 1.75; 3].to_vec(), vec![0.25 / 1.75, 0.0625 / 1.75, 0.125 / 1.75]]);
+            // weights that add up to 1 are put in as they are
+            let new = change(boxes, &[("features/0/position", serde_json::json!([0.25, 0.125, 0])), ("features/1/direction", serde_json::json!([0, 0.1875, 0.25]))]).unwrap();
+            assert_eq!(parts(&new), [vec![0.25, 0.125, 0.0], vec![0.0625; 3], vec![0.0, 0.1875, 0.25]]);
+        }
+    }
+
+    #[test]
+    fn what_else_changes_says_so() {
+        let zero = [("features/0/position", 0.into()), ("features/0/velocity", 0.into()), ("features/1/direction", 0.into())];
+        for (places, says) in [
+            (&[("features/0/position", Value::from(-1))][..], "matchers/0/features/0/position: -1 is not a weight"),
+            (&[("features/0/position", serde_json::json!([1, 2]))], "2 weights where it has 3 numbers"),
+            (&zero, "all of its weights are 0"),
+            (&[("features/0/bone", "SKEL_Pelvis".into())], "matchers/0/features/0/bone: this cannot be changed"),
+            (&[("features/1/step", 1.into())], "matchers/0/features/1/step: this cannot be changed"),
+            (&[("clips/0/clip", "walk".into())], "matchers/0/clips/0/clip: this cannot be changed"),
+            (&[("clips/0/ranges/0/flags", (-1).into())], "matchers/0/clips/0/ranges/0/flags: -1 is not a whole number"),
+            (&[("clips/0/ranges/0/rows", 3.into())], "matchers/0/clips/0/ranges/0/rows: this cannot be changed"),
+            (&[("clips", serde_json::json!([]))], "matchers/0/clips: a list of 0 where the game's file has 2"),
+            (&[("features/0", serde_json::json!({"bone": "SKEL_L_Hand"}))], "matchers/0/features/0: position is missing"),
+            (&[("clips/0/ranges/0", serde_json::json!({"speed": 1}))], "speed is not in the game's file"),
+        ] {
+            let err = format!("{:#}", change(false, places).unwrap_err());
+            assert!(err.contains(says), "{says}: {err}");
+        }
+        assert!(edits(&made_up(false), "[]").is_err() && edits(&made_up(false), "{").is_err());
     }
 
     #[test]
@@ -677,6 +882,8 @@ mod tests {
     #[test]
     #[ignore = "needs the game (VICERPF_GAME_DIR)"]
     fn game_matchers() {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        let seen: [AtomicUsize; 4] = Default::default();
         crate::tests::every(&["mmd", "pmd"], |name, d, virt| {
             let d = d.get(..virt).context("shorter than its virtual block")?;
             let dict = Dict(&|_| None);
@@ -685,15 +892,46 @@ mod tests {
                 ensure!(v["pose_sets"][0]["poses"].as_array().is_some_and(|l| l.len() == 17) && pose_count(d)? == 17, "other poses");
                 return Ok(());
             }
-            let v: Value = serde_json::from_str(&to_json(d, &dict, [].into_iter())?)?;
+            let text = to_json(d, &dict, [].into_iter())?;
+            let mut v: Value = serde_json::from_str(&text)?;
             let list = matchers(d)?.1;
+            ensure!(edits(d, &text)?.is_empty() && apply(d, &[])? == d, "it does not come back the same");
             ensure!(!list.is_empty() && v["matchers"].as_array().is_some_and(|l| l.len() == list.len()), "other matchers");
             for m in &list {
                 let sum: f32 = m.features.iter().flat_map(|f| &f.parts).flat_map(|p| &p.1).sum();
                 ensure!((sum - 1.0).abs() < 1e-3, "{} has weights of {sum}", m.name);
                 ensure!(m.features.iter().flat_map(|f| &f.parts).all(|p| p.1.iter().all(|w| w == &p.1[0])), "{} has a part of several weights", m.name);
             }
+            // every weight and every range changed: nothing else in the file is another
+            let (mut may, mut n) = (vec![false; d.len()], [1, list.len(), 0, 0]);
+            for (m, v) in list.iter().zip(v["matchers"].as_array_mut().context("no matchers")?) {
+                may[m.weights..m.weights + 4 * m.numbers].fill(true);
+                for (i, (f, v)) in m.features.iter().zip(v["features"].as_array_mut().context("no features")?).enumerate() {
+                    f.parts.iter().for_each(|p| v[p.0] = (i + 1).into());
+                    n[2] += f.parts.len();
+                }
+                for (c, v) in m.clips.iter().zip(v["clips"].as_array_mut().context("no clips")?) {
+                    for (r, v) in c.ranges.iter().zip(v["ranges"].as_array_mut().context("no ranges")?) {
+                        may[r.at..r.at + 4 * r.rows as usize].fill(true);
+                        v["flags"] = (r.flags ^ 0x100).into();
+                        n[3] += 1;
+                    }
+                }
+            }
+            let new = apply(d, &edits(d, &v.to_string())?)?;
+            ensure!(new.len() == d.len() && (0..d.len()).all(|i| new[i] == d[i] || may[i]), "another byte has changed");
+            for (a, b) in list.iter().zip(&matchers(&new)?.1) {
+                let weights = |m: &Matcher| m.features.iter().flat_map(|f| f.parts.iter().map(|p| p.1[0])).collect::<Vec<_>>();
+                let (w, k) = (weights(b), b.features.iter().flat_map(|f| &f.parts).flat_map(|p| &p.1).sum::<f32>());
+                ensure!((k - 1.0).abs() < 1e-5 && w.last() > w.first() || a.features.len() == 1, "{} has weights of {k}", a.name);
+                let flags = |m: &Matcher| m.clips.iter().flat_map(|c| c.ranges.iter().map(|r| r.flags)).collect::<Vec<_>>();
+                ensure!(flags(a).iter().zip(flags(b)).all(|(a, b)| a ^ 0x100 == b), "{} has other flags", a.name);
+            }
+            seen.iter().zip(n).for_each(|(s, n)| _ = s.fetch_add(n, Relaxed));
             Ok(())
         });
+        let seen = seen.map(|n| n.into_inner());
+        println!("[files, matchers, parts, ranges] written: {seen:?}");
+        assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
     }
 }
