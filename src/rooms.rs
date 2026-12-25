@@ -1,9 +1,9 @@
 //! The rooms of a map mod, where their lamps hang, and a spot on its floor to go to.
 
-use crate::groundcut::{Budget, COLUMN, Cells, FLOOR, Face, HOLDS, LARGE, LAYER, area, box_of, look, slot};
+use crate::groundcut::{Budget, COLUMN, CellMap, CellSet, Cells, FLOOR, Face, HOLDS, LARGE, LAYER, area, box_of, look, slot};
 use crate::place::Box3;
 use anyhow::{Result, ensure};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
 
 /// Collision this far past what the mod shows still counts.
 const PAST: f32 = 3.0;
@@ -43,9 +43,9 @@ pub struct Shape {
     /// of all it shows
     around: Box3,
     /// what holds you, with its highest point in the cell
-    held: HashMap<Cell, f32>,
+    held: CellMap<Cell, f32>,
     /// what faces down, with its lowest point
-    over: HashMap<Cell, f32>,
+    over: CellMap<Cell, f32>,
     /// what faces up, and all of it that is not see-through
     floors: Cells,
     flat: Cells,
@@ -55,7 +55,7 @@ pub struct Shape {
 
 impl Shape {
     pub fn new(around: Box3) -> Self {
-        Shape { around, held: HashMap::new(), over: HashMap::new(), floors: Cells::default(), flat: Cells::default(), walls: Cells::default(), budget: Budget::new(MOST) }
+        Shape { around, held: CellMap::default(), over: CellMap::default(), floors: Cells::default(), flat: Cells::default(), walls: Cells::default(), budget: Budget::new(MOST) }
     }
 
     /// Adds some collision.
@@ -117,11 +117,13 @@ impl Shape {
     pub fn rooms(&self) -> Rooms<'_> {
         let stand = |c: &Cell| !self.held.contains_key(&up(*c, 1)) && !self.wall(*c) && !HEAD.clone().any(|k| self.solid(&up(*c, k)));
         let ceiling = |c: Cell| CEILINGS.clone().find_map(|k| self.over.get(&up(c, k)).copied());
-        let walk = self.held.keys().filter(|c| stand(c)).map(|c| (*c, ceiling(*c))).collect();
+        // a list first, so that the map has its size from the start: in the order of another map it fills up badly
+        let walk: Vec<_> = self.held.keys().filter(|c| stand(c)).map(|c| (*c, ceiling(*c))).collect();
+        let walk = walk.into_iter().collect();
         let mut out = Rooms { shape: self, walk, rooms: Vec::new() };
         let mut covered: Vec<Cell> = out.walk.iter().filter(|x| x.1.is_some()).map(|x| *x.0).collect();
         covered.sort_unstable();
-        let mut seen = HashSet::new();
+        let mut seen = CellSet::default();
         for c in covered {
             if !seen.insert(c) {
                 continue;
@@ -163,7 +165,7 @@ enum Beside {
 pub struct Rooms<'s> {
     shape: &'s Shape,
     /// where you can stand, and the ceiling above it
-    walk: HashMap<Cell, Option<f32>>,
+    walk: CellMap<Cell, Option<f32>>,
     rooms: Vec<Vec<Cell>>,
 }
 
@@ -185,8 +187,8 @@ impl Rooms<'_> {
     }
 
     /// The cells of `room` at most `most` steps from one of `from`, with how many.
-    fn spread(&self, from: &[Cell], most: i32, room: &HashSet<Cell>) -> HashMap<Cell, i32> {
-        let mut out: HashMap<Cell, i32> = from.iter().map(|c| (*c, 0)).collect();
+    fn spread(&self, from: &[Cell], most: i32, room: &CellSet<Cell>) -> CellMap<Cell, i32> {
+        let mut out: CellMap<Cell, i32> = from.iter().map(|c| (*c, 0)).collect();
         let mut todo: VecDeque<Cell> = from.iter().copied().collect();
         while let Some(c) = todo.pop_front() {
             let d = out[&c];
@@ -210,7 +212,7 @@ impl Rooms<'_> {
     pub fn lamps(&self, had: &[[f32; 3]]) -> Vec<[f32; 3]> {
         let mut out = Vec::new();
         for l in &self.rooms {
-            let room: HashSet<Cell> = l.iter().copied().collect();
+            let room: CellSet<Cell> = l.iter().copied().collect();
             // the floor under a lamp can have a table on it
             let under = |p: &[f32; 3]| {
                 let c = slot(*p);
@@ -218,7 +220,7 @@ impl Rooms<'_> {
                 l.iter().filter(|r| far(r) <= 2 && (1..=CEILINGS.end).contains(&(c[2] - r[2]))).min_by_key(|r| (far(r), c[2] - r[2])).copied()
             };
             let had: Vec<Cell> = had.iter().filter_map(under).collect();
-            let mut lit: HashSet<Cell> = self.spread(&had, LIT, &room).into_keys().collect();
+            let mut lit: CellSet<Cell> = self.spread(&had, LIT, &room).into_keys().collect();
             let mut n = usize::from(!had.is_empty());
             let inside = |b: &Beside| matches!(b, Beside::Cell(c) if room.contains(c));
             let edge: Vec<Cell> = l.iter().filter(|c| !self.beside(**c).iter().all(inside)).copied().collect();
@@ -245,12 +247,12 @@ impl Rooms<'_> {
     /// mod shows comes before ground you can't see. A roof is only taken when there is nothing else.
     pub fn go(&self) -> Option<[f32; 3]> {
         let Shape { held, over, flat, walls, .. } = self.shape;
-        let mut top: HashMap<[i32; 2], i32> = HashMap::new();
+        let mut top: CellMap<[i32; 2], i32> = CellMap::default();
         for c in held.keys().chain(over.keys()).copied().chain(flat.iter()) {
             let z = top.entry([c[0], c[1]]).or_insert(c[2]);
             *z = (*z).max(c[2]);
         }
-        let mut lowest: HashMap<[i32; 2], i32> = HashMap::new();
+        let mut lowest: CellMap<[i32; 2], i32> = CellMap::default();
         for c in self.rooms.iter().flatten() {
             let z = lowest.entry([c[0], c[1]]).or_insert(c[2]);
             *z = (*z).min(c[2]);

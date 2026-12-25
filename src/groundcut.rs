@@ -4,7 +4,10 @@
 use crate::bound::{Mesh, Prim};
 use crate::place::{self, Box3};
 use anyhow::{Result, ensure};
-use std::collections::HashMap;
+use rayon::prelude::*;
+use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// A triangle.
 pub type Face = [[f32; 3]; 3];
@@ -159,11 +162,33 @@ pub fn look(f: &Face, step: f32, budget: &mut Budget, skip: impl Fn(&Face) -> bo
     Ok(())
 }
 
+/// A quick hash for the numbers of a cell. A large map has tens of millions of them.
+#[derive(Default)]
+pub struct Quick(u64);
+
+impl Hasher for Quick {
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes.chunks(4) {
+            let mut n = [0; 4];
+            n[..b.len()].copy_from_slice(b);
+            self.0 = (self.0.rotate_left(5) ^ u64::from(u32::from_le_bytes(n))).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        }
+    }
+
+    /// The high bits are the well mixed ones, and a map looks at the low ones first.
+    fn finish(&self) -> u64 {
+        self.0.rotate_left(26)
+    }
+}
+
+pub type CellMap<K, V> = HashMap<K, V, BuildHasherDefault<Quick>>;
+pub type CellSet<K> = HashSet<K, BuildHasherDefault<Quick>>;
+
 /// A set of cells that takes little memory: a bit for each cell, in blocks of 4 by 4 by 4.
 #[derive(Default)]
 pub struct Cells {
     /// where the bits of a block are
-    blocks: HashMap<[i32; 3], u32>,
+    blocks: CellMap<[i32; 3], u32>,
     bits: Vec<u64>,
     /// the last block something went in, as the next cell is mostly in it too
     last: Option<([i32; 3], u32)>,
@@ -431,21 +456,36 @@ impl Ground {
         [first.is_some(), first.is_some_and(|z| z >= level(-CLOSE)[2])]
     }
 
-    /// The square metres of floor in `f`, something the mod shows, how many of them have nothing under them, and how many
-    /// have nothing close under them.
-    pub fn under(&mut self, f: &Face) -> Result<[f32; 3]> {
+    /// For each of `l`, a list of what the mod shows: its square metres of floor, how many of them have nothing under
+    /// them, and how many have nothing close under them.
+    pub fn under<I: Iterator<Item = Face> + Send>(&mut self, l: Vec<I>) -> Result<Vec<[f32; 3]>> {
+        let (used, most) = (AtomicUsize::new(self.budget.used), self.budget.most);
+        let out = l.into_par_iter().map(|faces| {
+            let (mut size, mut budget) = ([0.0; 3], Budget::new(most));
+            for f in faces {
+                let more = self.bare(&f, &mut budget)?;
+                size = std::array::from_fn(|k| size[k] + more[k]);
+            }
+            // each has its own count, and this is the one of all of them
+            ensure!(used.fetch_add(budget.used, Ordering::Relaxed).saturating_add(budget.used) <= most, "{LARGE}");
+            Ok(size)
+        });
+        let out = out.collect::<Result<Vec<_>>>()?;
+        self.budget.used = used.into_inner();
+        Ok(out)
+    }
+
+    fn bare(&self, f: &Face, budget: &mut Budget) -> Result<[f32; 3]> {
         let (size, up) = area(f);
         if size == 0.0 || up < FLOOR {
             return Ok([0.0; 3]);
         }
-        let (mut bare, mut budget) = ([0.0_f64; 2], std::mem::replace(&mut self.budget, Budget::new(0)));
-        let looked = look(f, COLUMN, &mut budget, |_| false, |p, share| {
+        let mut bare = [0.0_f64; 2];
+        look(f, COLUMN, budget, |_| false, |p, share| {
             for (bare, held) in bare.iter_mut().zip(self.holds(p)) {
                 *bare += if held { 0.0 } else { share };
             }
-        });
-        self.budget = budget;
-        looked?;
+        })?;
         Ok([size, size * bare[0] as f32, size * bare[1] as f32])
     }
 }
@@ -453,6 +493,29 @@ impl Ground {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What is under one triangle.
+    fn under(g: &mut Ground, f: &Face) -> Result<[f32; 3]> {
+        Ok(g.under(vec![std::iter::once(*f)])?[0])
+    }
+
+    #[test]
+    fn floors_are_added_up_in_their_order() {
+        let f = |x: f32, z: f32| [[x, 0.0, z], [x + 4.0, 0.0, z], [x, 4.0, z]];
+        let mut g = Ground::default();
+        g.add(&f(0.0, 0.0)).unwrap();
+        // two over the ground, one of them twice, and then one beside it
+        let l = || vec![vec![f(0.0, 0.1), f(0.0, 0.1)].into_iter(), vec![f(50.0, 0.1)].into_iter(), Vec::new().into_iter()];
+        assert_eq!(g.under(l()).unwrap(), [[16.0, 0.0, 0.0], [8.0; 3], [0.0; 3]]);
+        // the most there can be is for all of them
+        let used = g.budget.used;
+        g.under(l()).unwrap();
+        let one = g.budget.used - used;
+        g.budget = Budget::new(one);
+        g.under(l()).unwrap();
+        g.budget = Budget::new(one - 1);
+        assert_eq!(g.under(l()).unwrap_err().to_string(), LARGE);
+    }
 
     /// A floor of 4 m by 4 m from the origin on, at `z`.
     fn floor(z: f32) -> [Face; 2] {
@@ -530,7 +593,7 @@ mod tests {
         assert!(l.iter().all(|f| area(f).1 > 0.99), "all of it still faces up");
         let mut g = Ground::default();
         l.iter().for_each(|f| g.add(f).unwrap());
-        assert_eq!(floor(10.0).map(|f| g.under(&f).unwrap()), [[8.0, 0.0, 0.0]; 2]);
+        assert_eq!(floor(10.0).map(|f| under(&mut g, &f).unwrap()), [[8.0, 0.0, 0.0]; 2]);
     }
 
     #[test]
@@ -554,7 +617,7 @@ mod tests {
         let bare = |z: f32| {
             let mut g = Ground::default();
             floor(z).iter().for_each(|f| g.add(f).unwrap());
-            let [a, b] = floor(10.0).map(|f| g.under(&f).unwrap());
+            let [a, b] = floor(10.0).map(|f| under(&mut g, &f).unwrap());
             [0, 1, 2].map(|k| a[k] + b[k])
         };
         for z in [10.0, 10.2, 9.8] {
@@ -568,8 +631,8 @@ mod tests {
         }
         // a ceiling and a wall are no floors
         let [f, _] = floor(10.0);
-        assert_eq!(Ground::default().under(&[f[0], f[2], f[1]]).unwrap(), [0.0; 3]);
-        assert_eq!(Ground::default().under(&[[0.0; 3], [4.0, 0.0, 0.0], [4.0, 0.0, 4.0]]).unwrap(), [0.0; 3]);
+        assert_eq!(under(&mut Ground::default(), &[f[0], f[2], f[1]]).unwrap(), [0.0; 3]);
+        assert_eq!(under(&mut Ground::default(), &[[0.0; 3], [4.0, 0.0, 0.0], [4.0, 0.0, 4.0]]).unwrap(), [0.0; 3]);
     }
 
     #[test]
@@ -579,13 +642,13 @@ mod tests {
         let mut g = Ground::default();
         g.add(&f).unwrap();
         assert!(g.budget.used < 40_000, "{}", g.budget.used);
-        let [all, bare, _] = g.under(&f).unwrap();
+        let [all, bare, _] = under(&mut g, &f).unwrap();
         assert!((all - 20.0).abs() < 0.01 && bare == 0.0, "{all} {bare}");
         // the half of it that has nothing under it
         let mut g = Ground::default();
         g.add(&[[200.1, 0.0, 5.0], [400.1, 0.0, 5.0], [400.1, 0.4, 5.0]]).unwrap();
         g.add(&[[200.1, 0.0, 5.0], [400.1, 0.4, 5.0], [200.1, 0.4, 5.0]]).unwrap();
-        let [_, bare, _] = g.under(&f).unwrap();
+        let [_, bare, _] = under(&mut g, &f).unwrap();
         assert!((bare - 5.0).abs() < 0.1, "{bare}");
     }
 
@@ -645,7 +708,7 @@ mod tests {
         let (mut n, mut g) = (Near::new(vec![([0.0; 3], [400.0, 400.0, 1.0])]), Ground::default());
         n.add(&f(0.5)).unwrap();
         g.add(&f(0.0)).unwrap();
-        let [all, bare, _] = g.under(&f(0.1)).unwrap();
+        let [all, bare, _] = under(&mut g, &f(0.1)).unwrap();
         assert!((all - 80_000.0).abs() < 1.0 && bare == 0.0, "{all} {bare}");
         assert!(n.budget.used * 250 < MOST_NEAR && g.budget.used * 250 < MOST_FLOOR, "{} {}", n.budget.used, g.budget.used);
         assert!(n.close.blocks() * 250 < MOST_BLOCKS && g.cells.blocks() * 250 < MOST_BLOCKS, "{} {}", n.close.blocks(), g.cells.blocks());

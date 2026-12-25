@@ -800,15 +800,16 @@ fn stood_on(stands: &[Stand], spot: &Spot, props: &BTreeMap<u32, Vec<Piece>>, he
 fn floors(m: &Mod, stands: &[Stand], spot: &Spot, props: &BTreeMap<u32, Vec<Piece>>, held: &[Face]) -> Result<Vec<Floor>> {
     let mut ground = Ground::default();
     stood_on(stands, spot, props, held, |f| ground.add(f))?;
-    let mut out = Vec::new();
+    let (mut out, mut of, mut shown) = (Vec::new(), Vec::new(), Vec::new());
     for (model, l) in props.iter().filter(|x| !x.1.is_empty()) {
-        let mut size = [0.0; 3];
         for s in stands.iter().filter(|s| s.model == *model) {
-            for f in l.iter().flat_map(|p| &p.faces) {
-                size = plus(size, ground.under(&f.map(|v| put(s, spot, v)))?);
-            }
+            of.push(out.len());
+            shown.push(l.iter().flat_map(|p| &p.faces).map(move |f| f.map(|v| put(s, spot, v))));
         }
-        out.push(Floor { model: m.models[model].0.clone(), size });
+        out.push(Floor { model: m.models[model].0.clone(), size: [0.0; 3] });
+    }
+    for (i, size) in of.into_iter().zip(ground.under(shown)?) {
+        out[i].size = plus(out[i].size, size);
     }
     Ok(out)
 }
