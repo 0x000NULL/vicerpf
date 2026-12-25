@@ -85,6 +85,11 @@
      "since": "0.5.0"
     },
     {
+     "name": "--overwrite",
+     "text": "Write over files that are there with other contents (without it they stay as they are, each is named, and the command ends with an error)",
+     "since": "next"
+    },
+    {
      "name": "--join <PATTERN>",
      "text": "Write the models of the archive whose name matches (* and ?) into one glTF, named after the pattern, on the bones of --skeleton: a ped's parts (\"cs_name_*+hi.zdd\") as one model with one armature. Give it several times to pick the parts (head, shirt, trousers, ...); \"<archive>/<pattern>\" takes parts of another archive (the arms of metapeds_hand.rpf); a pattern that matches no model is an error. A part whose shaders name no base colour gets a stand-in: the one a kit lists for it (a skin tone), else its texture set's albedo (<set>_c0_000_ab), not the colours the game composes",
      "since": "0.3.0"
@@ -184,6 +189,11 @@
      "name": "-r, --recursive",
      "text": "Extract the contents of nested archives instead of the archives themselves",
      "since": "0.1.0"
+    },
+    {
+     "name": "--overwrite",
+     "text": "Write over files that are there with other contents (without it they stay as they are, each is named, and the command ends with an error)",
+     "since": "next"
     }
    ]
   },
@@ -218,6 +228,11 @@
      "name": "-o, --out <OUT>",
      "text": "Where x extracts to [default: out]",
      "since": "0.2.0"
+    },
+    {
+     "name": "--overwrite",
+     "text": "x writes over files that are there with other contents (without it they stay as they are and count as failed)",
+     "since": "next"
     }
    ]
   },
@@ -317,6 +332,11 @@
      "since": "0.3.0"
     },
     {
+     "name": "--overwrite",
+     "text": "Write over a --changelog file that is there already (without it that is an error)",
+     "since": "next"
+    },
+    {
      "name": "--mods [<MODS>]",
      "text": "Also name the installed mods (in this mods folder, or the default one with an empty value) that change entries the new build changed or removed: they need checking and `mod redeploy`",
      "since": "0.3.0"
@@ -347,6 +367,11 @@
      "name": "-o, --out <OUT>",
      "text": "The archive to write (a copy of the outermost archive)",
      "since": "0.2.0"
+    },
+    {
+     "name": "--overwrite",
+     "text": "Write over an archive that is there already (without it that is an error)",
+     "since": "next"
     }
    ]
   },
@@ -365,6 +390,11 @@
      "name": "-o, --out <OUT>",
      "text": "The archive to write (a copy of the outermost archive)",
      "since": "0.5.0"
+    },
+    {
+     "name": "--overwrite",
+     "text": "Write over an archive that is there already (without it that is an error)",
+     "since": "next"
     }
    ]
   },
@@ -387,6 +417,11 @@
      "name": "-o, --out <OUT>",
      "text": "",
      "since": "0.5.0"
+    },
+    {
+     "name": "--overwrite",
+     "text": "Write over an archive that is there already (without it that is an error)",
+     "since": "next"
     }
    ]
   },
@@ -413,6 +448,11 @@
      "name": "-o, --out <OUT>",
      "text": "",
      "since": "0.2.0"
+    },
+    {
+     "name": "--overwrite",
+     "text": "Write over an archive that is there already (without it that is an error)",
+     "since": "next"
     },
     {
      "name": "--like <LIKE>",
@@ -445,6 +485,11 @@
      "name": "-o, --out <OUT>",
      "text": "",
      "since": "0.2.0"
+    },
+    {
+     "name": "--overwrite",
+     "text": "Write over an archive that is there already (without it that is an error)",
+     "since": "next"
     },
     {
      "name": "--only",
@@ -674,6 +719,11 @@
      "name": "--source <SOURCE>",
      "text": "The language whose texts go in msgid, for the translator to read (default: the language itself)",
      "since": "0.5.0"
+    },
+    {
+     "name": "--overwrite",
+     "text": "Write over a file that is there (without it, that is an error)",
+     "since": "next"
     }
    ]
   },
@@ -696,6 +746,11 @@
      "name": "-o, --out <OUT>",
      "text": "The mod folder to write into",
      "since": "0.5.0"
+    },
+    {
+     "name": "--overwrite",
+     "text": "Write over tables that are there with other contents (without it, that is an error)",
+     "since": "next"
     }
    ]
   },
@@ -1412,6 +1467,11 @@
      "name": "-o, --out <OUT>",
      "text": "Where the fitted .glb goes (name it <entry>.glb in the mod folder)",
      "since": "0.6.0"
+    },
+    {
+     "name": "--overwrite",
+     "text": "Write over a file that is there already (without it that is an error)",
+     "since": "next"
     }
    ]
   },
@@ -1548,7 +1608,7 @@
   },
   "mod init": {
    "since": "0.3.0",
-   "about": "Write a mod's manifest (vicerpf-mod.json), listing every file in the folder (but those at its top, and with --game those in no folder named as one of the game's archives or texture stores)",
+   "about": "Write a mod's manifest (vicerpf-mod.json), listing every file in the folder (but those at its top, and with --game those in no folder named as one of the game's archives or texture stores). In a manifest that is there it brings the files and the game version up to date and keeps every other field",
    "usage": "vicerpf mod init [OPTIONS] --name <NAME> <DIR>",
    "arguments": [
     {
@@ -1564,17 +1624,17 @@
     },
     {
      "name": "--version <VERSION>",
-     "text": "[default: 1.0]",
+     "text": "The mod's version (default: 1.0)",
      "since": "0.3.0"
     },
     {
      "name": "--author <AUTHOR>",
-     "text": "[default: \"\"]",
+     "text": "",
      "since": "0.3.0"
     },
     {
      "name": "--description <DESCRIPTION>",
-     "text": "[default: \"\"]",
+     "text": "",
      "since": "0.3.0"
     },
     {

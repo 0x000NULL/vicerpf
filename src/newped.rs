@@ -1680,8 +1680,8 @@ mod tests {
         assert_eq!(std::fs::read(&to).unwrap(), b"one");
 
         // a run that was stopped left these
-        std::fs::write(to.with_extension("rpf.old"), b"left").unwrap();
-        std::fs::write(to.with_extension("rpf.1.partial"), b"left").unwrap();
+        std::fs::write(to.with_extension("rpf.vicerpf-1.old"), b"left").unwrap();
+        std::fs::write(to.with_extension("rpf.1-0.partial"), b"left").unwrap();
         let e = format!("{:#}", put_in(&ctx, &g, &bad, &root).unwrap_err());
         assert!(e.contains("lang.json"), "{e}");
         assert_eq!(snapshot(&root), was);
@@ -1704,9 +1704,6 @@ mod tests {
         let e = take_out(&ctx, &g, &last, &root, "carl").unwrap_err().to_string();
         assert!(e.contains("there is no ped carl"), "{e}");
         std::fs::write(root.join("rpf/pack/other.txt"), b"theirs").unwrap();
-        for left in ["rpf.old", "rpf.1.partial"] {
-            let _ = std::fs::remove_file(to.with_extension(left));
-        }
         let was = (snapshot(&root), snapshot(&last));
         let e = take_out(&ctx, &g, &last, &root, "anna").unwrap_err().to_string();
         assert!(e.contains("would be gone: carl"), "{e}");
