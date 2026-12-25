@@ -3,7 +3,7 @@
 //! model of the game changes. An interior comes as its models and its collision, not as rooms.
 
 use crate::carwrite::Mesh;
-use crate::groundcut::{Face, Ground, Near, TooLarge, tops};
+use crate::groundcut::{Face, Ground, Near, Pits, TooLarge, tops};
 use crate::gta5files::Files;
 use crate::model::Geometry;
 use crate::newped::{archive, archive_with, item, named, pack_installed, pack_texts, write_folder};
@@ -1337,6 +1337,16 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Added> {
             added.context("the mod's ground can't be cut to its models: --whole-ground keeps all of it")?;
         }
     }
+    if cut {
+        // a yard with nothing in its middle would be a pit
+        let mut pits = Pits::default();
+        for (_, path, spot, _) in grounds.iter().filter(|g| g.3) {
+            if let Some(l) = std::fs::read(path).ok().and_then(|d| zbn::tops(&d, &spot.matrix()).ok()) {
+                near.sort(&l, &mut pits).context("the mod's ground can't be cut to its models: --whole-ground keeps all of it")?;
+            }
+        }
+        near.fill(&pits);
+    }
     let (mut held, mut ground, mut gone) = (Vec::new(), (0.0, 0.0), 0);
     let (mut bad, mut refuse) = (HashSet::new(), Vec::new());
     for (stem, path, spot, own) in &grounds {
@@ -1421,7 +1431,8 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Added> {
                 }
                 Err(e) => notes.push(format!("its ground that shows nothing did not get a plain surface: {e:#}")),
             }
-            let rest = s.unseen()[1];
+            // when it stops part way nothing is covered
+            let rest = if plain.is_empty() { none } else { s.unseen()[1] };
             covered = none - rest;
             if much([all, covered]) {
                 notes.push(format!("the mod shows nothing on {covered:.0} of the {all:.0} square metres you can walk on, so that got a plain grey surface. That is most likely when a mod only changes the buildings"));
@@ -1440,8 +1451,8 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Added> {
             None
         }
     };
-    // what is left after a plain surface is mostly the tops of walls
-    let unseen_much = bare.filter(|b| much(*b) && b[1] > covered);
+    // next to a plain surface a little is left on the tops of walls
+    let unseen_much = bare.filter(|b| much(*b) && b[1] * 4.0 > covered);
     if let Some([all, none]) = unseen_much {
         notes.push(format!("{none:.0} of the {all:.0} square metres you can walk on show nothing, so buildings can stand above GTA VI's own ground there. That is most likely when a mod only changes the buildings"));
     }

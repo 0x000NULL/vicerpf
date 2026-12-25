@@ -740,6 +740,11 @@ pub fn reaches(d: &[u8], to: &[f32; 16]) -> Result<Box3> {
     Ok(read(d, to)?.iter().map(|m| around(&m.prims, &m.positions)).fold(NOTHING, join))
 }
 
+/// What you can stand on of a collision file, moved by `to`.
+pub fn tops(d: &[u8], to: &[f32; 16]) -> Result<Vec<groundcut::Face>> {
+    Ok(groundcut::tops_of(read(d, to)?.iter().map(|m| (&m.prims[..], &m.positions[..]))))
+}
+
 /// How much of a collision file `convert_near` kept.
 #[derive(Default, Debug)]
 pub struct Cut {
