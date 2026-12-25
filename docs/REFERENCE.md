@@ -893,7 +893,8 @@ UTF-8. A refusal names the file and says what to give instead.
   value like `+78`, and the `texture` of a shader (a hash, or the name of the texture). A field that is left out is 0. You can add it if the file
   has a place for it, but you cannot add or take out keys, curves, events, particles or anything else in a list. The times of a curve's keys
   go from 0 to 1 and never down. Names, ids, options and the hashes in `+40` and `+58` stay as they are. The file has most curves
-  twice, as keys and baked into a small texture, and vicerpf bakes a changed one again. Two mods can each change numbers of one file. An unedited one
+  twice, as keys and baked into a small texture, and vicerpf bakes a changed one again. The numbers of such a curve go from
+  -65504 to 65504, because the texture holds no more. Two mods can each change numbers of one file. An unedited one
   gives back the entry's own bytes. Not tried in the game yet.
 - A sound from any common file: `<NNN_hash>.wav` (PCM of 8 to 32 bits, or float, any rate and channels),
   `.ogg` (Ogg Vorbis), `.flac` or `.mp3` is decoded (lewton, claxon, puremp3), given the stream's channels

@@ -992,6 +992,7 @@ fn bytes(to: To, old: Option<&Value>, v: &Value) -> Result<Vec<u8>> {
 struct Walk<'a> {
     d: &'a [u8],
     spots: Vec<(usize, To)>,
+    copies: Vec<Copied>,
     out: Vec<Edit>,
 }
 
@@ -1008,6 +1009,9 @@ impl Walk<'_> {
             let bytes = bytes(to, old, new).with_context(|| path.to_string())?;
             if self.d.get(at..at + bytes.len()) != Some(&bytes[..]) {
                 ensure!(to != To::Kept, "{path} cannot be changed");
+                if to == To::Float && self.copies.iter().any(|c| !matches!(c, Copied::Constants { .. }) && c.has(at)) {
+                    ensure!(new.as_f64().is_some_and(|x| x.abs() <= 65504.0), "{path}: {new} is not from -65504 to 65504, which is all that the baked copy of this curve can hold");
+                }
                 self.out.push(Edit { at, bytes });
             }
             return Ok(());
@@ -1055,7 +1059,7 @@ pub fn edits(d: &[u8], virt: usize, text: &str) -> Result<Vec<Edit>> {
     let mut r = R::new(d, virt, &none);
     r.spots = Some(RefCell::default());
     let spot = r.file()?;
-    let mut w = Walk { d, spots: r.spots.map(RefCell::into_inner).unwrap_or_default(), out: Vec::new() };
+    let mut w = Walk { d, spots: r.spots.map(RefCell::into_inner).unwrap_or_default(), copies: r.copies, out: Vec::new() };
     w.go("", Some(&old), &spot, &new)?;
     Ok(w.out)
 }
@@ -1081,7 +1085,9 @@ pub fn apply(d: &[u8], virt: usize, edits: &[Edit]) -> Result<Vec<u8>> {
             if changed.contains(&o) || changed.contains(&(o - 0x20)) {
                 let since = f32::from_bits(u32_at(&out, o)?) - f32::from_bits(u32_at(&out, o - 0x20)?);
                 ensure!(since >= 0.0, "{order}");
-                put(&mut out, o + 4, &if since > 0.0 { 1.0 / since } else { 0.0 }.to_le_bytes())?;
+                let per = if since > 0.0 { 1.0 / since } else { 0.0 };
+                ensure!(per.is_finite(), "two keys of one curve are {since:e} apart, which is too close: give them the same time or move one");
+                put(&mut out, o + 4, &per.to_le_bytes())?;
             }
         }
     }
@@ -1444,6 +1450,29 @@ mod tests {
         }
     }
 
+    /// No number of a baked curve in the game's own files is bigger. Some particles have no baked texture, and 100000 in their keys.
+    #[test]
+    fn a_baked_curve_has_the_range_of_a_half() {
+        let size = "/particles/0/behaviours/1/0x201910D2/keys/0/1";
+        assert!(change(size, json!(65504)).is_ok() && change(size, json!(-65504)).is_ok());
+        for x in [65505.0, -70000.0] {
+            let e = format!("{:#}", change(size, json!(x)).unwrap_err());
+            assert!(e.contains("is not from -65504 to 65504, which is all"), "{e}");
+        }
+        // a curve that is only there as keys takes any number
+        assert!(change("/emitters/0/curves/0/keys/0/1", json!(70000)).is_ok());
+    }
+
+    #[test]
+    fn two_keys_are_not_too_close() {
+        let (d, virt) = made_up();
+        let label = read(&d, virt, NONE).unwrap().0["particles"][0]["behaviours"][1].as_object().unwrap().iter().find(|b| b.1["id"] == "0x00000032").unwrap().0.clone();
+        let time = format!("/particles/0/behaviours/1/{label}/keys/1/0");
+        let e = format!("{:#}", change(&time, json!(1e-39)).unwrap_err());
+        assert!(e.contains("which is too close"), "{e}");
+        assert!(change(&time, json!(1e-30)).is_ok() && change(&time, json!(0)).is_ok());
+    }
+
     /// A name next to a hash has that hash: the game hashes the names of its classes' fields as they are written, capitals and all.
     #[test]
     fn the_names_have_their_hashes() {
@@ -1471,7 +1500,7 @@ mod tests {
     #[test]
     #[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
     fn every_particle_file() {
-        let n = std::sync::Mutex::new([0usize; 11]);
+        let n = std::sync::Mutex::new([0usize; 12]);
         let Some((dir, mut ctx)) = crate::tests::game() else { return };
         ctx.names = vicerpf_core::names::Names::load(vicerpf_core::names::Names::default_path()).unwrap();
         let list = crate::convert::dictionary(&ctx, &dir.join("game_scarlett_master.exe"));
@@ -1487,11 +1516,14 @@ mod tests {
             // what is there twice is what `apply` makes of the first copy, but for the last bit of a few numbers
             let mut r = R::new(d, virt, NONE);
             r.file()?;
-            let (mut copies, mut off) = (0, 0);
+            let (mut copies, mut off, mut big, curves) = (0, 0, 0, r.curves.len());
             for c in &r.copies {
                 let mut new = d.to_vec();
                 c.write(&mut new)?;
                 copies += 1;
+                if let Copied::Curve { keys: Keys { at, n }, .. } = *c {
+                    big += (0..4 * n).filter(|i| u32_at(d, at + 0x20 * (i / 4) + 0x10 + 4 * (i % 4)).is_ok_and(|x| f32::from_bits(x).abs() > 65504.0)).count();
+                }
                 if new != d {
                     let bits: Vec<_> = (0..d.len() / 2).map(|i| (u16_at(d, 2 * i).unwrap(), u16_at(&new, 2 * i).unwrap())).filter(|(a, b)| a != b).collect();
                     ensure!(matches!(c, Copied::Points { .. }) && bits.iter().all(|(a, b)| a.abs_diff(*b) == 1), "a copy is different: {bits:X?}");
@@ -1551,12 +1583,12 @@ mod tests {
             let changes = edits(d, virt, &want.to_string())?;
             let new = apply(d, virt, &changes)?;
             ensure!(read(&new, virt, NONE)?.0 == want, "the changed file reads differently");
-            let add = [&add[..], &[copies, off, r.curves.len(), spots.len(), changes.len()]].concat();
+            let add = [&add[..], &[copies, off, big, curves, spots.len(), changes.len()]].concat();
             n.lock().unwrap().iter_mut().zip(add).for_each(|(a, b)| *a += b);
             Ok(())
         });
         let n = n.into_inner().unwrap();
-        println!("PASS effects, events, emitters, particles, behaviours, bytes of JSON, second copies, those a bit off, curves, places, changes: {n:?}");
-        assert!(n[6] > 0 && n[7] * 100 < n[6] && n[10] > 0);
+        println!("PASS effects, events, emitters, particles, behaviours, bytes of JSON, second copies, those a bit off, numbers over 65504 in them, curves, places, changes: {n:?}");
+        assert!(n[6] > 0 && n[7] * 100 < n[6] && n[8] == 0 && n[9..].iter().all(|&n| n > 0));
     }
 }
