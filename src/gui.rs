@@ -14,7 +14,7 @@
 //! API: GET /api/ls?p= (a folder's children), /api/find?q=, /api/info?p= (what the entry is and its
 //! previews; a resource's block sizes, location words and RSC8 header), /api/raw?p= (&loose=1: a resource under its
 //! RSC8 header), /api/text?p= (table JSON, PSIN XML, or the text), /api/plugin?p= (the output of the plugin that takes the entry), /api/tex?p=&i= (PNG; with
-//! &staged=1 the staged replacement, a staged DDS's level 0; with &ev= an HDR texture at that exposure, in stops), /api/audio?p=&i= (Ogg Opus, or WAV for a PCM sound), /api/staged,
+//! &staged=1 the staged replacement, a staged DDS's level 0; with &ev= an HDR texture at that exposure, in stops), /api/audio?p=&i= (Ogg Opus, WAV for a PCM sound or an impulse response, or an XMA2 sound's .xma), /api/staged,
 //! /api/loader (why the mod loader is missing, or null, and whether it lies beside the program), /api/mods (the installed
 //! mods, and what a removed one left), /api/launcher (the launcher they are installed for, and the ones to pick from), /api/staged-file?f=, /api/glb?p= (a model as glTF binary; p=/world/<tile>/<kind> a terrain tile's collision,
 //! navmesh, lights, water or height, src/world.rs), /api/world (the terrain tiles), /api/search?q= (full-text hits), /api/jobs,
@@ -519,7 +519,16 @@ impl App<'_> {
         let d = self.bytes(p)?;
         let ss = awc::streams(&d)?;
         let s = ss.get(i).context("no such stream")?;
-        let (kind, body, ext) = if s.codec == 0x00 { ("audio/wav", awc::wav(s)?, "wav") } else { ("audio/ogg", awc::ogg_opus(s)?, "opus") };
+        let (kind, body, ext) = match s.codec {
+            0x00 => ("audio/wav", awc::wav(s)?, "wav"),
+            // read, not replaced: an impulse response's WAV and an XMA2 sound's file, which a browser can't play
+            0x02 | 0x05 => {
+                let (ext, body) = awc::kept(s)?;
+                (if ext == "wav" { "audio/wav" } else { "application/octet-stream" }, body, ext)
+            }
+            0x0B => ("audio/ogg", awc::ogg_opus(s)?, "opus"),
+            c => bail!("stream {i} is codec 0x{c:02X}, which is not decoded"),
+        };
         Ok(Reply { status: "200 OK", kind, body, name: Some(format!("{i:03}_{:08x}.{ext}", s.hash)) })
     }
 
@@ -3199,6 +3208,28 @@ mod tests {
         // nothing came between
         std::fs::remove_dir_all(&app.work).unwrap();
         assert_eq!(during("", &a_map(9), &|| ()).0, "200 OK");
+    }
+
+    /// Every kind of sound is saved as its own kind of file; another codec is an error and not a broken file.
+    #[test]
+    fn a_sound_is_saved_as_what_it_is() {
+        use crate::awc::tests::{pack, pcm16, response};
+        let ctx = no_game();
+        let dir = Gone(mods::new_temp("sound-kinds").unwrap());
+        let mut raw = vec![7u8; 4096];
+        raw[0] = 5 << 2;
+        raw[2048] = 3 << 2 | 1;
+        let d = pack(&[(0, 4, 44100, pcm16(&[1; 4])), (2, 2500, 48000, response(&[0.0; 2500])), (5, 8 * 512, 32000, raw), (9, 4, 32000, vec![0; 16])]);
+        let (app, paths) = window_on(&ctx, &dir.0, vec![("kinds", d.clone())]);
+        let s = awc::streams(&d).unwrap();
+        for (i, kind, ext) in [(0, "audio/wav", "wav"), (1, "audio/wav", "wav"), (2, "application/octet-stream", "xma")] {
+            let r = app.audio(&paths[0], i).unwrap();
+            assert_eq!((r.kind, r.name.unwrap()), (kind, format!("{i:03}_{:08x}.{ext}", s[i].hash)));
+            assert!(r.body.starts_with(b"RIFF"), "sound {i}");
+            assert!(i == 0 || r.body == awc::kept(&s[i]).unwrap().1, "sound {i}");
+        }
+        let e = app.audio(&paths[0], 3).map(|_| ()).unwrap_err();
+        assert!(e.to_string().contains("codec 0x09"), "{e:#}");
     }
 
     /// The same for sounds and pictures: a build puts a staged sound into the whole file, and files for parts of an entry are

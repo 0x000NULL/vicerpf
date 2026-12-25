@@ -899,14 +899,15 @@ async function showPreview(path, info, pane) {
     };
   } else if (info.kind === 'audio') {
     const one = info.streams.length === 1;
-    const pcm = s => s.codec === 0, ext = s => pcm(s) ? 'wav' : 'opus';
+    const pcm = s => s.codec === 0, reverb = s => s.codec === 2, xma = s => s.codec === 5;
+    const known = s => pcm(s) || reverb(s) || xma(s) || s.codec === 11, ext = s => pcm(s) || reverb(s) ? 'wav' : xma(s) ? 'xma' : 'opus';
     pane.innerHTML = `<div class="grid">${info.streams.map(s => `
       <div class="card" data-i="${s.i}">
         <div class="n">${String(s.i).padStart(3, '0')} · ${s.hash}</div>
-        <div class="d">${s.samples && (pcm(s) || s.codec === 11) ? (s.samples / (pcm(s) ? s.rate : 48000)).toFixed(2) + ' s · ' : ''}${pcm(s) ? '16-bit PCM' : s.codec === 11 ? s.packets + ' packets' : 'codec 0x' + s.codec.toString(16).padStart(2, '0') + ', not decoded'}${s.music ? ' · music channel' : ''}</div>
-        ${pcm(s) || s.codec === 11 ? `<audio controls preload="none" src="${u('/api/audio?p=' + enc(path) + '&i=' + s.i)}"></audio>
-        <div class="acts"><a href="${u('/api/audio?p=' + enc(path) + '&i=' + s.i)}" download="${String(s.i).padStart(3, '0')}_${s.hash}.${ext(s)}"><button>${pcm(s) ? 'WAV' : 'Ogg Opus'}</button></a>
-        <button class="rep">Replace…</button></div>` : ''}
+        <div class="d">${s.samples && known(s) ? (s.samples / (s.codec === 11 ? 48000 : s.rate)).toFixed(2) + ' s · ' : ''}${pcm(s) ? '16-bit PCM' : reverb(s) ? 'reverb (impulse response), can\'t be replaced yet' : xma(s) ? 'XMA2, can be saved, not played or replaced here' : s.codec === 11 ? s.packets + ' packets' : 'codec 0x' + s.codec.toString(16).padStart(2, '0') + ', not decoded'}${s.music ? ' · music channel' : ''}</div>
+        ${known(s) ? `${xma(s) ? '' : `<audio controls preload="none" src="${u('/api/audio?p=' + enc(path) + '&i=' + s.i)}"></audio>`}
+        <div class="acts"><a href="${u('/api/audio?p=' + enc(path) + '&i=' + s.i)}" download="${String(s.i).padStart(3, '0')}_${s.hash}.${ext(s)}"><button>${pcm(s) || reverb(s) ? 'WAV' : xma(s) ? 'XMA' : 'Ogg Opus'}</button></a>
+        ${pcm(s) || s.codec === 11 ? '<button class="rep">Replace…</button>' : ''}</div>` : ''}
       </div>`).join('')}</div>`;
     pane.querySelectorAll('.card').forEach(c => {
       const s = info.streams[c.dataset.i];

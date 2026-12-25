@@ -1382,7 +1382,7 @@ pub(crate) mod tests {
     }
 
     /// The data of an impulse response of `x`, as the game stores one: blocks and the table.
-    fn response(x: &[f64]) -> Vec<u8> {
+    pub(crate) fn response(x: &[f64]) -> Vec<u8> {
         let mut d = Vec::new();
         for k in 0..x.len().div_ceil(BLOCK / 2) {
             // the samples from (k - 1) x 1,024 on; the transform by its definition
