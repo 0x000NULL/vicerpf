@@ -48,6 +48,7 @@ fn quiet() -> bool {
     QUIET.load(Ordering::Relaxed)
 }
 mod modpack;
+mod menu;
 mod model;
 mod modeledit;
 mod mods;
@@ -548,7 +549,7 @@ enum Cmd {
         #[arg(short, long)]
         long: bool,
     },
-    /// Convert entries to formats other tools read: PSIN and RBF0 files (menu and HUD layouts) and other PSO resources to XML, text tables to JSON, textures to PNG/DDS (also loose .ttpf stores), AWC audio to Ogg Opus (PCM sounds to WAV), models to glTF
+    /// Convert entries to formats other tools read: PSIN and RBF0 files (menu and HUD layouts) and other PSO resources to XML, text tables to JSON, textures to PNG/DDS (also loose .ttpf stores), AWC audio to Ogg Opus (PCM sounds to WAV), models to glTF, menus to SWF
     Convert {
         /// An entry, or an archive (all its entries)
         path: String,
@@ -3654,7 +3655,7 @@ mod tests {
         Some((dir, Ctx { exe, names: Names::default(), failed: AtomicUsize::new(0), json: false, plugins: Vec::new() }))
     }
 
-    /// With VICERPF_GAME_DIR: every entry of the package whose kind is one of `kinds` ("pm" for `.zpm`) goes through
+    /// With VICERPF_GAME_DIR: every entry of the package whose kind is one of `kinds` ("pm" for `.zpm`, ".gfx" as it is) goes through
     /// `check` with its bytes and the length of its virtual block. With `VICERPF_EVERY` = n only each nth one, from
     /// the `VICERPF_FROM`th, so n runs side by side cover them all. Prints how many passed and the first that did not.
     pub(crate) fn every(kinds: &[&str], check: impl Fn(&str, &[u8], usize) -> Result<()> + Sync) {
@@ -3662,7 +3663,7 @@ mod tests {
         let var = |k: &str, or: usize| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(or);
         let ctx = &ctx;
         let archives = ctx.archives(&dir).unwrap();
-        let exts: Vec<String> = kinds.iter().map(|k| ctx.exe.platform.ext(k)).collect();
+        let exts: Vec<String> = kinds.iter().map(|k| if k.starts_with('.') { k.to_string() } else { ctx.exe.platform.ext(k) }).collect();
         let all: Vec<_> = archives.iter().flat_map(|a| a.entries.iter().map(move |e| (a, e, ctx.name(e)))).filter(|(.., name)| exts.iter().any(|x| name.ends_with(x.as_str())))
             .skip(var("VICERPF_FROM", 0)).step_by(var("VICERPF_EVERY", 1).max(1)).collect();
         let bad: Vec<String> = all.par_iter().filter_map(|(a, e, name)| {

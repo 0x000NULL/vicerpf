@@ -448,6 +448,9 @@ What it writes depends on what the entry holds:
   kind of deep surface. Which bit is which is not known. For reading only.
 - Face shapes (`.zfid`) go to `<entry>.json`: an offset in metres for each vertex of the head model that all faces share.
   Which vertex each one moves is not known yet, so there is no model of the face. For reading only.
+- Menus (`.gfx`) go to `<entry>.swf`, a Flash movie for Flash tools: its shapes, fonts, texts and scripts. Its pictures
+  are named in it but are in the texture dictionary of the same name (`.ztd`), so a Flash tool cannot show them. It
+  says Flash version 42, which an old tool may refuse. An edited one goes back (below).
 - Models (drawables `.zdr`, drawable dictionaries `.zdd`, fragments `.zft`) go to glTF binary (`.glb`),
   which Blender opens (File > Import > glTF 2.0): the highest level of detail of every drawable in the
   entry, every UV set it has (up to eight, `TEXCOORD_0` and on), and a material for each shader a primitive uses, with its diffuse texture and its
@@ -759,6 +762,10 @@ UTF-8. A refusal names the file and says what to give instead.
   the clip, so the clip grows (a female walk with one arm turned: 128 KiB to 320 KiB, a whole 64 KiB block, as
   the page map has no slot for a second). Bake cubic splines to linear keys first. A changed clip plays in the
   game (the twenty-ninth to thirty-third launches in [TEST-LOG.md](TEST-LOG.md)); a picture check of the pose is not done yet.
+- `<entry>.swf`, a menu (`.gfx`): the movie, edited in a Flash tool, saved uncompressed or with zlib. An unedited one gives
+  back the entry's own bytes. The tool has to keep tags it does not know: the game's menus have two kinds of their own
+  (1000 and 1009, which names a picture), and a movie that lost all of one kind is refused. Not tried with a Flash
+  tool or in the game yet.
 - A sound from any common file: `<NNN_hash>.wav` (PCM of 8 to 32 bits, or float, any rate and channels),
   `.ogg` (Ogg Vorbis), `.flac` or `.mp3` is decoded (lewton, claxon, puremp3), given the stream's channels
   (mono is the average) and rate (linear interpolation), and encoded as the stream holds it: Ogg Opus in

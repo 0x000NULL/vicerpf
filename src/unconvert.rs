@@ -25,13 +25,13 @@ use vicerpf_core::plugin::Converter;
 
 /// The extensions of the converted forms that stand for a whole entry (`<entry>.<ext>`). The sound
 /// files (`SOUND_EXTS`) stand for an AWC entry's stream.
-pub const WHOLE: &[&str] = &["json", "opus", "wav", "xml", "ogg", "flac", "mp3", "glb"];
+pub const WHOLE: &[&str] = &["json", "opus", "wav", "xml", "ogg", "flac", "mp3", "glb", "swf"];
 
 /// The sound files a stream of an AWC takes (sound.rs makes each what the stream holds).
 const SOUND_EXTS: &[&str] = &["opus", "wav", "ogg", "flac", "mp3"];
 
 /// The extensions of converted forms, taken in any letter case (`.PNG` is `.png`).
-const FORMS: &[&str] = &["json", "opus", "wav", "xml", "ogg", "flac", "mp3", "png", "dds", "glb"];
+const FORMS: &[&str] = &["json", "opus", "wav", "xml", "ogg", "flac", "mp3", "png", "dds", "glb", "swf"];
 
 /// A text file a modder saved, as UTF-8: a leading byte order mark (Notepad and PowerShell write one) is
 /// skipped; UTF-16 and other encodings are refused with what to do.
@@ -94,6 +94,9 @@ pub fn entry(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
             crate::rbf::apply(&xml).with_context(|| name.to_string())
         }
         _ if files.iter().filter(|f| f.0 == ".glb").count() > 1 => bail!("{name}: more than one .glb file for this entry ({}); only one can be applied", files.iter().map(|f| f.1.display().to_string()).collect::<Vec<_>>().join(", ")),
+        [(m, p)] if m == ".swf" && crate::menu::is_menu(data) => {
+            crate::menu::from_swf(data, &read(p)?).with_context(|| format!("{name}: {}", p.display()))
+        }
         [(m, p)] if m == ".glb" && ["dr", "dd", "ft"].iter().any(|x| name.ends_with(&platform.ext(x))) && virt > 0 => {
             crate::modeledit::apply(data, virt as usize, &read(p)?).with_context(|| format!("{name}: {}", p.display()))
         }

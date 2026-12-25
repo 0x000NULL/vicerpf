@@ -99,6 +99,7 @@ struct Count {
     opus: usize,
     wav: usize,
     glb: usize,
+    swf: usize,
     asm: usize,
     /// script programs as C-like text
     c: usize,
@@ -140,7 +141,7 @@ fn with_ext(base: &Path, ext: &str) -> PathBuf {
 pub fn entry_to(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict) -> Result<String> {
     let mut n = Count::default();
     entry(ctx, data, name, virt, base, dict, false, false, None, &mut n)?;
-    Ok(format!("{} XML, {} JSON, {} PNG, {} DDS, {} Opus, {} WAV, {} glTF, {} script listings, {} by plugins written under {}", n.xml, n.json, n.png, n.dds, n.opus, n.wav, n.glb, n.asm, n.plugin, base.display()))
+    Ok(format!("{} XML, {} JSON, {} PNG, {} DDS, {} Opus, {} WAV, {} glTF, {} SWF, {} script listings, {} by plugins written under {}", n.xml, n.json, n.png, n.dds, n.opus, n.wav, n.glb, n.swf, n.asm, n.plugin, base.display()))
 }
 
 /// One entry: what it converts to, written under `base` (its own path in the output folder); of a
@@ -268,6 +269,10 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
         // the offsets that make the shared head one person's (src/faceshape.rs)
         write(&with_ext(base, "json"), crate::faceshape::to_json(&crate::faceshape::read(data, virt as usize)?).as_bytes())?;
         n.json += 1;
+    } else if crate::menu::is_menu(data) {
+        // a Flash movie under another first word (src/menu.rs)
+        write(&with_ext(base, "swf"), &crate::menu::to_swf(data)?)?;
+        n.swf += 1;
     } else if data.starts_with(b"ADAT") {
         let streams = awc::streams(data)?;
         let mut undecoded = None;
@@ -711,11 +716,11 @@ pub fn programs(ctx: &Ctx, a: &Archive) -> Result<Vec<(String, Vec<u8>)>> {
 
 fn report(ctx: &Ctx, n: &Count) -> Result<()> {
     if ctx.json {
-        println!("{}", serde_json::json!({ "xml": n.xml, "json": n.json, "png": n.png, "dds": n.dds, "opus": n.opus, "wav": n.wav, "glb": n.glb, "asm": n.asm, "c": n.c, "plugin": n.plugin, "skipped": n.skipped, "not_read": n.not_read, "failed": n.failed }));
+        println!("{}", serde_json::json!({ "xml": n.xml, "json": n.json, "png": n.png, "dds": n.dds, "opus": n.opus, "wav": n.wav, "glb": n.glb, "swf": n.swf, "asm": n.asm, "c": n.c, "plugin": n.plugin, "skipped": n.skipped, "not_read": n.not_read, "failed": n.failed }));
     } else {
         let why: Vec<String> = n.not_read.iter().map(|(r, c)| format!("{c} {r}")).collect();
         let why = if why.is_empty() { String::new() } else { format!(" (among them {}: not read by vicerpf)", why.join(", ")) };
-        println!("{} XML, {} JSON, {} PNG, {} DDS, {} Opus, {} WAV, {} glTF, {} script listings, {} scripts as C, {} by plugins written; {} entries not converted{why}, {} failed", n.xml, n.json, n.png, n.dds, n.opus, n.wav, n.glb, n.asm, n.c, n.plugin, n.skipped, n.failed);
+        println!("{} XML, {} JSON, {} PNG, {} DDS, {} Opus, {} WAV, {} glTF, {} SWF, {} script listings, {} scripts as C, {} by plugins written; {} entries not converted{why}, {} failed", n.xml, n.json, n.png, n.dds, n.opus, n.wav, n.glb, n.swf, n.asm, n.c, n.plugin, n.skipped, n.failed);
     }
     ensure!(n.failed == 0, "{} entries failed", n.failed);
     Ok(())

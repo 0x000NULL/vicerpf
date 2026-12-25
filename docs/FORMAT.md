@@ -817,7 +817,7 @@ other PSO resources) does not apply to them, and vicerpf lists them:
 |---|---|---|---|---|---|---|
 | 64 | mrf | files: `MoVE`, version 19 and a header of eight u32; the store reads them from memory (Types 64, 104 and 105 below) | 443 files | 0x145BBBC60, 0x1461CF240 (0x145BBBC00) | 0x1423C74A0 | lists |
 | 65 | cut | no entry | none | none | | |
-| 66 | gfx | files that begin `GFX` and the byte 0x2A, then their length (15 of 15; Type 66 below) | 87 files | 0x145C6C4C0, 0x1465689A0 (0x145C6C480) | 0x144033BD0 | lists |
+| 66 | gfx | files: menus, Flash movies with another first word (Type 66 and Menus below) | 87 files | 0x145C6C4C0, 0x1465689A0 (0x145C6C480) | 0x144033BD0 | SWF, both ways (src/menu.rs) |
 | 67 | zcd | a resource (Type 67 and Clips below) | 62,384 resources | 0x145BADF30, 0x1461CE500 (0x145BADE10) | 0x14023C3F0 | JSON (src/animdict.rs); takes an edited glTF back |
 | 68 | zld | no entry | none | none | | |
 | 69 | zpmd | a resource: a named dictionary of nodes, as type 78 (Types 78, 69, 109, 67, 70 and 102 below) | 1 resource | 0x145B92B00, 0x1461CF460 (0x145B92AE0) | 0x145AEB550 | lists |
@@ -1588,9 +1588,33 @@ others use bits 1 to 7 and 9: bit 1 in 17,134, bit 2 in 345,526, bit 3 in 114,70
 The place function 0x144033BD0 finds the entry's record in the store (0x14003B530), writes a name for
 the data in memory at the record's +0x14 (0x1414E7EB0, as for type 64) and passes it to 0x145A99D30
 (0x144033C89); what that returns goes to the record's +0x08 (0x144033C98). All 87 entries are in 7
-archives of data.rpf, 75 of them with a texture dictionary of the same name. The 15 different ones read
-begin `GFX` and the byte 0x2A, and their u32 at +0x04 is the file's length (15 of 15). Beyond that they
-are not decoded.
+archives of data.rpf, 75 of them with a texture dictionary of the same name.
+
+#### Menus (type 66) (gfx; src/menu.rs)
+
+A Flash movie, uncompressed, that begins `GFX` where a `.swf` has `FWS`. All 87 entries of build 1.0.2.1 read
+to their last byte:
+
+| Offset | Type | Meaning |
+|---|---|---|
+| 0x00 | 3 bytes | `GFX` |
+| 0x03 | u8 | the Flash version, 42 in all |
+| 0x04 | u32 | the file's length |
+| 0x08 | bits | the stage: 5 bits that say how many bits a number has, then four numbers (x from, x to, y from, y to) in twentieths of a pixel, then zeros to a whole byte |
+| then | u16, u16 | frames a second in 256ths, and the number of frames, which is the number of tags of kind 1 in all 87 |
+
+Then come the tags to the end of the file. A tag is a u16, its kind times 64 plus its length. A length of 63 means a u32 with
+the length follows. The last tag is of kind 0. A sprite (39) holds a u16 id, a u16 frame count and tags of its own up to
+a tag of kind 0. The kinds are those of a `.swf`, among them 87 scripts (82), 122 fonts (75) and 1,305 sprites, but for two:
+
+- 1000, the first tag of all 87: u16 0x0401, then a few numbers not known, then the menu's name with its length in a
+  byte before it.
+- 1009, a picture, 880 in all: u16 id, u16 0, u16 0x0E, u16 width, u16 height, u8 0, then the texture's file name
+  (`<menu>_I<id in hex>.dds`) with its length in a byte before it. The pixels are in the texture dictionary beside the menu.
+
+The game's own reader of the tags was not found, so this is from the files and from how a `.swf` is laid out. All 87 go to a
+`.swf` and back to the same bytes. An edited one was not tried in the
+game.
 
 ## Entry formats `convert` reads
 

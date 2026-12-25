@@ -55,7 +55,7 @@
   },
   "convert": {
    "since": "0.2.0",
-   "about": "Convert entries to formats other tools read: PSIN and RBF0 files (menu and HUD layouts) and other PSO resources to XML, text tables to JSON, textures to PNG/DDS (also loose .ttpf stores), AWC audio to Ogg Opus (PCM sounds to WAV), models to glTF",
+   "about": "Convert entries to formats other tools read: PSIN and RBF0 files (menu and HUD layouts) and other PSO resources to XML, text tables to JSON, textures to PNG/DDS (also loose .ttpf stores), AWC audio to Ogg Opus (PCM sounds to WAV), models to glTF, menus to SWF",
    "usage": "vicerpf convert [OPTIONS] <PATH>",
    "arguments": [
     {
