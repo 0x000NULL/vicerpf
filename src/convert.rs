@@ -248,6 +248,11 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
         let dicts = if name.ends_with(&pf.ext("ad")) { vec![crate::animdict::read(d, 0)?] } else { crate::animdict::of_clip(d)? };
         write(&with_ext(base, "json"), crate::animdict::to_json(d, &dicts, dict)?.as_bytes())?;
         n.json += 1;
+    } else if name.ends_with(&pf.ext("pm")) && virt > 0 {
+        // named motions: the clips each one blends and how (src/motion.rs)
+        let d = data.get(..virt as usize).context("shorter than its virtual block")?;
+        write(&with_ext(base, "json"), crate::motion::to_json(d, dict)?.as_bytes())?;
+        n.json += 1;
     } else if data.starts_with(b"ADAT") {
         let streams = awc::streams(data)?;
         let mut undecoded = None;

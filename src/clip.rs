@@ -34,7 +34,7 @@ pub(crate) fn u16_at(d: &[u8], o: usize) -> Result<u16> {
 pub(crate) fn u32_at(d: &[u8], o: usize) -> Result<u32> {
     Ok(u32::from_le_bytes(d.get(o..o + 4).context("clip: read past the end")?.try_into()?))
 }
-fn f32_at(d: &[u8], o: usize) -> Result<f32> {
+pub(crate) fn f32_at(d: &[u8], o: usize) -> Result<f32> {
     Ok(f32::from_bits(u32_at(d, o)?))
 }
 pub(crate) fn ptr(d: &[u8], o: usize) -> Option<usize> {

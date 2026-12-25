@@ -821,7 +821,7 @@ other PSO resources) does not apply to them, and vicerpf lists them:
 | 67 | zcd | a resource (Type 67 and Clips below) | 62,384 resources | 0x145BADF30, 0x1461CE500 (0x145BADE10) | 0x14023C3F0 | JSON (src/animdict.rs); takes an edited glTF back |
 | 68 | zld | no entry | none | none | | |
 | 69 | zpmd | a resource: a named dictionary of nodes, as type 78 (Types 78, 69, 109, 67, 70 and 102 below) | 1 resource | 0x145B92B00, 0x1461CF460 (0x145B92AE0) | 0x145AEB550 | lists |
-| 70 | zpm | a resource: a named dictionary of the shape of type 67 (Types 78, 69, 109, 67, 70 and 102 below) | 8,443 resources | 0x145B54EA0, 0x1461D1130 (0x145B54D80) | 0x14088ABA0 | lists |
+| 70 | zpm | a resource: a named dictionary of the shape of type 67 (Types 78, 69, 109, 67, 70 and 102, and Motions, below) | 8,443 resources | 0x145B54EA0, 0x1461D1130 (0x145B54D80) | 0x14088ABA0 | JSON (src/motion.rs) |
 | 71 | zed | no entry | none | none | | |
 | 72 | zpt | a resource: four objects and two tables of chains (Type 72 below) | 226 resources, 223 with a physical block | 0x145C37770, 0x146306520 (0x145C37660) | 0x1429816E0 | lists |
 | 73 | zmap | a PSO resource (Type 73 below) | 166,072 resources, 138,827 with a physical block | 0x145BECA30, 0x1461CED80 (0x145BEC8B0) | 0x1404659B0 | to XML and back |
@@ -1208,8 +1208,8 @@ items +0xA0 (count u16 +0xA8) whose byte +0x0C of 1 makes them point at type-70 
 called at 0x141697F01), with a last set of buckets at +0xB0 (u32 +0xB8, chained through +0x08). In the
 20 read (all 142 are in anim.rpf): the name's joaat at +0x68 in 20 of 20, 11 buckets in each of the first two sets, items
 at +0x70 in 5 (u16 +0x78 is 0 in 15, 1 in 1, 2 in 2 and 4 in 2; over all 142 it is 0 in 114, 1 in 4, 2
-in 16 and 4 in 8), each item with the byte 0, and no item at +0xA0 (u16 +0xA8 is 0 in 20 of 20). What
-the nodes' objects of types 69, 70, 102 and 109 hold is not decoded.
+in 16 and 4 in 8), each item with the byte 0, and no item at +0xA0 (u16 +0xA8 is 0 in 20 of 20). Type
+70's motions are in Motions, below. What the nodes' objects of types 69, 102 and 109 hold is not decoded.
 
 #### Type 100 (zsp): a hash map and an array
 
@@ -3164,6 +3164,62 @@ u32 at +0x34 is its longest sequence's +0x04 plus 0x20. The byte at +0x1E is 11,
 The u32 at +0x00 is not known: it is not crc32, adler32, joaat or FNV-1a of the sequence's bytes, and vicerpf
 keeps it. Sequences sit 16-byte aligned. A clip that grows past its memory block, or whose new sequence would lie across two, is padded to a whole 64 KiB: one
 block more than its page map has slots for stops the game at an assert when it loads the clip.
+
+### Motions (`.zpm`, type 70; src/motion.rs)
+
+A motion is a set of clips and how to blend them: a walk is one clip for each speed and turn, and a parameter
+of the game (a speed, a slope) says how much of each to play. All 8,443 entries of build 1.0.2.1 read, with 17,247
+motions in the 8,440 of anim.rpf. The root is the one of the named dictionaries above:
+
+| Offset | Type | Meaning |
+|---|---|---|
+| 0x38 | pointer | the name, as in the table above; its joaat at +0x68 |
+| 0x48 | pointer | u32 +0x50 buckets, each a chain of nodes `{ u32 key, u32, pointer to the motion, pointer to the next }`; u32 +0x58 is the number of motions |
+| 0x70 | list | the clip dictionaries the motions use: 16 bytes each, the joaat at +0x08 |
+| 0xA0 | pointer | a graph of nodes, u32 +0xA8 bytes, not decoded |
+
+A list is a pointer, the count as a u16 and the room for items as a u16. A motion:
+
+| Offset | Type | Meaning |
+|---|---|---|
+| 0x28 | u32 | the joaat of its file name (`idle.motion`) |
+| 0x30 | pointer | its path, up to a zero byte |
+| 0x58 | u32 | its kind: 1 has one part, 2 has a list of parts |
+| 0x5C | u32 | the number of parameters |
+| 0x60 | list | its clips: 16 bytes each, the clip's joaat at +0x08 and its dictionary's at +0x0C |
+| 0x70 | list | one record of 0x28 bytes for each clip: +0x00 float seconds, +0x08 a list of pairs of floats, the clip's time curve |
+| 0x90 | list | its blend points: each a list of `{ u32 clip, float share, float }`, nearly always of one clip |
+| 0x120 | pointer or list | kind 1: a place in the graph. Kind 2: its parts, 0x38 bytes each: +0x10 the time object, +0x18 the weights object, u32 +0x20 the first clip, +0x24 clips, +0x28 the first blend point, +0x2C blend points |
+| 0x130 | pointer or list | kind 1: the time object. Kind 2: pointers to its layers, objects with a kind at +0x08 (1, 2 or 4), not decoded |
+| 0x138 | pointer | kind 1: the weights object |
+
+The time object turns the motion's phase, 0 to 1, into each clip's time. Its kind is the u32 +0x08 and it has a
+list at +0x10 with one item for each clip. Kind 1 (0x14516E9A0): a float, the seconds of the clip that go by in one
+phase. Kind 2 (0x14516EBF0): 0x20 bytes, a list of pairs of floats (phase, time), then the floats +0x10 from, +0x14
+to and +0x18 seconds.
+
+The weights object says how much each blend point of its part plays. Its kind is the u32 +0x08, and +0x10 is a list
+of its parameters, `{ u32 joaat of the name, u16 slot, u16 part of a vector or 0xFFFF }` (0x14512AE40):
+
+| Kind | Parameters | The rest |
+|---|---|---|
+| 1 | 0 | nothing: one point |
+| 3 | 1 | +0x20 a list of `{ u32 point, float place }` in rising order, the floats +0x30 and +0x34 the range. Between two places the two points share the weight (0x14086D7A0) |
+| 4 | 2 | +0x30 the cells, +0x40 their grid, u32 +0x90 the number of points, +0x94 the lowest and highest value of each parameter (0x1453FEFB0) |
+| 5 | 3 | the same, with a grid that has layers |
+| 6 | 4 | +0x20 a list of lists of cells, +0x30 a list of their grids, +0x40 a float for each grid: its place on the fourth parameter. u32 +0x50 the number of points |
+| 8 | 5 | +0x20 and +0x30 as kind 6; +0x40 flat cells that name grids, and +0x50 the grid of those, over the last two parameters |
+
+A grid is 0x50 bytes: u32 cells, u32 cells of a layer, then the i32 numbers of the first and the last line in x, y
+and z, six floats, the size of a cell as three floats at +0x38 and one over each. A cell has the weights at its
+corners, x first, then y, then z; between the corners they blend evenly. A corner is a few u16, each
+`point << 7 | weight`, with the weight of 127 parts. A flat cell is 24 bytes, 4 corners of 3. A cell of a grid with
+layers is 64 bytes, 8 corners of 4. The lists of these count halves of 32 bytes, and hold one cell more than the grid.
+The points are numbered from the first one of the part.
+
+Checked on all 8,440 entries of anim.rpf: a corner's weights sum to 126, 127 or 128, a grid has as many cells as its
+sides give, the dictionaries at +0x70 are the ones the clips name, and the parameters are as many as the kind needs.
+Read from the code and the files, not tried in the game.
 
 ### AWC sounds (untyped entries `.awc`, by the magic `ADAT`; src/awc.rs)
 

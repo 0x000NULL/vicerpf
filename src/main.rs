@@ -14,6 +14,7 @@ mod carwrite;
 mod catalog;
 mod animdict;
 mod clip;
+mod motion;
 mod map;
 mod convert;
 mod dav;
@@ -3648,6 +3649,27 @@ mod tests {
         let dir = PathBuf::from(std::env::var("VICERPF_GAME_DIR").ok()?);
         let exe = Exe::load(&dir.join("game_scarlett_master.exe")).unwrap();
         Some((dir, Ctx { exe, names: Names::default(), failed: AtomicUsize::new(0), json: false, plugins: Vec::new() }))
+    }
+
+    /// With VICERPF_GAME_DIR: every entry of the package whose kind is one of `kinds` ("pm" for `.zpm`) goes through
+    /// `check` with its bytes and the length of its virtual block. With `VICERPF_EVERY` = n only each nth one, from
+    /// the `VICERPF_FROM`th, so n runs side by side cover them all. Prints how many passed and the first that did not.
+    pub(crate) fn every(kinds: &[&str], check: impl Fn(&str, &[u8], usize) -> Result<()> + Sync) {
+        let Some((dir, ctx)) = game() else { return };
+        let var = |k: &str, or: usize| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(or);
+        let ctx = &ctx;
+        let archives = ctx.archives(&dir).unwrap();
+        let exts: Vec<String> = kinds.iter().map(|k| ctx.exe.platform.ext(k)).collect();
+        let all: Vec<_> = archives.iter().flat_map(|a| a.entries.iter().map(move |e| (a, e, ctx.name(e)))).filter(|(_, e, name)| e.virt > 0 && exts.iter().any(|x| name.ends_with(x.as_str())))
+            .skip(var("VICERPF_FROM", 0)).step_by(var("VICERPF_EVERY", 1).max(1)).collect();
+        let bad: Vec<String> = all.par_iter().filter_map(|(a, e, name)| {
+            a.read(&ctx.exe, e).and_then(|d| check(name, &d, e.virt as usize)).err().map(|err| format!("{}/{name}: {err:#}", a.label))
+        }).collect();
+        for b in bad.iter().take(20) {
+            println!("e.g. {b}");
+        }
+        println!("{}: PASS {} of {}", kinds.join(" "), all.len() - bad.len(), all.len());
+        assert!(!all.is_empty() && bad.is_empty());
     }
 
     /// With VICERPF_GAME_DIR: a temp folder whose `game/common.rpf` is a copy of the game's archive of billboard

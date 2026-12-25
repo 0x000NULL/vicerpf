@@ -23,7 +23,7 @@ pub struct AnimDict {
 const KINDS: [&str; 7] = ["bonerotation", "bonetranslation", "bonescale", "genericcontrol", "generictranslation", "cameratranslation", "footcyclephase"];
 
 /// The text of the 16 bytes at `o`: a pointer and a length, or a short text itself with its length in the last byte.
-fn text(d: &[u8], o: usize) -> Result<String> {
+pub(crate) fn text(d: &[u8], o: usize) -> Result<String> {
     let last = *d.get(o + 15).context("a name runs past the end")?;
     let (at, n) = if last & 0x80 != 0 { (o, (last & 0x7F) as usize) } else { (ptr(d, o).context("a name that points nowhere")?, u16_at(d, o + 8)? as usize) };
     ensure!(at != o || n < 16, "a name of {n} bytes in the place of 15");

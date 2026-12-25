@@ -295,6 +295,7 @@ vicerpf convert pack/story000/story000_script.rpf -o out -r   # script programs 
 vicerpf script pack/story000/story000_script.rpf/levels/americas/script/script_story000_master.rpf/native.zscript --function f_1bb42   # one function as C-like text
 vicerpf convert shaders.rpf -o out -r                       # effect databases (.fxdb) to JSON
 vicerpf convert anim.rpf/anim/ingame/gameplay/locomotion/clip_female_generic.rpf -o out   # clips (.zcd) and animations (.zad) to JSON
+vicerpf convert anim.rpf/anim/motions/gameplay/locomotion/male_generic.rpf -o out -r   # motions (.zpm) to JSON
 vicerpf convert packs.rpf/packs/base/models/metapeds_player.rpf -o out --join "<ped>_head*+hi.zdd" --join "<ped>_pants*+hi.zdd" --join packs.rpf/packs/base/models/metapeds_hand.rpf/<hands>+hi.zdd --skeleton packs.rpf/packs/base/models/metaped_fragments.rpf/<body>.zft   # a ped's parts as one glTF on its skeleton
 ```
 
@@ -430,6 +431,13 @@ What it writes depends on what the entry holds:
   that never changes has one `value`, any other has `values`, one for each frame. A rotation is x, y, z, w. A bone
   without a known name is shown as its hash. The JSON is about 20 times the size of the entry, and it is for
   reading: `patch` and `mod pack` do not take it back. To change an animation use the glb of `--clip`, below.
+- Motions (`.zpm`: walks, idles, aiming and other sets of clips the game blends) go to `<entry>.json`. Each motion has
+  its `clips`, with their dictionary and seconds, and its `points`: a point is a clip, or a mix of `[clip, share, ...]`.
+  Each of its `parts` has the `weights`: the `parameters` that steer the blend, and for each place the points that play
+  there. With one parameter that is `places`, `[point, value of the parameter]`. With more it is a `grid`: every cell
+  has a list for each corner, with `[point, weight of 127]`. Clips and points are counted from 0, and the ones in a
+  part's weights from its `first_point`. A name that is not known is shown as its hash. For reading only: `patch` and
+  `mod pack` do not take it back.
 - Models (drawables `.zdr`, drawable dictionaries `.zdd`, fragments `.zft`) go to glTF binary (`.glb`),
   which Blender opens (File > Import > glTF 2.0): the highest level of detail of every drawable in the
   entry, every UV set it has (up to eight, `TEXCOORD_0` and on), and a material for each shader a primitive uses, with its diffuse texture and its
