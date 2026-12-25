@@ -71,6 +71,7 @@ mod rooms;
 mod script;
 mod search;
 mod sound;
+mod surfacemask;
 mod texlabels;
 mod texttable;
 mod texture;
@@ -3661,7 +3662,7 @@ mod tests {
         let ctx = &ctx;
         let archives = ctx.archives(&dir).unwrap();
         let exts: Vec<String> = kinds.iter().map(|k| ctx.exe.platform.ext(k)).collect();
-        let all: Vec<_> = archives.iter().flat_map(|a| a.entries.iter().map(move |e| (a, e, ctx.name(e)))).filter(|(_, e, name)| e.virt > 0 && exts.iter().any(|x| name.ends_with(x.as_str())))
+        let all: Vec<_> = archives.iter().flat_map(|a| a.entries.iter().map(move |e| (a, e, ctx.name(e)))).filter(|(.., name)| exts.iter().any(|x| name.ends_with(x.as_str())))
             .skip(var("VICERPF_FROM", 0)).step_by(var("VICERPF_EVERY", 1).max(1)).collect();
         let bad: Vec<String> = all.par_iter().filter_map(|(a, e, name)| {
             a.read(&ctx.exe, e).and_then(|d| check(name, &d, e.virt as usize)).err().map(|err| format!("{}/{name}: {err:#}", a.label))

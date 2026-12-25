@@ -846,7 +846,7 @@ other PSO resources) does not apply to them, and vicerpf lists them:
 | 101 | ztsl | a resource: a buffer of 4-byte elements in the physical block (Types 101, 103 and 114 below) | 5 resources, 5 with a physical block | 0x145B92CD0, 0x14633A6C0 (0x145B92CB0) | 0x14582EA60 | lists |
 | 102 | zmmd | a resource: a named dictionary of the shape of type 67 and one more level (Types 78, 69, 109, 67, 70 and 102 below) | 142 resources | 0x145B40DF0, 0x1461D1380 (0x145B40CD0) | 0x141697CC0 | lists |
 | 103 | zfid | a resource: a buffer of 4-byte elements in the physical block (Types 101, 103 and 114 below) | 6,762 resources, 6,762 with a physical block | 0x145BA6990, 0x14633A570 (0x145BA6960) | 0x140CDF750 | lists |
-| 104 | zmsk | files of 1 to 4 parts of records and u16 values; the store reads them from memory (Types 64, 104 and 105 below) | 1,476 files | 0x145BBBB50, 0x1461CEC60 (0x145BBBAF0) | 0x1423CBA60 | lists |
+| 104 | zmsk | files: the kinds of deep surface on a tile of the map; the store reads them from memory (Types 64, 104 and 105, and Surface mask (type 104), below) | 1,476 files | 0x145BBBB50, 0x1461CEC60 (0x145BBBAF0) | 0x1423CBA60 | PNG and JSON (src/surfacemask.rs) |
 | 105 | zhdat | files: `PAMH`, a 64 x 64 grid over a box and its data; the store reads them from memory (Types 64, 104 and 105 below) | 1,476 files | 0x145BBBD70, 0x146206990 (0x145BBBD10) | 0x14264E210 | converts the highest heights to PNG |
 | 106, 107 | znmd, zsmm | no entry | none | none | | |
 | 108 | zascd | a PSO resource (Type 108 below) | 32,878 resources | 0x142227710, 0x14633C5E0 (0x142227670) | 0x142221460 | to XML and back |
@@ -1511,7 +1511,7 @@ entries at +0xC8 too (Type 14 above).
   (0x1414E8470, else 0x142985B40). 0x1414E8470 reads 24 bytes, then (u16 +0x0A - u16 +0x08) records of
   16 bytes and u32 +0x14 u16 values. The 20 read begin `01 00 01 02 80 00 80 00` (one part, read by
   0x1414E8470) and their parts end where the file ends (20 of 20); 15 have an empty part (32 bytes in
-  all). What the records and the values hold is not decoded.
+  all). What they hold: Surface mask (type 104), below.
 - Type 105 (all 1,476 in one archive of levels.rpf, 8,748 bytes each): 0x1414E81A0 reads a header of
   0x2C bytes, then u32 +0x28 bytes: u16 +0x0C and +0x0E a grid's width and height, the floats +0x10 to
   +0x18 a box's minimum and +0x1C to +0x24 its maximum, from which it computes a cell's size; when bit 0
@@ -1519,6 +1519,39 @@ entries at +0xC8 too (Type 14 above).
   In the 20 read: `PAMH` at +0x00 (the reader does not test it), a 64 x 64 grid, a box 512 by 512 (8 a
   cell) from -302 to 404 in height, +0x28 = 8,704 = 64 x 8 + 2 x 4,096, bit 0 set; +0x04 to +0x0B hold
   a byte 1 and characters. The records and the two halves: World data on a tile, Height map, below.
+
+#### Surface mask (type 104) (zmsk; src/surfacemask.rs)
+
+Which kinds of deep surface one 512 m tile of the map has, for each 4 m cell: the game counts each bit over a
+region, and a bit's number is a place in its list of surface kinds (0x1401EFA40). Which kind each bit is, is not known. All
+1,476 entries of build 1.0.2.1 read. The file starts with 8 bytes:
+
+| Offset | Type | Meaning |
+|---|---|---|
+| 0x00 | u16 | bit 0 set: the values are u16, else u8. Set in all; vicerpf does not read the other |
+| 0x02 | u8 | the number of parts, 1 to 4. 1 in all |
+| 0x03 | u8 | 2 in all, not known |
+| 0x04, 0x06 | u16 | height and width in cells, 128 in all |
+
+A part is a grid stored by its lines, and a line has two runs of values (the sampler 0x144FB5720):
+
+| Offset | Type | Meaning |
+|---|---|---|
+| 0x00 | u32 | bit 0 set: a line is a column, else a row. Bit 1: +0x0C is larger than +0x10 |
+| 0x04, 0x06 | u16 | 128 and 128 |
+| 0x08, 0x0A | u16 | the first line stored, and the one after the last |
+| 0x0C, 0x10 | float | A, the value outside the two runs, and B, the value between them |
+| 0x14 | u32 | the number of values |
+
+Then 16 bytes for each line, twice `{ u16 start, u16 end, i32 base }`, and after the lines the u16 values. The
+value of a cell in a run is the one at `cell + base`. Before the first run and after the second a cell is A, between
+them B, and a line of zeros is A all over, like a line not stored. A value q gives `A + (B - A) * q / 65535`, and that
+times 65535 is the cell's bits.
+
+`tile_A_B` has its lowest x at `-13312 + (A - 1) * 512` and its lowest y at `-9728 + (41 - B) * 512`. The first row is
+the north one and the first column the west one. That fits the coast of the height maps, where the best match is with no shift. Of all cells 23,372,883 are 0. The
+others use bits 1 to 7 and 9: bit 1 in 17,134, bit 2 in 345,526, bit 3 in 114,701, bit 4 in 359,105, bit 5 in
+159,922, bit 6 in 28,665, bit 7 in 30,494, bit 9 in 1,895 cells.
 
 #### Type 66 (gfx)
 

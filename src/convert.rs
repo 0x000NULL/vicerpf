@@ -257,6 +257,13 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
         // where there is free space over a square of the navmesh (src/freespace.rs)
         write(&with_ext(base, "json"), crate::freespace::to_json(&crate::freespace::read(data)?).as_bytes())?;
         n.json += 1;
+    } else if name.ends_with(&pf.ext("msk")) {
+        // the kinds of deep surface on a tile of the map (src/surfacemask.rs)
+        let m = crate::surfacemask::read(data)?;
+        write(&with_ext(base, "png"), &crate::surfacemask::png(&m)?)?;
+        write(&with_ext(base, "json"), crate::surfacemask::to_json(&m, name).as_bytes())?;
+        n.png += 1;
+        n.json += 1;
     } else if data.starts_with(b"ADAT") {
         let streams = awc::streams(data)?;
         let mut undecoded = None;
