@@ -1437,7 +1437,7 @@ bytes a vertex (format 0x03), eight u16:
 | Offset | Meaning |
 |---|---|
 | +0x00, +0x04, +0x08, +0x0C | the bone numbers |
-| +0x02 | a number from 1 to 5,154, or 0xFFFF for none; what it counts is not known |
+| +0x02 | the point of the head's graph that moves the vertex, from 1, or 0xFFFF for none ("The graph of a head" below) |
 | +0x06 | the vertex's place from 1, one for all vertices at the same spot (6,686 places, 1,707 on `_lod`); 0xFFFF on the two lowest levels. Face normals (type 101) counts in it |
 | +0x0A | the row of the `.zfid`, from 1 |
 | +0x0E | 0xB600 |
@@ -1537,6 +1537,14 @@ these operations, and the game knows more. The names are vicerpf's:
 **The graph of a head.** All 421 use nine of these: zero, clamp, matrix, matrix_turned, join, cut, gather, place and place_add. After the clamp to
 0 to 1 they are all sums, so the result is one fixed shape for each expression, times its weight. With nothing put in
 nothing moves (421 of 421). 205 graphs move 5,154 points, 204 (`_lod1`) 1,287, 11 4,675 and one 6,266. src/graph.rs works them out.
+The commands work on 16 bytes at a time: a graph with 407 inputs clamps 408, so each buffer goes on to the next whole 16 bytes.
+
+A head finds its graph through its setup, the `.zfc` of the same name in face_engine.rpf (type 93, a PSIN). Field 0xA280E9BD
+is the joaat of the graph's name: the first one is for the most detailed level (`+hi`), the second, under 0x7329392D, for the
+next one. All 421 of these in the 211 setups name a graph the game has. A vertex takes the point its stream 20 gives at +0x02,
+less one. The offset is in metres in the head's own axes. 200 heads have a setup and such numbers, and on all 401 of their levels
+every number is a point of the graph. The lowest level (`+lo`) has none. Clothes and badges can have 16 bytes in stream 20
+too, but they have no setup and there the numbers mean something else. `convert --face` writes the shapes as shape keys (src/face.rs).
 
 #### Types 77 and 86 (zjd, zfd): dictionaries
 

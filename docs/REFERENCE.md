@@ -606,6 +606,17 @@ What it writes depends on what the entry holds:
     --skeleton $m/metaped_fragments.rpf/ambient_femalebody.zft
   ```
 
+  `--face` adds the expressions of a ped's head to its model as shape keys (glTF morph targets), named `expression 0`
+  and on: Blender lists them under Shape Keys, each from 0 to 1. Most heads have 290 to 450, such as an open jaw or one raised
+  brow. The game has them for 200 heads, for `+hi` and the level without a suffix. The other heads and `+lo` have none,
+  and the command says so. The names of the expressions are not in the game's files, so they only have their numbers. With
+  `--join` the head of the whole ped gets them. `pack` and `patch` read the head's own shape back from such a file. They do not write
+  changed expressions. The format is in FORMAT.md, "The graph of a head".
+
+  ```
+  vicerpf convert packs.rpf/packs/base/models/metapeds_cutscene_a_f.rpf/cs_ali_head_fr1_afr_000_m_full+hi.zdd -o out --face
+  ```
+
   `--clip <entry>` adds an animation clip (`.zcd` of anim.rpf, or a cutscene's `.zad`) to each model it writes, as a glTF animation
   Blender and other tools play: every bone rotation and translation of the clip for a bone the model has, the
   game's z-up turned to glTF's y-up as the bones are. The root's and the mover's tracks are left out (they hold

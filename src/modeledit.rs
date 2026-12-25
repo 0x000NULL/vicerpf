@@ -1099,7 +1099,7 @@ impl Gltf {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A float set can hold packed bits, and Blender does not hand all of them back: such a set stays the entry's

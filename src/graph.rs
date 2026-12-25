@@ -16,7 +16,6 @@ const BUFFERS: [&str; 6] = ["input", "input", "constants", "scratch", "kept", "o
 const INPUT: usize = 0;
 const CONSTANTS: usize = 2;
 const SCRATCH: usize = 3;
-const KEPT: usize = 4;
 const OUTPUT: usize = 5;
 
 /// What a word of a command holds, by the word's place.
@@ -318,7 +317,8 @@ fn product(l: &[usize]) -> Result<usize> {
 
 /// The output with the input `one` at 1 and the rest at 0.
 fn run(g: &Graph, k: &[u8], constants: &[f32], one: Option<usize>) -> Result<Vec<f32>> {
-    let zero = |bytes: usize| vec![0f32; bytes.div_ceil(2)];
+    // the game works on 16 bytes at a time, so its commands go up to 7 numbers past an odd size
+    let zero = |bytes: usize| vec![0f32; bytes.next_multiple_of(16) / 2];
     let mut m = Memory { buffers: [zero(g.input), Vec::new(), Vec::new(), zero(g.scratch), Vec::new(), zero(g.output)], constants };
     if let Some(i) = one {
         m.buffers[INPUT][i] = 1.0;
@@ -328,7 +328,9 @@ fn run(g: &Graph, k: &[u8], constants: &[f32], one: Option<usize>) -> Result<Vec
     for (i, c) in g.commands.iter().enumerate() {
         step(&mut m, k, c, &mut left).with_context(|| format!("command {i}, {}", c.op.1))?;
     }
-    Ok(std::mem::take(&mut m.buffers[OUTPUT]))
+    let mut out = std::mem::take(&mut m.buffers[OUTPUT]);
+    out.truncate(g.output / 2);
+    Ok(out)
 }
 
 fn step(m: &mut Memory, k: &[u8], c: &Command, left: &mut usize) -> Result<()> {
@@ -569,13 +571,18 @@ mod tests {
 
     /// Two inputs, one point, every operation of a face.
     fn face() -> Vec<u8> {
+        face_with(2)
+    }
+
+    /// The same with a clamp of `count` values.
+    fn face_with(count: u32) -> Vec<u8> {
         let mut gather = sized(0x3C, 0x64, &[at(3, 2), at(3, 0), at(2, 8), 1, 2]);
         (gather[10], gather[11], gather[16], gather[17]) = (1, 2, 1, 2);
         let mut cut = sized(0x36, 0xA0, &[at(3, 8), at(3, 4)]);
         (cut[24], cut[25], cut[26], cut[30], cut[31], cut[35], cut[36]) = (2, 2, 2, 2, 1, 0, 1);
         graph(2, 16, 3, &[
             sized(0x01, 0x10, &[at(5, 0), 0, 3]),
-            sized(0x0B, 0x18, &[at(3, 0), at(0, 0), 2, 0f32.to_bits(), 1f32.to_bits()]),
+            sized(0x0B, 0x18, &[at(3, 0), at(0, 0), count, 0f32.to_bits(), 1f32.to_bits()]),
             // 2, 3 are 1, 0 turned around
             gather,
             // [a b][1 2; 3 4], then [b a] by the same turned
@@ -602,6 +609,14 @@ mod tests {
         let mut k = numbers();
         k[16] = 2;
         assert!(format!("{:#}", shapes(&g, &k).unwrap_err()).contains("gathers value 2 of 2"));
+    }
+
+    /// The game's own graphs count their values in whole eights, past the end of an odd input.
+    #[test]
+    fn a_count_can_go_to_the_next_whole_eight() {
+        let at_8 = shapes(&read(&face_with(8)).unwrap(), &numbers()).unwrap();
+        assert_eq!(at_8, shapes(&read(&face()).unwrap(), &numbers()).unwrap());
+        assert!(shapes(&read(&face_with(9)).unwrap(), &numbers()).is_err());
     }
 
     #[test]

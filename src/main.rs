@@ -20,6 +20,7 @@ mod map;
 mod convert;
 mod dav;
 mod decompile;
+mod face;
 mod faceshape;
 mod foreign;
 mod freespace;
@@ -590,6 +591,10 @@ enum Cmd {
         /// the bone rotations and translations of the bones the model has (a ped's walk on its skeleton)
         #[arg(long, value_name = "ENTRY")]
         clip: Option<String>,
+        /// Add the expressions of a ped's head to its model as shape keys (glTF morph targets): `expression 0` and on,
+        /// one for each weight the game gives a face. With --join the head of the whole ped gets them
+        #[arg(long)]
+        face: bool,
     },
     /// A script program (a .zscript entry) as C-like text, to standard output: its functions with if/else,
     /// loops and switches, natives by name (VICERPF_NATIVES), calls into other programs by their program's name.
@@ -1644,7 +1649,10 @@ fn run(cli: Cli) -> Result<()> {
             print!("{}", pk.program(&ctx.name(&e), only)?);
             Ok(())
         }
-        Cmd::Convert { path, out, recursive, dds, wav, join, skeleton, clip } => {
+        Cmd::Convert { path, out, recursive, dds, wav, join, skeleton, clip, face } => {
+            if face {
+                let _ = face::ON.set(());
+            }
             let started = std::time::SystemTime::now();
             convert::run(&ctx, &exe_path, &path, &out, recursive, dds, wav, skeleton.as_deref().map(|s| (&join[..], s)))?;
             match clip {

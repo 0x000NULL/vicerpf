@@ -512,13 +512,7 @@ fn take_name(name: &str, i: usize) -> String {
 /// glTF's (y up) as `convert` turns the bones, each quaternion kept in the hemisphere of the frame before it.
 /// Returns the new file and how many channels went in.
 pub fn add_to_glb(glb: &[u8], anims: &[Animation], name: &str) -> Result<(Vec<u8>, usize)> {
-    ensure!(glb.len() >= 20 && &glb[..4] == b"glTF", "not a glTF binary");
-    let jl = u32::from_le_bytes(glb[12..16].try_into()?) as usize;
-    let mut j: Value = serde_json::from_slice(&glb[20..20 + jl])?;
-    let mut bin = match glb.get(20 + jl..20 + jl + 8) {
-        Some(h) if &h[4..8] == b"BIN\0" => glb[28 + jl..28 + jl + u32::from_le_bytes(h[..4].try_into()?) as usize].to_vec(),
-        _ => Vec::new(),
-    };
+    let (mut j, mut bin) = split_glb(glb)?;
     let nodes: std::collections::HashMap<u32, usize> = j["nodes"].as_array().into_iter().flatten().enumerate().filter_map(|(i, n)| Some((vicerpf_core::hash::joaat(&n["name"].as_str()?.to_ascii_lowercase()), i))).collect();
     let takes = takes(anims)?;
     let mut parts = vec![(Vec::<Value>::new(), Vec::<Value>::new()); takes.iter().max().map_or(0, |m| m + 1)];
@@ -596,6 +590,23 @@ pub fn add_to_glb(glb: &[u8], anims: &[Animation], name: &str) -> Result<(Vec<u8
         anims_json.push(json!({ "name": take_name(name, i), "samplers": samplers, "channels": channels }));
     }
     j["animations"] = json!(anims_json);
+    Ok((whole_glb(j, bin)?, n))
+}
+
+/// The JSON and the data of a glTF binary `convert` wrote.
+pub(crate) fn split_glb(glb: &[u8]) -> Result<(Value, Vec<u8>)> {
+    ensure!(glb.len() >= 20 && &glb[..4] == b"glTF", "not a glTF binary");
+    let jl = u32::from_le_bytes(glb[12..16].try_into()?) as usize;
+    let j = serde_json::from_slice(glb.get(20..20 + jl).context("a glTF binary cut short")?)?;
+    let bin = match glb.get(20 + jl..20 + jl + 8) {
+        Some(h) if &h[4..8] == b"BIN\0" => glb.get(28 + jl..28 + jl + u32::from_le_bytes(h[..4].try_into()?) as usize).context("a glTF binary cut short")?.to_vec(),
+        _ => Vec::new(),
+    };
+    Ok((j, bin))
+}
+
+/// The glTF binary of `j` and its data.
+pub(crate) fn whole_glb(mut j: Value, mut bin: Vec<u8>) -> Result<Vec<u8>> {
     while bin.len() % 4 != 0 {
         bin.push(0);
     }
@@ -607,16 +618,18 @@ pub fn add_to_glb(glb: &[u8], anims: &[Animation], name: &str) -> Result<(Vec<u8
     while js.len() % 4 != 0 {
         js.push(b' ');
     }
+    let total = 12 + 8 + js.len() + 8 + bin.len();
+    ensure!(total <= u32::MAX as usize, "the model is over 4 GiB");
     let mut out = b"glTF".to_vec();
     out.extend(2u32.to_le_bytes());
-    out.extend(((12 + 8 + js.len() + 8 + bin.len()) as u32).to_le_bytes());
+    out.extend((total as u32).to_le_bytes());
     out.extend((js.len() as u32).to_le_bytes());
     out.extend(b"JSON");
     out.extend(&js);
     out.extend((bin.len() as u32).to_le_bytes());
     out.extend(b"BIN\0");
     out.extend(&bin);
-    Ok((out, n))
+    Ok(out)
 }
 
 /// `anims` (a clip's, as `animations` gives them) with the values of the glTF animations of `glb` put in: the ones

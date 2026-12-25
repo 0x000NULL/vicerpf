@@ -20,7 +20,7 @@
 //!   of the entry `--skeleton` names: a ped's parts on the ped's skeleton.
 
 use crate::psin::{Dict, PsinContainer};
-use crate::{awc, model, texttable, texture, Ctx};
+use crate::{awc, face, model, texttable, texture, Ctx};
 use anyhow::{ensure, Context, Result};
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -227,7 +227,8 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
         if let Some(g) = GAME.get() {
             ds.extend(crate::vehicle::wheels_of(&ctx.exe, g, name, data, virt as usize, &ds, &ctx.names));
         }
-        glb(ctx, ds, name.rsplit('/').next().unwrap_or(name), base, dict, Some((data, virt as usize, own)))?;
+        let heads = if face::ON.get().is_some() { face::heads(name, data, virt as usize, &ds[..own])? } else { Vec::new() };
+        glb(ctx, ds, name.rsplit('/').next().unwrap_or(name), base, dict, Some((data, virt as usize, own)), &heads)?;
         n.glb += 1;
     } else if (name.ends_with(&pf.ext("bn")) || name.ends_with(&pf.ext("nv"))) && virt > 0 {
         // collision and navmeshes: their triangles, in the world's place (src/bound.rs, src/navmesh.rs)
@@ -369,8 +370,8 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
 
 /// The drawables as `<base>.glb`, with their textures from the stores. `frag` is a single entry's
 /// decoded bytes, virtual size and count of its own drawables (the rest are its wheels): a vehicle
-/// fragment's glass and paint are found from them.
-fn glb(ctx: &Ctx, mut ds: Vec<model::Drawable>, name: &str, base: &Path, dict: &Dict, frag: Option<(&[u8], usize, usize)>) -> Result<()> {
+/// fragment's glass and paint are found from them. `heads` are the drawables that get their expressions (`--face`).
+fn glb(ctx: &Ctx, mut ds: Vec<model::Drawable>, name: &str, base: &Path, dict: &Dict, frag: Option<(&[u8], usize, usize)>, heads: &[face::Head]) -> Result<()> {
     // a bone that a model names by hash alone: its name when the executable's strings have it
     for b in ds.iter_mut().flat_map(|d| &mut d.bones).filter(|b| b.name.is_empty()) {
         b.name = (dict.0)(b.hash).unwrap_or_default();
@@ -381,6 +382,9 @@ fn glb(ctx: &Ctx, mut ds: Vec<model::Drawable>, name: &str, base: &Path, dict: &
     let mut glb = model::glb(&crate::safe(name), &ds, &mut tex)?;
     if let (Some(g), Some((data, virt, own))) = (&game, frag) {
         glb = crate::vehicle::painted(&ctx.exe, g, name, data, virt, &ds[..own], glb);
+    }
+    if let (Some(g), Some(())) = (&game, face::ON.get()) {
+        glb = face::add(&ctx.exe, g, glb, heads);
     }
     write(&with_ext(base, "glb"), &glb)
 }
@@ -402,7 +406,7 @@ pub fn all_models(ctx: &Ctx, exe: &Path, a: &Archive, name: &str, out: &Path) ->
         }
     }
     ensure!(!ds.is_empty(), "{} has no model vicerpf reads", a.label);
-    glb(ctx, ds, name, &out.join(name), &Dict(&lookup), None)?;
+    glb(ctx, ds, name, &out.join(name), &Dict(&lookup), None, &[])?;
     Ok(n)
 }
 
@@ -431,7 +435,7 @@ fn joined(ctx: &Ctx, a: &Archive, patterns: &[String], skeleton: &str, out: &Pat
         let got = ctx.open(&path).and_then(|(k, e)| k.read(&ctx.exe, &e.context("it is an archive")?));
         got.map_err(|err| eprintln!("kits: {err:#}: the parts that need the kits' base colours come out without them")).ok()
     });
-    let (own, mut parts) = (bones.len(), Vec::new());
+    let (own, mut parts, mut heads) = (bones.len(), Vec::new(), Vec::new());
     // the first entry the first pattern matched names the file; the entries a part was taken from; the stand-in boxes left out
     let (mut first, mut took, mut boxes, mut watches) = (None, Vec::new(), Vec::new(), Vec::new());
     let mut stores = STORES.lock().unwrap();
@@ -454,6 +458,8 @@ fn joined(ctx: &Ctx, a: &Archive, patterns: &[String], skeleton: &str, out: &Pat
             let data = a.read(&ctx.exe, e).with_context(|| format!("{}/{name}", a.label))?;
             let ds = model::drawables(&data, e.virt as usize).with_context(|| format!("{}/{name}", a.label))?;
             let before = parts.len();
+            // the drawables of the entry that go in keep their number, and a drawable of the bones goes before them all
+            let mut faces = if face::ON.get().is_some() { face::heads(&name, &data, e.virt as usize, &ds)? } else { Vec::new() };
             let (kit, set) = (kits.as_ref().and_then(|k| model::kit_albedo(k, &name, &data)), model::part_albedo(&name, &data));
             for (k, mut d) in ds.into_iter().enumerate() {
                 if model::is_stand_in_box(&d) {
@@ -472,6 +478,9 @@ fn joined(ctx: &Ctx, a: &Archive, patterns: &[String], skeleton: &str, out: &Pat
                     for t in d.diffuse.iter_mut().filter(|t| !t.is_some_and(|h| s.holds(h))) {
                         *t = t.and(kit).filter(|&h| s.holds(h)).or(set).or(*t);
                     }
+                }
+                if let Some(i) = faces.iter().position(|h| h.drawable == k) {
+                    heads.push(face::Head { drawable: parts.len() + 1, ..faces.remove(i) });
                 }
                 parts.push(model::Drawable { name: format!("{}_{k}", crate::safe(&name)), ..d });
             }
@@ -498,7 +507,7 @@ fn joined(ctx: &Ctx, a: &Archive, patterns: &[String], skeleton: &str, out: &Pat
     }
     let mut base = out.to_path_buf();
     base.extend(a.label.split('/').chain(first.as_deref().unwrap_or_default().split('/')).map(crate::safe));
-    glb(ctx, ds, first.as_deref().unwrap_or_default(), &base, dict, None)
+    glb(ctx, ds, first.as_deref().unwrap_or_default(), &base, dict, None, &heads)
 }
 
 /// The kits file under the game folder `g`, the executable's: empty when the path given was relative.
