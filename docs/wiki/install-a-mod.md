@@ -26,7 +26,7 @@ You should see a black window with text, and a window that asks for the GTA VI g
 
 5. Pick the folder with `game_scarlett_master.exe` in it, such as `D:\Games\GTA6`.
 
-You should see this in the black window: `First start: building the name list, once.` It reads your game to learn the names of its files, and it downloads a public name list. This takes several minutes. It only happens once. Leave the black window open.
+You should see this in the black window: `First start: building the name list, once.` It reads your game to learn the names of its files, and it downloads a public name list. That took about 20 minutes on a fast PC, so let it finish. It only happens once. Leave the black window open.
 
 Then vicerpf's own window opens, with **Changes** and **Tools** at the top. The black window goes out of the way by itself. If you still see it in the taskbar, leave it open. vicerpf closes when you close it.
 

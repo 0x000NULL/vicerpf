@@ -168,7 +168,7 @@ Your mods are as they were, unless the window says something else.
 | The mod loader couldn't be downloaded. | Check your internet, then press **Try again**. |
 | Something went wrong, and nothing was changed. | Press **Copy the details** and put them in [an issue](https://github.com/0x000NULL/vicerpf/issues). |
 
-"The names of the game's files aren't ready yet" isn't an error. It takes about 8 minutes, once, and then it goes on by itself.
+"The names of the game's files aren't ready yet" isn't an error. It takes about 20 minutes on a fast PC, once, and then it goes on by itself.
 
 It's added, but you don't see it in the game? Go to [A mod doesn't work](mod-problems.md).
 

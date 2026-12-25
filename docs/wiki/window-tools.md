@@ -9,7 +9,7 @@ Click a button and the job runs in the background. You can go on using the windo
 | **Verify** | Checks the signatures, the layout and the names of every archive | `vicerpf verify` |
 | **Verify deeply** | Also reads every file in them. This is slow. | `vicerpf verify --deep` |
 | **Compare with another build...** | Lists what was added, removed and changed. You pick the folder of the older build. | `vicerpf diff` |
-| **Build name list** | Finds the names of the game's files. It takes about 8 minutes. | `vicerpf names build` |
+| **Build name list** | Finds the names of the game's files. It takes about 20 minutes. | `vicerpf names build` |
 | **Build search index** | Makes the **Text** search work | `vicerpf search` with `build` |
 | **Build reference index** | Makes the **Used by** tab work | `vicerpf refs` with `build` |
 

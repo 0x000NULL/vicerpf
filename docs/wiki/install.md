@@ -30,7 +30,7 @@ If Windows shows a blue warning, read [Check your download](check-your-download.
 
 ## The first start
 
-The game's archives store a number for each file, not its name. So the first start reads your game and builds a name list. A black window shows how far it is. That takes several minutes, and it only happens once. Then vicerpf's own window opens. Leave the black window open too. vicerpf closes when you close it.
+The game's archives store a number for each file, not its name. So the first start reads your game and builds a name list. A black window shows how far it is. That took about 20 minutes on a fast PC, so let it finish. It only happens once. Then vicerpf's own window opens. Leave the black window open too. vicerpf closes when you close it.
 
 It also downloads a public name list from GitHub, from the ViceViewerVI project, so more files have a name.
 

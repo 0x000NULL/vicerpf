@@ -82,7 +82,7 @@ Most textures in the big stores only have a number. This command finds the files
 vicerpf names textures "D:\Games\GTA6"
 ```
 
-Run `names build` first. It takes about a minute. A labelled texture shows like this:
+Run `names build` first. After that, this command takes about a minute. A labelled texture shows like this:
 
 ```text
 jet/sticker_6 de78289907531ad3

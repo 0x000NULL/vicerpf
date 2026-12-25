@@ -39,7 +39,7 @@ vicerpf names build "D:\Games\GTA6"
 
 You need the internet for this, because it downloads a public name list. Don't add `--offline`. That list is missing a name the ped commands need.
 
-It took 7 and a half minutes on our PC. On a busy PC it was not done after 10 minutes. Many lines go by. Leave the window open until you can type again.
+It took about 20 minutes on a fast PC. Many lines go by. Leave the window open until you can type again.
 
 The list goes to `%LOCALAPPDATA%\vicerpf\names.txt`. [Names and hashes](names.md) has more about it.
 

@@ -43,7 +43,7 @@ Measured on Windows 11 with an NVMe drive. Your PC will differ, and the first ru
 | `find` | 1.7 seconds, or 0.7 with an index |
 | `index` | 2.4 seconds |
 | `extract` of all of `common.rpf` | 0.6 seconds |
-| `names build` | 7 minutes 32 seconds |
+| `names build` | About 20 minutes, with 0.15.0 |
 | `search` with `build` | 1 minute 24 seconds |
 | `search` for a word | 0.4 seconds |
 | `refs` with `build` | 2 minutes 47 seconds |
