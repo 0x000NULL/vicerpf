@@ -266,7 +266,7 @@ when that button is clicked. On Windows neither the app nor its backend opens a 
 - **World**: one map tile (512 m square, 752 of them) at a time: its collision (the triangle meshes; spheres,
   capsules, boxes and cylinders are counted, not drawn), navmesh, lights (from the map's light files: position,
   colour, range), water (the sea, where the ground is below 0 m; not rivers or canals) and height map, each in 3D
-  with Export glTF. `convert` writes collision (.zbn) and navmeshes (.znv) as glTF and height maps (.zhdat and the three `*heightmap*.dat`) as PNG.
+  with Export glTF. `convert` writes collision (.zbn) as glTF, navmeshes (.znv) as glTF and JSON and height maps (.zhdat and the three `*heightmap*.dat`) as PNG.
   The formats are in FORMAT.md, "World data on a tile".
 - **Languages**: the list at the top right: English, and machine-made German, Spanish, French, Japanese, Korean,
   Polish, Portuguese (Brazil), Russian, Turkish and Chinese (simplified and traditional), each marked
@@ -476,6 +476,13 @@ What it writes depends on what the entry holds:
   seconds. The game picks by numbers made from the clips, and those stay the old ones when you change a clip. For reading only.
 - Pose sets (`.zpmd`) go to `<entry>.json`: the `poses` the game compares a ped with, each with its clip and a point for each
   bone, and the `weights` of the bones. For reading only.
+- Navmeshes (`.znv`, one for each 128 m square, and one for a vehicle peds can walk in) go to `<entry>.glb`, with a part for each kind
+  of ground (`water`, `interior`, `road`, `pavement`, `foliage` and `ground` for the rest), and to `<entry>.json`. There `polygons` has each polygon's `kinds`, its
+  `corners`, the number of the polygon on the other side of each edge (`neighbours`) and for each corner how far it is from the edge of the ground
+  (`clearance`) and from something that can be moved (`object_clearance`), in metres and 7.97 at most. `depth_class` is 1 to 4 for water, 4 the
+  deepest. `links` are the ladders, climbs, drops and jumps, one way each, with a `heading` of 0 for north and 90 for west.
+  `to` has no height when the link ends in another cell, and is `null` when it leaves a vehicle. `objects` are the outlines of what can be moved.
+  For reading only.
 - Free space (`.zsp`, one for each 128 m square of the navmesh) goes to `<entry>.json`: `leaves`, the cubes that hold
   air, ground or water, each with its lowest corner, its side in metres and the height of the ground or of the water's
   top. `clearance` is how far solid things are at least, in metres. A place with no leaf has no free space, or no data.
@@ -2537,7 +2544,7 @@ fills a resource's memory blocks from its chunks: docs/FORMAT.md, "Memory map of
 entries whose joaat column disagrees, with `--data` entries that do not decode to their size (zlib's
 Adler-32 covers compressed contents), and with `--deep` also entries of a kind vicerpf reads that do not
 read as it (text tables, PSIN files and PSO resources, RBF0 files, a texture dictionary's header and
-texture table, an AWC file's header and pages, a model's header, every value of a clip or an animation dictionary, every entry of a frame filter, every joint limit, every command of a compute graph and its constants, every row of a motion matcher or a small table, every item of the audio settings, every rig, every script object), each with the reason `convert` would
+texture table, an AWC file's header and pages, a model's header, every value of a clip or an animation dictionary, every entry of a frame filter, every joint limit, every command of a compute graph and its constants, every row of a motion matcher or a small table, every item of the audio settings, every rig, every script object, every polygon, link and object of a navmesh), each with the reason `convert` would
 give, and PSO resources, clips, texture dictionaries and models with a part that lies across two of the game's memory blocks. `--deep` takes about three and a half times as long as `--data` (table below), so it is not part
 of `--data`; `mod check` and `mod pack` read every entry they write that way. It exits with 1 if there is a problem; notes alone leave it at 0,
 so the exit status tells a rebuilt archive that is in order from one that is not. The whole 1.0.2.1 package (1,255,039

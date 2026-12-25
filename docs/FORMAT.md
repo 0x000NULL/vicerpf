@@ -829,7 +829,7 @@ other PSO resources) does not apply to them, and vicerpf lists them:
 | 75, 76 | zch, zldb | no entry | none | none | | |
 | 77 | zjd | a resource: a dictionary of hashes and elements (Types 77 and 86 below) | 3 resources | 0x145CA7860, 0x1461D05C0 (0x1423C2D20, at 0x1423C3863) | 0x145966D60 | to JSON (src/jointlimit.rs) |
 | 78 | zad | a resource: a named dictionary of nodes, each node an animation as a clip has it (Types 78, 69, 109, 67, 70 and 102, and Clips, below) | 25,608 resources | 0x145BAE100, 0x1461CE610 (0x145BADFE0) | 0x1423CD670 | JSON (src/animdict.rs); takes an edited glTF back |
-| 79 | znv | a resource (Type 79 below) | 27,644 resources | 0x142575FD0, called at 0x143A8DE01; 0x1461FD2B0, written by the constructor | 0x14157C800 | converts the polygons to glTF |
+| 79 | znv | a resource (Type 79 below) | 27,644 resources | 0x142575FD0, called at 0x143A8DE01; 0x1461FD2B0, written by the constructor | 0x14157C800 | to JSON and glTF |
 | 80 to 85 | znvs, zpl, znd, zvr, zwr, znh | no entry | none | none | | |
 | 86 | zfd | a resource: a dictionary of hashes and elements (Types 77 and 86 below) | 11 resources | 0x145CA77B0, 0x1461D0160 (0x1423C2D20, at 0x1423C372E) | 0x14583ECE0 | to JSON and back (src/framefilter.rs) |
 | 87 | zas | a PSO resource: `0DRP` at +0x10 in 20 of 20, root structure ids from 1 to 36 | 15,067 resources | 0x141CA01B0, called at 0x142B8FE37; 0x1461CF6B0, written by 0x141CA01B0 | 0x142221460 | to XML and back |
@@ -1180,17 +1180,17 @@ From 41 resources (1 of navmeshes1.rpf, 40 of navmeshes4.rpf; no physical block 
   +0x10 a table of 16 bytes a page `{ u64 pointer, u32 elements in the page }`, +0x18 the index of each
   page's first element (u32 each), u32 +0x20 the number of pages. The first-index table agrees with the
   page counts in 40 of 40 for all four.
-- The elements: +0x70 6 bytes each (38 of 40; the other two have pages that do not follow each other),
-  and their number is u32 +0xC0 of the root (40 of 40); +0x80 2 bytes each (38 of 40); +0x88 12 bytes
-  each (40 of 40), as many as +0x80 (40 of 40); +0x98 44 bytes each (40 of 40), and their number is u32
-  +0xC4 of the root (40 of 40). What the elements hold: World data on a tile, Navmesh, below.
-- +0xA0 points at a structure that 0x141F899D0 passes on to 0x1404414E0; it starts with the navmesh's box
-  (Navmesh, below), the rest not decoded.
+- The elements: +0x70 6 bytes each, as many as u32 +0xC0 of the root; +0x80 2 bytes each; +0x88 12 bytes each, as many as
+  +0x80; +0x98 44 bytes each, as many as u32 +0xC4. A page is 0x4000 bytes and an element never crosses one. What the
+  elements hold: World data on a tile, Navmesh, below.
+- +0xA0 points at a search tree of the polygons. Its first node starts with the navmesh's box. A node is 0x60 bytes: its box
+  as two vec4 (minimum +0x00, maximum +0x10), the same box as six i16 in metres (+0x20), a leaf (+0x2C) or up to four
+  children (+0x34). A leaf is 0x20 bytes: +0x08 a pointer to u16 polygon numbers, +0x18 u32 how many.
+- +0xA8 points at u32 +0xD4 links of 32 bytes, +0xB8 at u32 +0xDC movable objects of 96 bytes, +0xB0 at u32 +0xD8 link
+  numbers (u16), which the polygons point into. +0x78 has the vertices as vec4 when bit 0 of the flags is off.
+- u32 +0x10 is flags: bit 0 the vertices are packed, bit 1 it has links, bit 2 it is a vehicle's, bit 3 it has water.
 
-Decoded: the root's pointer fields (the constructor 0x14157C9F0), and the paged arrays' layout, element
-sizes and counts (from the data), and the vertices, indices and polygons (Navmesh, below). Not decoded: the
-rest of the elements and of the structure at +0xA0, the fields +0x78, +0xA8 to +0xB8 and +0xE0, and the floats +0x20 to +0x67 beyond the
-one entry looked at.
+Not known: +0xE0, u32 +0x14 (0x10015 in every file) and u32 +0xE8.
 
 #### Types 78, 69, 109 and 67, 70, 102 (zad, zpmd, zrd, zcd, zpm, zmmd): named dictionaries
 
@@ -4277,22 +4277,55 @@ The view draws triangles only; the other primitives are counted.
 
 #### Navmesh (type 79)
 
-Type 79 above has the root and the paged arrays. What the elements hold:
+Type 79 above has the root and the arrays. What the elements hold:
 
 | Array | Element |
 |---|---|
 | +0x70 vertices | three u16 over the box at the start of the structure +0xA0 points at (minimum floats +0x00 to +0x08, maximum +0x10 to +0x18): `min + v / 65535 * (max - min)` |
 | +0x80 indices | u16, a vertex number |
-| +0x88 adjacency, one an index | u32 +0x00 a navmesh's number, u16 +0x04 a polygon, u16 +0x06 0xFFFF in those looked at, u32 +0x08 flags (0x10 in most); not decoded further |
-| +0x98 polygons, 44 bytes | u32 +0x00 the navmesh's number; u32 +0x04 the first index times 16 plus the count of vertices (2 to 10 seen); u32 +0x08 flags; six i16 +0x0C the polygon's box in whole metres (minimum x, maximum x, minimum y, maximum y, minimum z, maximum z); the rest not decoded |
+| +0x88 adjacency, 12 bytes, one an index | the edge from this corner to the next: u32 +0x00 the navmesh's number, 0xFFFFFFFF when nothing is on the other side; u16 +0x04 the polygon there; u8 +0x06 how far the corner is from the nearest edge with nothing on the other side and u8 +0x07 from the nearest movable object, both in 1/32 m, 255 for 8 m or more (0x1400C08F0); u32 +0x08 flags, not known |
+| +0x98 polygons, 44 bytes | u32 +0x00 the navmesh's number; u32 +0x04 the first index times 16 plus the count of corners; six i16 +0x0C the polygon's box in whole metres (minimum x, maximum x, minimum y, maximum y, minimum z, maximum z); flags in the u32 at +0x08, +0x18, +0x20, +0x24 and +0x28 (below) |
+| +0xA8 links, 32 bytes | a way to go that is not a step: three u16 +0x00 the start and +0x06 the end; u16 +0x0C the polygon it leaves and +0x0E the one it reaches; u32 +0x10 and +0x14 the numbers of their navmeshes; u32 +0x18 bits 3 to 8 how far to climb in 1/16 m, bits 9 to 14 how far to come down in 1/4 m, bits 20 to 23 the kind; u8 +0x1C the heading, `* 360 / 256` degrees, 0 north and 90 west |
+| +0xB8 movable objects, 96 bytes | u64 +0x00 an id; three floats +0x08 its position; u8 +0x14 8 for its true outline, else the outline is larger, to leave room for a ped; u8 +0x15 corners, 4 or 8; i16 pairs from +0x16 the outline from the position, i16 +0x56 how far it goes up and +0x58 down, all in 1/256 m |
 
 `navmesh[X][Y]` has the box x `X * 128 - 32768`, y `Y * 128 - 32768`, 128 m each way, and u32 +0xC8 is
-`Y * 512 + X`. The floats +0x60 are 128 and 128.
+`Y * 512 + X`. A vehicle's navmesh (162 files) has its box in the vehicle's own space and the number 0.
 
-Checked against the data: all 2,448 navmeshes of `navmeshes4.rpf` (the ignored test
-`navmesh::tests::every_navmesh_of_an_archive_reads`): the box and +0xC8 agree with the name in 2,448 of
-2,448. The polygons' first indices follow each other and end at the index count in 2,448 of 2,448. All
-79,467,603 vertices of their 20,059,671 polygons lie within 1 m of their polygon's own box.
+The flags of a polygon that are known:
+
+| Word | Bit | Meaning | From |
+|---|---|---|---|
+| +0x08 | 0 | smaller than 2 m² | data |
+| +0x08 | 3 | shelter: something overhead keeps the rain off | the condition `CAIConditionIsPedInShelter` tests it |
+| +0x08 | 7 | water | data |
+| +0x18 | 9 | interior | data: other floors above it, few ways out |
+| +0x18 | 10 | isolated: no way out of the patch | data |
+| +0x18 | 11 | a strip on the edge of the cell | data |
+| +0x18 | 13 | road | data |
+| +0x18 | 17 to 19 | the depth of the water as a number, 0 for dry, 1 to 4; 4 is deeper than about 1.35 m | data |
+| +0x18 | 25 | foliage | `CAIConditionIsPedInFoliage` |
+| +0x18 | 27 | pavement | `CAIConditionPedIsOnPavement` |
+| +0x24 | 17 | escalator | `CAIConditionIsOnEscalator` |
+| +0x28 | 0 | a movable object stands on it | data |
+| +0x28 | 17 | main road | data |
+| +0x28 | 18 | highway | data |
+
+- No polygon names one of another cell. At the edge of a cell stands a strip instead, a polygon of 2 corners or more seen as a line
+  from above. The game joins the strips of two cells when both are there.
+- The kinds of links are 1 a ladder up, 2 a ladder down, 3 over something, 4 up, 5 down and 6 a jump. The numbers are in the
+  game's code, the names are from the heights and places. The way back is a link of its own. A door is ordinary ground.
+- The links that start in the cell come first, then those that end in it, so a link inside the cell is there twice. An end in
+  another cell is packed over that cell's box, whose heights are not in this file. A link with the end number 0xFFFFFFFF
+  leaves a vehicle: it ends on whatever is there.
+- There is no flag for steep ground. Its corners say how steep it is.
+- `minigame_bang4yourbuck_03_navmesh[185][237]` has 71,803 polygons, more than a u16 can number, so what its edges name
+  can be wrong.
+
+All 27,644 navmeshes read (`every_navmesh`). The box of the 24,480 files named after a cell is that cell's. Every polygon lies inside
+its own box, to the metre the box is cut to, and has only corners the file holds. Of the edges between
+two polygons of one file, 458,690,848 are named back by the neighbour and 38,021 are not. Of the 12,841,852 links with a height
+at both ends, 12,745,417 have the heights of the polygons they join. 137,052 links end outside their cell, 6,170 of them by 1.5 m or more. The
+farthest is 9.4 m out, a sloping ladder of 27 m.
 
 #### Lights (type 73)
 

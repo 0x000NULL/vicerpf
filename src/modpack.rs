@@ -219,6 +219,7 @@ fn contents(pf: &'static Platform, d: &[u8], name: &str, virt: u64, table: bool)
         _ if name.ends_with(&pf.ext("cgc")) && virt > 0 => ("the constants of a compute graph", "bytes", crate::graph::constants(d, v).map(|c| c.1.len())),
         _ if name.ends_with(&pf.ext("cps")) && virt > 0 => ("a compute scheme", "values", d.get(..v).context("shorter than its virtual block").and_then(crate::graph::scheme_count)),
         _ if name.ends_with(&pf.ext("jd")) && virt > 0 => ("a joint limit file", "sets", d.get(..v).context("shorter than its virtual block").and_then(crate::jointlimit::count)),
+        _ if name.ends_with(&pf.ext("nv")) && virt > 0 => ("a navmesh", "polygons", crate::navmesh::read(d, v).map(|n| n.polygons.len())),
         _ if crate::tables::contents(d).is_some() => crate::tables::contents(d)?,
         _ if name.ends_with(&pf.ext("asd")) => ("a file of script objects", "objects", crate::zasd::read(d).map(|o| o.len())),
         _ if name.ends_with(&pf.ext("rd")) && virt > 0 => ("a rig file", "rigs", d.get(..v).context("shorter than its virtual block").and_then(crate::rig::count)),

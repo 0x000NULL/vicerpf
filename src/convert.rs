@@ -238,7 +238,14 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
         let parts = if name.ends_with(&pf.ext("bn")) {
             crate::world::collision(stem, crate::bound::meshes(data, virt as usize)?, 0)
         } else {
-            vec![crate::world::navmesh(stem.to_string(), crate::navmesh::read(data, virt as usize)?, crate::world::palette(0))]
+            let mesh = crate::navmesh::read(data, virt as usize)?;
+            write(&with_ext(base, "json"), crate::navmesh::to_json(&mesh).as_bytes())?;
+            n.json += 1;
+            let parts = crate::world::navmesh_kinds(stem, &mesh);
+            if parts.is_empty() {
+                return Ok(());
+            }
+            parts
         };
         write(&with_ext(base, "glb"), &crate::world::glb(stem, parts)?)?;
         n.glb += 1;
