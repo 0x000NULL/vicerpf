@@ -14,6 +14,7 @@ mod carwrite;
 mod catalog;
 mod animdict;
 mod clip;
+mod cloth;
 mod motion;
 mod map;
 mod convert;

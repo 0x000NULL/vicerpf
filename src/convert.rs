@@ -281,6 +281,19 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
         // which trees the drawables of a dictionary have
         write(&with_ext(base, "json"), crate::raytrace::dictionary_json(&crate::raytrace::dictionary(data)?, dict).as_bytes())?;
         n.json += 1;
+    } else if name.ends_with(&pf.ext("sm")) && virt > 0 {
+        // cloth, hair, the shapes they bump into and small rigs: what is in it, and a glTF of what there is to see (src/cloth.rs)
+        let asset = crate::cloth::read(data, virt as usize)?;
+        write(&with_ext(base, "json"), crate::cloth::to_json(&asset, dict).as_bytes())?;
+        n.json += 1;
+        if let Some(glb) = crate::cloth::glb(&asset)? {
+            write(&with_ext(base, "glb"), &glb)?;
+            n.glb += 1;
+        }
+    } else if name.ends_with(&pf.ext("smam")) && virt > 0 {
+        // which of them a model has
+        write(&with_ext(base, "json"), crate::cloth::models_json(&crate::cloth::read_models(data)?).as_bytes())?;
+        n.json += 1;
     } else if crate::movenet::is_network(data) {
         // an animation network: its state machines, clips and blends (src/movenet.rs)
         write(&with_ext(base, "json"), crate::movenet::to_json(data, dict)?.as_bytes())?;

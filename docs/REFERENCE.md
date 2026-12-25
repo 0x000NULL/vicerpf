@@ -464,6 +464,10 @@ What it writes depends on what the entry holds:
   the bounds, and how many triangles of each geometry a ray can hit. `opaque` is false for a cut-out one. `+38` and `+56` are
   values whose meaning is not known. A `.zbdd` goes to a list of a dictionary's drawables, each with the name64 of its `trees`. For reading only. By the game's code, a new or
   changed model needs no such file: the game builds the tree itself. I have not checked that in the game.
+- Moving cloth and hair (`.zsm`) go to `<entry>.json`, and to `<entry>.glb` when there is something to draw. Hair and ropes are lines, cloth is a
+  mesh and a coarser one, and the shapes that cloth bumps into are boxes, spheres and capsules. A cloth mesh has `_INVERSE_MASS` on
+  each vertex, where 0 is a point that is held. Small rigs, such as an ear or a mudguard, only have the JSON. Which file goes with which model is in the
+  five `.zsmam` files, which go to JSON: `model` is its name64, and `cloth` and `others` are name64s of `.zsm` files. For reading only.
 - Models (drawables `.zdr`, drawable dictionaries `.zdd`, fragments `.zft`) go to glTF binary (`.glb`),
   which Blender opens (File > Import > glTF 2.0): the highest level of detail of every drawable in the
   entry, every UV set it has (up to eight, `TEXCOORD_0` and on), and a material for each shader a primitive uses, with its diffuse texture and its
@@ -602,7 +606,8 @@ What it writes depends on what the entry holds:
 
   The ped above at rest (left), then 1, 2 and 3 seconds into a high-heel walk, rendered in Blender 5.1 from the
   file `convert --clip` wrote: 135 channels, 19.4 s. The shoes tilt because the clip is for high heels and the
-  sneakers aren't; the body shows through the shirt where it bends, since the game's cloth is not exported.
+  sneakers aren't; the body shows through the shirt where it bends, since the
+  clip does not move the game's cloth.
   A part whose shaders name no base colour the texture stores hold gets a stand-in from the game's
   data, not the image the game draws: the base colour the kits list for the part (the skin of arms,
   hands, legs and of the base head of ambient peds), else the base colour of its texture set. A
@@ -618,7 +623,7 @@ What it writes depends on what the entry holds:
   jeans, boots, arms and hands. Not textured: a head whose shaders name no texture, that
   no kit lists and whose set has no `_ab` (the player's head, and nearly every cutscene ped's head
   that names no image of its own: no kit lists those), a child's head, hands and feet (no kit
-  lists them either), and hair (the game draws it from strand data that vicerpf does not read, and the
+  lists them either), and hair (the game draws it from strands, which are in a `.zsm` that converts by itself, and the
   ped archives hold stand-ins: of the 553 models of `metapeds_hair.rpf`, 531 are one triangle 1.5 cm
   across and 7 a cube half a metre wide on the origin, which a ped would wear as a box at the pelvis;
   `metapeds_s.rpf` has one such cube too, an accessory; `--join` leaves such a cube out and names it,

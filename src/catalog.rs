@@ -1172,7 +1172,7 @@ fn assemble(glbs: &[Vec<u8>]) -> Result<Vec<u8>> {
 }
 
 /// A glTF binary of the JSON `j` and the buffer `bin`.
-fn glb_bytes(j: &serde_json::Value, mut bin: Vec<u8>) -> Result<Vec<u8>> {
+pub(crate) fn glb_bytes(j: &serde_json::Value, mut bin: Vec<u8>) -> Result<Vec<u8>> {
     let mut js = serde_json::to_vec(j)?;
     while js.len() % 4 != 0 {
         js.push(b' ');

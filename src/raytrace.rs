@@ -54,23 +54,23 @@ pub struct Leaf {
 }
 
 /// Bytes of which each may be read once, so that what nothing read is known at the end.
-struct Once<'a> {
+pub(crate) struct Once<'a> {
     d: &'a [u8],
     seen: Vec<bool>,
 }
 
 impl<'a> Once<'a> {
-    fn new(d: &'a [u8]) -> Self {
+    pub(crate) fn new(d: &'a [u8]) -> Self {
         Once { d, seen: vec![false; d.len()] }
     }
-    fn take(&mut self, at: usize, len: usize, what: &str) -> Result<&'a [u8]> {
+    pub(crate) fn take(&mut self, at: usize, len: usize, what: &str) -> Result<&'a [u8]> {
         let end = at.checked_add(len).filter(|&e| e <= self.d.len()).with_context(|| format!("the {what} run past the end"))?;
         ensure!(!self.seen[at..end].contains(&true), "the {what} at {at:#x} overlap something else");
         self.seen[at..end].fill(true);
         Ok(&self.d[at..end])
     }
     /// Everything that was not read has to be 0.
-    fn rest(&self) -> Result<()> {
+    pub(crate) fn rest(&self) -> Result<()> {
         match self.d.iter().zip(&self.seen).position(|(&b, &s)| b != 0 && !s) {
             Some(o) => anyhow::bail!("a byte at {o:#x} that belongs to nothing"),
             None => Ok(()),

@@ -833,7 +833,7 @@ other PSO resources) does not apply to them, and vicerpf lists them:
 | 80 to 85 | znvs, zpl, znd, zvr, zwr, znh | no entry | none | none | | |
 | 86 | zfd | a resource: a dictionary of hashes and elements (Types 77 and 86 below) | 11 resources | 0x145CA77B0, 0x1461D0160 (0x1423C2D20, at 0x1423C372E) | 0x14583ECE0 | lists |
 | 87 | zas | a PSO resource: `0DRP` at +0x10 in 20 of 20, root structure ids from 1 to 36 | 15,067 resources | 0x141CA01B0, called at 0x142B8FE37; 0x1461CF6B0, written by 0x141CA01B0 | 0x142221460 | to XML and back |
-| 88 | zsm | a resource (Type 88 below) | 40,019 resources, 20,046 with a physical block | 0x141DB51A0, 0x14633DA60 (0x145BAC0B0) | 0x142BAEC50 | lists |
+| 88 | zsm | a resource (Type 88, and Moving cloth and hair, below) | 40,019 resources, 20,046 with a physical block | 0x141DB51A0, 0x14633DA60 (0x145BAC0B0) | 0x142BAEC50 | to JSON and glTF (src/cloth.rs) |
 | 89 | zscript | a resource: a root with arrays of records (Type 89 below) | 746 resources | 0x145CD9BA0, 0x146309050 (0x1429918F0) | 0x142994AA0 | lists |
 | 90, 91, 92 | zascript, zsma, iasf | no entry | none | none | | |
 | 93 | zfc | PSIN files (20 of 20) | 211 files | 0x141CA01B0, called at 0x1459A86BE; 0x1461CF6B0, written by 0x141CA01B0 | 0x142221460 | PSIN to XML and back |
@@ -851,7 +851,7 @@ other PSO resources) does not apply to them, and vicerpf lists them:
 | 106, 107 | znmd, zsmm | no entry | none | none | | |
 | 108 | zascd | a PSO resource (Type 108 below) | 32,878 resources | 0x142227710, 0x14633C5E0 (0x142227670) | 0x142221460 | to XML and back |
 | 109 | zrd | a resource: a named dictionary of nodes, as type 78 (Types 78, 69, 109, 67, 70 and 102 below) | 4 resources | 0x145CA7910, 0x1461D1FA0 (0x1423C2D20, at 0x1423C3A12) | 0x14591ACA0 | lists |
-| 110 | zsmam | a resource: five hash maps (Type 110 below) | 5 resources | 0x145BAC0F0, 0x14633D950 (0x145BAC0B0) | 0x1458C1AA0 | lists |
+| 110 | zsmam | a resource: five hash maps (Type 110 below) | 5 resources | 0x145BAC0F0, 0x14633D950 (0x145BAC0B0) | 0x1458C1AA0 | to JSON (src/cloth.rs) |
 | 111 | zldbmt | a text table, a PSO resource (Type 111 below) | 30,511 resources | 0x141CA01B0, called at 0x145BBDB18; 0x1461CF6B0, written by 0x141CA01B0 | 0x142221460 | to JSON and back |
 | 112 | znmd | no entry | none | none | | |
 | 113 | zkit | a PSO resource: `0DRP` at +0x10 in 20 of 20, root structure id 9 in 18 | 2,715 resources | 0x141CA01B0, called at 0x141ED3AF1; 0x1461CF6B0, written by 0x141CA01B0 | 0x142221460 | to XML and back |
@@ -1152,9 +1152,7 @@ pointer at +0x10 fixed by 0x140B59340). The byte +0x1A then chooses one of five 
 In 150 resources of each of the two largest archives of packs.rpf's secondary motion folder (all of
 type 88) the byte +0x1A is 3 in 136, 2 in 110, 5 in 52 and 1 in 2.
 
-Decoded: which layout the byte +0x1A picks and the pointers each layout's constructor fixes (0x140B58C40,
-0x140B59310, the table 0x146765C88). Not decoded: the layouts' other fields and what the pointers lead
-to, and the physical block that 20,046 of the 40,019 have.
+Its fields are in Moving cloth and hair (type 88) below.
 
 #### Type 108 (zascd)
 
@@ -1304,7 +1302,82 @@ and 32 a slot), which calls 0x140F30D20, 0x140F30BF0 and 0x140F30B10 on the slot
 +0x18; 0x140B597D0 walks slots of 24 bytes
 (0x140B59849) and fixes a pointer at +0x10 of each used slot. In the 5 entries (all; in five archives)
 the used control bytes are the entries of every map there, with those slot sizes; the map +0x10 has 2
-to 512 groups, and one entry has three of the other four. What the slots hold is not decoded.
+to 512 groups, and one entry has three of the other four.
+
+A slot of the map +0x10 is a u64 name64 of a model and three pointers. The third one leads to a u32 and then a list of name64s: the
+low 3 bits of the u32 say how many of cloth (type 88 with the layout 2), and the rest of it, shifted down by 3, how many of
+hair, shapes and rigs come after them. The 5 entries (src/cloth.rs) hold 9,523 models and 27,516 names of entries of type 88. 9,017 of the
+models are the name of a drawable, a drawable dictionary or a fragment, and 22 of the names have no entry. They name 25,150 of the
+40,019 entries. 14,279 more are the lower levels of hair that `characters_secondary_motion_generated.zmt` lists. No list was found for 590.
+Not decoded: what the first two pointers lead to, and the slots of the other four maps. Only the entry of the characters uses them.
+
+#### Moving cloth and hair (type 88) (zsm; src/cloth.rs)
+
+What moves on a model by itself. All 40,019 files of build 1.0.2.1 read, and every byte that is not zero lies in a part whose place and
+size the reader knows. That does not mean every field has a known meaning. The layout is from the game's constructors and from the files.
+Nothing here was tried in the game. A file goes with a model by the lists of type 110 above, not by its own name.
+
+The byte +0x1A says which of five kinds it is, and u32 +0x1C is a tag that is not known. 40,017 of them share these parts:
+
+- An array is u32 room, u32 count and a pointer. It takes room times the size of an element.
+- A map is u32 groups, u32 count and a pointer to groups: 16 control bytes, where 0x80 and up is an empty slot, then 16 slots. A slot is
+  a u32 key and a u32, or a u32 key, u32 0 and an array of u16.
+- An array of points is a pointer to 16 bytes for each, u16 room, u16 count and u32 0.
+- Z is up. The places are in the space of the model for a ped and for the map (27 of 28 that I compared). For a vehicle they are not.
+
+**Kind 2, cloth** (13,095 files). The root has 0x7A0 bytes: a mesh at +0x28, a coarser one at +0x2C8, 32 bytes for each vertex that tie one mesh to the
+other at +0x568 and +0x578 (three weights and three vertices), and ropes at +0x588. A mesh has 0x2A0 bytes:
+
+| Offset | Meaning |
+|---|---|
+| +0x00 | array of points: x, y, z and 1 / mass. 0 is a point that is held |
+| +0x10 | an array laid out the same, of links of 16 bytes: u16 and u16 two points, f32 the length at rest, 8 bytes not known. In batches of 8 with no point twice, filled up with 0, 0, 1.0 |
+| +0x130 | 22 bytes a vertex: steps to the nearest held point, which one it is, and neighbours |
+| +0x180, +0x1B8, +0x1F0 | bones of each vertex: 8 u32 hashes and 8 weights that add up to 255 |
+| +0x228 | named values, 0x18 bytes each: u32 name, u32 0, an array with a byte for each vertex. `E4DF46D5` is 0 at the held points in 97% of the meshes that have it, so it may be how far a point can move, a guess |
+| +0x238 | faces, four u16. A triangle has one corner twice |
+| +0x258 | nine rows of f32: x, y, z, a rotation, 1 / mass and the area of each vertex |
+| +0x268 | map of a name to a list of vertices |
+| +0x290 | four u16: how many links are edges, diagonals and bends, and one not known |
+
+Ropes are in 1,302 files, 1,555 of them. They have an array of points and links like a mesh, the next and previous point at the root's +0x6C8 and +0x6D8, and at
++0x720 the points that are tied to a vertex of the cloth.
+
+**Kind 3, hair and fur** (20,046 files). The root has 0x140 bytes and the rest is in the physical block. The root has the bounds of the strands' roots at
++0x30 and +0x40, up to three textures by name64 at +0x78, +0x80 and +0x88, the hashes of the bones at +0x98 and the parts at
++0xA8, 12 bytes each: u16 triangles, u16 strands, u24, u8 number, u32. The physical block starts with 0xC0 bytes. u16 +0x58 is how many strands (N), u16
++0x5A how many triangles (G) and u32 +0x5C how many points a strand has (P). The rest are offsets from its start, 0 for none:
+
+| Offset at | Size | Meaning |
+|---|---|---|
+| +0x44 | N x P x 8 | the points, strand after strand from the root: half x, y, z and one not known |
+| +0x40 | G x 6 | triangles of three strands. The game fills in the hair between them, a guess |
+| +0x04 | N x 4 | a triangle that has the strand |
+| +0x08 | N x 4 | half u, v |
+| +0x10, +0x14 | N x 8 | 8 numbers of bones and 8 weights that add up to about 255 |
+| +0x18, +0x1C | N x 12, N x 8 | two triangles of the head that the root sits on, and the weights in them |
+| +0x30 | N x 2 | half: the length of the strand |
+| +0x38 | N x P x 2 | half: the length of the strand, then of each piece |
+| +0xAC | K x 12 | the last K strands follow three others: u16 strand and half weight. With 0x400 in u32 +0x50 it is the last K points: u24 point and u8 weight |
+
+The vertices at +0x18 are not those of the head's drawable. They look like the numbers it had before its vertices were split for the
+texture. A mesh solved from half of the female files puts the roots of the others within 1.4 mm (median). For the male ones that failed, 12.6 mm.
+Bytes for each strand at +0x00, +0x0C, +0x24, +0x28, +0xB0, +0xB8 and +0xBC, for each point at +0x34 and +0x3C, and for each triangle at +0x48 and +0x4C
+are not known.
+
+**Kind 5, the shapes that cloth bumps into** (6,396 files, 21,206 shapes). An array of shapes at +0x28 and a map of a name to the numbers of shapes at
++0x38. A shape has 0x90 bytes: the centre, a rotation at +0x10, up to four bones with a weight at +0x28, three sizes at +0x50, flags and kind at
++0x5C (the low 5 bits), the half box at +0x60 and +0x70, and the kind that the game uses at +0x80. 18,302 are boxes, 90 spheres, 681 capsules along Y and 1,115
+capsules with two radii. For the other kinds the box is right and the shape is a guess or not known.
+
+**Kind 1, small rigs** (480 files, 3,484 bodies): tails, ears, mudguards and cables. The bodies are an array of points at the root's +0x28,
+and +0x158 has 64 bytes for each with the hash of its bone at +0x24. Joints are at +0x178, 0x70 bytes: the least and the most
+angle in radians at +0x00 and +0x10, the two bodies at +0x5C. The other ten tables are placed and not worked out.
+
+**Kind 4, one solid box** (2 files, `gun_box` and `gun_box_l`): at +0x28 a record of 64 bytes with the centre, the rotation and 1 / mass, and at +0x38 its half
+sizes. These two files are the other way round: u16 count, then u16 room.
+
+Not known in any kind: which numbers say how stiff or how damped it is.
 
 #### Types 101, 103 and 114 (ztsl, zfid, zcgc): a buffer
 
