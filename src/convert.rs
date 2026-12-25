@@ -269,6 +269,10 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
         // the offsets that make the shared head one person's (src/faceshape.rs)
         write(&with_ext(base, "json"), crate::faceshape::to_json(&crate::faceshape::read(data, virt as usize)?).as_bytes())?;
         n.json += 1;
+    } else if name.ends_with(&pf.ext("tsl")) && virt > 0 {
+        // how the normals of a face follow from its vertices
+        write(&with_ext(base, "json"), crate::faceshape::normals_json(&crate::faceshape::read_normals(data, virt as usize)?).as_bytes())?;
+        n.json += 1;
     } else if name.ends_with(&pf.ext("pt")) && virt > 0 {
         // particle effects: what they throw out, for how long and how it looks (src/particles.rs)
         write(&with_ext(base, "json"), crate::particles::to_json(data, virt as usize, dict)?.as_bytes())?;

@@ -843,7 +843,7 @@ other PSO resources) does not apply to them, and vicerpf lists them:
 | 97, 98 | rdb, zfbs | no entry | none | none | | |
 | 99 | zcps | a resource: two records of array pointers (Type 99 below) | 98 resources | 0x145CF1850, 0x14633D7E0 (0x142B94140) | 0x141855600 | lists |
 | 100 | zsp | a resource: an octree of free space (Free space (type 100) below) | 27,482 resources | 0x14257B340, 0x1461FD4E0, written by the constructor | 0x1412E82B0 | JSON (src/freespace.rs) |
-| 101 | ztsl | a resource: a buffer of 4-byte elements in the physical block (Types 101, 103 and 114 below) | 5 resources, 5 with a physical block | 0x145B92CD0, 0x14633A6C0 (0x145B92CB0) | 0x14582EA60 | lists |
+| 101 | ztsl | a resource: how the normals of a face follow from its vertices (Face normals (type 101) below) | 5 resources, 5 with a physical block | 0x145B92CD0, 0x14633A6C0 (0x145B92CB0) | 0x14582EA60 | JSON (src/faceshape.rs) |
 | 102 | zmmd | a resource: a named dictionary of the shape of type 67 and one more level (Types 78, 69, 109, 67, 70 and 102 below) | 142 resources | 0x145B40DF0, 0x1461D1380 (0x145B40CD0) | 0x141697CC0 | lists |
 | 103 | zfid | a resource: an offset for each vertex of a head (Face shapes (type 103) below) | 6,762 resources, 6,762 with a physical block | 0x145BA6990, 0x14633A570 (0x145BA6960) | 0x140CDF750 | JSON (src/faceshape.rs) |
 | 104 | zmsk | files: the kinds of deep surface on a tile of the map; the store reads them from memory (Types 64, 104 and 105, and Surface mask (type 104), below) | 1,476 files | 0x145BBBB50, 0x1461CEC60 (0x145BBBAF0) | 0x1423CBA60 | PNG and JSON (src/surfacemask.rs) |
@@ -1402,7 +1402,7 @@ the physical block, +0x28 a pointer. 0x144EC5390 reads it so (+0x08 and +0x0C at
   block, +0x10 null and +0x18 pointing at V+0x30, where the u64 +0x28 of the root counts bytes that end
   before the page map (490 of the 518 have a physical block).
 
-What the elements of types 101 and 114 are is not decoded.
+What the elements of type 114 are is not decoded. Types 101 and 103 are below.
 
 #### Face shapes (type 103) (zfid; src/faceshape.rs)
 
@@ -1411,14 +1411,14 @@ The shape of a face: an offset for each vertex of the head model that all faces 
 
 | Offset | Type | Meaning |
 |---|---|---|
-| 0x00 | u32 | 1 in all, not known |
+| 0x00 | u32 | 1 in all: packed as below. The shader takes 0 for three floats an offset, which no file has |
 | 0x04 | 3 floats | the lowest offset on each axis |
 | 0x10 | 3 floats | the size of a step on each axis |
 | 0x1C | u32 | 0 in all |
-| 0x20 | u64 each | a vertex: the first axis in bits 8 to 31, the second in bits 32 to 47 above bits 0 to 7, the third in bits 48 to 63 |
+| 0x20 | u64 each | an offset: the first axis in bits 8 to 31, the second in bits 32 to 47 above bits 0 to 7, the third in bits 48 to 63 |
 
 An offset is the lowest one plus the number times the step, in metres by its size: the largest of all is 0.181. The
-first axis is left to right. That the second and third are y and z is a guess. A name that ends in `_lod`, `_lod2` or
+axes are x, y and z of the model: the shader adds them to the position in that order. A name that ends in `_lod`, `_lod2` or
 `_lod3` is a lower level of detail:
 
 | Vertices | Entries |
@@ -1430,9 +1430,41 @@ first axis is left to right. That the second and third are y and z is a guess. A
 | 1,680 (`_lod2`) | 1,627 |
 | 599 (`_lod3`) | 1,627 |
 
-A head of the same name (`.zdd`) has as many vertices at each level (37 of 37 compared), but in another order: with
-the offsets put on it in file order, the two sides of a seam come apart. The right order is not known, so vicerpf
-writes the offsets as JSON and no model. The game hands the buffer to the shader of the faces' blend shapes (0x144E3E410).
+The offsets are not in the order of a head's vertices. The game hands the buffer to the shader of the faces' blend
+shapes (0x144E3E410), and that shader takes the row from vertex stream 20 of the head it moves. There the stream has 16
+bytes a vertex (format 0x03), eight u16:
+
+| Offset | Meaning |
+|---|---|
+| +0x00, +0x04, +0x08, +0x0C | the bone numbers |
+| +0x02 | a number from 1 to 5,154, or 0xFFFF for none; what it counts is not known |
+| +0x06 | the vertex's place from 1, one for all vertices at the same spot (6,686 places, 1,707 on `_lod`); 0xFFFF on the two lowest levels. Face normals (type 101) counts in it |
+| +0x0A | the row of the `.zfid`, from 1 |
+| +0x0E | 0xB600 |
+
+201 of the most detailed heads (`+hi`) have such a stream, and in each of them the rows are 1 to the number of vertices, once each. The
+other heads have 4 bytes in stream 20 and no row. Their order follows from the texture coordinates, which are the same in
+all heads: vertices with the same streams 28, 29 and 30 have the same offset (7,154 different ones among 8,983 vertices), so
+a head without rows takes them from a head that has them.
+
+A head's position less its offset is a base face. Eight base faces serve all heads: grown men, grown women, old men, old
+women, big men, big women, children and infants. With the order above, every head compared gives one of the eight, within
+0.00002 m at each vertex: 1,577 of 1,577 with 8,983 vertices, 50 of 50 with 8,988, and 1,627 of 1,627 at each of the three
+lower levels. Not compared: three heads whose model has another number of vertices than the rest (7,223 and 8,487), and the
+faces without a head of the same name, about 250, most of them in `facial_identity.rpf`.
+
+So a head with a changed shape no longer fits its `.zfid`: the offset of a vertex has to change by as much as the vertex
+moved. Not tested in the game.
+
+#### Face normals (type 101) (ztsl; src/faceshape.rs)
+
+How the game makes the normals of a face again after it moved the vertices. All five entries of build 1.0.2.1 read. The
+data of the buffer above is a row of 8 bytes for each place of the face, four u16 a, b, c and d. They are places too,
+counted from 0 (u16 +0x06 of stream 20 above, less 1). The normal at the row's own place is the direction of
+(b - a) x (d - c). Four entries have 6,686 rows, for the most detailed face, and `a_rig_1_lod1` has 1,707.
+
+The normals made this way match the ones stored in the two player heads: the median cosine is 0.993 to 0.998, and it is over 0.9 at 90 to 95%
+of the places. At about 1% the two point away from each other; why is not known.
 
 #### Types 95 and 114 (zcg, zcgc)
 
@@ -3015,8 +3047,8 @@ dictionary's or a fragment's drawables without their own roots.
 - Skin: slots 20 and 21 of the declaration hold a vertex's bone numbers, slots 16 and 17 their weights
   (size 4, format 0x1C: four bytes of 255). Slot 20 of size 1 (format 0x3E) or 2 (0x39) is one number
   and comes without weights: the vertex follows that bone alone. Size 4 (0x1E) is four bytes, size 8
-  (0x0C) four u16, size 16 (0x03) four u32 whose low 12 bits are the number; the 20 bits above are not
-  decoded (they are set in parts of cloth: a canopy, a shirt). With slots 17 and 21 a vertex has eight
+  (0x0C) four u16, size 16 (0x03) four u32 whose low 12 bits are the number; the bits above say more in
+  heads (Face shapes (type 103)) and are not decoded in parts of cloth (a canopy, a shirt). With slots 17 and 21 a vertex has eight
   bones. A vertex's weights add up to 255, or to less in some vertices that use all of four bones
   (4,483 of 713,679 vertices of one ped archive, 26 of 5,138,752 of the weapons archive).
 - What a bone number means is said by the model: +0x14 u16 the number of bones it uses (each of its

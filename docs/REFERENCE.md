@@ -448,7 +448,10 @@ What it writes depends on what the entry holds:
   4 m cell and north at the top, and to `<entry>.json` with the same numbers and the tile's place. Each bit of a cell is a
   kind of deep surface. Which bit is which is not known. For reading only.
 - Face shapes (`.zfid`) go to `<entry>.json`: an offset in metres for each vertex of the head model that all faces share.
-  Which vertex each one moves is not known yet, so there is no model of the face. For reading only.
+  The offsets are by row. A player's head says each vertex's row in vertex stream 20, and other heads take it by their
+  texture coordinates (`docs/FORMAT.md`, "Face shapes"). There is no model of the face yet. For reading only.
+- Face normals (`.ztsl`) go to `<entry>.json`: for each place of a face, the four places its normal follows from. For
+  reading only.
 - Menus (`.gfx`) go to `<entry>.swf`, a Flash movie for Flash tools: its shapes, fonts, texts and scripts. Its pictures
   are named in it but are in the texture dictionary of the same name (`.ztd`), so a Flash tool cannot show them. It
   says Flash version 42, which an old tool may refuse. An edited one goes back (below).
