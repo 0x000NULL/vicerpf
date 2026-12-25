@@ -1709,7 +1709,7 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
 - The far file gets at most about 14,000 vertices: 12,000 for the paint, the trim and the wheels, and 1,000 each for the
   glass and the lamps. The 160 largest far files of stock cars have up to 14,828. What is over that is made with fewer
   triangles, so small parts look rough from far away. The command says how many are left. A part that fits is not
-  changed, and neither are models you give `gta5 addon` with `--body`. This has not been tried in the game yet.
+  changed, and neither are models you give `gta5 addon` with `--body`. Two cars looked right in the game from 80 m, but they are small in those pictures.
 - `--json` gives the same: the fit, every geometry written, what is left out and what will look wrong.
 
 `vicerpf gta5 prop bridge.ydr --game <game folder> --into levels.rpf/<path>/<prop>.zdr -o <mod folder>` puts the shape
@@ -1780,7 +1780,7 @@ vicerpf gta5 addon-ped "C:\Downloads\my ped.zip" --game "C:\Games\GTA6" -o my_pe
   go with the shirt or the trousers, the ped wears the next one that does, or nothing there if the mod has an empty one
   for that. If there is no such piece, it is tried again with the next shirt, then with the first shirt and the next
   trousers. It changes one of the two at a time, not both. If nothing goes together that way, the ped wears the lowest numbers, and the command says so. A piece without its texture gives way to one that
-  has it, also when only the first one goes with the rest. Not seen in game yet. The list of what was left out has the names. Run it again with another
+  has it, also when only the first one goes with the rest. Seen in game under larp (2026-12-25) on two peds. The list of what was left out has the names. Run it again with another
   `--name` for a second look of the same ped.
 - The command lists what will look wrong and what it left out. The limits are those of `gta5 ped`, below, and the
   folder it writes and its limits are those of `ped copy`, in "A new ped" above.
@@ -1941,9 +1941,9 @@ and walked with no stretched limbs.
 - A shirt can still poke through the jacket over it when the mod has no `.ymt` for the ped, or the `.ymt` does not say that
   they don't go together. With `addon-ped`, `--wear` picks other clothes.
 - A part gets the texture its model names. If that is for another skin than the head's, and the mod has one for the
-  head's skin, the part gets that one: hands `hand_diff_000_c_bla` for a head `head_diff_000_a_bla`. Not seen in game yet.
+  head's skin, the part gets that one: hands `hand_diff_000_c_bla` for a head `head_diff_000_a_bla`. Seen in game under larp (2026-12-25) on one ped.
 - The logo on a cap had a black or white panel around it in the game, or did not show. It is on the colour of the cap now.
-  Not seen in game yet.
+  Seen in game under larp (2026-12-25) on two peds.
 - Clothes that are almost pure black can show faint light spots in the game. One vest of 30 peds did, its texture is about
   8 of 255. Only about 1 in 200 of the game's own ped pictures is that dark. A lighter texture in the mod may help, not
   tried yet.
