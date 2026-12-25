@@ -68,5 +68,4 @@ This has passed for every release since 0.5.0:
 - The zion2 as the base for a car from GTA V.
 - `--gta5` for a map from GTA V.
 - The new parts for peds from GTA V, one by one: cut hair, clothes that go together, the mod's own bumps and shine, hands with the skin of the head, the cap's color behind its logo, and fewer triangles further away.
-- The new way the lamps of a map from GTA V load.
 - The handling values that weren't read back. [Handling](gta5-handling.md#limits) lists the ones that were.
