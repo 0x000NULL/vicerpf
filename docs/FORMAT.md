@@ -3898,7 +3898,7 @@ count of 69,285 here did not say what it counted).
 - The u32 of bit 22 (0x400000) is where the part the game loads ends: in all 47 flagged files of 400
   sampled it is the end of one tag's data, and more data follows it. In vehicle.speed.wind.awc (98,672
   bytes) it is 48,752. vicerpf moves it with that tag's data when it lays a file out again.
-- The bank table. `audio.rpf/core.metadata.rpf/85428c98e5b4a8a6` (no name known) lists the size of
+- The bank table. `audio.rpf/core.metadata.rpf/85428c98e5b4a8a6` (`config/audioconfig_common.dat26.rel`; Audio settings, below) lists the size of
   every bank the game loads. A bank is the joaat of `<pack>/<bank>`, as `core.resident/hud` for
   `audio.rpf/sfx/core.resident.rpf/hud.awc`. It has two kinds of record:
   `{ hash, size, loaded, header, slot, 4 }` for 746 banks, and
@@ -3961,6 +3961,63 @@ Checked against:
   channel laid out again by vicerpf gives its own data and block table byte for byte;
 - codecs 0x00, 0x02 and 0x05: vgmstream's table (0x00 16-bit PCM, 0x05 XMA2) and the data (0x00, 0x02),
   as said above; not checked against the executable.
+
+### Audio settings (`.dat<number>.rel`; src/audiosettings.rs)
+
+34 files of audio.rpf's `core.metadata.rpf` and the packs' `*.metadata.rpf` say how the game uses its sounds: which one plays
+when, how loud, and in what mix. They hold 724,619 items. Most of their entries show as a hash. `config/chunklist.txt` beside them
+gives the names, like `config/sounds_common.dat166.rel`. The number in the name is the type, and the first u32 of the file too:
+
+| Number | Type | Items | A file of it |
+|---|---|---|---|
+| 18 | Speech | 184,362 | speech2_common |
+| 20 | ModularSynth | 3,026 | optamp_common |
+| 25 | Curves | 6,541 | curves_common |
+| 26 | AudioConfig | 4,847 | audioconfig_common |
+| 41 | Categories | 168 | categories_common |
+| 61 | DynamicMixer | 12,715 | dynamix_common |
+| 86 | Music | 108,708 | music_common |
+| 166 | Sounds | 282,062 | sounds_common |
+| 581 | GameObjects | 122,190 | game_common |
+
+The parts follow one after the other. All numbers are little-endian:
+
+1. u32 the type's number (read at 0x14259FBC0).
+2. u32 the size of the items, then the items. The first u32 is 0x045A88EA in every file, and the first item starts at 4.
+3. u32 the size of the groups (0x1419CFCB0): u32 n, n of { u32 first, u32 count }, then the hashes the groups are made of.
+4. u32 a size and that many bytes. This part is not read.
+5. The index (0x141AB24D0): u32 n, n of { u32 joaat of the item's name, u32 its place in the items }. It is sorted by the hash's low
+   byte, then by the hash. An item ends where the next one starts.
+6. The same index with the u64 name64 of each name, only in types 61 and 581.
+7. List A (0x1425A03E0): u32 n, n places in the items that hold a hash of something outside the file. What it names is not known.
+8. List B, not known.
+9. List C (0x145561CF0): the places that hold the number of a group, or -1. Not in type 18.
+10. The names from other files (0x1425A0630): u32 n, n of { u32 hash, u32 flags }. Not in types 18 and 25.
+11. List D: the places that hold the number of a pair of part 10. Not in types 18 and 25.
+
+A place in a list is counted from the start of the file, so it is the offset in the items and 8. Every list is sorted, and no
+place is in two of them. The flags say which type the name is in. How many of the names were found there:
+
+| Flags | Type | Found |
+|---|---|---|
+| 1 | GameObjects | 100,563 of 100,650 |
+| 2 | Sounds | 258,737 of 258,910 |
+| 3 | GameObjects or Sounds | 2,280 of 2,281 |
+| 4 | Music | 88,543 of 89,358 |
+| 0x10 | ModularSynth | 2,443 of 2,445 |
+| 0x20 | AudioConfig | 851 of 851 |
+| 0x30 | ModularSynth or AudioConfig | 10 of 10 |
+| 0x40 | DynamicMixer | 5,962 of 5,966 |
+| 0x42 | DynamicMixer or Sounds | 345 of 345 |
+| 0x100 | Curves | 4,797 of 4,800 |
+
+The first byte of an item is its kind, and each type has its own kinds. Only the items of AudioConfig are worked out: u8 the kind,
+u24 where its name starts in the name table, u32 flags, and the value at +0x08. Kind 0 is a whole number, 1 one without a sign, 2 a
+float (12 bytes each), 3 a text (72 bytes), 7 a list of { u32 hash, u32 value } after its u32 count, 8 a slot for sounds (44 bytes).
+What the fields of the other types mean is not known.
+
+The two AudioConfig files have a name table each (the same name and `.nametable`): the names of the items in their order, each with a
+0 after it. The joaat of each name is the hash its item has in part 5 (4,543 of 4,543 and 238 of 238).
 
 ### Small tables (src/tables.rs)
 

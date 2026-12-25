@@ -453,6 +453,10 @@ What it writes depends on what the entry holds:
   `.zcgc` entry of the same name. For reading only.
 - Compute schemes (`.zcps`) go to `<entry>.json`: the `inputs` and `outputs` of a graph, with the `track`, `joint` or `parameter` of
   each and the numbers of its `values` in the graph. For reading only.
+- Audio settings (`.dat<number>.rel` in `core.metadata.rpf` and the packs' `*.metadata.rpf`) go to `<entry>.json`: which sound plays
+  when, how loud, and in what mix. Each of the `items` has its `name`, its `kind`, what it `uses` from other files, the `groups` it
+  names and its bytes as `data`. The numbers and texts of the audio config have a `value` too. The two `.nametable` files go to a list of the
+  names of the audio config's items, in their order. What the bytes of the other items mean is not known. For reading only.
 - Small tables go to `<entry>.json`: which textures stand for which (`globalduplicates.ztdup`), the shader presets
   (`.spsdb`), how much of its picture a far away plant fills (`imposterextents.dat`), and the two `.zdatb` files. One of those
   has the names of car parts. The other has the 4,456 rows the story keeps of its shops, activities, events and secrets, each with
@@ -2525,7 +2529,7 @@ fills a resource's memory blocks from its chunks: docs/FORMAT.md, "Memory map of
 entries whose joaat column disagrees, with `--data` entries that do not decode to their size (zlib's
 Adler-32 covers compressed contents), and with `--deep` also entries of a kind vicerpf reads that do not
 read as it (text tables, PSIN files and PSO resources, RBF0 files, a texture dictionary's header and
-texture table, an AWC file's header and pages, a model's header, every value of a clip or an animation dictionary, every entry of a frame filter, every joint limit, every command of a compute graph and its constants, every row of a motion matcher or a small table), each with the reason `convert` would
+texture table, an AWC file's header and pages, a model's header, every value of a clip or an animation dictionary, every entry of a frame filter, every joint limit, every command of a compute graph and its constants, every row of a motion matcher or a small table, every item of the audio settings), each with the reason `convert` would
 give, and PSO resources, clips, texture dictionaries and models with a part that lies across two of the game's memory blocks. `--deep` takes about three and a half times as long as `--data` (table below), so it is not part
 of `--data`; `mod check` and `mod pack` read every entry they write that way. It exits with 1 if there is a problem; notes alone leave it at 0,
 so the exit status tells a rebuilt archive that is in order from one that is not. The whole 1.0.2.1 package (1,255,039

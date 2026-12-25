@@ -5,6 +5,7 @@
 //! list built from the user's own copy (`vicerpf names build`), and unnamed entries show as 16 hex digits.
 
 mod addon;
+mod audiosettings;
 mod awc;
 mod bound;
 mod carbody;

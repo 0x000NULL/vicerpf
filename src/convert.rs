@@ -248,6 +248,12 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
         // a small table, known by what is in it (src/tables.rs)
         write(&with_ext(base, "json"), crate::tables::to_json(data, &|h| ctx.names.get(h).map(str::to_string))?.as_bytes())?;
         n.json += 1;
+    } else if crate::audiosettings::is(data) {
+        write(&with_ext(base, "json"), crate::audiosettings::to_json(data, dict)?.as_bytes())?;
+        n.json += 1;
+    } else if crate::audiosettings::is_name_table(data) {
+        write(&with_ext(base, "json"), serde_json::to_string_pretty(&crate::audiosettings::name_table(data)?)?.as_bytes())?;
+        n.json += 1;
     } else if name.ends_with(&pf.ext("datb")) {
         write(&with_ext(base, "json"), crate::tables::datb_json(data, dict)?.as_bytes())?;
         n.json += 1;
