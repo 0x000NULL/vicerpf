@@ -520,7 +520,7 @@ What it writes depends on what the entry holds:
   `parts`, each with its own `mass`, place and `shape`. `pass_up` and `pass_down` are the shares of a force that go on to the parent and come from it.
   A `joint` has the range on x, y and z: `turn` in radians, `slide` in metres, or a `swing` as in a `.zjd`. Without one the group is fixed to its parent until it breaks off.
   `pane` and `window` mark glass. `links` tie two groups together. `bone_shapes` are shapes on a bone that are not pieces, and what they are for is not
-  known. A fragment with none of this gets no JSON. For reading only.
+  known. A fragment with none of this gets no JSON. Some of its numbers can go back (below).
 - Models (drawables `.zdr`, drawable dictionaries `.zdd`, fragments `.zft`) go to glTF binary (`.glb`),
   which Blender opens (File > Import > glTF 2.0): the highest level of detail of every drawable in the
   entry, every UV set it has (up to eight, `TEXCOORD_0` and on), and a material for each shader a primitive uses, with its diffuse texture and its
@@ -863,6 +863,13 @@ UTF-8. A refusal names the file and says what to give instead.
   filters. If each entry of a filter has a bone and a kind and nothing else but its weight, their order does not matter. In any
   other filter the first entry that fits a bone wins, so put the general ones last. A key that is not known is an error. An
   unedited one gives back the entry's own bytes. Not tried in the game yet.
+- `<entry>.json`, the pieces of a fragment (`.zft`): the numbers written in place. In each group you can change `strength`, `pass_up`,
+  `pass_down`, `health`, `least_damage`, and the `min` and `max` of a `turn` or a `slide`. A `strength` of `null` means the group never
+  breaks off. A group that never broke off can get a number. All but the turns and slides are from 0 to 65504, and the file keeps about 3 digits of
+  them (2001 stays 2001, 20010 becomes 20016). Only the `axes` of a joint move, so a range on another axis does nothing. The file also says for each group how
+  weak its weakest spot is, and vicerpf works that out again as the game does. Any other change is an error: the weight, the shapes, the bones and the
+  number of groups stay as they are. It can go in with an edited `.glb` of the same model, and two mods can each change numbers of one fragment. An unedited one
+  gives back the entry's own bytes. Not tried in the game yet.
 - A sound from any common file: `<NNN_hash>.wav` (PCM of 8 to 32 bits, or float, any rate and channels),
   `.ogg` (Ogg Vorbis), `.flac` or `.mp3` is decoded (lewton, claxon, puremp3), given the stream's channels
   (mono is the average) and rate (linear interpolation), and encoded as the stream holds it: Ogg Opus in

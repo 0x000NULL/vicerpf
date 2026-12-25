@@ -769,7 +769,7 @@ the base vtable 0x14658FE50, itself or through 0x1419CA0B0) and then writes the 
 | 0 | rpf | a nested archive (RPF9, this document) | 4,351 files, no chunk table | 0x145B55850, 0x1461CF360, written by the constructor (0x145B55890) | 0x1423D8E70 | opens it in place; writes it |
 | 1 | zmf | not known: no entry has the type | none | none: only the table 0x1462FCD30 refers to the extension | | lists |
 | 2 | zdr | a drawable: four lists of models (Models) | 167,897 resources | 0x141DC40C0, 0x1461CE820 (0x145BBD880) | 0x14054BB90, through the pointer at 0x147528AF8 to 0x14054BCA0; root constructor 0x1452FC3F0 | converts to glTF |
-| 3 | zft | a fragment: it holds drawables, which vicerpf finds by their shape (Models), and the pieces the object is made of (Type 3 below) | 55,488 resources | 0x141DC87D0, 0x1461CEB40 (0x145BC52E0) | 0x1407945C0, through 0x147528B18 to 0x140794690; root constructor 0x1407946F0 | converts to glTF, the pieces to JSON (src/fragment.rs) |
+| 3 | zft | a fragment: it holds drawables, which vicerpf finds by their shape (Models), and the pieces the object is made of (Type 3 below) | 55,488 resources | 0x141DC87D0, 0x1461CEB40 (0x145BC52E0) | 0x1407945C0, through 0x147528B18 to 0x140794690; root constructor 0x1407946F0 | converts to glTF, the pieces to JSON, and back from either (src/fragment.rs) |
 | 4 | zdd | a dictionary of drawables | 48,584 resources | 0x141DC41A0, 0x1461CE930 (0x145BBD8B0) | 0x1423CC5C0, through 0x147528B08 to 0x1450EA770 | converts to glTF |
 | 5 | ztd | a dictionary of textures | 2,612 resources | 0x141DC8660, 0x1461CF7C0 (0x145BC3FC0) | 0x1423C5540 | converts to PNG or DDS, and back from either |
 | 6 | zbn | a tree of shapes: a root that holds child shapes, each a mesh of polygons (below) | 92,199 resources | 0x141E0D790, 0x1461CF5A0 (0x145C1CFE0) | 0x1423C6A90; root placed by 0x145034C90, which jumps to 0x14017DF60 | converts the triangles to glTF |
@@ -928,7 +928,7 @@ them off and how they move on each other. All 55,488 fragments read. 45,390 have
 | +0x32 | half, its health when whole (0x140295980) |
 | +0x40 | half, a second strength, below 0 when there is none. 2,450 groups have it |
 | +0x62 | u16 number of its glass pane. The pane's own group number at +0x170 is old data in 4 of 1,135 |
-| +0x66, +0x68 | half and u16, worked out by the game's tools: the least force on this group that breaks something, and the group that breaks |
+| +0x66, +0x68 | half and u16, worked out by the game's tools: the least force on this group that breaks something, and the group that breaks. vicerpf works both out again as 0x145168770 does and gets the file's own in 183,003 of 183,003 |
 
 **A part** has the weight and the shape. There are 479,937.
 

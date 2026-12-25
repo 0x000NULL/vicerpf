@@ -242,7 +242,8 @@ fn taken(pf: &'static Platform, d: &[u8], name: &str, virt: u64) -> String {
         _ if texttable::is_table(d) || crate::movenet::is_network(d) || name.ends_with(&pf.ext("fd")) && virt > 0 => format!("{name}.json"),
         _ if crate::menu::is_menu(d) => format!("{name}.swf"),
         _ if name.ends_with(&pf.ext("td")) && virt > 0 => format!("{name}/<texture>.png or .dds"),
-        _ if ["dr", "dd", "ft", "cd", "ad"].iter().any(|x| name.ends_with(&pf.ext(x))) && virt > 0 => format!("{name}.glb"),
+        _ if name.ends_with(&pf.ext("ft")) && virt > 0 => format!("{name}.glb or .json"),
+        _ if ["dr", "dd", "cd", "ad"].iter().any(|x| name.ends_with(&pf.ext(x))) && virt > 0 => format!("{name}.glb"),
         _ if d.starts_with(b"ADAT") => format!("{name}.opus or .wav, or {name}/<NNN_hash>.opus or .wav for one of its sounds"),
         _ => "no converted form: a whole file of its own kind replaces it".into(),
     }

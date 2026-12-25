@@ -5,6 +5,7 @@
 //! - `<entry>.json` (text table): texts by label, `texttable::apply`.
 //! - `<entry>.json` (animation network, `.mrf`): the file written again from the JSON, `movenet::from_json`.
 //! - `<entry>.json` (frame filters, `.zfd`): the same, `framefilter::from_json`.
+//! - `<entry>.json` (fragment, `.zft`): the numbers of its pieces, written in place, `fragment::apply`.
 //! - `<entry>.xml` (PSIN data, or a PSO resource that is not a text table): values, written in place,
 //!   `pso::apply`.
 //! - `<entry>.xml` (RBF0 data): the file written again from the XML, `rbf::apply`.
@@ -76,7 +77,7 @@ pub fn entry(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
         _ => m.clone(),
     };
     let files: Vec<(String, PathBuf)> = files.iter().map(|(m, p)| (lower(m), p.clone())).collect();
-    let more = |ext: &str| format!("{name}: more than one {ext} file for this entry ({}); only one can be applied", files.iter().map(|f| f.1.display().to_string()).collect::<Vec<_>>().join(", "));
+    let more = |ext: &str| format!("{name}: more than one {ext} file for this entry ({}); only one can be applied", files.iter().filter(|f| f.0 == ext).map(|f| f.1.display().to_string()).collect::<Vec<_>>().join(", "));
     let filters = virt > 0 && name.ends_with(&platform.ext("fd"));
     match &files[..] {
         // PSIN values are written in place from one file; two would leave the first one's edits out
@@ -107,6 +108,18 @@ pub fn entry(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
         [(m, p)] if m == ".json" && filters => {
             ensure!(data.len() as u64 == virt as u64, "{name}: frame filters with a physical block, which are not known");
             crate::framefilter::from_json(data, &utf8(&read(p)?, p)?).with_context(|| format!("{name}: {}", p.display()))
+        }
+        // the pieces, each mod's changes in order, and then the model. The JSON changes no size
+        _ if virt > 0 && name.ends_with(&platform.ext("ft")) && files.iter().any(|f| f.0 == ".json") && files.iter().all(|f| [".json", ".glb"].contains(&f.0.as_str())) => {
+            let mut edits = Vec::new();
+            for (_, p) in files.iter().filter(|f| f.0 == ".json") {
+                edits.extend(crate::fragment::edits(data, virt as usize, &utf8(&read(p)?, p)?).with_context(|| format!("{name}: {}", p.display()))?);
+            }
+            let data = crate::fragment::apply(data, virt as usize, &edits).with_context(|| name.to_string())?;
+            match files.iter().find(|f| f.0 == ".glb") {
+                Some((_, p)) => crate::modeledit::apply(&data, virt as usize, &read(p)?).with_context(|| format!("{name}: {}", p.display())),
+                None => Ok(data),
+            }
         }
         [(m, p)] if m == ".swf" && crate::menu::is_menu(data) => {
             crate::menu::from_swf(data, &read(p)?).with_context(|| format!("{name}: {}", p.display()))
