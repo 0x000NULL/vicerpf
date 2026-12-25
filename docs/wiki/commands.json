@@ -102,7 +102,7 @@
     {
      "name": "--face",
      "text": "Add the expressions of a ped's head to its model as shape keys (glTF morph targets): `expression 0` and on, one for each weight the game gives a face. With --join the head of the whole ped gets them",
-     "since": "next"
+     "since": "0.15.0"
     }
    ]
   },
