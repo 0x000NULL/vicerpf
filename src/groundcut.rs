@@ -32,8 +32,8 @@ const MOST_BLOCKS: usize = 20_000_000;
 /// A side with more parts than this is too long for halves to be of use.
 const WIDEST: usize = 40_000;
 
-/// Ground that is not near goes in all the same when ground that stays is all around it, up to this many square metres:
-/// a yard with nothing in its middle would be a pit. A larger one, like the land inside a race track, is GTA VI's.
+/// Ground that is not near goes in all the same when ground that stays is around it, up to this many square metres: a
+/// yard with nothing in its middle would be a pit. A larger one, like the land inside a race track, is GTA VI's.
 const PIT: usize = 2500;
 
 /// The cells the floors are looked up in, across and up.
@@ -337,7 +337,6 @@ pub fn box_of(f: &Face) -> Box3 {
 /// The mod's ground, by whether it is near what the mod shows.
 pub struct Pits {
     far: Cells,
-    /// the columns with some that is near
     near: Cells,
     budget: Budget,
 }
@@ -349,27 +348,56 @@ impl Default for Pits {
 }
 
 impl Pits {
-    /// The columns of the pits.
+    /// The cells of the pits: pieces of far ground of up to `PIT` columns, with ground that stays along more than half of
+    /// their edge. A cellar or a floor over the yard is a piece of its own.
     fn find(&self) -> Cells {
-        let (mut pits, mut open) = (Cells::default(), Cells::default());
-        for c in self.far.iter().map(|c| [c[0], c[1], 0]) {
-            if self.near.contains(&c) || pits.contains(&c) || open.contains(&c) {
+        let (mut pits, mut large) = (Cells::default(), Cells::default());
+        for c in self.far.iter() {
+            if pits.contains(&c) || large.contains(&c) {
                 continue;
             }
-            let (mut seen, mut l, mut i) = (Cells::from_iter([c]), vec![c], 0);
-            let shut = loop {
-                let Some(&[x, y, _]) = l.get(i) else { break true };
+            let (mut seen, mut columns, mut l, mut i, mut size) = (Cells::from_iter([c]), Cells::default(), vec![c], 0, 0);
+            // the sides of its columns, and if ground that stays is beside them
+            let mut edge: HashMap<[i32; 3], bool> = HashMap::new();
+            // one that gets to where another did not end does not end either
+            let ends = loop {
+                let Some(&c) = l.get(i) else { break true };
                 i += 1;
-                let by = [(1, 0), (-1, 0), (0, 1), (0, -1)].map(|(a, b)| [x.saturating_add(a), y.saturating_add(b), 0]);
-                if l.len() > PIT || by.iter().any(|n| open.contains(n)) {
+                size += usize::from(columns.insert([c[0], c[1], 0]));
+                if size > PIT {
                     break false;
                 }
-                l.extend(by.into_iter().filter(|n| !self.near.contains(n) && seen.insert(*n)));
+                let mut meets = false;
+                for (side, by) in (0..).zip(sides(c)) {
+                    let mut on = false;
+                    for n in by {
+                        meets |= large.contains(&n);
+                        if self.far.contains(&n) {
+                            on = true;
+                            if seen.insert(n) {
+                                l.push(n);
+                            }
+                        }
+                    }
+                    if !on {
+                        *edge.entry([c[0], c[1], side]).or_default() |= by.iter().any(|n| self.near.contains(n));
+                    }
+                }
+                if meets {
+                    break false;
+                }
             };
-            if shut { &mut pits } else { &mut open }.extend(l);
+            // a high wall has cells over the ground beside it, so the sides count once each and not where the piece goes on
+            edge.retain(|c, near| *near || !columns.contains(&[c[0] + [1, -1, 0, 0][c[2] as usize], c[1] + [0, 0, 1, -1][c[2] as usize], 0]));
+            if ends && edge.values().filter(|near| **near).count() * 2 > edge.len() { &mut pits } else { &mut large }.extend(l);
         }
         pits
     }
+}
+
+/// The cells next to `c` on each of its four sides, up to 2 over and under it.
+fn sides(c: [i32; 3]) -> [[[i32; 3]; 5]; 4] {
+    [(1, 0), (-1, 0), (0, 1), (0, -1)].map(|(x, y)| [0, 1, -1, 2, -2].map(|z| [c[0].saturating_add(x), c[1].saturating_add(y), c[2].saturating_add(z)]))
 }
 
 impl Near {
@@ -407,7 +435,7 @@ impl Near {
         for f in l {
             look(f, STEP, budget, outside, |p, _| {
                 let c = cell(p);
-                if self.close.contains(&c) { near.insert([c[0], c[1], 0]) } else { far.insert(c) };
+                if self.close.contains(&c) { &mut *near } else { &mut *far }.insert(c);
             })?;
         }
         ensure!(far.blocks() + near.blocks() <= MOST_BLOCKS, large());
@@ -416,8 +444,7 @@ impl Near {
 
     /// The ground in the pits counts as near from here on.
     pub fn fill(&mut self, pits: &Pits) {
-        let within = pits.find();
-        for c in pits.far.iter().filter(|c| within.contains(&[c[0], c[1], 0])) {
+        for c in pits.find().iter() {
             close_by(&mut self.close, &mut self.around, c);
         }
     }
@@ -694,10 +721,15 @@ mod tests {
         }
     }
 
+    /// A flat piece between the corners `a` and `b`.
+    fn slab(a: [f32; 2], b: [f32; 2]) -> [Face; 2] {
+        let at = |x: f32, y: f32| [x, y, 0.5];
+        [[at(a[0], a[1]), at(b[0], a[1]), at(b[0], b[1])], [at(a[0], a[1]), at(b[0], b[1]), at(a[0], b[1])]]
+    }
+
     /// Does ground at `at` stay, of a floor of 200 m by 200 m under a frame of 1 m wide that is `wide` across inside? With
     /// a `gate`, 6 m of the frame are left out.
     fn in_a_frame(wide: f32, gate: bool, at: [f32; 2]) -> bool {
-        let slab = |a: [f32; 2], b: [f32; 2]| [[[a[0], a[1], 0.5], [b[0], a[1], 0.5], [b[0], b[1], 0.5]], [[a[0], a[1], 0.5], [b[0], b[1], 0.5], [a[0], b[1], 0.5]]];
         let (r, o) = (wide / 2.0, wide / 2.0 + 1.0);
         let mut n = Near::new(vec![([-1e6; 3], [1e6; 3])]);
         let last = if gate { r - 6.0 } else { r };
@@ -705,21 +737,62 @@ mod tests {
             n.add(&f).unwrap();
         }
         let ground = [[[-100.0, -100.0, 0.5], [100.0, -100.0, 0.5], [100.0, 100.0, 0.5]], [[-100.0, -100.0, 0.5], [100.0, 100.0, 0.5], [-100.0, 100.0, 0.5]]];
-        // a cellar under all of it is no pit where its yard is near
-        let cellar = ground.map(|f| f.map(|p| [p[0], p[1], -9.5]));
+        // a cellar under all of it and a floor over it are no pits
+        let level = |z: f32| ground.map(|f| f.map(|p| [p[0], p[1], z]));
         let mut pits = Pits::default();
         n.sort(&ground, &mut pits).unwrap();
-        n.sort(&cellar, &mut pits).unwrap();
+        n.sort(&level(-9.5), &mut pits).unwrap();
+        n.sort(&level(10.5), &mut pits).unwrap();
         n.fill(&pits);
-        assert!(n.has([r + 0.5, 0.0, 0.5]) && !n.has([o + 3.0, 0.0, 0.5]) && !n.has([r + 0.5, 0.0, -9.5]));
+        assert!(n.has([r + 0.5, 0.0, 0.5]) && !n.has([o + 3.0, 0.0, 0.5]));
+        assert!([-9.5, 10.5].into_iter().all(|z| !n.has([r + 0.5, 0.0, z]) && !n.has([at[0], at[1], z])));
         n.has([at[0], at[1], 0.5])
     }
 
     #[test]
     fn a_yard_with_nothing_in_its_middle_is_no_pit() {
         assert!([[0.0; 2], [9.0, 9.0], [-9.5, 3.0]].into_iter().all(|p| in_a_frame(20.0, false, p)));
-        // open on one side, and too large
+        // open on one side to ground that goes on, and too large
         assert!(!in_a_frame(20.0, true, [0.0; 2]) && !in_a_frame(60.0, false, [0.0; 2]));
+    }
+
+    #[test]
+    fn a_yard_at_the_end_of_the_ground_is_no_pit() {
+        // a yard of 20 m whose fourth side is the end of the ground, or a wall that is `high`
+        let stays = |high: f32, fences: &[[[f32; 2]; 2]]| {
+            let mut n = Near::new(vec![([-1e6; 3], [1e6; 3])]);
+            fences.iter().flat_map(|f| slab(f[0], f[1])).for_each(|f| n.add(&f).unwrap());
+            let mut pits = Pits::default();
+            n.sort(&slab([0.0, 0.0], [20.0, 20.0]), &mut pits).unwrap();
+            n.sort(&[[[0.0, 19.5, 0.5], [20.0, 19.5, 0.5], [20.0, 19.5, 0.5 + high]], [[0.0, 19.5, 0.5], [20.0, 19.5, 0.5 + high], [0.0, 19.5, 0.5 + high]]], &mut pits).unwrap();
+            n.fill(&pits);
+            n.has([10.5, 19.5, 0.5])
+        };
+        let (left, right, back) = ([[-1.0, 0.0], [0.0, 20.0]], [[20.0, 0.0], [21.0, 20.0]], [[0.0, -1.0], [20.0, 0.0]]);
+        assert!([0.0, 30.0].into_iter().all(|high| stays(high, &[left, right, back])));
+        // half of its edge or less is not enough
+        assert!([0.0, 30.0].into_iter().all(|high| !stays(high, &[left]) && !stays(high, &[back])));
+    }
+
+    #[test]
+    fn a_yard_that_is_not_flat_is_no_pit() {
+        let c = [[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [0.0, 20.0]];
+        // down to a hollow in its middle, with a cellar under that
+        let stays = |deep: f32| {
+            let mut n = Near::new(vec![([-1e6; 3], [1e6; 3])]);
+            for i in 0..4 {
+                let ([ax, ay], [bx, by]) = (c[i], c[(i + 1) % 4]);
+                n.add(&[[ax, ay, 0.5], [bx, by, 0.5], [bx, by, 1.5]]).unwrap();
+            }
+            let mut pits = Pits::default();
+            let hollow: Vec<Face> = (0..4).map(|i| [[c[i][0], c[i][1], 0.5], [c[(i + 1) % 4][0], c[(i + 1) % 4][1], 0.5], [10.0, 10.0, 0.5 - deep]]).collect();
+            n.sort(&hollow, &mut pits).unwrap();
+            n.sort(&[[[0.0, 0.0, -9.5], [20.0, 0.0, -9.5], [10.0, 20.0, -9.5]]], &mut pits).unwrap();
+            n.fill(&pits);
+            assert!(!n.has([10.5, 10.5, -9.5]));
+            n.has([10.5, 10.5, 0.8 - deep])
+        };
+        assert!(stays(0.0) && stays(3.0));
     }
 
     #[test]
