@@ -193,7 +193,7 @@ Both:
 - Badges, decals, dials and liveries are missing, and all paint has one color.
 - Extra parts that GTA V shows only on some are all there at once.
 - Some cars and bikes have no plate.
-- Some parts, like the seats, the engine or the holder of the front plate, can take the color of the body, whole or in patches.
+- Dark parts, like a seat or the engine, can still take the color of the body. We didn't see it on the two cars and the bike we tried last. On the bike, a hose and a small cap that should be black came out nearly white.
 - Without a `handling.meta` in the mod, it drives like the donor.
 
 A van:
