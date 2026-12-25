@@ -69,6 +69,7 @@ mod place;
 mod plainground;
 mod psin;
 mod pso;
+mod raytrace;
 mod rbf;
 mod refs;
 mod rooms;

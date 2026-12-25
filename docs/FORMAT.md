@@ -777,9 +777,9 @@ the base vtable 0x14658FE50, itself or through 0x1419CA0B0) and then writes the 
 | 11 | zmt | data described by a schema: a PSO resource, or a PSIN or RBF0 file | 28,328 resources, 20,284 files (156 of them raw deflate, in data.rpf's credits archive) | constructed by the call at 0x145C0B5BA (0x141CA01B0, 0x142221C50), 0x1461CF6B0, written by 0x141CA01B0 (0x141CA01C1) | 0x142221460: a resource is placed by 0x140465A70; a file goes to 0x1409DF920, which reads it as PSIN when it starts with `PSIN` | PSIN and RBF0 files and the resources to XML and back |
 | 12, 13 | zsc, zcs | not known: no entry has the types | none | none: only the table 0x1462FCD30 refers to the extensions | | lists |
 | 14 | zdatb | a file the store keeps as it is: nothing is placed (below) | 2 files | 0x145C7C920, 0x146554B30 (0x145C7C8C0, the second of its two writes, at 0x145C7C907) | 0x143E3F880 | lists |
-| 15 | zbdr | blobs in the physical block, one transform each, named like a drawable; the blobs are not decoded (below) | 250,434 resources | 0x145BA61F0, 0x1461CF8D0 (0x145BA61C0) | 0x1404B2140, through 0x147528D30 to 0x1404B2160; root constructor 0x1404B21C0 | lists |
-| 16 | zbdd | a dictionary with the hashes of a drawable dictionary, whose elements name type-15 entries (below) | 22,382 resources | 0x145B92BD0, 0x1461CF9F0 (0x145B92BB0) | 0x140935880, through 0x147528D40 to 0x1409358A0 | lists |
-| 17 | zbft | the root of type 15, named like a fragment (below) | 22,440 resources | 0x145BA62D0, 0x1461CFB10 (0x145BA62A0) | 0x141F6DC90, through 0x147528D50 to 0x1404B2160, the function of type 15 | lists |
+| 15 | zbdr | the ray tracing trees of a drawable, one for each model, named like it (below) | 250,434 resources | 0x145BA61F0, 0x1461CF8D0 (0x145BA61C0) | 0x1404B2140, through 0x147528D30 to 0x1404B2160; root constructor 0x1404B21C0 | to JSON (src/raytrace.rs) |
+| 16 | zbdd | a dictionary with the hashes of a drawable dictionary, whose elements name type-15 entries (below) | 22,382 resources | 0x145B92BD0, 0x1461CF9F0 (0x145B92BB0) | 0x140935880, through 0x147528D40 to 0x1409358A0 | to JSON (src/raytrace.rs) |
+| 17 | zbft | the same as type 15 for a fragment (below) | 22,440 resources | 0x145BA62D0, 0x1461CFB10 (0x145BA62A0) | 0x141F6DC90, through 0x147528D50 to 0x1404B2160, the function of type 15 | to JSON (src/raytrace.rs) |
 | 18 | zvert | a dictionary of vertex buffers | 611 resources | 0x145978780, 0x1461CFC30 (0x141C88F90) | 0x1423C5010; root constructor 0x1443C70F0 | converts to glTF points |
 
 - The six pointers 0x147528AF8 to 0x147528D50 are set together by 0x141D65F10.
@@ -988,39 +988,78 @@ from 0x3C0 follow 8 records of 40 bytes: u32 the joaat of the pool's text in the
 length, then that many bytes of another text (8 of 8). The bytes 0x1A8 to 0x32F are 0xCD. The one in
 story000_script.rpf (672,576 bytes): u32 +0x04 is its size too; the rest is not decoded.
 
-#### Types 15 and 17 (zbdr, zbft): blobs and their transforms
+#### Ray tracing trees (types 15 and 17) (zbdr, zbft; src/raytrace.rs)
 
-Both place functions end in 0x1404B2160, which calls the root constructor 0x1404B21C0. It writes the
-object vtable 0x1465F6488, fixes the pointers +0x18, +0x20 and +0x28 (0x144DA62A0) and +0x30 and +0x38
-(0x140038160), moves a +0x20 that lies in the range starting at `[0x149E1DAC0]`, `[0x149E1DAC8]` bytes
-long, to the same place in the range at `[0x149E1DAD0]` (0x1404B2203 to 0x1404B222C), and in the u16 at
-+0x12 clears bit 1 and sets bit 2.
+What the ray tracing hardware searches to find the triangle a ray hits: boxes in boxes, with triangles in the lowest ones. A file has
+one tree for each model of a drawable (type 15) or a fragment (type 17). It has the triangles' numbers and no positions. The game takes
+those from the model when it loads the tree. All 272,874 files of build 1.0.2.1 read, and every byte that is not 0 belongs to a part the reader
+knows. They hold 277,067 models with 2,050,678,466 triangles in 427,837,458 boxes. No triangle is there twice.
+
+**A model with no file works, by the game's code.** I have not seen it in the game. The game then builds the tree itself from the model's
+buffers (0x143266060, 0x140291A00, 0x144EE12F0). It does the same when the file does not fit: 0x140037B90 compares the hash
+at +0x40 with one of the drawable's geometries. So a new or changed model needs no file, and no file is safer than a wrong one. Some of the
+game's own do not fit either: 14 of 30 terrain files (`*_hd`) that I compared.
 
 The entries are in core_bvh4.rpf (249,207 of type 15, 22,430 of type 17) and shared_minigame000_bvh4.rpf
 (1,227 and 10), in archives named like those of levels.rpf with `_bvh` added, and each is named like a
 drawable (type 15) or a fragment (type 17) there: `core_bvh4.rpf/levels/americas/vehicles/
 vehicles_cars_pickup_bvh.rpf/picador_hi.zbft` beside `levels.rpf/levels/americas/vehicles/
-vehicles_cars_pickup.rpf/picador_hi.zft`. The root, from a sample of 121 entries (36 of type 15 and 40 of
-type 17 of that pickup archive, 25 and 20 of type 15 of a terrain and an interior archive of core_bvh4.rpf,
-which ones was not recorded; all agreed):
+vehicles_cars_pickup.rpf/picador_hi.zft`.
+
+The root, 0x50 bytes (0x1404B21C0):
 
 | Offset | Type | Meaning |
 |---|---|---|
 | 0x08 | pointer | the page map |
-| 0x10 | u16 | N, the number of blobs (counts below) |
-| 0x12 | u16 | 0 in the file |
-| 0x18 | pointer | N records of 8 bytes: u32 a blob's size in bytes, then 4 bytes not decoded |
-| 0x20 | pointer | into the physical block, where the blobs are (P+0 in the entries looked at closer). The sizes add up to no more than the physical block, which is less than 64 KiB longer |
+| 0x10 | u16 | N, the number of models (counts below) |
+| 0x18 | pointer | N records of 8 bytes, below |
+| 0x20 | pointer | the start of the physical block, where the trees are, one after another |
 | 0x28, 0x30 | pointer | N u64 each, all 0 in the file |
-| 0x38 | pointer | N records of 48 bytes (at V+0x50 in the entries looked at closer): three rows of four floats; in those a rotation in the first three columns and 0 in the fourth |
-| 0x40 | u64 | not known; not a name64 of the name list |
+| 0x38 | pointer | N matrices of three rows of four floats, at V+0x50: the rotation the tree is built under, with 0 in the fourth column. The bounds are in the turned space. 93,647 are not the identity |
+| 0x40 | u64 | the hash of the drawable's geometries (0x1408655B0) plus 6 |
 
-The virtual block is `0x50 + 48 N + 3 * (8 N rounded up to 16) + 32` bytes: the root, the N matrices at
-V+0x50, the arrays of +0x18, +0x28 and +0x30, and a 32-byte page map, which comes right after the
-matrices when N is 1 and last in the entries with N = 3, 6 and 25 looked at. N at +0x10 agreed with the
-virtual size in 42 of 42 entries read: up to three of each type and virtual size in the two archives,
-and three of the ten type-15 entries with three chunks instead of two. So the listings (`ls -r --json`)
-of core_bvh4.rpf and shared_minigame000_bvh4.rpf give N for every entry, by its virtual size:
+A record is a u64:
+
+| Bits | Meaning |
+|---|---|
+| 0 to 37 | the tree's size in bytes, a multiple of 256. 0 in 19 models, which have no tree |
+| 38, 39 | 0, 1 or 2. Not known |
+| 40 to 49 | the number of geometries |
+| 50 to 53 | the model's place in its level of detail |
+| 54, 55 | the level of detail |
+| 56 to 63 | not known. It looks like what the tree costs to search, a guess |
+
+A tree starts with 0x100 bytes: u64 at +0x20 its size, u64 at +0x28 that size without these 0x100, the rest 0. Then comes this, from which all offsets below count:
+
+| Offset | Type | Meaning |
+|---|---|---|
+| 0x00 | u32 | 0x81020006. Bit 18 says the tree can be updated, and no file has it |
+| 0x04 | u32 | E, the size of the tree in 64 bytes. 64 bytes with the levels come after it |
+| 0x08 | u32 | a CRC-32 of what the tree was built from |
+| 0x0C | u32 | the number of leaves |
+| 0x10, 0x1C | 3 f32 each | the lowest and the highest corner |
+| 0x28 | u32 | where the boxes are: after the leaves, at a multiple of 128 |
+| 0x30 | u32 | a pointer to the root |
+| 0x34 | u32 | where the leaves are |
+| 0x38 | i32 | where the game writes each node's parent. 0 in the file. It can be before the tree |
+| 0x3C | u32 | 0x7F7F7F, or bit 31 and a scale for each axis |
+
+- A pointer to a node is its offset / 64 << 3, plus its kind: 0 a leaf, 4 a box with half floats (64 bytes), 5 a box with whole ones (128 bytes).
+- Leaves have 64 bytes each once loaded. In the file every 2,048 of them are packed at the start of their 128 KiB, field by field: u24 geometry, u8 flags (0x80 two triangles,
+  1 opaque), u24 first triangle, u24 second triangle (0xFFFFFF none), u8 order of the corners. In each byte of the order,
+  the low 4 bits are for the first triangle: two bits each say where corners 0 and 1 go. The high 4 are for the second.
+- All triangles of a geometry are opaque or none are. Compared with the drawables, 2,546 of 2,546 solid geometries are opaque and 85 of 85 cut-out ones are not.
+  See-through and decal ones are left out.
+- Boxes come level by level, the lowest first, and in a level those with whole floats first. Every 64 of them are packed at the start of
+  their place: a u32 each with the number of children (1 to 4) << 24 and six bits for each child, then the pointers to all children, then the bounds
+  whose bit is set. The game works out the other bounds from the triangles. When a bound has to be given is not known.
+- The levels end the 64 bytes after the tree: L at E * 64 + 0x3C, and before it L pairs of u32, where the boxes with whole floats and those with half
+  ones end, counted from the first box. The highest level has one box, the root.
+- A tree of one leaf has no boxes and L is 0. The root is the leaf. 16 files are like that.
+
+`vicerpf convert` writes what a tree covers, not its boxes: the hash, and for each model its bounds, rotation, and its geometries with their number of triangles.
+
+The virtual block is `0x50 + 48 N + 3 * (8 N rounded up to 16) + 32` bytes, so the listing gives N for every entry:
 
 | N | Virtual size | Type 15 | Type 17 |
 |---|---|---|---|
@@ -1035,11 +1074,6 @@ of core_bvh4.rpf and shared_minigame000_bvh4.rpf give N for every entry, by its 
 | 25 | 1936 | 0 | 1 |
 | 89 | 6544 | 2 | 1 |
 
-Decoded: the root (the constructor 0x1404B21C0 and the data), the number of blobs N and their sizes, the
-48-byte transforms, and N from the virtual size. Not decoded: the blobs themselves (their format), the
-second u32 of each size record, the u64 at +0x40, and what the ranges at `[0x149E1DAC0]` and
-`[0x149E1DAD0]` that 0x1404B21C0 moves +0x20 between are.
-
 #### Type 16 (zbdd): which type-15 entry goes with which drawable
 
 0x1409358A0 (where the place function leads, in the table above) writes the object vtable 0x14619BB68
@@ -1048,6 +1082,8 @@ shape of a texture dictionary. Each element is placed by 0x140935950, which fixe
 the element to 0x140935A80: the object vtable 0x1465F6488 (that of type 15's root), then 0x140935AC0 on
 the element's +0x18, which fixes that pointer and passes what it points at to 0x1404B21C0, type 15's
 root constructor.
+
+All 22,382 files read, with 130,496 drawables: the hashes at +0x20 are sorted, u64 +0x18 is 1, and an element is 0 but for the name64 at +0x10.
 
 From the first 120 of the 285 type-16 entries of core_bvh4.rpf's terrain archive n05_w09_n08_w12_bvh.rpf:
 no physical block in any; the two counts are equal; the elements are 32 bytes, one after another; +0x08

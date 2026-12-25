@@ -460,6 +460,10 @@ What it writes depends on what the entry holds:
   `emitters`, which say where and how many, and the `particles`, with their behaviours, textures and models. A key of a curve is `[time, x, y, z, w]`,
   with time from 0 to 1. Most curves have a hash for a name, because the game has no name for them. A value that is 0 and a curve with no keys
   are left out. `+78` is a value whose meaning is not known. For reading only.
+- Ray tracing trees (`.zbdr` of a drawable, `.zbft` of a fragment) go to `<entry>.json`: for each model its level of detail (`lod`), its place in it (`model`),
+  the bounds, and how many triangles of each geometry a ray can hit. `opaque` is false for a cut-out one. `+38` and `+56` are
+  values whose meaning is not known. A `.zbdd` goes to a list of a dictionary's drawables, each with the name64 of its `trees`. For reading only. By the game's code, a new or
+  changed model needs no such file: the game builds the tree itself. I have not checked that in the game.
 - Models (drawables `.zdr`, drawable dictionaries `.zdd`, fragments `.zft`) go to glTF binary (`.glb`),
   which Blender opens (File > Import > glTF 2.0): the highest level of detail of every drawable in the
   entry, every UV set it has (up to eight, `TEXCOORD_0` and on), and a material for each shader a primitive uses, with its diffuse texture and its

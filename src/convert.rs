@@ -273,6 +273,14 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
         // particle effects: what they throw out, for how long and how it looks (src/particles.rs)
         write(&with_ext(base, "json"), crate::particles::to_json(data, virt as usize, dict)?.as_bytes())?;
         n.json += 1;
+    } else if (name.ends_with(&pf.ext("bdr")) || name.ends_with(&pf.ext("bft"))) && virt > 0 {
+        // the ray tracing trees of a model: what they cover, not the boxes themselves (src/raytrace.rs)
+        write(&with_ext(base, "json"), crate::raytrace::to_json(&crate::raytrace::read(data, virt as usize)?).as_bytes())?;
+        n.json += 1;
+    } else if name.ends_with(&pf.ext("bdd")) && virt > 0 {
+        // which trees the drawables of a dictionary have
+        write(&with_ext(base, "json"), crate::raytrace::dictionary_json(&crate::raytrace::dictionary(data)?, dict).as_bytes())?;
+        n.json += 1;
     } else if crate::movenet::is_network(data) {
         // an animation network: its state machines, clips and blends (src/movenet.rs)
         write(&with_ext(base, "json"), crate::movenet::to_json(data, dict)?.as_bytes())?;
