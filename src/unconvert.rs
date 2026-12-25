@@ -12,7 +12,7 @@
 //!   own format and size, `texture::replace_dds`.
 //! - `<entry>.glb` (model: a drawable, a dictionary of drawables or a fragment): the moved, reshaped or
 //!   re-mapped vertices of the geometries `convert` wrote, `modeledit::apply`. For a clip dictionary
-//!   (`.zcd`): the bone rotations and translations of the glTF animation named after the clip, `clip::replace`.
+//!   (`.zcd`) or animation dictionary (`.zad`): the bone rotations and translations of the glTF animation named after the clip, `clip::replace`.
 //! - `<entry>.opus`, or `<entry>/<index>_<hash>.opus` when it has more than one (AWC audio): a sound's
 //!   Opus packets, `awc::import`; for a music stream, one file per channel replaced. `.wav` the same
 //!   way for a PCM sound's samples.
@@ -97,9 +97,9 @@ pub fn entry(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
         [(m, p)] if m == ".glb" && ["dr", "dd", "ft"].iter().any(|x| name.ends_with(&platform.ext(x))) && virt > 0 => {
             crate::modeledit::apply(data, virt as usize, &read(p)?).with_context(|| format!("{name}: {}", p.display()))
         }
-        [(m, p)] if m == ".glb" && name.ends_with(&platform.ext("cd")) && virt > 0 => {
+        [(m, p)] if m == ".glb" && ["cd", "ad"].iter().any(|x| name.ends_with(&platform.ext(x))) && virt > 0 => {
             // the glTF animation `convert --clip` named after the clip, edited, back into the clip's values
-            let stem = name.rsplit(['/', '\\']).next().unwrap_or(name).trim_end_matches(&platform.ext("cd"));
+            let stem = name.rsplit(['/', '\\']).next().unwrap_or(name).trim_end_matches(&platform.ext("cd")).trim_end_matches(&platform.ext("ad"));
             let mut anims = crate::clip::animations(&data[..virt as usize]).with_context(|| name.to_string())?;
             crate::clip::from_glb(&read(p)?, &mut anims, stem).with_context(|| format!("{name}: {}", p.display()))?;
             crate::clip::replace(data, virt as usize, &anims).with_context(|| name.to_string())

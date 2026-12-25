@@ -294,6 +294,7 @@ vicerpf convert levels.rpf/levels/americas/vehicles/vehicles_cars_pickup.rpf/pic
 vicerpf convert pack/story000/story000_script.rpf -o out -r   # script programs to listings (.asm) and C-like text (.c)
 vicerpf script pack/story000/story000_script.rpf/levels/americas/script/script_story000_master.rpf/native.zscript --function f_1bb42   # one function as C-like text
 vicerpf convert shaders.rpf -o out -r                       # effect databases (.fxdb) to JSON
+vicerpf convert anim.rpf/anim/ingame/gameplay/locomotion/clip_female_generic.rpf -o out   # clips (.zcd) and animations (.zad) to JSON
 vicerpf convert packs.rpf/packs/base/models/metapeds_player.rpf -o out --join "<ped>_head*+hi.zdd" --join "<ped>_pants*+hi.zdd" --join packs.rpf/packs/base/models/metapeds_hand.rpf/<hands>+hi.zdd --skeleton packs.rpf/packs/base/models/metaped_fragments.rpf/<body>.zft   # a ped's parts as one glTF on its skeleton
 ```
 
@@ -424,6 +425,11 @@ What it writes depends on what the entry holds:
   sounds of 43 packs, in core.system.rpf) is not PCM at all but an impulse response (a reverb) kept as
   blocks of frequencies, which has no WAV form here.
   core.ambience.bankloaded.rpf: 8,600 sounds in 12 s.
+- Animation dictionaries (`.zad`, the cutscenes' animations) and clips (`.zcd`) go to `<entry>.json`: each
+  animation's name, frames and seconds, and a line for each track with its bone, its kind and its values. A track
+  that never changes has one `value`, any other has `values`, one for each frame. A rotation is x, y, z, w. A bone
+  without a known name is shown as its hash. The JSON is about 20 times the size of the entry, and it is for
+  reading: `patch` and `mod pack` do not take it back. To change an animation use the glb of `--clip`, below.
 - Models (drawables `.zdr`, drawable dictionaries `.zdd`, fragments `.zft`) go to glTF binary (`.glb`),
   which Blender opens (File > Import > glTF 2.0): the highest level of detail of every drawable in the
   entry, every UV set it has (up to eight, `TEXCOORD_0` and on), and a material for each shader a primitive uses, with its diffuse texture and its
@@ -546,7 +552,7 @@ What it writes depends on what the entry holds:
     --skeleton $m/metaped_fragments.rpf/ambient_femalebody.zft
   ```
 
-  `--clip <entry>` adds an animation clip (`.zcd` of anim.rpf) to each model it writes, as a glTF animation
+  `--clip <entry>` adds an animation clip (`.zcd` of anim.rpf, or a cutscene's `.zad`) to each model it writes, as a glTF animation
   Blender and other tools play: every bone rotation and translation of the clip for a bone the model has, the
   game's z-up turned to glTF's y-up as the bones are. The root's and the mover's tracks are left out (they hold
   the clip's facing and root motion and would turn the skeleton away from its parts), so the ped animates in
@@ -727,7 +733,7 @@ UTF-8. A refusal names the file and says what to give instead.
   your model has (it says how many it can give). Copy the packed entry under a new name and give it an
   archetype to make a new prop (see `mod pack --loose` under Mods). Limits: the collision stays the donor's, far away
   the donor's lower levels of detail still show, and a model with hollows can show a folded triangle.
-- `<entry>.glb`, an animation clip (`.zcd`): the glTF animation named after the clip (as `convert --clip`
+- `<entry>.glb`, an animation clip (`.zcd`) or dictionary (`.zad`, not tried in the game yet): the glTF animation named after the clip (as `convert --clip`
   adds it to a ped's glb), edited. Each bone's rotation and translation channel sets that bone's track,
   sampled at the track's frames, and tracks with no channel keep their values. The clip keeps its bones,
   frames and length; a sequence whose values did not change keeps its bytes, so a glb you did not edit gives

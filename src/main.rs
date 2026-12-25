@@ -12,6 +12,7 @@ mod carplates;
 mod carwheels;
 mod carwrite;
 mod catalog;
+mod animdict;
 mod clip;
 mod map;
 mod convert;
@@ -573,7 +574,7 @@ enum Cmd {
         /// (.zft) of metaped_fragments.rpf; a part's bones meet its bones by the hash of their name
         #[arg(long, value_name = "ENTRY", requires = "join")]
         skeleton: Option<String>,
-        /// An animation clip (a .zcd entry, by its full path) to add to each model written, as a glTF animation:
+        /// An animation clip (a .zcd or .zad entry, by its full path) to add to each model written, as a glTF animation:
         /// the bone rotations and translations of the bones the model has (a ped's walk on its skeleton)
         #[arg(long, value_name = "ENTRY")]
         clip: Option<String>,

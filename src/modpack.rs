@@ -225,7 +225,7 @@ fn taken(pf: &'static Platform, d: &[u8], name: &str, virt: u64) -> String {
         _ if d.starts_with(b"PSIN") || d.starts_with(crate::rbf::MAGIC) || crate::convert::pso_resource(d) => format!("{name}.xml"),
         _ if texttable::is_table(d) => format!("{name}.json"),
         _ if name.ends_with(&pf.ext("td")) && virt > 0 => format!("{name}/<texture>.png or .dds"),
-        _ if ["dr", "dd", "ft", "cd"].iter().any(|x| name.ends_with(&pf.ext(x))) && virt > 0 => format!("{name}.glb"),
+        _ if ["dr", "dd", "ft", "cd", "ad"].iter().any(|x| name.ends_with(&pf.ext(x))) && virt > 0 => format!("{name}.glb"),
         _ if d.starts_with(b"ADAT") => format!("{name}.opus or .wav, or {name}/<NNN_hash>.opus or .wav for one of its sounds"),
         _ => "no converted form: a whole file of its own kind replaces it".into(),
     }
@@ -257,7 +257,7 @@ pub(crate) fn virt_of(e: &vicerpf_core::rpf::Entry, len: usize) -> Result<u64> {
 pub(crate) fn cut(pf: &'static Platform, d: &[u8], name: &str, virt: u64) -> Option<String> {
     let (name, v) = (name.to_ascii_lowercase(), virt as usize);
     let is = |k: &str| name.ends_with(&pf.ext(k));
-    if is("cd") {
+    if is("cd") || is("ad") {
         return crate::clip::cut_sequence(d, v);
     }
     if virt == 0 || !["td", "vert", "dr", "dd", "ft"].iter().any(|k| is(k)) {

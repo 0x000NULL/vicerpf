@@ -28,16 +28,16 @@ pub struct Animation {
     pub slots: Vec<Vec<f32>>,
 }
 
-fn u16_at(d: &[u8], o: usize) -> Result<u16> {
+pub(crate) fn u16_at(d: &[u8], o: usize) -> Result<u16> {
     Ok(u16::from_le_bytes(d.get(o..o + 2).context("clip: read past the end")?.try_into()?))
 }
-fn u32_at(d: &[u8], o: usize) -> Result<u32> {
+pub(crate) fn u32_at(d: &[u8], o: usize) -> Result<u32> {
     Ok(u32::from_le_bytes(d.get(o..o + 4).context("clip: read past the end")?.try_into()?))
 }
 fn f32_at(d: &[u8], o: usize) -> Result<f32> {
     Ok(f32::from_bits(u32_at(d, o)?))
 }
-fn ptr(d: &[u8], o: usize) -> Option<usize> {
+pub(crate) fn ptr(d: &[u8], o: usize) -> Option<usize> {
     let v = u64::from_le_bytes(d.get(o..o + 8)?.try_into().ok()?);
     (BASE..BASE + d.len() as u64).contains(&v).then(|| (v - BASE) as usize)
 }
@@ -52,18 +52,22 @@ fn bits(w: &dyn Fn(usize) -> u32, p: usize, n: u32) -> u64 {
     v
 }
 
-/// Where a decoded clip's animations are, found by their shape (two pointers and two matching counts each):
-/// (the animation's offset, the offsets of its sequences).
+/// The sequences of the animation at `x`, when what is there has an animation's shape (two pointers and two
+/// matching counts each).
+fn sequences(d: &[u8], x: usize) -> Result<Option<Vec<usize>>> {
+    let (Some(ps), Some(_)) = (ptr(d, x + 0x40), ptr(d, x + 0x50)) else { return Ok(None) };
+    let (ns, ns2, nt, nt2) = (u16_at(d, x + 0x48)?, u16_at(d, x + 0x4A)?, u16_at(d, x + 0x58)?, u16_at(d, x + 0x5A)?);
+    Ok((ns == ns2 && nt == nt2 && (1..1000).contains(&ns) && (1..5000).contains(&nt)).then(|| (0..ns as usize).map(|i| ptr(d, ps + 8 * i)).collect()).flatten())
+}
+
+/// Where a decoded clip's animations are, found by their shape: (the animation's offset, the offsets of its
+/// sequences).
 fn heads(d: &[u8]) -> Result<Vec<(usize, Vec<usize>)>> {
     let mut out = Vec::new();
     let mut x = 0;
     while x + 0x60 <= d.len() {
-        if let (Some(ps), Some(_)) = (ptr(d, x + 0x40), ptr(d, x + 0x50)) {
-            let (ns, ns2, nt, nt2) = (u16_at(d, x + 0x48)?, u16_at(d, x + 0x4A)?, u16_at(d, x + 0x58)?, u16_at(d, x + 0x5A)?);
-            let seqs: Option<Vec<usize>> = (ns == ns2 && nt == nt2 && (1..1000).contains(&ns) && (1..5000).contains(&nt)).then(|| (0..ns as usize).map(|i| ptr(d, ps + 8 * i)).collect()).flatten();
-            if let Some(seqs) = seqs {
-                out.push((x, seqs));
-            }
+        if let Some(seqs) = sequences(d, x)? {
+            out.push((x, seqs));
         }
         x += 8;
     }
@@ -72,22 +76,24 @@ fn heads(d: &[u8]) -> Result<Vec<(usize, Vec<usize>)>> {
 
 /// The animations of a decoded clip.
 pub fn animations(d: &[u8]) -> Result<Vec<Animation>> {
-    let mut out = Vec::new();
-    for (x, seqs) in heads(d)? {
-        let (pt, nt) = (ptr(d, x + 0x50).context("clip: no tracks")?, u16_at(d, x + 0x58)? as usize);
-        let (frames, per) = (u16_at(d, x + 0x14)? as usize, u16_at(d, x + 0x16)? as usize);
-        let duration = f32_at(d, x + 0x18)?;
-        let tracks = (0..nt).map(|i| Ok((u32_at(d, pt + 12 * i)?, u32_at(d, pt + 12 * i + 4)?, u32_at(d, pt + 12 * i + 8)?))).collect::<Result<Vec<_>>>()?;
-        let mut slots = vec![vec![f32::NAN; 4 * tracks.len()]; frames];
-        for (k, &h) in seqs.iter().enumerate() {
-            let s = sequence(d, h, tracks.len())?;
-            for (f, row) in s.into_iter().enumerate().take(frames.saturating_sub(k * per)) {
-                slots[k * per + f] = row;
-            }
+    heads(d)?.into_iter().map(|(x, _)| animation(d, x)).collect()
+}
+
+/// The animation at `x`.
+pub(crate) fn animation(d: &[u8], x: usize) -> Result<Animation> {
+    let seqs = sequences(d, x)?.context("clip: no animation here")?;
+    let (pt, nt) = (ptr(d, x + 0x50).context("clip: no tracks")?, u16_at(d, x + 0x58)? as usize);
+    let (frames, per) = (u16_at(d, x + 0x14)? as usize, u16_at(d, x + 0x16)? as usize);
+    let duration = f32_at(d, x + 0x18)?;
+    let tracks = (0..nt).map(|i| Ok((u32_at(d, pt + 12 * i)?, u32_at(d, pt + 12 * i + 4)?, u32_at(d, pt + 12 * i + 8)?))).collect::<Result<Vec<_>>>()?;
+    let mut slots = vec![vec![f32::NAN; 4 * tracks.len()]; frames];
+    for (k, &h) in seqs.iter().enumerate() {
+        let s = sequence(d, h, tracks.len())?;
+        for (f, row) in s.into_iter().enumerate().take(frames.saturating_sub(k * per)) {
+            slots[k * per + f] = row;
         }
-        out.push(Animation { frames, duration, tracks, slots });
     }
-    Ok(out)
+    Ok(Animation { frames, duration, tracks, slots })
 }
 
 /// A sequence's length from its header to the end of its slot lists (what +0x10 holds less the header). The
@@ -103,7 +109,7 @@ fn lists_end(d: &[u8], h: usize) -> Result<usize> {
 /// (0 quaternion, 1 vector, 2 float), a changing one as a 16-bit quantized float (4), a changing quaternion's w
 /// rebuilt (7). `hdr` is the old sequence's header, kept where its fields are not known (+0x00 among them), and
 /// `extra` what the old one held after its lists.
-fn write_sequence(hdr: &[u8], extra: &[u8], tracks: &[(u32, u32, u32)], rows: &[Vec<f32>]) -> Result<Vec<u8>> {
+pub(crate) fn write_sequence(hdr: &[u8], extra: &[u8], tracks: &[(u32, u32, u32)], rows: &[Vec<f32>]) -> Result<Vec<u8>> {
     let nf = rows.len();
     ensure!(nf > 0 && hdr.len() == 0x20, "clip: a sequence of no frames");
     let col = |s: usize| -> Result<Vec<f32>> { rows.iter().enumerate().map(|(f, r)| r.get(s).copied().filter(|v| v.is_finite()).with_context(|| format!("clip: slot {s} has no value in frame {f}"))).collect() };
@@ -281,9 +287,9 @@ fn sequence(d: &[u8], h: usize, ntracks: usize) -> Result<Vec<Vec<f32>>> {
         lists.push((0..c).map(|i| u16_at(d, o + 2 * i).map(|v| v as usize)).collect::<Result<_>>()?);
         o += c.div_ceil(4) * 4 * 2;
     }
-    for t in [3, 6, 9] {
-        ensure!(lists[t].is_empty(), "clip channel type {t}, which vicerpf does not decode yet");
-    }
+    ensure!(lists[6].is_empty(), "clip channel type 6, which the game has no decoder for");
+    ensure!(lists[9].is_empty() || u16_at(d, h + 0x14)? & 0x8000 == 0, "clip channel type 9 in its second form, which vicerpf does not decode yet");
+    ensure!(lists[9].is_empty() || lists[10].is_empty(), "a clip sequence with channels of type 9 and of type 10, which the game reads from one place");
     let n = 4 * ntracks;
     let mut s = vec![vec![f32::NAN; n]; nf];
     let set = |s: &mut Vec<Vec<f32>>, slot: usize, f: usize, v: f32| -> Result<()> {
@@ -333,10 +339,11 @@ fn sequence(d: &[u8], h: usize, ntracks: usize) -> Result<Vec<Vec<f32>>> {
         o += 20 + 4 * n;
     }
     let mut linear = Vec::new();
-    for &sl in &lists[10] {
+    for (&sl, lanes) in lists[9].iter().map(|s| (s, 4)).chain(lists[10].iter().map(|s| (s, 8))) {
         let n = u32_at(d, o)? as usize;
+        ensure!(n <= d.len() / 4, "clip: a linear float channel of {n} words");
         let words = (0..n).map(|i| u32_at(d, o + 4 * i)).collect::<Result<Vec<_>>>()?;
-        linear.push((sl, words));
+        linear.push((sl, words, lanes));
         o += 4 * n;
     }
     ensure!(o == f0, "clip: the channel data ends at 0x{o:x}, the frames start at 0x{f0:x}");
@@ -344,6 +351,10 @@ fn sequence(d: &[u8], h: usize, ntracks: usize) -> Result<Vec<Vec<f32>>> {
         let base = f0 + f * flen;
         let w = |i: usize| u32_at(d, base + 4 * i).unwrap_or(0);
         let mut p = 0;
+        for &sl in &lists[3] {
+            set(&mut s, sl, f, f32::from_bits(bits(&w, p, 32) as u32))?;
+            p += 32;
+        }
         for &(sl, b, sc, of) in &quant {
             set(&mut s, sl, f, bits(&w, p, b) as f32 * sc + of)?;
             p += b as usize;
@@ -354,8 +365,8 @@ fn sequence(d: &[u8], h: usize, ntracks: usize) -> Result<Vec<Vec<f32>>> {
             p += *ib as usize;
         }
     }
-    for (sl, words) in &linear {
-        for (f, v) in linear_float(words, nf)?.into_iter().enumerate() {
+    for (sl, words, lanes) in &linear {
+        for (f, v) in linear_float(words, nf, *lanes)?.into_iter().enumerate() {
             set(&mut s, *sl, f, v)?;
         }
     }
@@ -381,16 +392,16 @@ fn sequence(d: &[u8], h: usize, ntracks: usize) -> Result<Vec<Vec<f32>>> {
     Ok(s)
 }
 
-/// A linear float channel: chunks of 64 frames, each with a lane bit offset and a start value; a field width per
-/// 8 frames (unary); frame f's field in lane f % 8 (8 lanes, word-interleaved); a field is a zigzag second
-/// difference, summed twice.
-fn linear_float(words: &[u32], nf: usize) -> Result<Vec<f32>> {
+/// A linear float channel of 4 lanes (type 9) or 8 (type 10): chunks of 64 frames, each with a lane bit offset and
+/// a start value; a field width per `lanes` frames (unary); frame f's field in lane f % `lanes` (word-interleaved);
+/// a field is a zigzag second difference, summed twice.
+fn linear_float(words: &[u32], nf: usize, lanes: usize) -> Result<Vec<f32>> {
     ensure!(words.len() >= 4, "clip: a linear float channel of {} words", words.len());
     let (b0, b1, rows) = ((words[1] & 255) as u32, ((words[1] >> 8) & 255) as u32, (words[1] >> 16) as usize);
     let (scale, offset) = (f32::from_bits(words[2]), f32::from_bits(words[3]));
-    let nh = words.len().checked_sub(4 + 8 * rows).context("clip: a linear float channel shorter than its lanes")?;
+    let nh = words.len().checked_sub(4 + lanes * rows).context("clip: a linear float channel shorter than its lanes")?;
     let head = |i: usize| words.get(4 + i).copied().unwrap_or(0);
-    let lane = |l: usize| move |i: usize| words.get(4 + nh + l + 8 * i).copied().unwrap_or(0);
+    let lane = |l: usize| move |i: usize| words.get(4 + nh + l + lanes * i).copied().unwrap_or(0);
     let nc = nf.div_ceil(64);
     let mut p = 0;
     let mut offs = Vec::new();
@@ -406,7 +417,7 @@ fn linear_float(words: &[u32], nf: usize) -> Result<Vec<f32>> {
     let mut widths = Vec::new();
     for c in 0..nc {
         let n = (nf - 64 * c).min(64) - 1;
-        for _ in 0..n.div_ceil(8) {
+        for _ in 0..n.div_ceil(lanes) {
             let mut k = 0;
             while bits(&head, p, 1) == 0 {
                 p += 1;
@@ -428,15 +439,15 @@ fn linear_float(words: &[u32], nf: usize) -> Result<Vec<f32>> {
             if f == end - 1 {
                 break;
             }
-            let k = widths[g + i / 8];
-            let n = bits(&lane(i % 8), lp, k) as i64;
+            let k = widths[g + i / lanes];
+            let n = bits(&lane(i % lanes), lp, k) as i64;
             vel += (n >> 1) ^ -(n & 1);
             v += vel;
-            if i % 8 == 7 {
+            if i % lanes == lanes - 1 {
                 lp += k as usize;
             }
         }
-        g += (end - 64 * c - 1).div_ceil(8);
+        g += (end - 64 * c - 1).div_ceil(lanes);
     }
     Ok(out)
 }
@@ -641,7 +652,7 @@ pub fn add_to_written(ctx: &crate::Ctx, entry: &str, out: &std::path::Path, sinc
     let e = e.with_context(|| format!("{entry} is an archive, not a clip"))?;
     let anims = animations(&a.read(&ctx.exe, &e)?)?;
     ensure!(!anims.is_empty(), "{entry} holds no animation vicerpf reads");
-    let name = entry.rsplit(['/', '\\']).next().unwrap_or(entry).trim_end_matches(".zcd").to_string();
+    let name = entry.rsplit(['/', '\\']).next().unwrap_or(entry).trim_end_matches(".zcd").trim_end_matches(".zad").to_string();
     let mut n = 0;
     for (_, p) in crate::modpack::files(out)? {
         let fresh = std::fs::metadata(&p).and_then(|m| m.modified()).is_ok_and(|t| t >= since);
@@ -832,6 +843,35 @@ mod tests {
         // 8 lanes, one row: lane 0 holds 4 (zigzag +2), lane 1 holds 1 (zigzag -1)
         words.extend([4, 1, 0, 0, 0, 0, 0, 0]);
         words[0] = words.len() as u32;
-        assert_eq!(linear_float(&words, 3).unwrap(), vec![5.0, 7.0, 8.0]);
+        assert_eq!(linear_float(&words, 3, 8).unwrap(), vec![5.0, 7.0, 8.0]);
+    }
+
+    /// The same with 4 lanes, seven frames: two groups, 3 bits wide and then 2.
+    #[test]
+    fn a_linear_float_channel_of_four_lanes_has_a_width_every_four_frames() {
+        let head: u32 = 5 << 4 | 0b1000 << 8 | 0b100 << 12;
+        let mut words = vec![0u32, 4 | 4 << 8 | 1 << 16, 1f32.to_bits(), 0f32.to_bits(), head];
+        // zigzag +2, -1, 0, 0 and then, from bit 3, -1, +1
+        words.extend([4 | 1 << 3, 1 | 2 << 3, 0, 0]);
+        words[0] = words.len() as u32;
+        assert_eq!(linear_float(&words, 7, 4).unwrap(), vec![5.0, 7.0, 8.0, 9.0, 10.0, 10.0, 11.0]);
+    }
+
+    /// A float kept whole in each frame (type 3) comes before the frame's quantized ones (type 4).
+    #[test]
+    fn a_raw_float_comes_first_in_each_frame() {
+        let mut d = vec![0u8; 0x20];
+        d[0x0C] = 12;
+        d[0x16] = 2;
+        d[0x18] = 8;
+        d.extend([8u32.to_le_bytes(), 0.5f32.to_le_bytes(), 1f32.to_le_bytes()].concat());
+        for (raw, step) in [(0.1f32, 4u32), (-7.25, 6)] {
+            d.extend([raw.to_le_bytes(), step.to_le_bytes()].concat());
+        }
+        let counts = [0u16, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0];
+        let slots = [0u16, 0, 0, 0, 4, 0, 0, 0];
+        d.extend(counts.iter().chain(&slots).flat_map(|v| v.to_le_bytes()));
+        let s = sequence(&d, 0, 2).unwrap();
+        assert_eq!([s[0][0], s[0][4], s[1][0], s[1][4]], [0.1, 3.0, -7.25, 4.0]);
     }
 }

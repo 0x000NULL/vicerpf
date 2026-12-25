@@ -818,7 +818,7 @@ other PSO resources) does not apply to them, and vicerpf lists them:
 | 64 | mrf | files: `MoVE`, version 19 and a header of eight u32; the store reads them from memory (Types 64, 104 and 105 below) | 443 files | 0x145BBBC60, 0x1461CF240 (0x145BBBC00) | 0x1423C74A0 | lists |
 | 65 | cut | no entry | none | none | | |
 | 66 | gfx | files that begin `GFX` and the byte 0x2A, then their length (15 of 15; Type 66 below) | 87 files | 0x145C6C4C0, 0x1465689A0 (0x145C6C480) | 0x144033BD0 | lists |
-| 67 | zcd | a resource (Type 67 below) | 62,384 resources | 0x145BADF30, 0x1461CE500 (0x145BADE10) | 0x14023C3F0 | lists |
+| 67 | zcd | a resource (Type 67 and Clips below) | 62,384 resources | 0x145BADF30, 0x1461CE500 (0x145BADE10) | 0x14023C3F0 | JSON (src/animdict.rs); takes an edited glTF back |
 | 68 | zld | no entry | none | none | | |
 | 69 | zpmd | a resource: a named dictionary of nodes, as type 78 (Types 78, 69, 109, 67, 70 and 102 below) | 1 resource | 0x145B92B00, 0x1461CF460 (0x145B92AE0) | 0x145AEB550 | lists |
 | 70 | zpm | a resource: a named dictionary of the shape of type 67 (Types 78, 69, 109, 67, 70 and 102 below) | 8,443 resources | 0x145B54EA0, 0x1461D1130 (0x145B54D80) | 0x14088ABA0 | lists |
@@ -828,7 +828,7 @@ other PSO resources) does not apply to them, and vicerpf lists them:
 | 74 | ztyp | a PSO resource: `0DRP` at +0x10 in 20 of 20, root structure ids from 1 to 32; the place function places the root with 0x140465A70, as type 73's does | 6,308 resources | 0x145BB1EE0, 0x1461CEEA0 (0x145BB1EA0) | 0x144E8B270 | to XML and back |
 | 75, 76 | zch, zldb | no entry | none | none | | |
 | 77 | zjd | a resource: a dictionary of hashes and elements (Types 77 and 86 below) | 3 resources | 0x145CA7860, 0x1461D05C0 (0x1423C2D20, at 0x1423C3863) | 0x145966D60 | lists |
-| 78 | zad | a resource: a named dictionary of nodes, each node an object that names a `.anim` (Types 78, 69, 109, 67, 70 and 102 below) | 25,608 resources | 0x145BAE100, 0x1461CE610 (0x145BADFE0) | 0x1423CD670 | lists |
+| 78 | zad | a resource: a named dictionary of nodes, each node an animation as a clip has it (Types 78, 69, 109, 67, 70 and 102, and Clips, below) | 25,608 resources | 0x145BAE100, 0x1461CE610 (0x145BADFE0) | 0x1423CD670 | JSON (src/animdict.rs); takes an edited glTF back |
 | 79 | znv | a resource (Type 79 below) | 27,644 resources | 0x142575FD0, called at 0x143A8DE01; 0x1461FD2B0, written by the constructor | 0x14157C800 | converts the polygons to glTF |
 | 80 to 85 | znvs, zpl, znd, zvr, zwr, znh | no entry | none | none | | |
 | 86 | zfd | a resource: a dictionary of hashes and elements (Types 77 and 86 below) | 11 resources | 0x145CA77B0, 0x1461D0160 (0x1423C2D20, at 0x1423C372E) | 0x14583ECE0 | lists |
@@ -1170,7 +1170,7 @@ through 0x14591ACC0 and 0x14591AD30). Each writes the object vtable 0x146560770 
 
 | Offset | Type | Meaning |
 |---|---|---|
-| 0x38 | pointer | the name, length u16 +0x40 (u16 +0x42 is the length + 1); when the byte +0x47 is negative the text is inline from +0x38 (0x140008D40) |
+| 0x38 | pointer | the name, length u16 +0x40 (u16 +0x42 is the length + 1); when the byte +0x47 is negative the text is inline from +0x38 (0x140008D40), and its length is that byte's low 7 bits (`sb_01_clip` with 0x8A in 413eb950de8e98fa.zcd) |
 | 0x48 | pointer | buckets, u32 +0x50 of them, each a chain of nodes `{ u32 key, u32, pointer, pointer to the next }`; the constructor passes each node's +0x08 to a function of its type: 0x144DB8290 (78), 0x145B67620 (69), 0x140FB7530 (109) |
 | 0x54 | u32 | set to 0 by the constructor |
 | 0x58 | u32 | the number of nodes (25 of 25 entries read of the three types); the byte +0x5F is 1 in all |
@@ -1182,8 +1182,9 @@ Type 78's root then gets the object vtable 0x1465603A8 (0x144DB826A), and so doe
 (0x145AEB5ED). In the 20 of type 78 (25,341 of the 25,608 are in story000.rpf, the rest in
 story000_restofworld.rpf) the buckets are 11 and the nodes 1 to 4; each node's object has 0 at +0x00
 and +0x08, a pointer back to the root at +0x18 and at +0x30 a text that ends `.anim`, whose file name
-without the extension has the node's key as its joaat (29 of 29 nodes). The rest of the object and what
-it points at are not decoded. Type 69 (its one entry): 11 buckets, one node. Type 109 (all 4): 29 to
+without the extension has the node's key as its joaat (29 of 29 nodes). The text ends at a zero byte, and
++0x38 holds no length. The object is an animation as a clip has it, 0x10 bytes in: its frames are at
++0x24, its sequences at +0x50 and its tracks at +0x60 (Clips, below). Type 69 (its one entry): 11 buckets, one node. Type 109 (all 4): 29 to
 2,591 buckets, 22 to 2,076 nodes. All of types 69 and 109 are in anim.rpf.
 
 The second level is type 67's root (0x14023C450; Type 67 above): the fields above (its node function
@@ -3116,7 +3117,7 @@ Worked out from the data on 2026-12-17, checked on 184 clips (a sprint landing a
 clip_male_generic.rpf). Offsets are in the decoded entry; pointers are 0x50000000 plus the offset.
 
 - A clip holds one animation per rig part, each sampled at its own rate over the same time: in the clips
-  looked at, the body (116 to 148 tracks) at 30 fps, neck, head and toes (6 tracks) at 15 fps, the fingers
+  looked at first, the body (116 to 148 tracks) at 30 fps, neck, head and toes (6 tracks) at 15 fps, the fingers
   (38 tracks) at 10 fps. An animation is 0x70 bytes: u16 frames at +0x14, u16 frames a sequence at +0x16
   (sequence k starts at frame k times it; neighbours share a frame), f32 duration at +0x18 (frames - 1 over
   the rate), its name at +0x20 (`pack:/biped_q5_finger_q3@biped@0@30_0.anim`), the sequence pointers at +0x40
@@ -3127,27 +3128,33 @@ clip_male_generic.rpf). Offsets are in the decoded entry; pointers are 0x5000000
   `cameratranslation` 0x6DDEF121, `footcyclephase` 0xAF65CA97; 12 more not named), u32 format (0 quaternion,
   2 vector, 4 float). Track i owns slots 4i to 4i+3.
 - A sequence: a 0x20-byte header (u32 offset of the frames from +0x20 at +0x0C, u16 frames at +0x16, u16 bytes
-  a frame at +0x18, u16 quantized bits a frame at +0x1C), the channel data from +0x20, the frames, then 11 u16
+  a frame at +0x18, u16 words of type 5 data at +0x1A, u16 quantized bits a frame at +0x1C, without the 32 of
+  each type 3 channel), the channel data from +0x20, the frames, then 11 u16
   counts and a list of slots for each channel type, each list padded to a multiple of 4 entries with the
   part's slot count (4 x tracks). An entry is a slot, 4 x track + component.
 - Channel data, in type order: 0 static quaternion (3 f32, w = sqrt(1 - x2 - y2 - z2)); 1 static vector
-  (3 f32); 2 static float (f32); 4 quantized float (u32 bits, f32 scale, f32 offset); 5 indirect quantized
+  (3 f32); 2 static float (f32); 3 raw float (no data); 4 quantized float (u32 bits, f32 scale, f32 offset); 5 indirect quantized
   float (u32 index bits, u32 value bits, u32 n, f32 scale, f32 offset, then n words of palette, value bits an
-  entry); 10 linear float (a block of its own, below). Types 7 and 8 carry no data: 7 rebuilds a quaternion
+  entry); 9 and 10 linear float (a block each, below). Types 7 and 8 carry no data: 7 rebuilds a quaternion
   from the three values its slots got (the entry is 4 x track + the missing component, sqrt(1 - the others
-  squared)), 8 normalizes four. Types 3, 6 and 9 never had a channel; vicerpf refuses a clip that uses one.
-- A frame is one little-endian bit string: each type 4 channel's bits in list order (value = n x scale +
-  offset), then each type 5 channel's palette index, padded to a 32-bit word.
+  squared)), 8 normalizes four. The game has no code for type 6: its decoder steps over the list.
+- A frame is one little-endian bit string: each type 3 channel's f32 as it is, then each type 4 channel's
+  bits in list order (value = n x scale + offset), then each type 5 channel's palette index, padded to a
+  32-bit word.
 - A linear float block: u32 its length in words, then three bytes (lane offset bits, start bits, rows), f32
   scale, f32 offset, header bits, then 8 lanes of rows words, interleaved word by word. Frames go in chunks of
   64, each with a lane bit offset and a start value; each 8 frames of a chunk have one field width, in unary;
   frame f's field is in lane f mod 8; a field is a zigzag second difference, so the value is a running sum of a
-  running sum from the chunk's start.
+  running sum from the chunk's start. That is type 10. Type 9 is the same with 4 lanes and a field width for
+  each 4 frames. The game reads both from the same place, so a sequence has one or the other. When the top bit
+  of the u16 at +0x14 is set, type 9 has another form (0x1447AC4D0) that vicerpf refuses.
+- The game's decoder is 0x144F3B060, one call for each type: 0 0x144F3BC60, 1 0x144F3B4D0, 2 0x144F3B650,
+  3 0x144F3B840, 4 0x144F3B580, 5 0x144F3B730, 7 0x144F3C090, 8 0x144F3B990, 9 0x144F3C590 and 10
+  0x144F3C8C0, the last only when the u16 at +0x14 has one of the bits 1 to 11.
 
 Checked: quaternions come out unit length (46,410 in a female walk, `a_walk_clip_decodes_into_its_parts`); a
 walk's thighs swing in opposite phase; static rotations are the ped's rest pose once turned to glTF's axes (x,
-z, -y, w); 39,413 linear float headers are used to their last bit. Not known: the u16 at +0x1A of a sequence,
-its root motion data, and two lists of records each clip has (6 and 47 in the sprint landing) that the tracks
+z, -y, w); 39,413 linear float headers are used to their last bit. Not known: a sequence's root motion data, and two lists of records each clip has (6 and 47 in the sprint landing) that the tracks
 don't need.
 
 Writing back (src/clip.rs `replace`): a sequence's u32 at +0x04 is its length after the header, and the u32 at
