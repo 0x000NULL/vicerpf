@@ -241,8 +241,8 @@ impl Rooms<'_> {
     }
 
     /// A spot on the map's floor with nothing of the map above it, near the middle of its largest room. A teleport that
-    /// looks for the ground from above ends there too. It is in whole metres, a little above the floor. A roof is only
-    /// taken when there is nothing else.
+    /// looks for the ground from above ends there too. It is in whole metres, a little above the floor. Floor that the
+    /// mod shows comes before ground you can't see. A roof is only taken when there is nothing else.
     pub fn go(&self) -> Option<[f32; 3]> {
         let Shape { held, over, flat, walls, .. } = self.shape;
         let mut top: HashMap<[i32; 2], i32> = HashMap::new();
@@ -278,16 +278,17 @@ impl Rooms<'_> {
         let bad = |c: &Cell| {
             let around = || (-3..=2).flat_map(move |x| (-3..=2).map(move |y| [c[0] + x, c[1] + y, c[2]]));
             let roof = lowest.get(&[c[0], c[1]]).is_some_and(|z| *z < c[2] - 6);
-            [roof, around().any(|n| (1..BODY.end).any(|k| walls.contains(&up(n, k)))), around().any(|n| self.level(n).is_none())]
+            let unseen = [[0, 0], [-1, 0], [0, -1], [-1, -1]].iter().any(|[x, y]| !(-1..=1).any(|k| flat.contains(&[c[0] + x, c[1] + y, c[2] + k])));
+            [roof, unseen, around().any(|n| (1..BODY.end).any(|k| walls.contains(&up(n, k)))), around().any(|n| self.level(n).is_none())]
         };
-        let mut best: Option<([bool; 3], [f32; 3])> = None;
+        let mut best: Option<([bool; 4], [f32; 3])> = None;
         for (_, c, z) in &spots {
             let bad = bad(c);
             if best.as_ref().is_none_or(|b| bad < b.0) {
                 // + 0.0 so that it never says -0
                 best = Some((bad, [c[0] as f32 * COLUMN, c[1] as f32 * COLUMN, (z + 1.0).ceil() + 0.0]));
             }
-            if bad == [false; 3] {
+            if bad == [false; 4] {
                 break;
             }
         }
@@ -411,6 +412,17 @@ mod tests {
         let [x, y, z] = s.rooms().go().unwrap();
         assert!((13.0..=16.0).contains(&x) && (1.0..=5.0).contains(&y), "{x} {y}");
         assert_eq!([x.fract(), y.fract(), z], [0.0, 0.0, 1.0]);
+        // ground that nobody sees is nearer to the room, but it's only better than the roof
+        let mut s = shape();
+        house(&mut s, [0.0, 0.0], [12.0, 6.0], Some(false));
+        for f in sheet([12.0, 0.0, -0.3], [18.0, 6.0, -0.3]) {
+            s.hold(&f).unwrap();
+        }
+        let [x, _, z] = s.rooms().go().unwrap();
+        assert!((13.0..=17.0).contains(&x) && z == 1.0, "{x} {z}");
+        floor(&mut s, [18.0, 0.0], [30.0, 6.0], -0.3);
+        let [x, _, z] = s.rooms().go().unwrap();
+        assert!((18.0..=22.0).contains(&x) && z == 1.0, "{x} {z}");
         // nothing to stand on
         assert_eq!(shape().rooms().go(), None);
     }

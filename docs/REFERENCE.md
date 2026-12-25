@@ -1717,9 +1717,10 @@ vicerpf gta5 addon-map "C:\Mods\my place" --game "C:\Games\GTA6" --name my_place
   half of it, or a `.ybn` that is left out. The check doesn't look at the floors of models that are left out. The window
   doesn't add a map with such a line, or one with collision more than 50 m past its models.
 - The last lines have a spot to go to, in whole metres: open floor of the map near its largest room, with nothing of the
-  map above it. When only a roof is open, it is on the roof. There is no line when the command finds no such spot. With
-  `--json` it is `go`, three numbers or null, and `lamps_in_rooms` says how many of the `lamps` are not at a light of the
-  mod. The spot has not been tried in the game yet.
+  map above it. Without such floor it is on the mod's ground, which you may not see. When only a roof is open, it is on
+  the roof. There is no line when the command finds no such spot. With `--json` it is `go`, three numbers or null, and
+  `lamps_in_rooms` says how many of the `lamps` are not at a light of the mod. The spot has not been tried in the game
+  yet.
 - With `--json`, `refuse` lists each reason the window would not add the map. Every one has a `why` and the `text`:
   `unreadable` and `not_near` have the `file` that is left out, `too_far` has the `file` and how many metres it is `past`
   the models, `bare_floor` has the `models`, each with its `name`, `all` its square metres of floor and how many are `bare`, and
