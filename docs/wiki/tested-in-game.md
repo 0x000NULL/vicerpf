@@ -33,6 +33,7 @@ This has passed for every release since 0.5.0:
 | [The GTA V window](gta5-window.md) | One car, one ped and one map added with it, in one run. The car and the ped stood there whole. The map was a house, and the player stood on both of its floors. It had no lamp in it. | larp | Dec 24 |
 | [Cars from GTA V](gta5-cars.md) | Three add-on cars on the Banshee, driven. Three cars had clear windows, plates on the body and head lamps that light the road. Their tail lamps stayed dark or glowed weakly, and two had a driver's door that didn't open right. | larp | Dec 22 and 23 |
 | [A van and a motorbike from GTA V](gta5-bikes-vans.md) | One of each, driven. An earlier build of the bike stood on its nose the first time it was spawned. One van had no plate and blue streaks in its windows. | larp | Dec 22 and 23 |
+| [Mods that replace a GTA V vehicle](gta5-car-commands.md#a-mod-that-replaces-a-car) | A four-door car on the Feroci, a two-door car on the Banshee and a motorbike on the Double, driven. All four doors of the four-door car opened. The tail lamps of both cars weren't red. The four-door car and the bike had no plate. | larp | Dec 24 |
 | [Peds from GTA V](gta5-peds.md) | 30 peds from three mods, spawned in one run and drawn whole. Hair and cap logos were solid. | larp | Dec 23 |
 | [A map from GTA V](gta5-maps.md) | A garage: the player stood on its floor, and it came and went by distance. A house with 7 rooms: each had its lamp lit at night, on the first visit and after going 480 m away and back. | larp | Dec 23 and 24 |
 | [Copies of the game's own vehicles](gta5-car-commands.md#car-copy) | A car, a bike, a truck, a boat and a helicopter, driven. The copy of the Banshee kept its stripes. It took yellow paint, and so did the copied bike. | larp | Dec 23 |
@@ -65,7 +66,7 @@ This has passed for every release since 0.5.0:
 - A mod under darner, by us. One person told us their replaced speech plays there.
 - Mods on a PS5.
 - Whether a sound you add plays. Replaced ones do.
-- The zion2 or the feroci as the base for a car from GTA V.
+- The zion2 as the base for a car from GTA V.
 - `--gta5` for a map from GTA V.
 - The new parts for peds from GTA V, one by one: cut hair, clothes that go together, the mod's own bumps and shine, hands with the skin of the head, the cap's color behind its logo, and fewer triangles further away.
 - The handling values that weren't read back. [Handling](gta5-handling.md#limits) lists the ones that were.

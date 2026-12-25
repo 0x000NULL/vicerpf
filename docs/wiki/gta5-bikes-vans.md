@@ -57,7 +57,7 @@ data/vehicles.meta  file, 5570 bytes
 
 Your names and numbers are different. If you see these files only with `dlc.rpf/` in front of them, take them out first. [The car is in a dlc.rpf](gta5-cars.md#the-car-is-in-a-dlcrpf) shows how. Put them in `my-ride`.
 
-If there is no `vehicles.meta` anywhere, the mod only replaces one of GTA V's own. It becomes a new one too, since next. Only its body comes along. The handling, seats and sound are those of the one you build it on. None made this way has been driven in the game yet.
+If there is no `vehicles.meta` anywhere, the mod only replaces one of GTA V's own. It becomes a new one too, since next. Only its body comes along. The handling, seats and sound are those of the one you build it on. We tried three in the game: a four-door car, a two-door car and a motorbike. All three drive.
 
 ## 3. Convert it
 
@@ -192,6 +192,8 @@ Both:
 - The collision is the donor's too. That is the shape the game uses when something hits it. You can walk through some places, or bump into nothing.
 - Badges, decals, dials and liveries are missing, and all paint has one color.
 - Extra parts that GTA V shows only on some are all there at once.
+- Some cars and bikes have no plate.
+- Inner parts, like the seats or the engine, can take the color of the body.
 - Without a `handling.meta` in the mod, it drives like the donor.
 
 A van:

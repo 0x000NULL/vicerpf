@@ -113,7 +113,7 @@ It takes a folder. The files can be anywhere in it:
 
 ### A mod that replaces a car
 
-A mod that puts its model in the place of one of GTA V's cars has `.yft` files and no `vehicles.meta`. Since next, it becomes a new car, and no car of the game is replaced. No car made this way has been driven in the game yet.
+A mod that puts its model in the place of one of GTA V's cars has `.yft` files and no `vehicles.meta`. Since next, it becomes a new car, and no car of the game is replaced. We tried three in the game: a four-door car, a two-door car and a motorbike. All three drive.
 
 - Only the body comes from the mod. The car drives, sounds and seats people like the donor, also when the mod has a `handling.meta`.
 - It takes cars with four wheels and motorbikes. It stops at trucks, trailers and planes.
@@ -583,7 +583,7 @@ The donor is the GTA VI car that the new one is built on. It gives the wheels, s
 |---|---|---|---|---|
 | `banshee` | cars | `gta5 addon --to`, `gta5 body --donor` | 2.63 m | Three add-on cars, all driven. |
 | `zion2` | cars | `gta5 body --donor` only | 2.77 m | Not tried in the game yet. |
-| `feroci` | cars with four doors | `gta5 addon --to`, `gta5 body --donor` | 2.82 m | Not tried in the game yet. |
+| `feroci` | cars with four doors | `gta5 addon --to`, `gta5 body --donor` | 2.82 m | One car, driven. All four doors opened. |
 | `boxville` | vans | `gta5 addon --to`, `gta5 body --donor` | 3.57 m | One van, driven. Wheels at a van's own places are not tried in the game yet. |
 | `double` | motorbikes | `gta5 addon --to`, `gta5 body --donor` | 1.40 m | One bike, driven. An earlier build stood on its nose the first time it was spawned. |
 | `stanier` | nothing yet | `gta5 addon --to`, `gta5 body --donor` | 2.88 m | One test car. It isn't right yet. |
