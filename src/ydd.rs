@@ -1061,7 +1061,7 @@ mod tests {
         assert!(j.bumps.is_none());
         let shine = j.shine.unwrap();
         for (a, b) in j.picture.px.chunks_exact(4).zip(shine.px.chunks_exact(4)) {
-            assert_eq!(b, if a == [200, 0, 0, 255] { [0, 147, 0, 255] } else { pedpicture::ROUGH });
+            assert_eq!(b, if a == [200, 0, 0, 255] { [0, 152, 0, 255] } else { pedpicture::ROUGH });
         }
         let not_asked = joined(&parts, &[made], false).unwrap();
         assert!(not_asked.shine.is_none() && not_asked.dull.is_empty());

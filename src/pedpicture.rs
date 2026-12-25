@@ -28,10 +28,14 @@ pub(crate) const FLAT: [u8; 4] = [128, 128, 255, 255];
 pub(crate) const ROUGH: [u8; 4] = [0, 235, 0, 255];
 
 /// Makes the picture of a mod's shine a mask of GTA VI. The red of the first is how strong the shine is: about 30 on cloth,
-/// 140 on skin and 240 on metal. The game's own peds have a roughness of about 240, 150 and 70 there.
+/// 140 on skin and 240 on metal. The game's own peds have a roughness of about 240, 150 and 70 there. Skin has a blue far
+/// over its green, and its red is anything from 45 to 246, so there the red counts for less.
+/// Dark blue cloth has that blue too, so this only ever makes a place duller.
 pub(crate) fn roughness(image: &mut Image) {
     for p in image.px.chunks_exact_mut(4) {
-        let rough = 242.0 - 0.84 * (p[0] as f32 - 27.0);
+        let [red, green, blue] = [p[0], p[1], p[2]].map(f32::from);
+        let (rough, skin) = (242.0 - 0.84 * (red - 27.0), 152.0 - 0.15 * (red - 140.0));
+        let rough = rough + (skin - rough).max(0.0) * ((blue - green - 100.0) / 50.0).clamp(0.0, 1.0);
         p.copy_from_slice(&[0, rough.clamp(60.0, 245.0).round() as u8, 0, 255]);
     }
 }
@@ -335,7 +339,17 @@ mod tests {
         let px = [[27, 32, 56, 255], [140, 52, 230, 0], [240, 208, 32, 255], [0, 0, 0, 0], [255, 255, 255, 255]];
         let mut i = Image { width: 5, height: 1, kind: Px::Rgba8, px: px.concat() };
         roughness(&mut i);
-        assert_eq!(i.px, [242, 147, 63, 245, 60].map(|g| [0, g, 0, 255]).concat());
+        assert_eq!(i.px, [242, 152, 63, 245, 60].map(|g| [0, g, 0, 255]).concat());
+    }
+
+    /// Skin is never shinier than the game's own, however strong its shine is. Halfway to the blue of skin is halfway there.
+    /// What is dull without that stays as it is, like dark blue cloth.
+    #[test]
+    fn skin_is_never_wet() {
+        let px = [[45, 30, 230, 255], [240, 30, 230, 255], [240, 30, 155, 255], [240, 30, 130, 255], [14, 15, 165, 255]];
+        let mut i = Image { width: 5, height: 1, kind: Px::Rgba8, px: px.concat() };
+        roughness(&mut i);
+        assert_eq!(i.px, [227, 137, 100, 63, 245].map(|g| [0, g, 0, 255]).concat());
     }
 
     fn geometry(uvs: &[[f32; 2]]) -> Geometry {

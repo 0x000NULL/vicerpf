@@ -1,0 +1,1 @@
+- The bare skin of a ped from GTA V looked wet in the sun when the mod's picture for shine was strong. Skin from `addon-ped` is never shinier than on the game's own peds now. Clothes, shoes and metal are as they were. Not seen in game yet.
