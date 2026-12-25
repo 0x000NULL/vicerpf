@@ -447,6 +447,9 @@ What it writes depends on what the entry holds:
 - Joint limits (`.zjd`) go to `<entry>.json`: how far each joint of a ped may turn and swing. Each of the `sets` has a line for each
   `bone`, with the least and the most `twist` and the `axis` it is about. Each of the `points` is a least twist, a most twist and a most
   swing. All angles are in radians. For reading only.
+- Rigs (`.zrd`) go to `<entry>.json`: small programs that move extra joints of peds, vehicles, weapons and props, like those of a
+  sleeve, a car's suspension or a roller door. Each of the `rigs` has its `path`, its `category`, the levels of detail it is for (`lod`), the `inputs` and
+  `outputs` by name, and the `program`, a line for each instruction. What the instructions do is not known. For reading only.
 - Compute graphs (`.zcg`) go to `<entry>.json`. They are the lists of matrix commands that turn the controls of a face into its
   expressions, and those into how far each point of the head moves. Each of the `commands` is a line with its `op`, where it writes (`to`)
   and what it reads. A place is a buffer and an offset in it, like `scratch+0x40`. The `constants` are the
@@ -2529,7 +2532,7 @@ fills a resource's memory blocks from its chunks: docs/FORMAT.md, "Memory map of
 entries whose joaat column disagrees, with `--data` entries that do not decode to their size (zlib's
 Adler-32 covers compressed contents), and with `--deep` also entries of a kind vicerpf reads that do not
 read as it (text tables, PSIN files and PSO resources, RBF0 files, a texture dictionary's header and
-texture table, an AWC file's header and pages, a model's header, every value of a clip or an animation dictionary, every entry of a frame filter, every joint limit, every command of a compute graph and its constants, every row of a motion matcher or a small table, every item of the audio settings), each with the reason `convert` would
+texture table, an AWC file's header and pages, a model's header, every value of a clip or an animation dictionary, every entry of a frame filter, every joint limit, every command of a compute graph and its constants, every row of a motion matcher or a small table, every item of the audio settings, every rig), each with the reason `convert` would
 give, and PSO resources, clips, texture dictionaries and models with a part that lies across two of the game's memory blocks. `--deep` takes about three and a half times as long as `--data` (table below), so it is not part
 of `--data`; `mod check` and `mod pack` read every entry they write that way. It exits with 1 if there is a problem; notes alone leave it at 0,
 so the exit status tells a rebuilt archive that is in order from one that is not. The whole 1.0.2.1 package (1,255,039

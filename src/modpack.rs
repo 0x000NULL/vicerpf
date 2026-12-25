@@ -220,6 +220,7 @@ fn contents(pf: &'static Platform, d: &[u8], name: &str, virt: u64, table: bool)
         _ if name.ends_with(&pf.ext("cps")) && virt > 0 => ("a compute scheme", "values", d.get(..v).context("shorter than its virtual block").and_then(crate::graph::scheme_count)),
         _ if name.ends_with(&pf.ext("jd")) && virt > 0 => ("a joint limit file", "sets", d.get(..v).context("shorter than its virtual block").and_then(crate::jointlimit::count)),
         _ if crate::tables::contents(d).is_some() => crate::tables::contents(d)?,
+        _ if name.ends_with(&pf.ext("rd")) && virt > 0 => ("a rig file", "rigs", d.get(..v).context("shorter than its virtual block").and_then(crate::rig::count)),
         _ if crate::audiosettings::is(d) => ("an audio settings file", "items", crate::audiosettings::read(d).map(|s| s.items.len())),
         _ if name.ends_with(&pf.ext("datb")) => ("a data table", "rows", crate::tables::datb(d).map(|t| t.rows())),
         _ if name.ends_with(&pf.ext("mmd")) && virt > 0 => ("a motion matcher file", "matchers", d.get(..v).context("shorter than its virtual block").and_then(crate::matcher::count)),

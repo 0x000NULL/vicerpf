@@ -79,6 +79,7 @@ mod pso;
 mod raytrace;
 mod rbf;
 mod refs;
+mod rig;
 mod rooms;
 mod script;
 mod search;

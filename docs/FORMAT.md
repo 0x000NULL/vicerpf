@@ -850,7 +850,7 @@ other PSO resources) does not apply to them, and vicerpf lists them:
 | 105 | zhdat | files: `PAMH`, a 64 x 64 grid over a box and its data; the store reads them from memory (Types 64, 104 and 105 below) | 1,476 files | 0x145BBBD70, 0x146206990 (0x145BBBD10) | 0x14264E210 | converts the highest heights to PNG |
 | 106, 107 | znmd, zsmm | no entry | none | none | | |
 | 108 | zascd | a PSO resource (Type 108 below) | 32,878 resources | 0x142227710, 0x14633C5E0 (0x142227670) | 0x142221460 | to XML and back |
-| 109 | zrd | a resource: a named dictionary of nodes, as type 78 (Types 78, 69, 109, 67, 70 and 102 below) | 4 resources | 0x145CA7910, 0x1461D1FA0 (0x1423C2D20, at 0x1423C3A12) | 0x14591ACA0 | lists |
+| 109 | zrd | a resource: a named dictionary of nodes, as type 78 (Types 78, 69, 109, 67, 70 and 102, and Type 109, below) | 4 resources | 0x145CA7910, 0x1461D1FA0 (0x1423C2D20, at 0x1423C3A12) | 0x14591ACA0 | to JSON (src/rig.rs) |
 | 110 | zsmam | a resource: five hash maps (Type 110 below) | 5 resources | 0x145BAC0F0, 0x14633D950 (0x145BAC0B0) | 0x1458C1AA0 | to JSON (src/cloth.rs) |
 | 111 | zldbmt | a text table, a PSO resource (Type 111 below) | 30,511 resources | 0x141CA01B0, called at 0x145BBDB18; 0x1461CF6B0, written by 0x141CA01B0 | 0x142221460 | to JSON and back |
 | 112 | znmd | no entry | none | none | | |
@@ -1240,8 +1240,55 @@ called at 0x141697F01), with a last set of buckets at +0xB0 (u32 +0xB8, chained 
 20 read (all 142 are in anim.rpf): the name's joaat at +0x68 in 20 of 20, 11 buckets in each of the first two sets, items
 at +0x70 in 5 (u16 +0x78 is 0 in 15, 1 in 1, 2 in 2 and 4 in 2; over all 142 it is 0 in 114, 1 in 4, 2
 in 16 and 4 in 8), each item with the byte 0, and no item at +0xA0 (u16 +0xA8 is 0 in 20 of 20). Type
-70's motions are in Motions, below, and the objects of types 69 and 102 in Motion matchers and pose sets. What the nodes'
-objects of type 109 hold is not decoded.
+70's motions are in Motions, below, the objects of types 69 and 102 in Motion matchers and pose sets, and those of type 109 in Type 109.
+
+#### Type 109 (zrd; src/rig.rs)
+
+A rig is a small program. It takes named signals, like how far a joint has turned, and works out others. By their paths they shape
+the sleeves and collars of clothes, move a car's suspension and roll up a roller door. The 4 files (canonical@legacy, canonical@source, generated@source and pipelined@source in
+anim.rpf) hold 3,897 of them: 2,320 for vehicles, 1,410 for peds, 97 for weapons and 70 for props.
+
+The root is the first level of Types 78, 69, 109 and 67, 70, 102 above. A node's key is the joaat of the rig's path, like
+`anim/rig/canonical/...`. Its object is 0x30 bytes (0x140FB7680) with a pointer to the rig at +0x20.
+
+A rig is `RIG` and the byte 2, u32 its size, zeros up to +0x100 that the game fills in, and then from +0x100:
+
+| Offset | Meaning |
+|---|---|
+| 0x00 | `RIG0`, the bytes 00 0C 01 4C, u32 size, u32 0 |
+| 0x10 | u32 the number of chunks, then the u32 offset of each, from here |
+
+A chunk is u32 a hash, u32 its size with these 8 bytes, and its data. They follow each other without a gap. A rig has the first or
+the second hash of a pair below, always from the same side:
+
+| Chunk | Data |
+|---|---|
+| 74D00508 | u32 5, then 5 of { u32 hash, u16 offset, u16 size }: where each value lies in the next chunk |
+| 6257C371 | the values: 868FEE9A the joaat of the path, C9E2BFA4 the path, A0C37548 the joaat of the category (`vehicle`), ACBBB725 the lowest level of detail, C686F467 the highest |
+| 99613BEB or E636C3E9 | the program: u32 the number of words after this one, u32 the number of registers, then a word an instruction: the operand's offset in 24 bits and the op in 8. The last word is 0xFF000000. |
+| B688B77E or 2316833F | the inputs: u32 n, n of { u16 type, u16 register, u32 joaat of the name } |
+| 2D5FB8D6 or 7224F987 | the outputs, the same |
+| 10E0742F or B00F0959 | the operands, each filled up with zeros to less than 16 more bytes |
+| 89239217, B42E477D, 7E82B3FE | links: u32 n, n of { u32 type, u32 name, u32 type, u32 name }. The types are the joaats of `float`, `scalar`, `position` and `orientation`. |
+| 5E25D3BF, 588A9E59, 087F2B23 | only in 173 rigs. `convert` leaves them out. |
+
+An operand starts with the register the result goes to. Every number in it is a u16, a register or a count, but for the floats of ops 20 to 22:
+
+| Op | Operand |
+|---|---|
+| 20, 21, 22 | the result and 1, 3 or 4 floats |
+| 23, 24, 25, 4C | the result and one register |
+| 40, 41, 44 to 48, 4B, 50, 51, 53, 54, 57, 60, 61, 63 | the result and two registers |
+| 42, 43, 52, 55, 56, 62 | the result and three registers |
+| 68 | nine registers |
+| 70, 71 | 11 numbers and 9 more for each of the count at +18 |
+| 81, 82, 83 | 6 numbers and 3 more for each of the count at +8 |
+| 84 | 2 numbers and 154 more for each of the count at +0 |
+| 85 | 2 numbers and 2 more for each of the count at +2 |
+| 86 | 4 counts a, b, c, d, then 9 (a + b) + 11 c + 5 d numbers |
+| 80 | 122 or 312 bytes in its 3 uses. What sets its length is not known. |
+
+What each op does is not known: the code that runs them was not found. All 506,397 words of the programs read this way.
 
 #### Free space (type 100) (zsp; src/freespace.rs)
 
