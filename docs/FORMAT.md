@@ -769,7 +769,7 @@ the base vtable 0x14658FE50, itself or through 0x1419CA0B0) and then writes the 
 | 0 | rpf | a nested archive (RPF9, this document) | 4,351 files, no chunk table | 0x145B55850, 0x1461CF360, written by the constructor (0x145B55890) | 0x1423D8E70 | opens it in place; writes it |
 | 1 | zmf | not known: no entry has the type | none | none: only the table 0x1462FCD30 refers to the extension | | lists |
 | 2 | zdr | a drawable: four lists of models (Models) | 167,897 resources | 0x141DC40C0, 0x1461CE820 (0x145BBD880) | 0x14054BB90, through the pointer at 0x147528AF8 to 0x14054BCA0; root constructor 0x1452FC3F0 | converts to glTF |
-| 3 | zft | a fragment: it holds drawables, which vicerpf finds by their shape (Models); the rest is not decoded | 55,488 resources | 0x141DC87D0, 0x1461CEB40 (0x145BC52E0) | 0x1407945C0, through 0x147528B18 to 0x140794690; root constructor 0x1407946F0 | converts to glTF |
+| 3 | zft | a fragment: it holds drawables, which vicerpf finds by their shape (Models), and the pieces the object is made of (Type 3 below) | 55,488 resources | 0x141DC87D0, 0x1461CEB40 (0x145BC52E0) | 0x1407945C0, through 0x147528B18 to 0x140794690; root constructor 0x1407946F0 | converts to glTF, the pieces to JSON (src/fragment.rs) |
 | 4 | zdd | a dictionary of drawables | 48,584 resources | 0x141DC41A0, 0x1461CE930 (0x145BBD8B0) | 0x1423CC5C0, through 0x147528B08 to 0x1450EA770 | converts to glTF |
 | 5 | ztd | a dictionary of textures | 2,612 resources | 0x141DC8660, 0x1461CF7C0 (0x145BC3FC0) | 0x1423C5540 | converts to PNG or DDS, and back from either |
 | 6 | zbn | a tree of shapes: a root that holds child shapes, each a mesh of polygons (below) | 92,199 resources | 0x141E0D790, 0x1461CF5A0 (0x145C1CFE0) | 0x1423C6A90; root placed by 0x145034C90, which jumps to 0x14017DF60 | converts the triangles to glTF |
@@ -888,6 +888,86 @@ entries (`vicerpf cat`) showed, with the entries looked at and how many agreed. 
 the virtual (V+) or the physical (P+) block (Resources). "Not decoded" means the bytes were seen and not
 understood. The parts of types 6, 15 and 17, 67, 79 and 88 end with what of them is decoded and what is
 not.
+
+#### Type 3 (zft): the pieces (src/fragment.rs)
+
+A fragment holds one or more drawables (Models, below) and says which pieces the object is made of, what it takes to break
+them off and how they move on each other. All 55,488 fragments read. 45,390 have pieces, 10,098 are only drawables.
+
+| offset | in the root (0x100 bytes) |
+|---|---|
+| +0x10 | pointer to the physics object |
+| +0x18 | pointer to the drawables, 0x110 bytes each, u16 count at +0x30. The first is the model. The second is the damaged model: its name (drawable +0xC0) is `damaged` in 728 of 736 files. In the other 8, all vehicles, it has no name |
+| +0x20 | pointer to the groups, 0x70 bytes each, i16 count at +0x34. The u16 at +0x32 is how many of them have no parent. Those come first |
+| +0x28 | pointer to the parts, 0x50 bytes each, u16 count at +0x36 |
+| +0x38 | pointer to {pointer, u16 count at +0x10}: shapes on a bone, 0x40 bytes each. 269,524 shapes. What they are for is not known |
+| +0x40 | the joints, made when the object is created (0x1453E13A0) |
+| +0x50 | pointer to {pointer, u16 count at +8}: links between two groups, 0x18 bytes each. 1,160 in 61 files |
+| +0x58 | pointer to {u32, u32 count, pointer} of pairs of u16, in 223 files. Not known |
+| +0x90 | pointer to a 3x4 matrix for each bone, no turn and no move in 54,864 of 54,941 |
+| +0x98 | pointer to the glass panes, 0x1A0 bytes each, u8 count at +0xDA |
+| +0xA0 | pointer to the vehicle cage, below. In 21,541 files |
+| +0xA8 | pointer to the name, the file's own in 55,488 of 55,488 |
+| +0xB8 | u32 flags, partly worked out again at load (0x1455B1870) |
+| +0xBC | f32 the strength of a part without a group (0x1457C4B80) |
+| +0xF0 | pointer to the vehicle windows, below. In 740 files |
+
+**A group** is what comes off in one piece. There are 183,003.
+
+| offset | in a group |
+|---|---|
+| +0x00 | u64 flags: bit 1 it has a glass pane. With bit 0 or 19 it takes damage even if +0x2E is 0 |
+| +0x08, +0x10 | u32 joaat of its bone's name, i16 number of the bone |
+| +0x14, +0x18 | i16 first child group or -1, u16 number of child groups |
+| +0x16 | i16 parent group or -1. Always a lower number than its own |
+| +0x1A to +0x20 | four u16, where its parts start and end: normal ones from +0x1A to +0x1C, those of state 1 to +0x1E, those of state 2 to +0x20. 6,290 parts are of state 1 and none of state 2. When the game uses state 1 is not known |
+| +0x28 | half, the strength: what it takes to break it off. Below 0 it never breaks (42,454). The unit is not known |
+| +0x2A, +0x2C | half, the share of a force that goes on to its parent, and from the parent to it (0x145168770) |
+| +0x2E | half, above 0 it takes damage |
+| +0x30 | half, the least damage that counts (0x140295EA0) |
+| +0x32 | half, its health when whole (0x140295980) |
+| +0x40 | half, a second strength, below 0 when there is none. 2,450 groups have it |
+| +0x62 | u16 number of its glass pane. The pane's own group number at +0x170 is old data in 4 of 1,135 |
+| +0x66, +0x68 | half and u16, worked out by the game's tools: the least force on this group that breaks something, and the group that breaks |
+
+**A part** has the weight and the shape. There are 479,937.
+
+| offset | in a part |
+|---|---|
+| +0x00, +0x10 | quaternion and position |
+| +0x20 | 3 f32 inertia |
+| +0x2C | f32 mass. The normal parts add up to the total mass in 45,390 of 45,390. In kg by the look of it: a car has 1,565, a door 113, a road sign 14 |
+| +0x30 | pointer to its shape (Type 6, below) |
+| +0x48 | u16 group |
+| +0x4A | u16 number of its shape in the physics object, 0xFFFF for a part of state 1 |
+
+The physics object (0xD0 bytes) has the name at +0x18, the shape that holds the parts' shapes at +0x20, the inertia at +0x40, the
+total mass at +0x4C, and 1 over each of the four at +0x50.
+
+**The joints** hang off the first drawable, at +0x90. The game looks them up by the bone's hash (0x14269C160).
+
+| offset | in the joint data |
+|---|---|
+| +0x1C, +0x20 | u32 count and pointer: swing limits, 0x90 bytes each, laid out as a limit of type 77 (below). 4,726 |
+| +0x2C, +0x30 | the same: turn limits, 0x30 bytes each. 4 f32 least, 4 f32 most, in radians, the u32 bone at +0x20 |
+| +0x3C, +0x40 | the same: slide limits, 0x30 bytes each, in metres |
+
+The bone says which axes are free: at +0x40 of the bone, 1, 2 and 4 to turn round x, y and z, and 0x10, 0x20 and 0x40 to slide along them.
+8 is set on a bone with a turn limit and 0x80 on one with a slide limit (55,202 of 55,202 bones). A group with a parent and no
+limit is fixed to it until it breaks off (0x1453E13A0).
+
+A link has two group numbers, u16 at +0x10 and +0x12. The half at +0x14 looks like a strength, not shown. 608 of the 1,160 tie two groups
+that are not parent and child.
+
+A shape on a bone has a quaternion, a position at +0x10, the pointer to its shape at +0x20 and the bone's hash at +0x38.
+
+**The vehicle windows** start with `HWGV`, a u16 count at +6 and from +0x0C a pair for each: u32 part and u32 offset from the start. There, after
+a 4x4 matrix, is `CWGV`, with a u16 width at +0x48 and height at +0x4A. How the rows after it are packed is not known.
+
+**The vehicle cage** (0x150 bytes) has points (3 f32 each, at +0x40), cells of 8 points and 6 neighbours (16 u16, at +0x60) and sections
+of cells (0x16 bytes, at +0x30). It covers the body, so it could be what bends it. That is not shown, and vicerpf does not write it out.
+
+Not known: the root's +0x60 to +0x88 and +0xC0 to +0xE8, a group's +0x34 to +0x3E and +0x46 to +0x5E, most of a glass pane, and a part's flags at +0x38 to +0x44.
 
 #### Type 6 (zbn): shapes
 
@@ -3392,7 +3472,7 @@ dictionary's or a fragment's drawables without their own roots.
   clothes' `_ab` is not drawn by the game (above). A part converted by itself is unchanged.
 - The game's axes are Z up; glTF's are Y up.
 
-Not read by vicerpf: tangents, colours, the lower levels of detail, a fragment's physics, a
+Not read by vicerpf: tangents, colours, the lower levels of detail, a
 part's skeletons behind +0xA0 of its drawable. A ped's part is joined to the ped's skeleton only when
 `convert` is told the fragment that holds it; of a part's own bones only the face rig's top bone is
 hung on the ped's. The textures the game makes for a ped at run time (0x1404D3AF0) are not made: a

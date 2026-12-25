@@ -219,6 +219,17 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
             }
         }
     } else if ["dr", "dd", "ft", "vert"].iter().any(|x| name.ends_with(&pf.ext(x))) && virt > 0 {
+        if name.ends_with(&pf.ext("ft")) {
+            // the pieces it is made of, beside its model (src/fragment.rs)
+            match crate::fragment::read(data, virt as usize) {
+                Ok(f) if f.groups.is_empty() && f.shapes.is_empty() => {}
+                Ok(f) => {
+                    write(&with_ext(base, "json"), crate::fragment::to_json(&f).as_bytes())?;
+                    n.json += 1;
+                }
+                Err(err) => eprintln!("{name}: its pieces do not read: {err:#}"),
+            }
+        }
         let mut ds = if name.ends_with(&pf.ext("vert")) { model::vertex_sets(data, virt as usize)? } else { model::drawables(data, virt as usize)? };
         if ds.is_empty() {
             n.skipped += 1;

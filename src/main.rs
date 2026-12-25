@@ -50,6 +50,7 @@ static QUIET: AtomicBool = AtomicBool::new(false);
 fn quiet() -> bool {
     QUIET.load(Ordering::Relaxed)
 }
+mod fragment;
 mod framefilter;
 mod graph;
 mod jointlimit;

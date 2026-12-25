@@ -514,6 +514,13 @@ What it writes depends on what the entry holds:
   mesh and a coarser one, and the shapes that cloth bumps into are boxes, spheres and capsules. A cloth mesh has `_INVERSE_MASS` on
   each vertex, where 0 is a point that is held, and its vertex maps by their hash (`_E4DF46D5`, and `_E4DF46D5_2` for a second one of the same name). Small rigs, such as an ear or a mudguard, only have the JSON. Which file goes with which model is in the
   five `.zsmam` files, which go to JSON: `model` is its name64, and `cloth` and `others` are name64s of `.zsm` files. For reading only.
+- The pieces of a fragment (`.zft`: a prop that breaks, a vehicle, a ped's body) go to `<entry>.json`, beside its model's `.glb`. It has the
+  `mass` and whether there is a `damaged_model`. Each of the `groups` is what comes off in one piece: its `bone`, its `parent` (a number in the same list), its
+  `strength` (what it takes to break it off, null when it never does), its `health`, the `least_damage` that counts, its `joint` and its
+  `parts`, each with its own `mass`, place and `shape`. `pass_up` and `pass_down` are the shares of a force that go on to the parent and come from it.
+  A `joint` has the range on x, y and z: `turn` in radians, `slide` in metres, or a `swing` as in a `.zjd`. Without one the group is fixed to its parent until it breaks off.
+  `pane` and `window` mark glass. `links` tie two groups together. `bone_shapes` are shapes on a bone that are not pieces, and what they are for is not
+  known. A fragment with none of this gets no JSON. For reading only.
 - Models (drawables `.zdr`, drawable dictionaries `.zdd`, fragments `.zft`) go to glTF binary (`.glb`),
   which Blender opens (File > Import > glTF 2.0): the highest level of detail of every drawable in the
   entry, every UV set it has (up to eight, `TEXCOORD_0` and on), and a material for each shader a primitive uses, with its diffuse texture and its
@@ -2544,7 +2551,7 @@ fills a resource's memory blocks from its chunks: docs/FORMAT.md, "Memory map of
 entries whose joaat column disagrees, with `--data` entries that do not decode to their size (zlib's
 Adler-32 covers compressed contents), and with `--deep` also entries of a kind vicerpf reads that do not
 read as it (text tables, PSIN files and PSO resources, RBF0 files, a texture dictionary's header and
-texture table, an AWC file's header and pages, a model's header, every value of a clip or an animation dictionary, every entry of a frame filter, every joint limit, every command of a compute graph and its constants, every row of a motion matcher or a small table, every item of the audio settings, every rig, every script object, every polygon, link and object of a navmesh), each with the reason `convert` would
+texture table, an AWC file's header and pages, a model's header, every value of a clip or an animation dictionary, every entry of a frame filter, every joint limit, every command of a compute graph and its constants, every row of a motion matcher or a small table, every item of the audio settings, every rig, every script object, every polygon, link and object of a navmesh, every piece of a fragment), each with the reason `convert` would
 give, and PSO resources, clips, texture dictionaries and models with a part that lies across two of the game's memory blocks. `--deep` takes about three and a half times as long as `--data` (table below), so it is not part
 of `--data`; `mod check` and `mod pack` read every entry they write that way. It exits with 1 if there is a problem; notes alone leave it at 0,
 so the exit status tells a rebuilt archive that is in order from one that is not. The whole 1.0.2.1 package (1,255,039

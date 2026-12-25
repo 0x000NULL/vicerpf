@@ -13,8 +13,8 @@ use vicerpf_core::hash::joaat;
 const KINDS: [(&str, usize); 4] = [("swing and twist", 0x18), ("angle", 0x28), ("translation", 0x38), ("scale", 0x48)];
 
 #[derive(Debug, PartialEq)]
-struct Limit {
-    bone: u32,
+pub struct Limit {
+    pub bone: u32,
     /// The quaternion the limit is measured from.
     frame: [f32; 4],
     /// The least and the most twist, in radians.
@@ -48,7 +48,7 @@ fn read(d: &[u8]) -> Result<Vec<Set>> {
     }).collect()
 }
 
-fn limit(d: &[u8], o: usize) -> Result<Limit> {
+pub fn limit(d: &[u8], o: usize) -> Result<Limit> {
     let d = d.get(o..o + 0x90).context("it runs past the end")?;
     let f = |o: usize| {
         let x = f32_at(d, o)?;
@@ -67,6 +67,16 @@ fn limit(d: &[u8], o: usize) -> Result<Limit> {
     })
 }
 
+impl Limit {
+    /// Its fields as JSON, without the bone and the braces.
+    pub fn json(&self) -> String {
+        let list = |l: &[f32]| format!("[{}]", l.iter().map(f32::to_string).collect::<Vec<_>>().join(", "));
+        let frame = if self.frame == [0.0, 0.0, 0.0, 1.0] { String::new() } else { format!("\"frame\": {}, ", list(&self.frame)) };
+        let points: Vec<String> = self.points.iter().map(|p| list(p)).collect();
+        format!("{frame}\"axis\": \"{}\", \"twist\": {}, \"mode\": {}, \"points\": [{}]", self.axis, list(&self.twist), self.mode, points.join(", "))
+    }
+}
+
 /// How many sets the file has, all of them read.
 pub fn count(d: &[u8]) -> Result<usize> {
     Ok(read(d)?.len())
@@ -75,13 +85,10 @@ pub fn count(d: &[u8]) -> Result<usize> {
 /// The sets of a `.zjd` as JSON, a line for each joint. `d` is its virtual block.
 pub fn to_json(d: &[u8], names: &Dict) -> Result<String> {
     let q = |s: &str| Value::from(s).to_string();
-    let list = |l: &[f32]| format!("[{}]", l.iter().map(f32::to_string).collect::<Vec<_>>().join(", "));
     let sets: Vec<String> = read(d)?.iter().map(|s| {
         let limits: Vec<String> = s.limits.iter().map(|l| {
             let bone = (names.0)(l.bone).unwrap_or_else(|| format!("0x{:08X}", l.bone));
-            let frame = if l.frame == [0.0, 0.0, 0.0, 1.0] { String::new() } else { format!("\"frame\": {}, ", list(&l.frame)) };
-            let points: Vec<String> = l.points.iter().map(|p| list(p)).collect();
-            format!("      {{\"bone\": {}, {frame}\"axis\": \"{}\", \"twist\": {}, \"mode\": {}, \"points\": [{}]}}", q(&bone), l.axis, list(&l.twist), l.mode, points.join(", "))
+            format!("      {{\"bone\": {}, {}}}", q(&bone), l.json())
         }).collect();
         let limits = if limits.is_empty() { "[]".into() } else { format!("[\n{}\n    ]", limits.join(",\n")) };
         format!("    {{\"name\": {}, \"limits\": {limits}}}", q(&s.name))
