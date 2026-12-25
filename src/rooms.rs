@@ -104,6 +104,23 @@ impl Shape {
         Ok(())
     }
 
+    /// Square metres of what holds you, seen from above, and how much of it shows nothing at that height or over it.
+    pub fn unseen(&self) -> [f32; 2] {
+        fn tops(l: impl Iterator<Item = Cell>) -> CellMap<[i32; 2], i32> {
+            let mut out = CellMap::default();
+            for c in l {
+                let z = out.entry([c[0], c[1]]).or_insert(c[2]);
+                *z = (*z).max(c[2]);
+            }
+            out
+        }
+        let shown = tops(self.flat.iter());
+        let held = tops(self.held.keys().copied());
+        // the ground of a step or a kerb can be a little higher than what is drawn
+        let unseen = held.iter().filter(|(c, z)| shown.get(*c).is_none_or(|s| *s < **z - 2)).count();
+        [held.len(), unseen].map(|n| n as f32 * COLUMN * COLUMN)
+    }
+
     fn solid(&self, c: &Cell) -> bool {
         self.held.contains_key(c) || self.flat.contains(c) || self.over.contains_key(c)
     }
@@ -427,6 +444,25 @@ mod tests {
         assert!((18.0..=22.0).contains(&x) && z == 1.0, "{x} {z}");
         // nothing to stand on
         assert_eq!(shape().rooms().go(), None);
+    }
+
+    #[test]
+    fn ground_that_shows_nothing_is_counted() {
+        let mut s = shape();
+        house(&mut s, [0.0, 0.0], [12.0, 6.0], Some(false));
+        assert_eq!(s.unseen(), [72.0, 0.0]);
+        let ground = |s: &mut Shape, a: [f32; 3], b: [f32; 3]| sheet(a, b).iter().for_each(|f| s.hold(f).unwrap());
+        // a kerb over what is drawn is no hole, and neither is ground under the house
+        floor(&mut s, [12.0, 0.0], [18.0, 6.0], 0.0);
+        ground(&mut s, [12.0, 0.0, 0.3], [18.0, 6.0, 0.3]);
+        ground(&mut s, [0.0, 0.0, -1.1], [12.0, 6.0, -1.1]);
+        assert_eq!(s.unseen(), [108.0, 0.0]);
+        ground(&mut s, [18.0, 0.0, 0.1], [28.0, 6.0, 0.1]);
+        assert_eq!(s.unseen(), [168.0, 60.0]);
+        // you see through glass, and what is drawn far under the ground isn't the ground
+        sheet([18.0, 0.0, 0.1], [28.0, 6.0, 0.1]).iter().for_each(|f| s.show(f, true).unwrap());
+        sheet([18.0, 0.0, -2.0], [28.0, 6.0, -2.0]).iter().for_each(|f| s.show(f, false).unwrap());
+        assert_eq!(s.unseen(), [168.0, 60.0]);
     }
 
     #[test]

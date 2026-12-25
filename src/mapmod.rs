@@ -138,8 +138,16 @@ pub struct Added {
     pub refuse: Vec<Refuse>,
     /// a spot on its floor under the open sky, in whole metres
     pub go: Option<[f32; 3]>,
+    pub lacks: Lacks,
+}
+
+/// What a map that was made lacks, for the window to say.
+#[derive(Clone, Copy, Default)]
+pub struct Lacks {
     /// whether collision of the mod is left out because it has no place
     pub lost: bool,
+    /// square metres of ground that show nothing, when that is much
+    pub unseen: Option<f32>,
 }
 
 /// Something wrong with a map that was made, for which the window does not take it.
@@ -831,6 +839,11 @@ fn shape(stands: &[Stand], spot: &Spot, props: &BTreeMap<u32, Vec<Piece>>, unsee
     Ok(out)
 }
 
+/// Whether so much of the ground shows nothing that a player sees it: 20 square metres, and a twentieth of it.
+fn much_unseen([all, none]: &[f32; 2]) -> bool {
+    *none >= 20.0 && *none >= all * 0.05
+}
+
 /// What to say about the floors: those you fall through, and those with a gap.
 fn gaps(floors: &[Floor]) -> (Option<Refuse>, Option<String>) {
     let (falls, rest): (Vec<_>, Vec<_>) = floors.iter().filter(|f| f.size[1] >= 1.0).partition(|f| f.size[1] > BARE && f.size[1] * 2.0 > f.size[0]);
@@ -1341,8 +1354,10 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Added> {
     if own {
         spots = hung(&stands, &lights).into_iter().map(|p| spot.point(p)).collect();
     }
+    let mut bare = None;
     let go = match shape(&stands, &spot, &props, &unseen, &held, b) {
         Ok(s) => {
+            bare = Some(s.unseen());
             let rooms = s.rooms();
             if own {
                 let more = rooms.lamps(&spots);
@@ -1356,6 +1371,10 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Added> {
             None
         }
     };
+    let much = bare.filter(much_unseen);
+    if let Some([all, none]) = much {
+        notes.push(format!("{none:.0} of the {all:.0} square metres you can walk on show nothing, so buildings can stand above GTA VI's own ground there. That is most likely when a mod only changes the buildings"));
+    }
     if own && spots.len() > MOST_LAMPS {
         spots.truncate(MOST_LAMPS);
         notes.push(format!("the map has room for more than {MOST_LAMPS} lamps, and only {MOST_LAMPS} are in, so some of it is dark"));
@@ -1434,11 +1453,12 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Added> {
     if !from_gta5.is_empty() {
         notes.push("some of it is made from GTA V's own files. That is for your own game: don't share this map".into());
     }
+    let from_above = bare.map(|[all, none]| serde_json::json!({ "all": all, "shows_nothing": none }));
     if crate::quiet() {
     } else if ctx.json {
         crate::emit(&mut std::io::stdout(), serde_json::json!({
             "written": out, "name": set, "from": spot.from, "at": spot.at, "turn": spot.turn, "low": b.0, "high": b.1, "props": count, "placed": placed.notes.placed,
-            "pictures": used, "collision": solid.len(), "solid_props": with, "ground": { "all": ground.0, "kept": ground.1 },
+            "pictures": used, "collision": solid.len(), "solid_props": with, "ground": { "all": ground.0, "kept": ground.1, "from_above": from_above },
             "floor": floor_sizes(floor.iter().fold([0.0; 3], |a, f| plus(a, f.size))), "refuse": refuse.iter().map(Refuse::json).collect::<Vec<_>>(), "lamps": spots.len(), "lamps_in_rooms": in_rooms, "go": go, "left_out": left, "not_placed": idle, "missing_models": missing, "missing_pictures": lacking, "from_gta5": from_gta5, "notes": &notes,
         }))?;
     } else {
@@ -1467,7 +1487,7 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Added> {
         println!("  1. copy the folder {} into your mods folder. If that has a pack{}{PACK} from another map, stop: the new one would take its place", out.join("own").join("rpf").display(), std::path::MAIN_SEPARATOR);
         println!("  2. vicerpf mod install \"{}\" \"{}\"", game.display(), out.join("package").display());
     }
-    Ok(Added { refuse, go, lost: !lost.is_empty() })
+    Ok(Added { refuse, go, lacks: Lacks { lost: !lost.is_empty(), unseen: much.map(|m| m[1]) } })
 }
 
 /// Why there is no map to build. A map of GTA V's props alone ends here, so all of them are named.
