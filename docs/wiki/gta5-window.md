@@ -72,7 +72,7 @@ The last screen tells you most of this, for the kind you added.
 
 ### Maps
 
-Most downloaded maps are still refused. We tried 17, and since 0.14.0 7 go in as downloaded. In 0.12.0 it was 3. The other 10 don't:
+Most downloaded maps are still refused. We tried 17, and since 0.14.0, 7 go in as downloaded. In 0.12.0 it was 3. The other 10 don't:
 
 - 3 only move GTA V's own objects around.
 - 2 have a floor with nothing under it.

@@ -452,6 +452,12 @@ launch, `mod install` refused a package with a path outside its folder and chang
 Neither release check tested the `gta5` commands, the car copies or a newer ViceHook. In all four runs one picture is all
 black, about 60 seconds in, where the camera changes. There is no picture of that moment with no mod to compare it with.
 
+A release check for 0.14.0 (2026-12-25, larp 11:05 and 11:12, ViceHook 0.25.0 and vicerpf-modloader v0.2.6) did the same
+with the code of bf7240b: `mod install` took V10's billboards zip. Both runs read all three changed models and closed
+cleanly, and the steel below the billboard's sign was 0.1676 and 0.1905 against 0.3871 and 0.4192 with no mod. Before each
+launch, `mod install` refused a package with a path outside its folder and changed no file. A first try at 10:33 stopped
+in `mod install` because the disk was full, before the game started. These runs did not test the `gta5` commands.
+
 A launch on 2026-12-20 (larp 13:44, V43) installed V10's three billboards as sized resource files (`VRES`) with each
 block 4 KiB larger than the game's, from a zip. The game read all three and drew them: the steel below the sign was
 0.1274 against 0.3871 with no mod.
