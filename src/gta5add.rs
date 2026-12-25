@@ -386,7 +386,7 @@ fn differs(w: &Want, came: Option<Came>) -> Vec<String> {
             if let Some(c) = came.filter(|c| c.lost >= 0.01) {
                 out.push(format!("Its body has more triangles than fit. {:.0}% of them are left out, so it can have holes.", c.lost * 100.0));
             }
-            out.push("The tail lamps stay dark.".into());
+            out.push("The tail lamps stay dark or glow weakly at night.".into());
             if kind != "bike" && w.base != carbody::FOUR_DOORS {
                 out.push("The rear doors of a 4-door car don't open.".into());
             }

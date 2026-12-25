@@ -116,7 +116,7 @@ It takes a folder. The files can be anywhere in it:
 A mod that puts its model in the place of one of GTA V's cars has `.yft` files and no `vehicles.meta`. Since next, it becomes a new car, and no car of the game is replaced. We tried three in the game: a four-door car, a two-door car and a motorbike. All three drive.
 
 - Only the body comes from the mod. The car drives, sounds and seats people like the donor, also when the mod has a `handling.meta`.
-- It takes cars with four wheels and motorbikes. It stops at trucks, trailers and planes.
+- It takes cars with four wheels and motorbikes. It stops at trucks with more than two axles, trailers and planes. A truck with two axles counts as a car, and we haven't tried one.
 - The mod can't say if it is a van. Use `--to boxville` for one.
 - The files are named after GTA V's car, so give yours a name with `--name` and `--shown`.
 - A `dlc.rpf` in the folder stops it, because the whole car can be in there. Take its files out with OpenIV, and then move the `dlc.rpf` out of the folder. Any other `.rpf` is skipped, and the result names it.
@@ -182,7 +182,7 @@ Our test car, van and bike came to 45, 23 and 30 MB.
 - You need [mod loader](mod-loader.md) v0.2.6 or newer. vicerpf 0.11.0 gets v0.2.6.
 - The game has room for 23 more cars, 350 in all.
 - Installing writes `packs.rpf` and `data.rpf` again. Have about 6 GB free.
-- One kind of material, like the paint, can have 65,000 triangles and 65,000 vertices in a level. When the paint has more, it uses a less detailed level. When no level fits, or it's the trim, glass or lamps, it makes that part with fewer triangles. The part gets a little rougher. It says so each time.
+- One kind of material, like the paint, can have 65,000 triangles and 65,000 vertices in a level. When the paint has more, it uses a less detailed level. When no level fits, or it's the trim, glass or lamps, it makes that part with fewer triangles. The part gets a little rougher. What still doesn't fit is left out, so it can have holes. It says so each time.
 - A `.yft` can be 256 MB. A `.meta` file that is broken or over 4 MB is skipped, and the command names it.
 - Doors, hood and trunk open around the donor's hinges. The command prints how far off each one is.
 - Doors the donor doesn't have stay shut. The banshee has no rear doors, and the feroci does.
@@ -208,7 +208,7 @@ On a motorbike, these are different too:
 | Error | What to do |
 |---|---|
 | `no vehicles.meta in it. If the car is a dlc.rpf, take its files out with OpenIV first and give that folder` | Do that. If the mod has no `vehicles.meta` at all, move the `dlc.rpf` out of the folder. See [a mod that replaces a car](#a-mod-that-replaces-a-car). |
-| `... is no car with four wheels and no motorbike, and only these can be converted yet` | It's a truck, a trailer, a plane or a boat. Those don't work yet. Since next. |
+| `... is no car with four wheels and no motorbike, and only these can be converted yet` | It's a truck with more than two axles, a trailer or a plane. Those don't work yet. Since next. |
 | `The directory name is invalid. (os error 267)` | You gave a file. Give the folder. |
 | `no coolcar.yft in it, the car's model.` | Copy the `.yft` files to the folder too. |
 | `... have the same name: move one of them out of the folder` | The mod has the car twice. Keep one version in the folder. |

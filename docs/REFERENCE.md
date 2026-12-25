@@ -1941,9 +1941,9 @@ vicerpf mod install <game folder> mymod
 - A mod that replaces one of GTA V's cars has the `.yft` files and no `vehicles.meta`. It becomes a new car too. Only the
   body is the mod's. The handling, seats, sound and everything else are those of the car that `--to` names, also when the
   mod has a `handling.meta`. Its name is the one of the `.yft`, so give it another with `--name`. The command goes by the
-  wheels in the `.yft`: it takes cars with four wheels and motorbikes, and stops at a truck, a trailer or a plane. It also
-  stops when there is a `dlc.rpf` in the folder, because the whole car can be in it. Any other `.rpf` is skipped, and the
-  result names it. We tried three in the game: a four-door car, a two-door car and a motorbike. All three drive.
+  wheels in the `.yft`: it takes cars with four wheels and motorbikes, and stops at a truck with more than two axles, a
+  trailer or a plane. It also stops when there is a `dlc.rpf` in the folder, because the whole car can be in it. Any other
+  `.rpf` is skipped, and the result names it. We tried three in the game: a four-door car, a two-door car and a motorbike. All three drive.
 - `--to` is the game's car to build on: `banshee` for a car, `feroci` for a car with four doors, `boxville` for a van or
   `double` for a motorbike. The feroci's rear doors opened on the one car we tested in the game. `stanier` still works,
   but it isn't right yet (see `gta5 body`). With `--body` it can be any car without a folding roof. Pick the one closest in
