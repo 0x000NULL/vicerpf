@@ -323,7 +323,7 @@ fn run(g: &Graph, k: &[u8], constants: &[f32], one: Option<usize>) -> Result<Vec
     if let Some(i) = one {
         m.buffers[INPUT][i] = 1.0;
     }
-    // what the matrices of all commands together may cost
+    // what all commands together may cost
     let mut left = 1usize << 28;
     for (i, c) in g.commands.iter().enumerate() {
         step(&mut m, k, c, &mut left).with_context(|| format!("command {i}, {}", c.op.1))?;
@@ -336,6 +336,7 @@ fn run(g: &Graph, k: &[u8], constants: &[f32], one: Option<usize>) -> Result<Vec
 fn step(m: &mut Memory, k: &[u8], c: &Command, left: &mut usize) -> Result<()> {
     let w = &c.w;
     let n = |i: usize| w[i] as usize;
+    let mut spend = |l: &[usize]| product(l).ok().and_then(|n| left.checked_sub(n)).map(|n| *left = n).context("more work than any graph of the game");
     let (mut first, mut add) = (0, false);
     let out: Vec<f32> = match c.op.0 {
         0x01 => vec![0.0; product(&[n(3)])?],
@@ -345,7 +346,7 @@ fn step(m: &mut Memory, k: &[u8], c: &Command, left: &mut usize) -> Result<()> {
         }
         0x2E | 0x2F => {
             let (rows, inner, columns) = (n(4), n(5), n(6));
-            *left = left.checked_sub(product(&[rows, inner, columns])?).context("more work than any graph of the game")?;
+            spend(&[rows, inner, columns])?;
             let (x, a) = (m.get(w[2], 0, product(&[rows, inner])?)?, m.get(w[3], 0, product(&[inner, columns])?)?);
             let mut out = vec![0f32; product(&[rows, columns])?];
             if columns > 0 && inner > 0 {
@@ -367,6 +368,7 @@ fn step(m: &mut Memory, k: &[u8], c: &Command, left: &mut usize) -> Result<()> {
             ensure!(axis < rank && sizes.iter().try_fold(0usize, |a, &b| a.checked_add(b)) == Some(dims[axis]), "its parts do not make up the whole");
             let (outer, inner) = (product(&dims[..axis])?, product(&dims[axis + 1..])?);
             let parts = sizes.iter().enumerate().map(|(i, &s)| Ok((m.get(w[6 + i], 0, product(&[outer, s, inner])?)?, s * inner))).collect::<Result<Vec<_>>>()?;
+            spend(&[outer, parts.len()])?;
             let mut out = Vec::with_capacity(product(&dims)?);
             for o in 0..outer {
                 parts.iter().for_each(|(p, s)| out.extend_from_slice(&p[o * s..(o + 1) * s]));
@@ -381,6 +383,7 @@ fn step(m: &mut Memory, k: &[u8], c: &Command, left: &mut usize) -> Result<()> {
             let mut out = Vec::with_capacity(product(&size)?);
             if rank > 0 && !size.contains(&0) {
                 let row = size[rank - 1];
+                spend(&[product(&size[..rank - 1])?, rank])?;
                 for r in 0..product(&size[..rank - 1])? {
                     // where row r starts in the source
                     let (mut r, mut at, mut stride) = (r, start[rank - 1], dims[rank - 1]);
@@ -399,6 +402,7 @@ fn step(m: &mut Memory, k: &[u8], c: &Command, left: &mut usize) -> Result<()> {
             let (outer, inner) = (product(&dims[..axis])?, product(&dims[axis + 1..])?);
             let from = m.get(w[2], 0, product(&dims)?)?;
             let index = k.get(n(3) >> 3..).and_then(|k| k.get(..4 * count)).context("its index list runs past the end")?;
+            spend(&[outer, count])?;
             let mut out = Vec::with_capacity(product(&[outer, count, inner])?);
             for o in 0..outer {
                 for i in index.chunks_exact(4) {
@@ -416,6 +420,7 @@ fn step(m: &mut Memory, k: &[u8], c: &Command, left: &mut usize) -> Result<()> {
         }
         _ => bail!("the graph of a face does not have this operation"),
     };
+    spend(&[out.len()])?;
     m.put(w[1], first, &out, add)
 }
 
@@ -609,6 +614,11 @@ mod tests {
         let mut k = numbers();
         k[16] = 2;
         assert!(format!("{:#}", shapes(&g, &k).unwrap_err()).contains("gathers value 2 of 2"));
+        // sixteen million times nothing
+        let mut long = sized(0x3C, 0x64, &[at(3, 2), at(3, 0), at(2, 8), 3, 1 << 24, 2]);
+        (long[10], long[11], long[22]) = (1, 2, 1);
+        let e = format!("{:#}", shapes(&read(&graph(2, 16, 3, &[long])).unwrap(), &numbers()).unwrap_err());
+        assert!(e.contains("more work"), "{e}");
     }
 
     /// The game's own graphs count their values in whole eights, past the end of an odd input.

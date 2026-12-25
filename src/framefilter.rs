@@ -176,6 +176,7 @@ fn entry(v: &Value) -> Result<Entry> {
         Some(f) => f.as_u64().and_then(|f| u8::try_from(f).ok()).context("flags is not a number of 0 to 255")?,
         None => flags(!names.is_empty(), yes("below", false)?, !yes("self", true)?),
     };
+    ensure!(yes("below", flags & BELOW != 0)? == (flags & BELOW != 0) && yes("self", flags & NOT_SELF == 0)? == (flags & NOT_SELF == 0), "its flags say something else than its below or self");
     Ok(Entry { bone: word("bone")?.map_or(Ok(ANY), hash)?, weight, names, within, kind: word("kind")?.map_or(Ok(0), hash)?, flags })
 }
 
@@ -350,6 +351,7 @@ pub(crate) mod tests {
     fn a_frame_filter_with_a_mistake_is_refused() {
         for (from, to, says) in [
             ("\"weight\": 0.5", "\"wieght\": 0.5", "wieght is not known here"),
+            ("\"self\": false", "\"self\": false, \"flags\": 2", "flags say something else"),
             (", \"weight\": 0.5", "", "it has no weight"),
             ("\"weight\": 0.5", "\"weight\": 1e60", "its weight is too large"),
             ("0x00000007", "0x7", "is not a hash"),

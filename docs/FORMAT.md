@@ -1542,8 +1542,8 @@ The commands work on 16 bytes at a time: a graph with 407 inputs clamps 408, so 
 A head finds its graph through its setup, the `.zfc` of the same name in face_engine.rpf (type 93, a PSIN). Field 0xA280E9BD
 is the joaat of the graph's name: the first one is for the most detailed level (`+hi`), the second, under 0x7329392D, for the
 next one. All 421 of these in the 211 setups name a graph the game has. A vertex takes the point its stream 20 gives at +0x02,
-less one. The offset is in metres in the head's own axes. 200 heads have a setup and such numbers, and on all 401 of their levels
-every number is a point of the graph. The lowest level (`+lo`) has none. Clothes and badges can have 16 bytes in stream 20
+less one. The offset is in metres in the head's own axes. 201 heads have a setup and such numbers, one of
+them (`u_m_m_clint_head_mr1_cau_000_m_full`) only for `+hi`. On all 401 levels every number is a point of the graph. The lowest level (`+lo`) has none. Clothes and badges can have 16 bytes in stream 20
 too, but they have no setup and there the numbers mean something else. `convert --face` writes the shapes as shape keys (src/face.rs).
 
 #### Types 77 and 86 (zjd, zfd): dictionaries

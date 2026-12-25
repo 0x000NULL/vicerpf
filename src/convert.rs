@@ -784,6 +784,9 @@ fn report(ctx: &Ctx, n: &Count) -> Result<()> {
         let why = if why.is_empty() { String::new() } else { format!(" (among them {}: not read by vicerpf)", why.join(", ")) };
         println!("{} XML, {} JSON, {} PNG, {} DDS, {} Opus, {} WAV, {} glTF, {} SWF, {} script listings, {} scripts as C, {} by plugins written; {} entries not converted{why}, {} failed", n.xml, n.json, n.png, n.dds, n.opus, n.wav, n.glb, n.swf, n.asm, n.c, n.plugin, n.skipped, n.failed);
     }
+    if n.glb > 0 && face::ON.get().is_some() && !face::FOUND.load(std::sync::atomic::Ordering::Relaxed) {
+        eprintln!("--face: the game has no expressions for the models written. Only 201 heads have them, in their two most detailed levels");
+    }
     ensure!(n.failed == 0, "{} entries failed", n.failed);
     Ok(())
 }

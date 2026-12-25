@@ -2,6 +2,7 @@
 //! docs/FORMAT.md, "The graph of a head".
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, ensure};
@@ -16,6 +17,8 @@ use crate::psin::Dict;
 
 /// `convert` adds the shapes when this is set (`--face`).
 pub static ON: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+/// Whether a model of this run was a head with expressions.
+pub static FOUND: AtomicBool = AtomicBool::new(false);
 
 /// The field of a head setup that names the head's graph. The most detailed head's comes first, the next level's second.
 const GRAPH: &str = "_0xA280E9BD";
@@ -116,11 +119,11 @@ fn shapes(exe: &Exe, game: &Path, stem: &str, high: bool) -> Result<Option<Vec<V
 /// else, so only what the game has a head setup for counts as a head. One whose expressions do not read is said on
 /// stderr and stays as it is.
 pub fn add(exe: &Exe, game: &Path, glb: Vec<u8>, heads: &[Head]) -> Vec<u8> {
-    let (mut out, mut found) = (glb, false);
+    let mut out = glb;
     for h in heads {
         let level = if h.high { "+hi" } else { "" };
         let got = shapes(exe, game, &h.stem, h.high).and_then(|s| s.map(|s| Ok((s.len(), add_to_glb(&out, h, &s)?))).transpose());
-        found |= !matches!(got, Ok(None));
+        FOUND.fetch_or(!matches!(got, Ok(None)), Ordering::Relaxed);
         match got {
             Ok(None) => {}
             Ok(Some((n, g))) => {
@@ -129,9 +132,6 @@ pub fn add(exe: &Exe, game: &Path, glb: Vec<u8>, heads: &[Head]) -> Vec<u8> {
             }
             Err(err) => eprintln!("{}{level}: --face: {err:#}: written without its expressions", h.stem),
         }
-    }
-    if !found {
-        eprintln!("--face: the game has no expressions for this model. Only 200 heads have them, in their two most detailed levels");
     }
     out
 }
@@ -298,6 +298,7 @@ mod tests {
     #[ignore = "needs the game (VICERPF_GAME_DIR)"]
     fn every_head_gets_its_expressions() {
         use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        let found = Mutex::new(std::collections::BTreeMap::<String, Vec<bool>>::new());
         let Some((dir, mut ctx)) = crate::tests::game() else { return };
         // a setup is found by the head's name
         ctx.names = vicerpf_core::names::Names::load(vicerpf_core::names::Names::default_path()).unwrap();
@@ -317,6 +318,7 @@ mod tests {
                 let glb = add_to_glb(&model::glb("head", &ds, &mut |_| None)?, &h, &s)?;
                 ensure!(crate::modeledit::apply(&d, virt, &glb)? == d, "it does not come back the same");
                 levels.fetch_add(1, Relaxed);
+                found.lock().unwrap().entry(h.stem.clone()).or_default().push(h.high);
                 let mut m = most.lock().unwrap();
                 *m = m.max(far);
             }
@@ -327,6 +329,8 @@ mod tests {
         let (levels, others) = (levels.into_inner(), others.into_inner());
         println!("{} models of peds, {levels} levels of heads with their expressions, the furthest move {} m, {} failed: {bad:.2000?}", all.len(), most.into_inner().unwrap(), bad.len());
         println!("{others} other models have numbers there");
+        let found = found.into_inner().unwrap();
+        println!("{} heads, those without both levels: {:?}", found.len(), found.iter().filter(|(_, l)| l.len() != 2 || l[0] == l[1]).collect::<Vec<_>>());
         assert!(levels > 0 && bad.is_empty());
     }
 }

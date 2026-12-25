@@ -608,7 +608,7 @@ What it writes depends on what the entry holds:
 
   `--face` adds the expressions of a ped's head to its model as shape keys (glTF morph targets), named `expression 0`
   and on: Blender lists them under Shape Keys, each from 0 to 1. Most heads have 290 to 450, such as an open jaw or one raised
-  brow. The game has them for 200 heads, for `+hi` and the level without a suffix. The other heads and `+lo` have none,
+  brow. The game has them for 201 heads, for `+hi` and the level without a suffix. The other heads and `+lo` have none,
   and the command says so. The names of the expressions are not in the game's files, so they only have their numbers. With
   `--join` the head of the whole ped gets them. `pack` and `patch` read the head's own shape back from such a file. They do not write
   changed expressions. The format is in FORMAT.md, "The graph of a head".

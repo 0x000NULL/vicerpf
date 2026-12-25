@@ -13,7 +13,7 @@ fn buffer(d: &[u8], virt: usize) -> Result<std::ops::Range<usize>> {
     let buffer = u64_(0x10)?.checked_sub(0x5000_0000).filter(|&b| b + 0x20 <= virt as u64).context("no buffer")? as usize;
     let (n, each) = (u32_at(d, buffer + 8)? as usize, u32_at(d, buffer + 0xC)? & 0xFFF);
     ensure!(each == 4 && n % 2 == 0, "{n} elements of {each} bytes");
-    let data = u64_(buffer + 0x18)?.checked_sub(0x6000_0000).context("the buffer is not in the physical block")? as usize + virt;
+    let data = u64_(buffer + 0x18)?.checked_sub(0x6000_0000).and_then(|p| virt.checked_add(p as usize)).context("the buffer is not in the physical block")?;
     let end = n.checked_mul(4).and_then(|len| len.checked_add(data)).filter(|&e| e <= d.len()).context("the buffer runs past the end")?;
     Ok(data..end)
 }
