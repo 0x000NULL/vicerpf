@@ -42,7 +42,8 @@ already runs in your launcher. That's VIctory, larp, darner or VODKA.
    [releases](https://github.com/0x000NULL/vicerpf/releases). Right-click it, click Extract All. Open the
    folder you get, and the one inside it.
 2. Close the game. Double-click `vicerpf.exe`. When it asks, pick the game folder. That's the one with
-   `game_scarlett_master.exe` in it. The first start takes several minutes. It only does that once.
+   `game_scarlett_master.exe` in it. The first start took about 20 minutes on a fast PC, because it makes the list of
+   file names. It only does that once. Leave the black window open until vicerpf's own window opens.
 3. Click Changes. When it asks "Which launcher do you play with?", click yours. For VODKA it asks for the folder with
    `vodka.exe` in it.
 4. If it warns that the mod loader is missing, click "Download the mod loader". The game needs it to open mods.
@@ -99,7 +100,7 @@ vicerpf mod uninstall "D:\Games\GTA6" "Some mod" --mods "%LOCALAPPDATA%\larp\mod
 vicerpf mod redeploy "D:\Games\GTA6" --mods "%LOCALAPPDATA%\larp\mods"
 ```
 
-## First mod in 5 minutes
+## Your first mod
 
 This is for GTA VI for Xbox Series (1.0.2.1) on Windows, under any Xbox compatibility layer. That's VIctory, darner,
 larp and their forks.
@@ -108,7 +109,7 @@ larp and their forks.
    [releases](https://github.com/0x000NULL/vicerpf/releases) and unpack it anywhere.
 2. Double-click `vicerpf.exe`. When it asks, pick the game folder. That's the one with `game_scarlett_master.exe` in
    it. It remembers it. The first start also builds the name list, so entries show by name. That only happens once.
-   It takes several minutes.
+   It took about 20 minutes on a fast PC. The steps after it take a few minutes.
 3. In the window, click Changes and pick the launcher you play with: VIctory, larp, darner or VODKA. For VODKA it asks for
    the folder with `vodka.exe` in it. It remembers your pick. If it then warns that the mod loader is missing, click "Download the mod loader". It downloads the loader and checks it.
    Without `vicerpf_mods.dll` in the mods folder, the game doesn't use your mods.
@@ -128,7 +129,7 @@ each one takes.
 ## Use
 
 ```
-vicerpf names build D:\Games\GTA6     # once: collect names from your copy (about 8 min)
+vicerpf names build D:\Games\GTA6     # once: collect names from your copy (about 20 min on a fast PC)
 vicerpf names stats D:\Games\GTA6     # how many entries of each archive have a name
 vicerpf names stats D:\Games\GTA6 --unnamed   # archives and entry types by unnamed entries
 

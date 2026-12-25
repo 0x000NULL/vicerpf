@@ -43,7 +43,7 @@ GitHub 上有几个仓库排在真正的 GTA VI 工具旁边，看起来像恶�
 1. 从 [releases](https://github.com/0x000NULL/vicerpf/releases) 下载 `vicerpf-v<version>-windows-x64.zip`。右键点击它，
    选择“全部解压缩”。打开得到的文件夹，再打开里面的那个文件夹。
 2. 关闭游戏。双击 `vicerpf.exe`。它询问时，选择游戏文件夹，也就是包含 `game_scarlett_master.exe` 的文件夹。
-   第一次启动需要几分钟，只有这一次。
+   第一次启动会构建文件名列表，在一台很快的电脑上大约用了 20 分钟，只有这一次。vicerpf 自己的窗口打开之前，不要关闭黑色窗口。
 3. 点击 **Changes**。它问 “Which launcher do you play with?”（你用哪个启动器？）时，点击你的启动器。选择 VODKA 时，
    它会让你指定 `vodka.exe` 所在的文件夹。
 4. 如果它警告模组加载器缺失，点击 **Download the mod loader**。游戏需要它才能打开模组。
@@ -93,14 +93,14 @@ vicerpf mod uninstall "D:\Games\GTA6" "Some mod" --mods "%LOCALAPPDATA%\larp\mod
 vicerpf mod redeploy "D:\Games\GTA6" --mods "%LOCALAPPDATA%\larp\mods"
 ```
 
-## 5 分钟做出第一个模组
+## 做出第一个模组
 
 适用于在 Windows 上通过任意 Xbox 兼容层（VIctory、darner、larp 及其分支）运行的 Xbox Series 版 GTA VI（1.0.2.1）。
 
 1. 从 [releases](https://github.com/0x000NULL/vicerpf/releases) 下载 `vicerpf-v<version>-windows-x64.zip`，
    解压到任意位置。
 2. 双击 `vicerpf.exe`。按提示选择游戏文件夹（包含 `game_scarlett_master.exe` 的文件夹）；它会被记住。第一次启动
-   还会构建一次名称列表（需要几分钟），这样条目会按名称显示。
+   还会构建一次名称列表（在一台很快的电脑上大约用了 20 分钟），这样条目会按名称显示。
 3. 在窗口中点击 **Changes**，选择你使用的启动器：VIctory、larp、darner 或 VODKA。选择 VODKA 时，它会让你指定 `vodka.exe`
    所在的文件夹。它会记住你的选择。如果它随后警告模组加载器缺失，点击 **Download the mod loader**（下载加载器并校验）：mods 文件夹中没有
    `vicerpf_mods.dll` 时，游戏不会使用你的模组。
@@ -116,7 +116,7 @@ vicerpf mod redeploy "D:\Games\GTA6" --mods "%LOCALAPPDATA%\larp\mods"
 ## 用法
 
 ```
-vicerpf names build D:\Games\GTA6     # once: collect names from your copy (about 8 min)
+vicerpf names build D:\Games\GTA6     # once: collect names from your copy (about 20 min on a fast PC)
 vicerpf names stats D:\Games\GTA6     # how many entries of each archive have a name
 vicerpf names stats D:\Games\GTA6 --unnamed   # archives and entry types by unnamed entries
 
@@ -130,7 +130,7 @@ vicerpf find  D:\Games\GTA6 "*picador*"
 vicerpf verify D:\Games\GTA6        # signatures, layout, names; --data decodes everything, --deep reads it
 ```
 
-上面各命令的作用：`names build` 从你的游戏副本收集名称（只需一次，约 8 分钟）；`names stats` 显示每个归档有多少
+上面各命令的作用：`names build` 从你的游戏副本收集名称（只需一次，在很快的电脑上约 20 分钟）；`names stats` 显示每个归档有多少
 条目已命名（`--unnamed` 按未命名条目列出归档和条目类型）；`info` 显示归档信息；`ls` 列出条目（`-r` 进入嵌套归档，
 `-l` 显示大小和存储方式）；`cat` 输出一个条目（`--raw` 输出未解码的存储字节，未命名条目按哈希指定）；`extract`
 提取条目（`-r` 提取嵌套归档的内容而不是 .rpf 文件本身，`-p` 按模式筛选）；`find` 在整个游戏文件夹中查找；`verify`

@@ -193,7 +193,7 @@ terminal. It opens the game folder the program is in (or under), else the one ch
 asks for it once with the Windows folder dialog and remembers the answer (`gui-folder.txt` beside the
 name list); a folder counts as the game folder when it holds `game_scarlett_master.exe` and at least one
 `.rpf`, and Cancel closes the program. When there is no name list yet (the first start), it
-builds one first, as `names build` does (several minutes; the console shows the progress), so entries
+builds one first, as `names build` does (about 20 minutes on a fast PC; the console shows the progress), so entries
 show by name; a build that fails is said, and the window opens with hashes for names. The console shows `reading the archives ...` and is hidden when
 the window opens (under Windows Terminal, the default on Windows 11, it is minimized instead; closing
 it closes the app). In the window a texture is replaced only by a PNG or a DDS (a DDS only of the
@@ -2610,7 +2610,7 @@ On the whole Xbox Series 1.0.2.1 package (22 archives, 4,373 with the nested one
 | `find` without an index / with one | 1.7 s / 0.7 s |
 | `index` | 2.4 s |
 | `extract common.rpf` (418 entries) | 0.6 s |
-| `names build` (reads every entry up to 32 MB) | 7 min 32 s |
+| `names build` (reads every entry up to 32 MB, then tries names made from the known ones; 0.15.0) | about 20 min |
 | `refs build` (every entry up to 64 MB: 59.8 million references, an 853 MB index) | 2 min 47 s |
 | `refs picador` (168 entries that mention it) | 0.7 s |
 | `refs` of a model's path (picador.zft: what it uses, and its shaders' 22 textures) | 0.9 s |
