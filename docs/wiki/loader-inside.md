@@ -38,7 +38,7 @@ It searches for them by their bytes, not by fixed addresses. If it can't find on
 
 ## How it gets in
 
-Launchers for the Xbox version map the game's `.exe` themselves, so the loader waits for that with `LdrRegisterDllNotification`. It reads the real entry point from the `.exe` on disk, and hooks the C runtime's start-up just after it. The first 14 bytes at the entry point stay as they were, because some other loaders check them (since v0.2.3).
+Launchers for the Xbox version map the game's `.exe` themselves, so the loader waits for that with `LdrRegisterDllNotification`. Coroq maps the game before it loads the mods. So the loader first looks for a game that is already there (since v0.2.7). It reads the real entry point from the `.exe` on disk, and hooks the C runtime's start-up just after it. The first 14 bytes at the entry point stay as they were, because some other loaders check them (since v0.2.3).
 
 If the `.exe` on the command line is damaged, the loader hooks nothing and the game runs without mods (since v0.2.4).
 
@@ -65,7 +65,7 @@ It can't see VIctory's DirectStorage reads. For those, start the game with `vict
 
 ## Limits
 
-- We have run it in the game under larp, VODKA and VIctory only.
+- We have run it in the game under larp, VODKA and VIctory. Under Coroq we have only tried one loose file.
 - It's meant to work on a PC version too, but there isn't one yet to try it on.
 
 The entry point change, drive G: under VODKA and the damaged `.exe` check come from VicePeds' patch (MIT). Thank you!

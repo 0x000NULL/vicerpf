@@ -9,7 +9,7 @@ install-a-mod.md#remove-a-mod | uninstall delete disable turn off
 install-a-mod.md#after-a-game-update | patch new version redeploy broken
 mod-loader.md | vicerpf_mods.dll dll download loader
 load-order.md | priority conflict order two mods first last wins
-launchers.md | victory larp darner vodka layer mods folder path
+launchers.md | victory larp darner vodka coroq layer mods folder path
 mod-problems.md#the-game-stops-when-it-starts | crash crashes boot black screen closes
 mod-problems.md#it-says-the-mod-was-not-installed | error rar 7z zip refused
 window.md | gui app desktop open view preview browse openiv extract export

@@ -44,7 +44,25 @@ If yours isn't in the table, look on its page for where its mods folder is. Then
 vicerpf gui "D:\Games\GTA6" --mods "D:\my-launcher\mods"
 ```
 
-The launcher has to load `.dll` or `.asi` mods from that folder, because [the mod loader](mod-loader.md) is one. The loader has been run in the game under larp, VODKA and VIctory only.
+The launcher has to load `.dll` or `.asi` mods from that folder, because [the mod loader](mod-loader.md) is one. The loader has been run in the game under larp, VODKA and VIctory. Under Coroq only a loose file has been tried.
+
+## Coroq
+
+The mod loader can load [loose files](loose-files.md) on Coroq. It needs mod loader 0.2.7 or newer. Older ones can't find the game there, because Coroq has it in memory before it loads the mods.
+
+vicerpf 0.14.0 still downloads mod loader 0.2.6, so get the newer one by hand:
+
+1. Download `vicerpf_mods.dll` from [the loader's releases](https://github.com/0x000NULL/vicerpf-modloader/releases).
+2. In Coroq, open the game's page and its **Mods** tab. Click **Add a mod…** and pick the file. Coroq copies it into its mods folder and turns it on.
+3. Put your loose files in `%LOCALAPPDATA%\Coroq\mods\loose\<mod>`. `<mod>` is a folder with any name you like. Make both folders if they aren't there.
+
+You can also copy the file into `%LOCALAPPDATA%\Coroq\mods` yourself. Then turn it on in the **Mods** tab, because Coroq leaves a new file off.
+
+The steps in the **Mods** tab come from Coroq's own guide. We haven't tried them.
+
+We tried the loader itself with Coroq 1.5.1 on December 25, 2026. We changed one height in the game's water file. The game opened the loose file and had the new height, with the loader alone and together with ViceHook. That was our own build of the same code, not the released file.
+
+We started Coroq directly and named the loader in its `COROQ_MODS` setting, so its own launcher hasn't been tried either. Rebuilt archives, archives a mod adds and mods made from GTA V files haven't been tried on Coroq.
 
 ## You make a launcher
 
