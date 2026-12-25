@@ -215,6 +215,7 @@ fn contents(pf: &'static Platform, d: &[u8], name: &str, virt: u64, table: bool)
         _ if name.ends_with(&pf.ext("cd")) && virt > 0 => ("a clip", "animations", d.get(..v).context("shorter than its virtual block").and_then(|d| crate::animdict::count(d, &crate::animdict::of_clip(d)?))),
         _ if name.ends_with(&pf.ext("ad")) && virt > 0 => ("an animation dictionary", "animations", d.get(..v).context("shorter than its virtual block").and_then(|d| crate::animdict::count(d, &[crate::animdict::read(d, 0)?]))),
         _ if name.ends_with(&pf.ext("fd")) && virt > 0 => ("a frame filter file", "filters", d.get(..v).context("shorter than its virtual block").and_then(crate::framefilter::count)),
+        _ if name.ends_with(&pf.ext("jd")) && virt > 0 => ("a joint limit file", "sets", d.get(..v).context("shorter than its virtual block").and_then(crate::jointlimit::count)),
         _ if ["dr", "dd", "ft"].iter().any(|x| name.ends_with(&pf.ext(x))) && virt > 0 => ("a model", "drawables", crate::model::drawables(d, v).map(|m| m.len())),
         _ if d.starts_with(b"ADAT") => ("an AWC file", "sounds", crate::awc::streams(d).map(|s| s.len())),
         _ => return None,

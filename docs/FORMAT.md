@@ -827,7 +827,7 @@ other PSO resources) does not apply to them, and vicerpf lists them:
 | 73 | zmap | a PSO resource (Type 73 below) | 166,072 resources, 138,827 with a physical block | 0x145BECA30, 0x1461CED80 (0x145BEC8B0) | 0x1404659B0 | to XML and back |
 | 74 | ztyp | a PSO resource: `0DRP` at +0x10 in 20 of 20, root structure ids from 1 to 32; the place function places the root with 0x140465A70, as type 73's does | 6,308 resources | 0x145BB1EE0, 0x1461CEEA0 (0x145BB1EA0) | 0x144E8B270 | to XML and back |
 | 75, 76 | zch, zldb | no entry | none | none | | |
-| 77 | zjd | a resource: a dictionary of hashes and elements (Types 77 and 86 below) | 3 resources | 0x145CA7860, 0x1461D05C0 (0x1423C2D20, at 0x1423C3863) | 0x145966D60 | lists |
+| 77 | zjd | a resource: a dictionary of hashes and elements (Types 77 and 86 below) | 3 resources | 0x145CA7860, 0x1461D05C0 (0x1423C2D20, at 0x1423C3863) | 0x145966D60 | to JSON (src/jointlimit.rs) |
 | 78 | zad | a resource: a named dictionary of nodes, each node an animation as a clip has it (Types 78, 69, 109, 67, 70 and 102, and Clips, below) | 25,608 resources | 0x145BAE100, 0x1461CE610 (0x145BADFE0) | 0x1423CD670 | JSON (src/animdict.rs); takes an edited glTF back |
 | 79 | znv | a resource (Type 79 below) | 27,644 resources | 0x142575FD0, called at 0x143A8DE01; 0x1461FD2B0, written by the constructor | 0x14157C800 | converts the polygons to glTF |
 | 80 to 85 | znvs, zpl, znd, zvr, zwr, znh | no entry | none | none | | |
@@ -1481,7 +1481,29 @@ The root constructors 0x141C84AC0 (type 77, from the place function 0x145966D60 
 0x1461D0380, fix +0x20, pass +0x30 to 0x145CA7AC0 and each of the u16 +0x38 pointers there to 0x14546A680
 (77) or 0x14157D2A0 (86): the shape of a texture dictionary (Type 16 above). In all 3 and all 11
 (anim.rpf): the u64 +0x18 is 1, +0x20 points at u16 +0x28 hashes in ascending order, as many as the
-pointers, and every pointer leads into the virtual block. What the elements of type 77 hold is not decoded.
+pointers, and every pointer leads into the virtual block.
+
+**Type 77, joint limits.** A set says how far joints of a ped may turn and swing. The 3 files hold 14 sets (`default`,
+`defaultanklehighheel` and so on for people, `dog` and `horse`) with 180 limits. A name hash is the joaat of the set's name (14 of 14).
+
+| offset | in a set (0x70 bytes) |
+|---|---|
+| +0x10 | u32 1 |
+| +0x18 | swing and twist limits: u32 room, u32 count, pointer |
+| +0x28, +0x38, +0x48 | the same for angle, translation and scale limits. Empty in every file |
+| +0x58 | the name: 16 bytes as in type 86 below |
+| +0x68 | u32 checksum of the limits. Two sets with the same limits have the same one. How it is worked out is not known, so vicerpf does not write these files |
+
+| offset | in a limit (0x90 bytes) |
+|---|---|
+| +0x00 | quaternion the limit is measured from. No turn (0, 0, 0, 1) in all 180 |
+| +0x10, +0x14 | f32 least and most twist, in radians |
+| +0x18 | room for 8 points of 3 f32: least twist, most twist, most swing. The ones not in use are 0 |
+| +0x78 | u32 points in use: 1 in 92, 4 in 76, 8 in 8 and none in 4. Which direction each is for is not known |
+| +0x7C | u8 mode, 4 in 176 and 0 in 4. Not known |
+| +0x7D | u8 axis of the twist: 0 x, 1 y, 2 z |
+| +0x7E | bool, 0 in all |
+| +0x80 | u32 bone |
 
 **Type 86, frame filters.** A filter says how much each bone counts when the game blends one animation into
 another. The 11 files hold 311 filters with 16,443 entries. A name hash is the joaat of the filter's name, without the
