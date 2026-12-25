@@ -834,7 +834,7 @@ other PSO resources) does not apply to them, and vicerpf lists them:
 | 75, 76 | zch, zldb | no entry | none | none | | |
 | 77 | zjd | a resource: a dictionary of hashes and elements (Types 77 and 86 below) | 3 resources | 0x145CA7860, 0x1461D05C0 (0x1423C2D20, at 0x1423C3863) | 0x145966D60 | to JSON (src/jointlimit.rs) |
 | 78 | zad | a resource: a named dictionary of nodes, each node an animation as a clip has it (Types 78, 69, 109, 67, 70 and 102, and Clips, below) | 25,608 resources | 0x145BAE100, 0x1461CE610 (0x145BADFE0) | 0x1423CD670 | JSON (src/animdict.rs); takes an edited glTF back |
-| 79 | znv | a resource (Type 79 below) | 27,644 resources | 0x142575FD0, called at 0x143A8DE01; 0x1461FD2B0, written by the constructor | 0x14157C800 | to JSON and glTF |
+| 79 | znv | a resource (Type 79 below) | 27,644 resources | 0x142575FD0, called at 0x143A8DE01; 0x1461FD2B0, written by the constructor | 0x14157C800 | to JSON and glTF, and the JSON back (src/navmesh.rs) |
 | 80 to 85 | znvs, zpl, znd, zvr, zwr, znh | no entry | none | none | | |
 | 86 | zfd | a resource: a dictionary of hashes and elements (Types 77 and 86 below) | 11 resources | 0x145CA77B0, 0x1461D0160 (0x1423C2D20, at 0x1423C372E) | 0x14583ECE0 | to JSON and back (src/framefilter.rs) |
 | 87 | zas | a PSO resource: `0DRP` at +0x10 in 20 of 20, root structure ids from 1 to 36 | 15,067 resources | 0x141CA01B0, called at 0x142B8FE37; 0x1461CF6B0, written by 0x141CA01B0 | 0x142221460 | to XML and back |
@@ -4437,6 +4437,11 @@ its own box, to the metre the box is cut to, and has only corners the file holds
 two polygons of one file, 458,690,848 are named back by the neighbour and 38,021 are not. Of the 12,841,852 links with a height
 at both ends, 12,745,417 have the heights of the polygons they join. 137,052 links end outside their cell, 6,170 of them by 1.5 m or more. The
 farthest is 9.4 m out, a sloping ladder of 27 m.
+
+An edited JSON goes back in place (`navmesh::apply`): the bits of the kinds, the depth of the water, the two distances of an edge, and
+the heights and heading of a link, in both copies of it. In all 27,644 files the unedited JSON changes no byte. With all of these changed,
+the new file reads as what was asked for, and the first JSON gives the first file again (`game_navmeshes_write_back`). No
+edited navmesh has run in the game yet.
 
 #### Lights (type 73)
 

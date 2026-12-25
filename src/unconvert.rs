@@ -11,6 +11,8 @@
 //! - `<entry>.json` (motion matchers, `.zmmd`): weights and flags, written in place, `matcher::apply`.
 //! - `<entry>.json` (audio settings, `.dat<number>.rel`): values, bytes, names and groups, `audiosettings::apply`.
 //! - `<entry>.json` (data tables, `.zdatb`): texts, places, scripts and bytes, written in place, `tables::datb_apply`.
+//! - `<entry>.json` (navmesh, `.znv`): the kinds and distances of polygons and the heights of links, written in place,
+//!   `navmesh::apply`. The `<entry>.glb` beside it is only to look at.
 //! - `<entry>.xml` (PSIN data, or a PSO resource that is not a text table): values, written in place,
 //!   `pso::apply`.
 //! - `<entry>.xml` (RBF0 data): the file written again from the XML, `rbf::apply`.
@@ -147,6 +149,17 @@ pub fn entry(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
                 edits.extend(crate::particles::edits(data, virt as usize, &utf8(&read(p)?, p)?).with_context(|| format!("{name}: {}", p.display()))?);
             }
             crate::particles::apply(data, virt as usize, &edits).with_context(|| name.to_string())
+        }
+        // `convert` writes a model beside it, so both are there when the whole folder is taken
+        _ if virt > 0 && name.ends_with(&platform.ext("nv")) && files.iter().any(|f| f.0 == ".json") && files.iter().all(|f| [".json", ".glb"].contains(&f.0.as_str())) => {
+            for (_, p) in files.iter().filter(|f| f.0 == ".glb") {
+                eprintln!("warning: {name}: {} is only to look at, so nothing is taken from it: the changes come from the .json", p.display());
+            }
+            let mut edits = Vec::new();
+            for (_, p) in files.iter().filter(|f| f.0 == ".json") {
+                edits.extend(crate::navmesh::edits(data, virt as usize, &utf8(&read(p)?, p)?).with_context(|| format!("{name}: {}", p.display()))?);
+            }
+            crate::navmesh::apply(data, virt as usize, &edits).with_context(|| name.to_string())
         }
         _ if virt > 0 && name.ends_with(&platform.ext("mmd")) && !files.is_empty() && files.iter().all(|f| f.0 == ".json") => {
             let (block, rest) = data.split_at_checked(virt as usize).with_context(|| format!("{name}: shorter than its virtual block"))?;

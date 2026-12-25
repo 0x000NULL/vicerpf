@@ -6,8 +6,11 @@
 //! bytes) are paged arrays. +0xA8 (links, 32 bytes) and +0xB8 (movable objects, 96 bytes) are plain ones. A vertex is
 //! three u16 over the box at +0xA0 (minimum +0x00, maximum +0x10): `min + v / 65535 * (max - min)`.
 
+use crate::audiosettings::{list as array, members};
 use crate::world::R;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::Value;
+use std::collections::HashMap;
 use std::fmt::Write;
 
 pub struct Navmesh {
@@ -257,6 +260,161 @@ pub fn to_json(n: &Navmesh) -> String {
     s
 }
 
+/// The bits of `mask` in the u32 at `at`, as they are in `to`.
+pub struct Edit {
+    at: usize,
+    mask: u32,
+    to: u32,
+}
+
+/// The kinds that go with something else in the file: the depth of the water, the objects, the shape.
+const FIXED: [&str; 3] = ["water", "object", "cell_edge"];
+
+/// What the JSON of a `.znv` changes in the file `d`: the kinds of polygons, the depth of their water, how far their corners are
+/// from an edge and from an object, and the heights and the heading of links.
+pub fn edits(d: &[u8], virt: usize, text: &str) -> Result<Vec<Edit>> {
+    let new: Value = serde_json::from_str(text).context("not JSON")?;
+    let n = read(d, virt)?;
+    let old: Value = serde_json::from_str(&to_json(&n))?;
+    let keys: Vec<&str> = old.as_object().context("not an object")?.keys().map(String::as_str).collect();
+    let new = members(&new, &keys)?;
+    for k in keys.iter().filter(|k| !["polygons", "links", "objects"].contains(k)) {
+        ensure!(same(&old[k], &new[*k]), "{k:?} cannot be changed");
+    }
+    // the rows that are not the same: their number, the one of the file and the new one
+    let rows = |k: &str| -> Result<Vec<(usize, &Value, &Value)>> {
+        let (old, new) = (array(&old[k], k)?, array(&new[k], k)?);
+        ensure!(old.len() == new.len(), "{k}: {} of them where the game's file has {}: none can be added or taken out", new.len(), old.len());
+        Ok(old.iter().zip(new).enumerate().filter(|(_, (a, b))| !same(a, b)).map(|(i, (a, b))| (i, a, b)).collect())
+    };
+    if let Some((i, ..)) = rows("objects")?.first() {
+        bail!("objects/{i}: the objects cannot be changed");
+    }
+    let r = R { d, virt };
+    let at = |b: &[u8]| b.as_ptr() as usize - d.as_ptr() as usize;
+    let mut out = Vec::new();
+    let (polygons, adjacency) = (paged(&r, 0x98, 44)?, paged(&r, 0x88, 12)?);
+    for (i, old, new) in rows("polygons")? {
+        let first = (u32_(polygons[i], 4) >> 4) as usize;
+        let edges: Vec<usize> = adjacency[first..first + n.polygons[i].edges.len()].iter().map(|a| at(a)).collect();
+        polygon_edits(&n.polygons[i], at(polygons[i]), &edges, old, new, &mut out).with_context(|| format!("polygons/{i}"))?;
+    }
+    let links = rows("links")?;
+    if links.is_empty() {
+        return Ok(out);
+    }
+    // a link inside the cell is there twice, with the same bytes
+    let all: Vec<&[u8]> = plain(&r, 0xA8, r.u32(0xD4)? as usize, 32)?.collect();
+    let mut second: HashMap<&[u8], Vec<usize>> = HashMap::new();
+    for l in all[n.links.len()..].iter().rev() {
+        second.entry(l).or_default().push(at(l));
+    }
+    let mut places: Vec<Vec<usize>> = Vec::with_capacity(n.links.len());
+    for (i, (l, link)) in all.iter().zip(&n.links).enumerate() {
+        let mut of = vec![at(l)];
+        if n.cell.is_some() && link.to_cell.is_none() {
+            of.push(second.get_mut(l).and_then(Vec::pop).with_context(|| format!("links/{i} is not there a second time"))?);
+        }
+        places.push(of);
+    }
+    for (i, old, new) in links {
+        link_edits(&n.links[i], &places[i], old, new, &mut out).with_context(|| format!("links/{i}"))?;
+    }
+    Ok(out)
+}
+
+/// The same JSON, where 1 is 1.0.
+fn same(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
+        (Value::Array(a), Value::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b)),
+        (Value::Object(a), Value::Object(b)) => a.len() == b.len() && a.iter().all(|(k, a)| b.get(k).is_some_and(|b| same(a, b))),
+        _ => a == b,
+    }
+}
+
+/// The keys of a row that have changed. The others have to stay.
+fn changed<'a>(old: &'a Value, new: &'a Value, may: &[&str]) -> Result<Vec<(&'a str, &'a Value, &'a Value)>> {
+    let old = old.as_object().context("not an object")?;
+    let new = members(new, &old.keys().map(String::as_str).collect::<Vec<_>>())?;
+    let out: Vec<_> = old.iter().map(|(k, a)| (k.as_str(), a, &new[k])).filter(|(_, a, b)| !same(a, b)).collect();
+    match out.iter().find(|c| !may.contains(&c.0)) {
+        Some(c) => bail!("{:?} cannot be changed", c.0),
+        None => Ok(out),
+    }
+}
+
+/// A number in steps of 1 / `per`, `most` of them at most.
+fn steps(v: &Value, per: f64, most: u32) -> Result<u32> {
+    let n = v.as_f64().map(|v| (v * per).round()).filter(|n| (0.0..=most as f64).contains(n));
+    n.map(|n| n as u32).with_context(|| format!("{v} is not a number from 0 to {}", num((most as f64 / per) as f32)))
+}
+
+fn polygon_edits(p: &Polygon, at: usize, edges: &[usize], old: &Value, new: &Value, out: &mut Vec<Edit>) -> Result<()> {
+    for (key, old, new) in changed(old, new, &["kinds", "depth_class", "clearance", "object_clearance"])? {
+        let new_list = || array(new, key);
+        match key {
+            "kinds" => {
+                let mut kinds = 0u16;
+                for k in new_list()? {
+                    kinds |= 1 << KINDS.iter().position(|x| k == x.0).with_context(|| format!("{k} is not a kind of polygon"))?;
+                }
+                for (i, (name, word, bit)) in KINDS.iter().enumerate().filter(|(i, _)| (kinds ^ p.kinds) >> i & 1 != 0) {
+                    ensure!(!FIXED.contains(name), "the kind {name:?} cannot be added or taken out");
+                    out.push(Edit { at: at + word, mask: 1 << bit, to: ((kinds >> i & 1) as u32) << bit });
+                }
+            }
+            "depth_class" => {
+                let class = new.as_u64().filter(|c| (1..=4).contains(c)).with_context(|| format!("the depth class {new} is not 1, 2, 3 or 4"))?;
+                out.push(Edit { at: at + 0x18, mask: 7 << 17, to: (class as u32) << 17 });
+            }
+            _ => {
+                let (old, new, k) = (array(old, key)?, new_list()?, (key == "object_clearance") as usize);
+                ensure!(new.len() == old.len(), "{key:?} has {} numbers and not {}", new.len(), old.len());
+                for (i, (e, (_, new))) in p.edges.iter().zip(old.iter().zip(new)).enumerate().filter(|(_, (_, (a, b)))| !same(a, b)) {
+                    ensure!(k == 1 || e.neighbour.is_some(), "{key:?} {i} stays 0: nothing is on the other side of that edge");
+                    ensure!(k == 0 || e.neighbour.is_none() || !p.is("object"), "{key:?} {i} stays 0: an object stands on this polygon");
+                    let shift = 16 + 8 * k;
+                    out.push(Edit { at: edges[i] + 4, mask: 0xFF << shift, to: steps(new, 32.0, 255).with_context(|| format!("{key:?} {i}"))? << shift });
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn link_edits(link: &Link, places: &[usize], old: &Value, new: &Value, out: &mut Vec<Edit>) -> Result<()> {
+    let changed = changed(old, new, &["climb", "drop", "heading"])?;
+    ensure!(link.to_cell.is_none(), "it ends in another cell, whose file has it too, so it cannot be changed");
+    for (key, _, new) in changed {
+        let (word, mask, to) = match key {
+            "climb" => (0x18, 63 << 3, steps(new, 16.0, 63).context("climb")? << 3),
+            "drop" => (0x18, 63 << 9, steps(new, 4.0, 63).context("drop")? << 9),
+            // just under 360 is 0 again
+            _ => (0x1C, 0xFF, new.as_f64().filter(|v| (0.0..360.0).contains(v)).map(|v| (v * 256.0 / 360.0).round() as u32 % 256).with_context(|| format!("the heading {new} is not a number from 0 to less than 360"))?),
+        };
+        out.extend(places.iter().map(|at| Edit { at: at + word, mask, to }));
+    }
+    Ok(())
+}
+
+/// The file `d` with `edits` written into it.
+pub fn apply(d: &[u8], virt: usize, edits: &[Edit]) -> Result<Vec<u8>> {
+    let mut out = d.to_vec();
+    for e in edits {
+        let v = u32_(&out, e.at) & !e.mask | e.to & e.mask;
+        out[e.at..e.at + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    if !edits.is_empty() {
+        let n = read(&out, virt)?;
+        let wrong = n.polygons.iter().position(|p| p.is("main_road") && !p.is("road") || p.is("highway") && !p.is("main_road"));
+        if let Some(i) = wrong {
+            bail!("polygons/{i}: a \"main_road\" has to be a \"road\" too, and a \"highway\" both of them");
+        }
+    }
+    Ok(out)
+}
+
 /// The navmeshes over a box (x0, y0, x1, y1): their names, `navmesh[X][Y]`.
 pub fn names(b: [f32; 4]) -> Vec<String> {
     let cell = |v: f32| ((v + 32768.0) / 128.0).floor() as i32;
@@ -392,6 +550,123 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Everything that can change is another.
+    fn change_all(n: &mut Navmesh) {
+        let bit = |k: &str| 1 << KINDS.iter().position(|x| x.0 == k).unwrap();
+        let roads: u16 = ["road", "main_road", "highway"].map(bit).iter().sum();
+        let others: u16 = ["pavement", "interior", "foliage", "shelter", "isolated", "escalator"].map(bit).iter().sum();
+        for p in &mut n.polygons {
+            p.kinds = (p.kinds ^ others) & !roads | if p.is("highway") { 0 } else { roads };
+            p.depth = if p.depth > 0 { 5 - p.depth } else { 0 };
+            if !p.is("cell_edge") {
+                let object = p.is("object");
+                for e in &mut p.edges {
+                    if e.neighbour.is_some() {
+                        e.clearance[0] = !e.clearance[0];
+                    }
+                    if e.neighbour.is_none() || !object {
+                        e.clearance[1] = !e.clearance[1];
+                    }
+                }
+            }
+        }
+        for l in n.links.iter_mut().filter(|l| l.to_cell.is_none()) {
+            (l.climb, l.drop, l.heading) = (63.0 / 16.0 - l.climb, 63.0 / 4.0 - l.drop, 255.0 * 360.0 / 256.0 - l.heading);
+        }
+    }
+
+    #[test]
+    fn a_navmesh_writes_back() {
+        for vehicle in [false, true] {
+            let d = made_up(vehicle);
+            let mut n = read(&d, d.len()).unwrap();
+            let text = to_json(&n);
+            assert!(edits(&d, d.len(), &text).unwrap().is_empty());
+            // the same numbers written another way
+            assert!(edits(&d, d.len(), &text.replace("7.97", "7.970").replace("90}", "90.0}")).unwrap().is_empty());
+            change_all(&mut n);
+            let new = apply(&d, d.len(), &edits(&d, d.len(), &to_json(&n)).unwrap()).unwrap();
+            assert!(to_json(&read(&new, new.len()).unwrap()) == to_json(&n) && to_json(&n) != text);
+            assert_eq!(apply(&new, d.len(), &edits(&new, d.len(), &text).unwrap()).unwrap(), d);
+            if !vehicle {
+                assert!(new[0x400..0x420] == new[0x440..0x460] && new[0x400..0x420] != d[0x400..0x420], "both copies of the link");
+                assert_eq!(new[0x420..0x440], d[0x420..0x440]);
+            }
+        }
+    }
+
+    #[test]
+    fn two_mods_change_one_polygon() {
+        let d = made_up(false);
+        let text = to_json(&read(&d, d.len()).unwrap());
+        let of = |from: &str, to: &str| {
+            assert!(text.contains(from), "{from}");
+            edits(&d, d.len(), &text.replacen(from, to, 1)).unwrap()
+        };
+        let mut all = of("\"shelter\"]", "\"shelter\", \"pavement\", \"foliage\"]");
+        all.extend(of("\"main_road\", \"shelter\"]", "\"main_road\"]"));
+        all.extend(of("\"clearance\": [0.25, 0.25, 7.97]", "\"clearance\": [0.25, 0.25, 1.01]"));
+        let n = read(&apply(&d, d.len(), &all).unwrap(), d.len()).unwrap();
+        let p = &n.polygons[0];
+        assert_eq!(KINDS.iter().map(|k| k.0).filter(|k| p.is(k)).collect::<Vec<_>>(), ["road", "main_road", "pavement", "foliage"]);
+        assert_eq!(p.edges[2].clearance, [32, 64]);
+    }
+
+    #[test]
+    fn navmesh_changes_that_are_refused() {
+        let d = made_up(false);
+        let text = to_json(&read(&d, d.len()).unwrap());
+        for (from, to, says) in [
+            ("\"size\": 128", "\"size\": 64", "\"size\" cannot be changed"),
+            ("\"objects\": [", "\"objects\": [{}, ", "objects: 2 of them where the game's file has 1: none can be added or taken out"),
+            ("\"top\": 7", "\"top\": 8", "objects/0: the objects cannot be changed"),
+            ("\"shelter\"]", "\"shelter\", \"lava\"]", "polygons/0: \"lava\" is not a kind of polygon"),
+            ("\"shelter\"]", "\"shelter\", \"water\"]", "polygons/0: the kind \"water\" cannot be added or taken out"),
+            ("[\"cell_edge\"]", "[]", "polygons/1: the kind \"cell_edge\" cannot be added or taken out"),
+            ("[\"road\", ", "[", "polygons/0: a \"main_road\" has to be a \"road\" too, and a \"highway\" both of them"),
+            ("[null, null, 1]", "[null, null, null]", "polygons/0: \"neighbours\" cannot be changed"),
+            ("\"corners\": [[-5248, 10112, 0]", "\"corners\": [[-5248, 10112, 1]", "polygons/0: \"corners\" cannot be changed"),
+            ("\"clearance\": [0.25, 0.25, 7.97]", "\"clearance\": [0.5, 0.25, 7.97]", "polygons/0: \"clearance\" 0 stays 0: nothing is on the other side of that edge"),
+            ("\"clearance\": [0.25, 0.25, 7.97]", "\"clearance\": [0.25, 0.25, 8]", "polygons/0: \"clearance\" 2: 8 is not a number from 0 to 7.97"),
+            ("\"clearance\": [0.25, 0.25, 7.97]", "\"clearance\": [0.25, 0.25]", "polygons/0: \"clearance\" has 2 numbers and not 3"),
+            ("\"kind\": \"climb_up\"", "\"kind\": \"jump\"", "links/0: \"kind\" cannot be changed"),
+            ("\"climb\": 1.5", "\"climb\": 4", "links/0: climb: 4 is not a number from 0 to 3.94"),
+            ("\"drop\": 2.25", "\"drop\": -1", "links/0: drop: -1 is not a number from 0 to 15.75"),
+            ("\"heading\": 90", "\"heading\": 360", "links/0: the heading 360 is not a number from 0 to less than 360"),
+            ("\"heading\": 270", "\"heading\": 90", "links/1: it ends in another cell, whose file has it too, so it cannot be changed"),
+        ] {
+            assert!(text.contains(from), "{from}");
+            let got = edits(&d, d.len(), &text.replacen(from, to, 1)).and_then(|e| apply(&d, d.len(), &e));
+            assert_eq!(got.err().map(|e| format!("{e:#}")).as_deref(), Some(says), "{to}");
+        }
+    }
+
+    /// Every navmesh (VICERPF_GAME_DIR): its own JSON changes nothing. With everything changed that can be, the new file reads
+    /// as that, and the first JSON makes the first file of it again.
+    #[test]
+    #[ignore = "needs the game (VICERPF_GAME_DIR)"]
+    fn game_navmeshes_write_back() {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        let seen: [AtomicUsize; 4] = Default::default();
+        crate::tests::every(&["nv"], |_, d, virt| {
+            let mut n = read(d, virt)?;
+            let text = to_json(&n);
+            ensure!(edits(d, virt, &text)?.is_empty(), "its own JSON changes it");
+            let strips = n.polygons.iter().filter(|p| p.is("cell_edge") && p.kinds.count_ones() > 1).count();
+            change_all(&mut n);
+            let to = to_json(&n);
+            let new = apply(d, virt, &edits(d, virt, &to)?)?;
+            ensure!(to_json(&read(&new, virt)?) == to, "the new file reads as something else");
+            ensure!(apply(&new, virt, &edits(&new, virt, &text)?)? == d, "the first file does not come back");
+            for (s, k) in seen.iter().zip([1, n.polygons.len(), n.links.iter().filter(|l| l.to_cell.is_none()).count(), strips]) {
+                s.fetch_add(k, Relaxed);
+            }
+            Ok(())
+        });
+        println!("PASS files, polygons, links changed; strips on the edge of a cell with a kind: {seen:?}");
+        assert!(seen.iter().take(3).all(|s| s.load(Relaxed) > 0));
     }
 
     /// Every navmesh (VICERPF_GAME_DIR): its box is the one its name gives, every corner of a polygon lies in the polygon's

@@ -498,7 +498,7 @@ What it writes depends on what the entry holds:
   (`clearance`) and from something that can be moved (`object_clearance`), in metres and 7.97 at most. `depth_class` is 1 to 4 for water, 4 the
   deepest. `links` are the ladders, climbs, drops and jumps, one way each, with a `heading` of 0 for north and 90 for west.
   `to` has no height when the link ends in another cell, and is `null` when it leaves a vehicle. `objects` are the outlines of what can be moved.
-  For reading only.
+  `mod pack` takes changed kinds, distances and link heights back (below). The `.glb` is only to look at.
 - Free space (`.zsp`, one for each 128 m square of the navmesh) goes to `<entry>.json`: `leaves`, the cubes that hold
   air, ground or water, each with its lowest corner, its side in metres and the height of the ground or of the water's
   top. `clearance` is how far solid things are at least, in metres. A place with no leaf has no free space, or no data.
@@ -921,6 +921,18 @@ UTF-8. A refusal names the file and says what to give instead.
   `script`, and the bytes of the other columns, as long as their length stays. Any other change is an error: the rows stay in their
   order, with their `key`, `page`, `slot`, ids, `name` and `kind`. Two mods can each change one file. If both change the same number,
   name or text, the last one wins. An unedited one gives back the entry's own bytes. Not tried in the game yet.
+- `<entry>.json`, navmeshes (`.znv`): written in place. You can change these, and any other change is an error:
+  - The `kinds` of a polygon: `road`, `main_road`, `highway`, `pavement`, `interior`, `foliage`, `shelter`, `isolated` and `escalator`.
+    A `main_road` has to be a `road` too, and a `highway` both of them. `water`, `object` and `cell_edge` stay.
+  - The `depth_class` of water, from 1 to 4.
+  - The numbers in `clearance` and `object_clearance`, from 0 to 7.97 in steps of 1/32 m. The game compares them with how wide the ped is.
+    `clearance` stays 0 on an edge with nothing on the other side, and `object_clearance` stays 0 on a polygon an object stands on.
+  - The `climb` (up to 3.94), `drop` (up to 15.75) and `heading` of a link. A link to another cell stays as it is, for that cell's
+    file has it too.
+
+  The polygons, their corners and their `neighbours` stay, so new ground cannot be made this way. `convert` writes a `.glb` beside the
+  `.json`. Nothing is taken from it, and `mod pack` says so when it is there. Two mods can each change one file. If both change
+  the same number, or add and take out the same kind, the last one wins. An unedited one gives back the entry's own bytes. Not tried in the game yet.
 - A sound from any common file: `<NNN_hash>.wav` (PCM of 8 to 32 bits, or float, any rate and channels),
   `.ogg` (Ogg Vorbis), `.flac` or `.mp3` is decoded (lewton, claxon, puremp3), given the stream's channels
   (mono is the average) and rate (linear interpolation), and encoded as the stream holds it: Ogg Opus in
