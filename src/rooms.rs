@@ -1,6 +1,6 @@
 //! The rooms of a map mod, where their lamps hang, and a spot on its floor to go to.
 
-use crate::groundcut::{Budget, COLUMN, FLOOR, Face, HOLDS, LARGE, LAYER, MOST_SLOTS, area, box_of, look, slot};
+use crate::groundcut::{Budget, COLUMN, Cells, FLOOR, Face, HOLDS, LARGE, LAYER, area, box_of, look, slot};
 use crate::place::Box3;
 use anyhow::{Result, ensure};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -23,6 +23,9 @@ const SHOWN: f32 = 0.5;
 /// A lamp lights what is this many cells of walking away. It hangs this many from a wall when it can.
 const LIT: i32 = 10;
 const FROM_WALL: i32 = 2;
+/// The most parts of triangles to look at, and the most cells and blocks of cells to keep.
+const MOST: usize = 400_000_000;
+const MOST_SLOTS: usize = 30_000_000;
 
 type Cell = [i32; 3];
 
@@ -44,15 +47,15 @@ pub struct Shape {
     /// what faces down, with its lowest point
     over: HashMap<Cell, f32>,
     /// what faces up, and all of it that is not see-through
-    floors: HashSet<Cell>,
-    flat: HashSet<Cell>,
-    walls: HashSet<Cell>,
+    floors: Cells,
+    flat: Cells,
+    walls: Cells,
     budget: Budget,
 }
 
 impl Shape {
     pub fn new(around: Box3) -> Self {
-        Shape { around, held: HashMap::new(), over: HashMap::new(), floors: HashSet::new(), flat: HashSet::new(), walls: HashSet::new(), budget: Budget::default() }
+        Shape { around, held: HashMap::new(), over: HashMap::new(), floors: Cells::default(), flat: Cells::default(), walls: Cells::default(), budget: Budget::new(MOST) }
     }
 
     /// Adds some collision.
@@ -97,7 +100,7 @@ impl Shape {
     }
 
     fn fits(&self) -> Result<()> {
-        ensure!(self.held.len() + self.over.len() + self.floors.len() + self.flat.len() + self.walls.len() <= MOST_SLOTS, "{LARGE}");
+        ensure!(self.held.len() + self.over.len() + self.floors.blocks() + self.flat.blocks() + self.walls.blocks() <= MOST_SLOTS, "{LARGE}");
         Ok(())
     }
 
@@ -243,7 +246,7 @@ impl Rooms<'_> {
     pub fn go(&self) -> Option<[f32; 3]> {
         let Shape { held, over, flat, walls, .. } = self.shape;
         let mut top: HashMap<[i32; 2], i32> = HashMap::new();
-        for c in held.keys().chain(over.keys()).chain(flat) {
+        for c in held.keys().chain(over.keys()).copied().chain(flat.iter()) {
             let z = top.entry([c[0], c[1]]).or_insert(c[2]);
             *z = (*z).max(c[2]);
         }

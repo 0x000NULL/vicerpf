@@ -4,7 +4,7 @@
 use crate::bound::{Mesh, Prim};
 use crate::place::{self, Box3};
 use anyhow::{Result, ensure};
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 /// A triangle.
 pub type Face = [[f32; 3]; 3];
@@ -20,11 +20,13 @@ const SMALLEST: f32 = 2.0;
 const LONGEST: f32 = 64.0;
 /// A thin one with more parts of a side than this is looked at in slices.
 const FEW: usize = 8;
-/// The parts to look at for one map, and the cells with something in them. A normal one has a few million parts. A side
-/// with more parts than the third number is too long for halves to be of use.
-const MOST: usize = 200_000_000;
-const MOST_CELLS: usize = 10_000_000;
-pub const MOST_SLOTS: usize = 30_000_000;
+/// The most parts to look at for the cut, and for the floors. A normal map has a few million, and one with 20 square
+/// kilometres of ground about 1,700 million.
+const MOST_NEAR: usize = 1_000_000_000;
+const MOST_FLOOR: usize = 3_000_000_000;
+/// The most blocks of cells to keep, which is about a gigabyte. That large map has 9 million.
+const MOST_BLOCKS: usize = 20_000_000;
+/// A side with more parts than this is too long for halves to be of use.
 const WIDEST: usize = 40_000;
 
 /// The cells the floors are looked up in, across and up.
@@ -110,14 +112,20 @@ fn slices(f: Face, n: usize, step: f32) -> (impl Iterator<Item = ([f32; 3], f64)
     (all, n.saturating_mul(across(1.0)))
 }
 
-/// Counts what is looked at.
-#[derive(Default)]
-pub struct Budget(usize);
+/// Counts what is looked at, up to `most`.
+pub struct Budget {
+    used: usize,
+    most: usize,
+}
 
 impl Budget {
+    pub fn new(most: usize) -> Self {
+        Budget { used: 0, most }
+    }
+
     fn take(&mut self, n: usize) -> Result<()> {
-        self.0 = self.0.saturating_add(n);
-        ensure!(self.0 <= MOST, "{LARGE}");
+        self.used = self.used.saturating_add(n);
+        ensure!(self.used <= self.most, "{LARGE}");
         Ok(())
     }
 }
@@ -151,11 +159,91 @@ pub fn look(f: &Face, step: f32, budget: &mut Budget, skip: impl Fn(&Face) -> bo
     Ok(())
 }
 
+/// A set of cells that takes little memory: a bit for each cell, in blocks of 4 by 4 by 4.
+#[derive(Default)]
+pub struct Cells {
+    /// where the bits of a block are
+    blocks: HashMap<[i32; 3], u32>,
+    bits: Vec<u64>,
+    /// the last block something went in, as the next cell is mostly in it too
+    last: Option<([i32; 3], u32)>,
+}
+
+/// The block of a cell, and its bit there.
+fn block(c: [i32; 3]) -> ([i32; 3], u64) {
+    (c.map(|c| c >> 2), 1 << (c[0] & 3 | (c[1] & 3) << 2 | (c[2] & 3) << 4))
+}
+
+impl Cells {
+    /// True when it was not there yet.
+    pub fn insert(&mut self, c: [i32; 3]) -> bool {
+        let (key, bit) = block(c);
+        let at = match self.last {
+            Some((k, at)) if k == key => at,
+            _ => *self.blocks.entry(key).or_insert(self.bits.len() as u32),
+        };
+        self.last = Some((key, at));
+        if at as usize == self.bits.len() {
+            self.bits.push(0);
+        }
+        let bits = &mut self.bits[at as usize];
+        let new = *bits & bit == 0;
+        *bits |= bit;
+        new
+    }
+
+    fn bits(&self, block: &[i32; 3]) -> u64 {
+        self.blocks.get(block).map_or(0, |at| self.bits[*at as usize])
+    }
+
+    pub fn contains(&self, c: &[i32; 3]) -> bool {
+        let (key, bit) = block(*c);
+        self.bits(&key) & bit != 0
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = [i32; 3]> + '_ {
+        self.blocks.iter().flat_map(move |(key, at)| {
+            let bits = self.bits[*at as usize];
+            (0..64).filter(move |i| bits >> i & 1 == 1).map(move |i| std::array::from_fn(|k| key[k] * 4 + (i >> (2 * k) & 3)))
+        })
+    }
+
+    pub fn blocks(&self) -> usize {
+        self.bits.len()
+    }
+
+    /// The highest one in the column of `top`, from there down to `low`.
+    fn highest(&self, top: [i32; 3], low: i32) -> Option<i32> {
+        let (mut key, _) = block(top);
+        let mut bits = self.bits(&key);
+        (low..=top[2]).rev().find(|z| {
+            let (k, bit) = block([top[0], top[1], *z]);
+            if k != key {
+                (key, bits) = (k, self.bits(&k));
+            }
+            bits & bit != 0
+        })
+    }
+
+    /// Is one of them from `low` to `high`?
+    fn any(&self, low: [i32; 3], high: [i32; 3]) -> bool {
+        let inside = |key: &[i32; 3], bits: u64| {
+            (0..64).any(|i| bits >> i & 1 == 1 && (0..3).all(|k| (low[k]..=high[k]).contains(&(key[k] * 4 + (i >> (2 * k) & 3)))))
+        };
+        let (a, b) = (low.map(|c| c >> 2), high.map(|c| c >> 2));
+        // the shorter way: the blocks of the box, or all there are
+        if (0..3).map(|k| (f64::from(b[k]) - f64::from(a[k]) + 1.0).max(0.0)).product::<f64>() > self.blocks.len() as f64 {
+            return self.blocks.iter().any(|(key, at)| inside(key, self.bits[*at as usize]));
+        }
+        (a[0]..=b[0]).any(|x| (a[1]..=b[1]).any(|y| (a[2]..=b[2]).any(|z| inside(&[x, y, z], self.bits(&[x, y, z])))))
+    }
+}
+
 /// Where the mod shows something.
 pub struct Near {
-    cells: HashSet<[i32; 3]>,
+    cells: Cells,
     /// those and the ones next to them
-    close: HashSet<[i32; 3]>,
+    close: Cells,
     around: Box3,
     /// the boxes of the ground: what is away from all of them does not count
     of: Vec<Box3>,
@@ -178,20 +266,28 @@ pub fn box_of(f: &Face) -> Box3 {
 impl Near {
     /// For ground in the boxes `of`.
     pub fn new(of: Vec<Box3>) -> Self {
-        Near { cells: HashSet::new(), close: HashSet::new(), around: place::NOTHING, of, budget: Budget::default() }
+        Near { cells: Cells::default(), close: Cells::default(), around: place::NOTHING, of, budget: Budget::new(MOST_NEAR) }
     }
 
+    /// Adds something the mod shows.
     pub fn add(&mut self, f: &Face) -> Result<()> {
+        self.add_in(f, &([f32::MIN; 3], [f32::MAX; 3]))
+    }
+
+    /// Adds what of `f` is over or under the box `b`, or in it.
+    pub fn add_in(&mut self, f: &Face, b: &Box3) -> Result<()> {
         let Near { cells, close, around, of, budget } = self;
         look(f, STEP, budget, |f| of.iter().all(|b| away(b, &box_of(f))), |p, _| {
             let c = cell(p);
-            if cells.insert(c) {
+            if (0..2).all(|k| (b.0[k]..=b.1[k]).contains(&p[k])) && cells.insert(c) {
                 let by = |i: i32| [c[0].saturating_add(i % 3 - 1), c[1].saturating_add(i / 3 % 3 - 1), c[2].saturating_add(i / 9 - 1)];
-                close.extend((0..27).map(by));
+                (0..27).for_each(|i| {
+                    close.insert(by(i));
+                });
                 *around = place::join(*around, (c.map(|c| c as f32 * CELL), c.map(|c| (c as f32 + 1.0) * CELL)));
             }
         })?;
-        ensure!(self.cells.len() <= MOST_CELLS, "{LARGE}");
+        ensure!(self.close.blocks() <= MOST_BLOCKS, "{LARGE}");
         Ok(())
     }
 
@@ -209,8 +305,7 @@ impl Near {
         if self.outside(b) {
             return false;
         }
-        let (low, high) = (cell(b.0), cell(b.1));
-        self.cells.iter().any(|c| (0..3).all(|k| c[k] >= low[k].saturating_sub(1) && c[k] <= high[k].saturating_add(1)))
+        self.close.any(cell(b.0), cell(b.1))
     }
 
     /// Puts what stays of the triangle `t` in `out`, and new corners in `positions`. True when it stays whole.
@@ -304,10 +399,15 @@ fn top(p: &Prim, positions: &[[f32; 3]], out: &mut Vec<Face>) {
 }
 
 /// Where there is something to stand on.
-#[derive(Default)]
 pub struct Ground {
-    cells: HashSet<[i32; 3]>,
+    cells: Cells,
     budget: Budget,
+}
+
+impl Default for Ground {
+    fn default() -> Self {
+        Ground { cells: Cells::default(), budget: Budget::new(MOST_FLOOR) }
+    }
 }
 
 pub fn slot(p: [f32; 3]) -> [i32; 3] {
@@ -320,15 +420,14 @@ impl Ground {
         look(f, COLUMN / 2.0, budget, |_| false, |p, _| {
             cells.insert(slot(p));
         })?;
-        ensure!(self.cells.len() <= MOST_SLOTS, "{LARGE}");
+        ensure!(self.cells.blocks() <= MOST_BLOCKS, "{LARGE}");
         Ok(())
     }
 
     /// Is something right under `p`? And is it no more than `CLOSE` below?
     fn holds(&self, p: [f32; 3]) -> [bool; 2] {
         let level = |by: f32| slot([p[0], p[1], p[2] + by]);
-        let [x, y, top] = level(ABOVE);
-        let first = (level(-BELOW)[2]..=top).rev().find(|z| self.cells.contains(&[x, y, *z]));
+        let first = self.cells.highest(level(ABOVE), level(-BELOW)[2]);
         [first.is_some(), first.is_some_and(|z| z >= level(-CLOSE)[2])]
     }
 
@@ -339,7 +438,7 @@ impl Ground {
         if size == 0.0 || up < FLOOR {
             return Ok([0.0; 3]);
         }
-        let (mut bare, mut budget) = ([0.0_f64; 2], std::mem::take(&mut self.budget));
+        let (mut bare, mut budget) = ([0.0_f64; 2], std::mem::replace(&mut self.budget, Budget::new(0)));
         let looked = look(f, COLUMN, &mut budget, |_| false, |p, share| {
             for (bare, held) in bare.iter_mut().zip(self.holds(p)) {
                 *bare += if held { 0.0 } else { share };
@@ -479,7 +578,7 @@ mod tests {
         let f = [[0.1, 0.1, 5.0], [400.1, 0.1, 5.0], [400.1, 0.2, 5.0]];
         let mut g = Ground::default();
         g.add(&f).unwrap();
-        assert!(g.budget.0 < 40_000, "{}", g.budget.0);
+        assert!(g.budget.used < 40_000, "{}", g.budget.used);
         let [all, bare, _] = g.under(&f).unwrap();
         assert!((all - 20.0).abs() < 0.01 && bare == 0.0, "{all} {bare}");
         // the half of it that has nothing under it
@@ -494,10 +593,62 @@ mod tests {
     fn what_is_away_from_the_ground_takes_no_room() {
         let mut n = Near::new(vec![([0.0; 3], [10.0, 10.0, 1.0])]);
         n.add(&[[-3000.0, -3000.0, 0.5], [5000.0, -3000.0, 0.5], [-3000.0, 5000.0, 0.5]]).unwrap();
-        assert!((200..40_000).contains(&n.cells.len()), "{}", n.cells.len());
+        assert!((10..3_000).contains(&n.cells.blocks()), "{}", n.cells.blocks());
         assert!((0..100).all(|i| n.has([i as f32 / 10.0, 5.0, 0.5])));
         n.add(&[[0.0, 0.0, 90.0], [9.0, 0.0, 90.0], [0.0, 9.0, 90.0]]).unwrap();
         assert!(!n.has([1.0, 1.0, 90.0]));
+    }
+
+    #[test]
+    fn cells_are_a_set() {
+        let (mut c, mut all) = (Cells::default(), std::collections::HashSet::new());
+        // spread over both sides of zero, some of them twice
+        for i in 0..4_000_i32 {
+            let p = [i * 7 % 23 - 11, i * 5 % 19 - 9, i * 3 % 13 - 6];
+            assert_eq!(c.insert(p), all.insert(p));
+        }
+        let mut l: Vec<_> = c.iter().collect();
+        l.sort_unstable();
+        let mut want: Vec<_> = all.iter().copied().collect();
+        want.sort_unstable();
+        assert_eq!(l, want);
+        for x in -13..14 {
+            for y in -11..12 {
+                assert!((-8..9).all(|z| c.contains(&[x, y, z]) == all.contains(&[x, y, z])));
+                let first = (-5..=4).rev().find(|z| all.contains(&[x, y, *z]));
+                assert_eq!(c.highest([x, y, 4], -5), first, "{x} {y}");
+            }
+        }
+        let mut one = Cells::default();
+        one.insert([-5, 6, 7]);
+        for (low, high, is) in [([-5, 6, 7], [-5, 6, 7], true), ([-900; 3], [900; 3], true), ([-4, 6, 7], [90, 90, 90], false), ([-9, 7, 0], [0, 9, 9], false), ([0; 3], [-1; 3], false)] {
+            assert_eq!(one.any(low, high), is, "{low:?} {high:?}");
+        }
+        for end in [[i32::MAX; 3], [i32::MIN; 3]] {
+            one.insert(end);
+            assert!(one.contains(&end) && one.any(end, end));
+        }
+    }
+
+    #[test]
+    fn only_what_is_over_or_under_the_box_is_added() {
+        let mut n = Near::new(vec![([-1e6; 3], [1e6; 3])]);
+        // 40 m of glass, and the mod shows something in the first 10 m
+        n.add_in(&[[0.0, 0.0, 9.0], [40.0, 0.0, 9.0], [0.0, 40.0, 9.0]], &([0.0; 3], [10.0, 10.0, 3.0])).unwrap();
+        assert!(n.has([5.0, 5.0, 9.0]) && !n.has([13.0, 5.0, 9.0]) && !n.has([5.0, 13.0, 9.0]));
+    }
+
+    #[test]
+    fn a_large_map_fits() {
+        // a floor and its ground, a 250th of 20 square kilometres
+        let f = |z: f32| [[0.0, 0.0, z], [400.0, 0.0, z], [0.0, 400.0, z]];
+        let (mut n, mut g) = (Near::new(vec![([0.0; 3], [400.0, 400.0, 1.0])]), Ground::default());
+        n.add(&f(0.5)).unwrap();
+        g.add(&f(0.0)).unwrap();
+        let [all, bare, _] = g.under(&f(0.1)).unwrap();
+        assert!((all - 80_000.0).abs() < 1.0 && bare == 0.0, "{all} {bare}");
+        assert!(n.budget.used * 250 < MOST_NEAR && g.budget.used * 250 < MOST_FLOOR, "{} {}", n.budget.used, g.budget.used);
+        assert!(n.close.blocks() * 250 < MOST_BLOCKS && g.cells.blocks() * 250 < MOST_BLOCKS, "{} {}", n.close.blocks(), g.cells.blocks());
     }
 
     #[test]

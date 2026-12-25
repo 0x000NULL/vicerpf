@@ -1260,9 +1260,12 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Added> {
     let boxes = grounds.iter().filter(|g| cut && g.3).filter_map(|(_, path, spot, _)| zbn::reaches(&std::fs::read(path).ok()?, &spot.matrix()).ok());
     let mut near = Near::new(boxes.collect());
     for s in stands.iter().filter(|_| cut) {
-        // you can stand on glass too, so what is left out counts
-        for f in props.get(&s.model).into_iter().flatten().flat_map(|p| &p.faces).chain(unseen.get(&s.model).into_iter().flatten()) {
-            near.add(&f.map(|v| put(s, &spot, v))).context("the mod's ground can't be cut to its models: --whole-ground keeps all of it")?;
+        // you can stand on glass too, so what is left out counts, but only where the mod shows something
+        let shown = props.get(&s.model).into_iter().flatten().flat_map(|p| &p.faces).map(|f| (f, false));
+        for (f, left_out) in shown.chain(unseen.get(&s.model).into_iter().flatten().map(|f| (f, true))) {
+            let f = f.map(|v| put(s, &spot, v));
+            let added = if left_out { near.add_in(&f, &b) } else { near.add(&f) };
+            added.context("the mod's ground can't be cut to its models: --whole-ground keeps all of it")?;
         }
     }
     let (mut held, mut ground, mut gone) = (Vec::new(), (0.0, 0.0), 0);
