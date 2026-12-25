@@ -19,8 +19,8 @@
 //!   matrix each +0x78, count u16 +0xA0. 4 and 8 are meshes laid out as GTA VI's (src/bound.rs), but a primitive's type
 //!   is the low 3 bits of its first byte. A material is a u64 (+0xF0), and its number is the low byte.
 //!
-//! shortcut: static models only, the most detailed level only, and no vertex colours. Weights and bones come with the
-//! first model that needs them.
+//! shortcut: static models only, the most detailed level only, and no vertex colours but those that pick the
+//! picture of ground. Weights and bones come with the first model that needs them.
 
 use crate::bound::{place, then, IDENTITY};
 use crate::gta5::u32_at;
@@ -129,7 +129,7 @@ pub fn read(d: &[u8], name: &str) -> Result<Model> {
 }
 
 fn read_blocks(r: &R, name: &str) -> Result<Model> {
-    let maps = shaders(r)?;
+    let (maps, layers) = shaders(r)?;
     let list = r.ptr(0x50)?.context("it has no detailed level")?;
     let models = r.ptr(list)?.context("its detailed level has no models")?;
     let (mut geometries, mut seen) = (Vec::new(), Seen::default());
@@ -145,10 +145,16 @@ fn read_blocks(r: &R, name: &str) -> Result<Model> {
         let of = r.ptr(at + 0x20)?.with_context(|| format!("model {m} does not say which shaders its {count} geometries have"))?;
         ensure!(geometries.len() + count <= MOST_GEOMETRIES, "it has more than {MOST_GEOMETRIES} geometries");
         for g in 0..count {
-            let read = r.ptr(list + 8 * g)?.context("it is missing").and_then(|o| geometry(r, o, r.u16(of + 2 * g)? as usize, &mut seen));
-            let read = read.with_context(|| format!("model {m}, geometry {g}"))?;
-            ensure!(read.shader < maps.len(), "model {m}, geometry {g} has shader {}, of {}", read.shader, maps.len());
-            geometries.push(read);
+            let read = r.ptr(list + 8 * g)?.context("it is missing").and_then(|o| Ok((geometry(r, o, r.u16(of + 2 * g)? as usize, &mut seen)?, o)));
+            let (read, o) = read.with_context(|| format!("model {m}, geometry {g}"))?;
+            let of = layers.get(read.shader).with_context(|| format!("model {m}, geometry {g} has shader {}, of {}", read.shader, layers.len()))?;
+            match of {
+                Some(of) => {
+                    let colours = part(r, o, 5, &mut seen).with_context(|| format!("model {m}, geometry {g}"))?;
+                    geometries.extend(by_layer(read, colours.filter(|c| c.0 == 8 || c.0 == 9).map(|c| c.1), of));
+                }
+                None => geometries.push(read),
+            }
         }
     }
     let mut collision = Collision::default();
@@ -176,12 +182,71 @@ fn read_blocks(r: &R, name: &str) -> Result<Model> {
     Ok(Model { drawable, maps, collision, lights, left })
 }
 
-/// Each shader's diffuse texture and normal map, by name.
+/// Which map each picture of a shader for ground is, None for one it does not have.
+type Layers = [Option<usize>; 4];
+
+/// Each shader's diffuse texture and normal map, by name, and its layers when it is one for GTA V's ground. Such a
+/// shader has up to four of each instead of one. The first it has takes the shader's place, the others come after the last
+/// shader.
 #[allow(clippy::type_complexity)]
-pub(crate) fn shaders(r: &R) -> Result<Vec<(Option<String>, Option<String>)>> {
-    let (diffuse, bump) = (joaat("DiffuseSampler"), joaat("BumpSampler"));
+fn shaders(r: &R) -> Result<(Vec<(Option<String>, Option<String>)>, Vec<Option<Layers>>)> {
+    let one = ["DiffuseSampler", "BumpSampler"].map(joaat);
+    let layer: [[u32; 2]; 4] = std::array::from_fn(|i| ["TextureSampler", "BumpSampler"].map(|n| joaat(&format!("{n}_layer{i}"))));
     let named = |s: &Shader, map: u32| s.textures.iter().rev().find(|t| t.0 == map).map(|t| t.1.clone());
-    Ok(shaders_of(r, 0, |map| map == diffuse || map == bump, &mut 0)?.iter().map(|s| (named(s, diffuse), named(s, bump))).collect())
+    let all = shaders_of(r, 0, |map| one.contains(&map) || layer.as_flattened().contains(&map), &mut 0)?;
+    let mut maps: Vec<_> = all.iter().map(|s| (named(s, one[0]), named(s, one[1]))).collect();
+    let mut layers = vec![None; all.len()];
+    for (i, s) in all.iter().enumerate().filter(|&(_, s)| named(s, one[0]).is_none()) {
+        let mut of: Layers = [None; 4];
+        for (o, l) in of.iter_mut().zip(layer) {
+            let Some(picture) = named(s, l[0]) else { continue };
+            let map = (Some(picture), named(s, l[1]));
+            if maps[i].0.is_none() {
+                (maps[i], *o) = (map, Some(i));
+            } else {
+                *o = Some(maps.len());
+                maps.push(map);
+            }
+        }
+        layers[i] = maps[i].0.is_some().then_some(of);
+    }
+    Ok((maps, layers))
+}
+
+/// Ground of GTA V, one geometry for each of its pictures. The second colour of a corner says how much it has of each:
+/// blue goes from the first picture to the second and from the third to the fourth, green from those two to these. A prop
+/// has one picture, so each triangle gets the one it has most of.
+fn by_layer(g: Geometry, colours: Option<Vec<&[u8]>>, of: &Layers) -> Vec<Geometry> {
+    let share = |v: u32| {
+        let [green, blue] = colours.as_ref().map_or([0; 2], |c| [1, 2].map(|k| u32::from(c[v as usize][k])));
+        [(255 - green) * (255 - blue), (255 - green) * blue, green * (255 - blue), green * blue]
+    };
+    let mut parts: [Vec<u32>; 4] = Default::default();
+    for t in g.indices.chunks_exact(3) {
+        let l = [share(t[0]), share(t[1]), share(t[2])];
+        let has = |k: &usize| l.iter().map(|s| s[*k]).sum::<u32>();
+        // the first of two that are the same
+        let most = (0..4).rev().filter(|k| of[*k].is_some()).max_by_key(has).unwrap_or(0);
+        parts[most].extend(t);
+    }
+    let own = |(k, corners): (usize, Vec<u32>)| {
+        let (mut new, mut old) = (HashMap::new(), Vec::new());
+        let indices = corners.iter().map(|&v| *new.entry(v).or_insert_with(|| {
+            old.push(v as usize);
+            old.len() as u32 - 1
+        })).collect();
+        Geometry {
+            positions: old.iter().map(|&v| g.positions[v]).collect(),
+            uvs: g.uvs.as_ref().map(|l| old.iter().map(|&v| l[v]).collect()),
+            normals: if g.normals.is_empty() { Vec::new() } else { old.iter().map(|&v| g.normals[v]).collect() },
+            more_uvs: Vec::new(),
+            shader: of[k].unwrap_or(g.shader),
+            joints: Vec::new(),
+            weights: Vec::new(),
+            indices,
+        }
+    };
+    parts.into_iter().enumerate().filter(|p| !p.1.is_empty()).map(own).collect()
 }
 
 /// The shaders of the drawable at `drawable`, with the textures of the parameters whose names' joaat `want` takes.
@@ -271,8 +336,8 @@ pub(crate) fn geometry(r: &R, o: usize, shader: usize, seen: &mut Seen) -> Resul
     Ok(Geometry { positions, uvs, more_uvs: Vec::new(), normals, indices, shader, joints: Vec::new(), weights: Vec::new() })
 }
 
-/// The second set of texture coordinates of a geometry `geometry` has read, None when it has none.
-pub(crate) fn second_uvs(r: &R, o: usize, seen: &mut Seen) -> Result<Option<Vec<[f32; 2]>>> {
+/// Part `k` of each vertex of a geometry `geometry` has read: its type, and the vertex from there on. None when it has none.
+fn part<'a>(r: &'a R, o: usize, k: usize, seen: &mut Seen) -> Result<Option<(u8, Vec<&'a [u8]>)>> {
     let vb = r.ptr(o + 0x18)?.context("it has no vertices")?;
     let (stride, n) = (r.u16(vb + 8)? as usize, r.u32(vb + 0x18)? as usize);
     let data = match r.ptr(vb + 0x10)? {
@@ -282,11 +347,17 @@ pub(crate) fn second_uvs(r: &R, o: usize, seen: &mut Seen) -> Result<Option<Vec<
     let decl = r.ptr(vb + 0x30)?.context("its vertices have no layout")?;
     let (parts, size) = layout(r.u32(decl)?, r.u32(decl + 8)? as u64 | (r.u32(decl + 12)? as u64) << 32)?;
     ensure!(size == stride, "its vertices take {stride} bytes each, and their layout says {size}");
-    let Some((at, 5)) = parts[7] else { return Ok(None) };
+    let Some((at, t)) = parts[k] else { return Ok(None) };
     let vertices = r.bytes(data, n * stride)?;
     seen.spend(r, vertices.len())?;
+    Ok(Some((t, vertices.chunks_exact(stride).map(|v| &v[at..]).collect())))
+}
+
+/// The second set of texture coordinates of a geometry `geometry` has read, None when it has none.
+pub(crate) fn second_uvs(r: &R, o: usize, seen: &mut Seen) -> Result<Option<Vec<[f32; 2]>>> {
+    let Some((5, l)) = part(r, o, 7, seen)? else { return Ok(None) };
     let f = |v: &[u8], at: usize| f32::from_le_bytes(v[at..at + 4].try_into().unwrap());
-    Ok(Some(vertices.chunks_exact(stride).map(|v| [f(v, at), f(v, at + 4)]).collect()))
+    Ok(Some(l.into_iter().map(|v| [f(v, 0), f(v, 4)]).collect()))
 }
 
 impl Collision {
@@ -547,7 +618,7 @@ pub(crate) mod tests {
         for (n, good) in [(20u16, true), (0xFFFF, false)] {
             put(&mut v, group + 0x18, &n.to_le_bytes());
             match shaders(&R { d: &v, virt: v.len() }) {
-                Ok(all) => assert!(good && all.len() == 20 && all[19] == (Some("a".repeat(255)), None)),
+                Ok((all, _)) => assert!(good && all.len() == 20 && all[19] == (Some("a".repeat(255)), None)),
                 Err(e) => assert!(!good && format!("{e:#}").contains("name the same textures over and over")),
             }
         }
@@ -696,6 +767,49 @@ pub(crate) mod tests {
         assert_eq!(c.positions, [[101.0, 2.0, 3.0], [103.0, 2.0, 3.0], [101.0, -1.0, 3.0]]);
         assert_eq!(c.triangles, [([0, 1, 2], 0x38)]);
         assert_eq!(c.left, BTreeMap::from([("box", 1), ("sphere", 1)]));
+    }
+
+    /// GTA V's ground has a picture per layer, and a triangle gets the one its corners have most of.
+    #[test]
+    fn ground_gets_the_picture_it_has_most_of() {
+        let (mut v, p) = made();
+        let swap = |v: &mut Vec<u8>, from: &[u8], to: &[u8]| {
+            let l: Vec<usize> = (0..=v.len() - from.len()).filter(|&at| v[at..].starts_with(from)).collect();
+            assert_eq!(l.len(), 2);
+            for at in l {
+                put(v, at, to);
+            }
+        };
+        for (from, to) in [("DiffuseSampler", "TextureSampler_layer1"), ("BumpSampler", "TextureSampler_layer3")] {
+            swap(&mut v, &joaat(from).to_le_bytes(), &joaat(to).to_le_bytes());
+        }
+        let colours = |v: &mut Vec<u8>, l: [[u8; 2]; 4]| {
+            for (at, (x, y)) in [16.0_f32, 32.0].iter().flat_map(|z| [(0.0, 0.0), (2.0, 0.0), (2.0, 3.0), (0.0, 3.0)].map(|c| (*z, c))) {
+                let corner = floats(&[x, y, at, 0.0, 0.0, 1.0]);
+                let o = (0..v.len()).find(|&o| v[o..].starts_with(&corner)).unwrap();
+                let [green, blue] = l[[(0.0, 0.0), (2.0, 0.0), (2.0, 3.0), (0.0, 3.0)].iter().position(|c| *c == (x, y)).unwrap()];
+                put(v, o + 24, &[0, green, blue, 255]);
+            }
+        };
+        let of = |v: &[u8]| {
+            let m = read(&ytd::resource(YDR, v.to_vec(), p.clone()), "x").unwrap();
+            m.drawable.geometries.iter().map(|g| (m.maps[g.shader].0.clone().unwrap(), g.positions.clone(), g.indices.clone())).collect::<Vec<_>>()
+        };
+        let [a, b, c, d] = [[0.0, 0.0, 32.0], [2.0, 0.0, 32.0], [2.0, 3.0, 32.0], [0.0, 3.0, 32.0]];
+        // without the second colour all of it is the first picture there is
+        let l = of(&v);
+        assert_eq!((l.len(), &l[1]), (2, &("Planks".to_string(), vec![a, b, c, d], vec![0, 1, 2, 0, 2, 3])));
+        // the colours are the second ones now. The first and the third corner are in both triangles
+        swap(&mut v, &[0x59u32, 36].map(u32::to_le_bytes).concat(), &0x69u32.to_le_bytes());
+        colours(&mut v, [[0, 255], [0, 255], [255, 255], [255, 255]]);
+        let l = of(&v);
+        assert_eq!(l.iter().map(|g| g.0.as_str()).collect::<Vec<_>>(), ["far_away", "far_?bump", "Planks", "odd"]);
+        assert_eq!((&l[2].1, &l[2].2, &l[3].1, &l[3].2), (&vec![a, b, c], &vec![0, 1, 2], &vec![a, c, d], &vec![0, 1, 2]));
+        // green alone is the third picture, which this one has not
+        colours(&mut v, [[255, 100]; 4]);
+        assert_eq!(of(&v).iter().map(|g| g.0.as_str()).collect::<Vec<_>>(), ["far_?bump", "odd"]);
+        colours(&mut v, [[100, 255]; 4]);
+        assert_eq!(of(&v).iter().map(|g| g.0.as_str()).collect::<Vec<_>>(), ["far_away", "Planks"]);
     }
 
     /// Every texture is accounted for: written, named with why it was left out, or somewhere else.

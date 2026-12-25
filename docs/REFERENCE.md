@@ -1670,6 +1670,8 @@ vicerpf gta5 addon-map "C:\Mods\my place" --game "C:\Games\GTA6" --name my_place
 - Every part of a model with a picture of its own becomes one prop. Glass, decals, leaves, railings and other parts
   that are see-through or have holes are left out, because a prop's picture is solid. A solid part whose
   picture isn't in the mod is plain grey, and the command names those pictures.
+- GTA V blends up to four pictures on its ground. A prop has one, so each triangle gets the one it has most of, and you
+  see hard edges between them. `gta5 model` does the same.
 - Models that are GTA V's own are left out. Many maps are built from those, so a mod can lose most of itself. Models in a
   `.ydd` or a `.yft` are not converted yet.
 - To have those too, export them from your own GTA V with a tool such as OpenIV, and give the folder with `--gta5`. It

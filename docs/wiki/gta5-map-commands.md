@@ -128,6 +128,7 @@ my_place is in my_place: 14 new props, placed 42 times, 11 pictures, 1 collision
 - 100,000 things in the maps, and 100,000 placed props.
 - 4,096 collision files and 512 MB of collision. An interior has a copy for each place it stands.
 - A prop has up to 65,536 vertices and 65,535 triangles. Each part of a model with its own picture becomes a prop.
+- GTA V blends up to four pictures on its ground. A prop has one, so each triangle gets the one it has most of, and you see hard edges between them.
 - Pictures are read up to 8192x8192 and come out at 2048x2048 at most.
 - Glass, decals, leaves, railings and other see-through parts are left out. So are doors that open, sounds and water, and all lights that don't get [a lamp](#lamps).
 - Models in a `.ydd` or `.yft`, far stand-ins, models that show only at some hours, and parts of an interior that are off at the start are left out.
