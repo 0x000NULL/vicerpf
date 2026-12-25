@@ -1934,8 +1934,9 @@ and walked with no stretched limbs.
   Pieces that share a picture of colours get the bumps of the first one that has some. A badge or a logo
   without one is smooth too, also where the cloth under it has folds.
 - `addon-ped` takes the shine from the mod's pictures for it (the textures of `SpecSampler`), in the same places as the
-  colours too. Not seen in game yet. Where such a picture is bright in red the ped is less rough. Skin, which has
-  a blue far over its green there, is never shinier than on the game's own peds. The green, which is how sharp a
+  colours too. Seen in game under larp (2026-12-25) on four peds, three of them with bare skin. Where such a picture is
+  bright in red the ped is less rough. Skin, which has a blue far over its green there, is kept about as dull as on the
+  game's own peds. It can still look wet when the mod's picture is grey there. The green, which is how sharp a
   highlight is, and the numbers of the shader aren't used, and nothing is metal. If the `.ytd` doesn't have the picture the
   piece is dull, and the command says which one is missing. With no such picture at all the ped is dull all over.
 - A shirt can still poke through the jacket over it when the mod has no `.ymt` for the ped, or the `.ymt` does not say that
