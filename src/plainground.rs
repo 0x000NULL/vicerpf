@@ -49,7 +49,7 @@ fn open(held: &Cells, drawn: &Cells) -> Cells {
         let z = top.entry([c[0], c[1]]).or_insert(c[2]);
         *z = (*z).max(c[2]);
     }
-    let low = |c: &Cell| HEAD.into_iter().map(|k| [c[0], c[1], c[2] + k]).any(|n| held.contains(&n) || drawn.contains(&n));
+    let low = |c: &Cell| HEAD.map(|k| [c[0], c[1], c[2] + k]).any(|n| held.contains(&n) || drawn.contains(&n));
     // what is not in the open so far, and how far in under something low the ones of it are that are reached
     let (mut rest, mut out, mut far) = (Cells::default(), Cells::default(), CellMap::<Cell, u8>::default());
     // the ones to go on from, by how far in they are: the least first, so that none comes up more than a few times

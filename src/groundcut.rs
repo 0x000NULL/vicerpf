@@ -388,7 +388,7 @@ impl Pits {
                 }
             };
             // a high wall has cells over the ground beside it, so the sides count once each and not where the piece goes on
-            edge.retain(|c, near| *near || !columns.contains(&[c[0] + [1, -1, 0, 0][c[2] as usize], c[1] + [0, 0, 1, -1][c[2] as usize], 0]));
+            edge.retain(|c, near| *near || !columns.contains(&[c[0].saturating_add([1, -1, 0, 0][c[2] as usize]), c[1].saturating_add([0, 0, 1, -1][c[2] as usize]), 0]));
             if ends && edge.values().filter(|near| **near).count() * 2 > edge.len() { &mut pits } else { &mut large }.extend(l);
         }
         pits

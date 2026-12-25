@@ -1109,7 +1109,7 @@ fn lamps(zmap: &(Vec<u8>, u64), ztyp: &(Vec<u8>, u64), stock: &(Vec<u8>, u64), s
 
 /// A plain grey surface over the ground of `held` that shows nothing in `shape`, which gets it too: its props, and the files
 /// that place them, seen from `lod` metres. `zmap` and `ztyp` are files of the game to start from.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn plain_ground(set: &str, held: &[Face], shape: &mut Shape, lod: f32, donor: &(Vec<u8>, u64), zmap: &(Vec<u8>, u64), ztyp: &(Vec<u8>, u64), had: &HashMap<u32, String>, picture: &str) -> Result<(Vec<Piece>, Vec<(String, Vec<u8>)>)> {
     let surface = plainground::surface(held, &shape.bare())?;
     let (mut out, mut known) = (Vec::new(), HashMap::new());
