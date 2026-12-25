@@ -269,6 +269,10 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
         // the offsets that make the shared head one person's (src/faceshape.rs)
         write(&with_ext(base, "json"), crate::faceshape::to_json(&crate::faceshape::read(data, virt as usize)?).as_bytes())?;
         n.json += 1;
+    } else if crate::movenet::is_network(data) {
+        // an animation network: its state machines, clips and blends (src/movenet.rs)
+        write(&with_ext(base, "json"), crate::movenet::to_json(data, dict)?.as_bytes())?;
+        n.json += 1;
     } else if crate::menu::is_menu(data) {
         // a Flash movie under another first word (src/menu.rs)
         write(&with_ext(base, "swf"), &crate::menu::to_swf(data)?)?;

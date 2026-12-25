@@ -3,6 +3,7 @@
 //! padding, values not shown) stays as it was, and an unedited file gives the entry's own bytes.
 //!
 //! - `<entry>.json` (text table): texts by label, `texttable::apply`.
+//! - `<entry>.json` (animation network, `.mrf`): the file written again from the JSON, `movenet::from_json`.
 //! - `<entry>.xml` (PSIN data, or a PSO resource that is not a text table): values, written in place,
 //!   `pso::apply`.
 //! - `<entry>.xml` (RBF0 data): the file written again from the XML, `rbf::apply`.
@@ -94,6 +95,9 @@ pub fn entry(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
             crate::rbf::apply(&xml).with_context(|| name.to_string())
         }
         _ if files.iter().filter(|f| f.0 == ".glb").count() > 1 => bail!("{name}: more than one .glb file for this entry ({}); only one can be applied", files.iter().map(|f| f.1.display().to_string()).collect::<Vec<_>>().join(", ")),
+        [(m, p)] if m == ".json" && crate::movenet::is_network(data) => {
+            crate::movenet::from_json(&utf8(&read(p)?, p)?).with_context(|| format!("{name}: {}", p.display()))
+        }
         [(m, p)] if m == ".swf" && crate::menu::is_menu(data) => {
             crate::menu::from_swf(data, &read(p)?).with_context(|| format!("{name}: {}", p.display()))
         }

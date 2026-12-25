@@ -49,6 +49,7 @@ fn quiet() -> bool {
 }
 mod modpack;
 mod menu;
+mod movenet;
 mod model;
 mod modeledit;
 mod mods;

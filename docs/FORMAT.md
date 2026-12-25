@@ -815,7 +815,7 @@ other PSO resources) does not apply to them, and vicerpf lists them:
 
 | Type | Extension | Holds | Entries | Store: constructor, handler vtable | Place function (slot +0x18) | vicerpf |
 |---|---|---|---|---|---|---|
-| 64 | mrf | files: `MoVE`, version 19 and a header of eight u32; the store reads them from memory (Types 64, 104 and 105 below) | 443 files | 0x145BBBC60, 0x1461CF240 (0x145BBBC00) | 0x1423C74A0 | lists |
+| 64 | mrf | files: `MoVE`, version 19 and a header of eight u32; the store reads them from memory (Types 64, 104 and 105, and Animation network, below) | 443 files | 0x145BBBC60, 0x1461CF240 (0x145BBBC00) | 0x1423C74A0 | JSON, both ways (src/movenet.rs) |
 | 65 | cut | no entry | none | none | | |
 | 66 | gfx | files: menus, Flash movies with another first word (Type 66 and Menus below) | 87 files | 0x145C6C4C0, 0x1465689A0 (0x145C6C480) | 0x144033BD0 | SWF, both ways (src/menu.rs) |
 | 67 | zcd | a resource (Type 67 and Clips below) | 62,384 resources | 0x145BADF30, 0x1461CE500 (0x145BADE10) | 0x14023C3F0 | JSON (src/animdict.rs); takes an edited glTF back |
@@ -1535,7 +1535,7 @@ entries at +0xC8 too (Type 14 above).
 - Type 64 (all 443: 324 in anim.rpf, 119 in story000.rpf; 114 to 71,099 bytes): 0x1414E8550 reads eight
   u32 (0x142111C10) and wants `MoVE`, 19, and 0 at +0x08 and at +0x10 (0x1414E859C to 0x1414E85C3); it
   keeps +0x14 and allocates +0x18 + +0x1C - 12 bytes, then reads counts and arrays of u32 from +0x20. The
-  20 read have the four values. Beyond the header it is not decoded.
+  20 read have the four values. What is in it: Animation network (type 64), below.
 - Type 104 (all 1,476 in one archive of levels.rpf; 32 to 32,766 bytes): 0x1414E8340 reads 8 bytes; the
   byte +0x02 is the number of parts (1 to 4), and bit 0 of the byte +0x00 picks the part reader
   (0x1414E8470, else 0x142985B40). 0x1414E8470 reads 24 bytes, then (u16 +0x0A - u16 +0x08) records of
@@ -1549,6 +1549,40 @@ entries at +0xC8 too (Type 14 above).
   In the 20 read: `PAMH` at +0x00 (the reader does not test it), a 64 x 64 grid, a box 512 by 512 (8 a
   cell) from -302 to 404 in height, +0x28 = 8,704 = 64 x 8 + 2 x 4,096, bit 0 set; +0x04 to +0x0B hold
   a byte 1 and characters. The records and the two halves: World data on a tile, Height map, below.
+
+#### Animation network (type 64) (mrf; src/movenet.rs)
+
+Which clips a ped plays, how they blend and what makes it go from one to the next. All 443 files of build 1.0.2.1 (18,995
+nodes) go to JSON and back to the same bytes. The layout is from the game's readers (the file 0x1414E8550, the nodes 0x140D01E60 with
+a table by type at 0x149E470F8) and from the files. What a part is for is from the files alone where it says so,
+and no edited one was tried in the game. The exact order of every record is in src/movenet.rs. All of it is little endian with no padding.
+
+- File: `MoVE`, u32 19, three u32 0, u32 name (joaat of the file's name without extension, in all 391 whose name is
+  known), u32 A, u32 0. A count and that many request hashes, a count and that many flag hashes, one u32 not known.
+  A count and {u32 hash, u8 kind} for each dictionary it uses (0 clip dictionary, 1 clip set, 2 filter dictionary, 3 and 4
+  the first two again for a node 0C, 7 not known). u8, u8, u32, u32 (0 in 435 files). The nodes, A - 12 - 4 x (requests +
+  flags) bytes, to the end of the file.
+- Node: u16 type, u16 id, u32 name hash, then what its type has. A link to another node is an i32 counted from the link itself.
+  Each one ends at the start of a node, no node has two that lead to it, and the first node is the root.
+- An optional field has two bits in the node's flags: 0 not there, 1 its value, 2 one u32, the hash of the parameter that
+  gives the value while the game runs. 3 is in no file.
+- 01 (817) is a state machine: a link to its first state, its states {u32 name hash, link}, its transitions and its edges, which seem to
+  pick the state it begins in. 03 (777) is the same for motion, with links to nodes that feed it and no transitions.
+  16 (4,716) is a state: a link to its top node, its own transitions, and a wiring record for each node in it that takes
+  parameters, gives them or raises events. The offset to the transitions of a 01 that has none is right in 271 files' nodes
+  and 0 in 435, with no rule found.
+- Transition, 0x4C bytes and its conditions: flags (bits 6 to 9 the number of conditions), name at +0x0C, its size at +0x10,
+  the length of the blend at +0x1C (0.25 in 1,900 of 3,966, so it looks like seconds), a parameter for that at +0x20, a filter at +0x24, a link to
+  the state it goes to at +0x48. Edge: u16 size, u8 number of conditions, u8, link, conditions.
+- Condition: u16 type, u16, then 1 to 4 words. 2 a request (all 1,238 are in the file's list), 3 a flag (all 2,355 are), 4
+  an event, 5 to 8 a parameter against a number (which is less and which is more is not known), 0 and 1 a parameter and a range,
+  12 a parameter that is on or off, 14 a parameter that is a name.
+- 0B (4,335) plays a clip: where it comes from (1 a clip dictionary, 2 a clip set, 0 the default), the hashes of the
+  dictionary and the clip, its phase, its rate and five fields not known. 0C (221) plays a set of clips.
+- 04 (870) blends two nodes and 0A (620) many, with a weight and a filter. 05 (235) seems to add one to the other. 06 (924) filters,
+  13 (402) merges two, 02 (2,186) is an input, 10 (404) names another node of the file, 19 (86) and 1B (46) run another network.
+- 09 (562) and 1C (216) are nodes of a class, 27 and 42 of them. A class has a list of parameter types in the
+  executable, which says how many words each one takes: the tables in src/movenet.rs.
 
 #### Surface mask (type 104) (zmsk; src/surfacemask.rs)
 

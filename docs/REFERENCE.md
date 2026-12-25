@@ -451,6 +451,10 @@ What it writes depends on what the entry holds:
 - Menus (`.gfx`) go to `<entry>.swf`, a Flash movie for Flash tools: its shapes, fonts, texts and scripts. Its pictures
   are named in it but are in the texture dictionary of the same name (`.ztd`), so a Flash tool cannot show them. It
   says Flash version 42, which an old tool may refuse. An edited one goes back (below).
+- Animation networks (`.mrf`), which say what clips a ped plays, how they blend and when one gives way to the next, go to
+  `<entry>.json`: the `nodes` by number, and under each one its states, transitions, clips and inputs. `{ "parameter": ... }`
+  is a value that the game's code gives. A number or name that is 0 is left out, so a transition with no `seconds` is
+  at once. `+2C` or `f6` is a value whose meaning is not known. An edited one goes back (below).
 - Models (drawables `.zdr`, drawable dictionaries `.zdd`, fragments `.zft`) go to glTF binary (`.glb`),
   which Blender opens (File > Import > glTF 2.0): the highest level of detail of every drawable in the
   entry, every UV set it has (up to eight, `TEXCOORD_0` and on), and a material for each shader a primitive uses, with its diffuse texture and its
@@ -770,6 +774,10 @@ UTF-8. A refusal names the file and says what to give instead.
   back the entry's own bytes. The tool has to keep tags it does not know: the game's menus have two kinds of their own
   (1000 and 1009, which names a picture), and a movie that lost all of one kind is refused. Not tried with a Flash
   tool or in the game yet.
+- `<entry>.json`, an animation network (`.mrf`): the file written again. Sizes and offsets are worked out, so nodes, states and
+  transitions can be added or taken out: give a new node a number of its own and use that where others point at it. The first
+  node stays the first. A dictionary that a clip comes from should be in `dictionaries` too, as in the game's files. A key that is not known is an error. An unedited
+  one gives back the entry's own bytes. Not tried in the game yet.
 - A sound from any common file: `<NNN_hash>.wav` (PCM of 8 to 32 bits, or float, any rate and channels),
   `.ogg` (Ogg Vorbis), `.flac` or `.mp3` is decoded (lewton, claxon, puremp3), given the stream's channels
   (mono is the average) and rate (linear interpolation), and encoded as the stream holds it: Ogg Opus in
