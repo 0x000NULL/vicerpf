@@ -20,6 +20,7 @@ mod convert;
 mod dav;
 mod decompile;
 mod foreign;
+mod freespace;
 mod fxdb;
 mod gta5;
 mod handling;

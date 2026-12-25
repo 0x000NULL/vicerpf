@@ -296,6 +296,7 @@ vicerpf script pack/story000/story000_script.rpf/levels/americas/script/script_s
 vicerpf convert shaders.rpf -o out -r                       # effect databases (.fxdb) to JSON
 vicerpf convert anim.rpf/anim/ingame/gameplay/locomotion/clip_female_generic.rpf -o out   # clips (.zcd) and animations (.zad) to JSON
 vicerpf convert anim.rpf/anim/motions/gameplay/locomotion/male_generic.rpf -o out -r   # motions (.zpm) to JSON
+vicerpf convert navmeshes.rpf/levels/americas/navmeshes/spatial0.rpf -o out   # free space (.zsp) to JSON
 vicerpf convert packs.rpf/packs/base/models/metapeds_player.rpf -o out --join "<ped>_head*+hi.zdd" --join "<ped>_pants*+hi.zdd" --join packs.rpf/packs/base/models/metapeds_hand.rpf/<hands>+hi.zdd --skeleton packs.rpf/packs/base/models/metaped_fragments.rpf/<body>.zft   # a ped's parts as one glTF on its skeleton
 ```
 
@@ -438,6 +439,10 @@ What it writes depends on what the entry holds:
   has a list for each corner, with `[point, weight of 127]`. Clips and points are counted from 0, and the ones in a
   part's weights from its `first_point`. A name that is not known is shown as its hash. For reading only: `patch` and
   `mod pack` do not take it back.
+- Free space (`.zsp`, one for each 128 m square of the navmesh) goes to `<entry>.json`: `leaves`, the cubes that hold
+  air, ground or water, each with its lowest corner, its side in metres and the height of the ground or of the water's
+  top. `clearance` is how far solid things are at least, in metres. A place with no leaf has no free space, or no data.
+  For reading only.
 - Models (drawables `.zdr`, drawable dictionaries `.zdd`, fragments `.zft`) go to glTF binary (`.glb`),
   which Blender opens (File > Import > glTF 2.0): the highest level of detail of every drawable in the
   entry, every UV set it has (up to eight, `TEXCOORD_0` and on), and a material for each shader a primitive uses, with its diffuse texture and its

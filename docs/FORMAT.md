@@ -842,7 +842,7 @@ other PSO resources) does not apply to them, and vicerpf lists them:
 | 96 | zasd | a file: an object at its start with a table of 30,683 offsets the store turns into pointers (Type 96 below) | 1 file | 0x145CEFEC0, 0x14633C800 (0x142B8FB20) | 0x145AD02B0 | lists |
 | 97, 98 | rdb, zfbs | no entry | none | none | | |
 | 99 | zcps | a resource: two records of array pointers (Type 99 below) | 98 resources | 0x145CF1850, 0x14633D7E0 (0x142B94140) | 0x141855600 | lists |
-| 100 | zsp | a resource: a hash map and an array (Type 100 below) | 27,482 resources | 0x14257B340, 0x1461FD4E0, written by the constructor | 0x1412E82B0 | lists |
+| 100 | zsp | a resource: an octree of free space (Free space (type 100) below) | 27,482 resources | 0x14257B340, 0x1461FD4E0, written by the constructor | 0x1412E82B0 | JSON (src/freespace.rs) |
 | 101 | ztsl | a resource: a buffer of 4-byte elements in the physical block (Types 101, 103 and 114 below) | 5 resources, 5 with a physical block | 0x145B92CD0, 0x14633A6C0 (0x145B92CB0) | 0x14582EA60 | lists |
 | 102 | zmmd | a resource: a named dictionary of the shape of type 67 and one more level (Types 78, 69, 109, 67, 70 and 102 below) | 142 resources | 0x145B40DF0, 0x1461D1380 (0x145B40CD0) | 0x141697CC0 | lists |
 | 103 | zfid | a resource: a buffer of 4-byte elements in the physical block (Types 101, 103 and 114 below) | 6,762 resources, 6,762 with a physical block | 0x145BA6990, 0x14633A570 (0x145BA6960) | 0x140CDF750 | lists |
@@ -1211,25 +1211,51 @@ at +0x70 in 5 (u16 +0x78 is 0 in 15, 1 in 1, 2 in 2 and 4 in 2; over all 142 it 
 in 16 and 4 in 8), each item with the byte 0, and no item at +0xA0 (u16 +0xA8 is 0 in 20 of 20). Type
 70's motions are in Motions, below. What the nodes' objects of types 69, 102 and 109 hold is not decoded.
 
-#### Type 100 (zsp): a hash map and an array
+#### Free space (type 100) (zsp; src/freespace.rs)
 
-The place function 0x1412E82B0 calls the root constructor 0x1412E8310 (0x1412E8320 for a root that is not
-null): the base constructor, the object vtable 0x1461FD410, +0x18 fixed, the u32 +0x38 set to 0, and
-+0x20 fixed when it is not null. All 27,482 entries are in 11 archives of navmeshes.rpf, of 2,656 to
-649,440 bytes, none with a physical block. From 20:
+Where there is free space over one 128 m square of the navmesh: air, water and the ground's surface, as an
+octree of which only the nodes that hold something are stored. All 27,482 entries of build 1.0.2.1 are in 11
+archives of navmeshes.rpf, of 2,656 to 649,440 bytes, none with a physical block, and all read. The place function
+0x1412E82B0 calls the root constructor 0x1412E8310 (0x1412E8320 for a root that is not null): the base
+constructor, the object vtable 0x1461FD410, +0x18 fixed, the u32 +0x38 set to 0, and +0x20 fixed when it is not
+null.
 
 | Offset | Type | Meaning |
 |---|---|---|
-| 0x10 | u32 | G, the map's groups: 8, 256, 512 or 1,024 |
-| 0x14 | u32 | N, the map's entries; the u32 at +0x50 is N again (20 of 20) |
-| 0x18 | pointer | the map, at V+0x60: G groups of 272 bytes, each 16 control bytes (0x80 empty, below 0x80 used) and 16 slots `{ u64 key, u64 value }`. The used control bytes are N (20 of 20); the values are 0 to N - 1, each once (20 of 20): an index into +0x20 |
-| 0x20 | pointer | N u32, from the end of the groups (20 of 20) to the page map (16 bytes aligned) |
-| 0x28, 0x2C, 0x30 | u32 | one value three times: 128, 256 or 1,024 |
-| 0x34 | u32 | not decoded (103,608 to 181,960) |
-| 0x40, 0x44 | float | multiples of 128 (20 of 20) |
-| 0x48 | float | 0, -128 or -512 |
+| 0x10 | u32 | G, the map's groups: a power of 2, 8 to 2,048 |
+| 0x14 | u32 | N, the nodes; the u32 at +0x50 is N again |
+| 0x18 | pointer | the map, at V+0x60: G groups of 272 bytes, each 16 control bytes and 16 slots `{ u64 key, u64 index }` |
+| 0x20 | pointer | N u32, the value of each node |
+| 0x28, 0x2C, 0x30 | u32 | the side of the cube the tree splits, in metres, three times: 128, 256, 512 or 1,024, and 4,096 in one entry |
+| 0x34 | u32 | the navmesh it belongs to: row * 512 + column. The entry's name is `navmesh[column][row]` |
+| 0x40 | 3 floats | the cube's lowest corner: column * 128 - 32768, row * 128 - 32768, and a multiple of 128 |
 
-The keys (from 1 up) and the u32 values of the array are not decoded.
+The map (0x143A720A0): a slot's hash is the 64-bit finalizer of MurmurHash3 over its key. Its control byte is the
+hash's low 7 bits, 0x80 for an empty slot. The group is `(hash >> 7) & (G - 1)`, or the next one that has room. The
+indices are 0 to N - 1, each once.
+
+A key (0x142579510) is 1 for the root and `parent * 8 + c` for a child. Bit 0 of c set is the half with the lower
+y, bit 1 the lower x and bit 2 the lower z. The finest node is 4 m. The cube can be larger than the square, but
+only nodes inside the square are stored. A child that is not stored has no free space, or no data.
+
+24,480 entries are the squares of the map. The other 3,002 are in spatial_swaps.rpf, named `<place>_navmesh[column][row]`:
+a square again, for when that place has changed (a race track set up, a building destroyed).
+
+A value is 0xFF00 for a node split in eight, else a leaf:
+
+| Bits | Meaning |
+|---|---|
+| 0 | 1, a leaf (0x143A72192) |
+| 1, 8 | 1 the ground's surface, 8 water, both the ground under water, none air (0x142579DDC, 0x14257A2F3) |
+| 9-10 | in water, a class of depth, 3 the deepest. The limits between them are not known |
+| 11-14 | a height in sixteenths of the node, up from its floor: the ground, or in water its top, 0 for none (0x143A721A6, 0x1425794A0) |
+| 17-18 | in air and water, how far solid things are at least: 0, 4, 8 or 16 m (0x143A71C3A, 0x143A708C2) |
+
+The others are 0. The entries hold 53,835,068 nodes: 10,408,449 split, 18,731,172 of air, 9,771,338 of ground, 6,995,707
+of ground under water, and 7,928,402 of water, 2,745,825 of them with a top.
+
+Checked against the navmeshes (`.znv`) of the same squares, a sample of them: 420,341 of 434,042 points of the
+ground lie in a leaf of ground. What the game uses the tree for is not known, and none of it was tried in the game.
 
 #### Type 110 (zsmam): five hash maps
 

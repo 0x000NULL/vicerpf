@@ -253,6 +253,10 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
         let d = data.get(..virt as usize).context("shorter than its virtual block")?;
         write(&with_ext(base, "json"), crate::motion::to_json(d, dict)?.as_bytes())?;
         n.json += 1;
+    } else if name.ends_with(&pf.ext("sp")) && virt > 0 {
+        // where there is free space over a square of the navmesh (src/freespace.rs)
+        write(&with_ext(base, "json"), crate::freespace::to_json(&crate::freespace::read(data)?).as_bytes())?;
+        n.json += 1;
     } else if data.starts_with(b"ADAT") {
         let streams = awc::streams(data)?;
         let mut undecoded = None;
