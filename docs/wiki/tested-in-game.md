@@ -14,6 +14,7 @@ This has passed for every release since 0.5.0:
 
 | Version | Date | Mod loader |
 |---|---|---|
+| 0.13.0 | Dec 24 | v0.2.6 |
 | 0.12.0 | Dec 24 | v0.2.6 |
 | 0.11.0 | Dec 23 | v0.2.6 |
 | 0.10.0 | Dec 23 | v0.2.6 |
