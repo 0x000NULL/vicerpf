@@ -1337,12 +1337,14 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Added> {
             added.context("the mod's ground can't be cut to its models: --whole-ground keeps all of it")?;
         }
     }
+    let mut whole = Vec::new();
     if cut {
         // a yard with nothing in its middle would be a pit
         let mut pits = Pits::default();
         for (_, path, spot, _) in grounds.iter().filter(|g| g.3) {
             if let Some(l) = std::fs::read(path).ok().and_then(|d| zbn::tops(&d, &spot.matrix()).ok()) {
                 near.sort(&l, &mut pits).context("the mod's ground can't be cut to its models: --whole-ground keeps all of it")?;
+                whole.extend(l);
             }
         }
         near.fill(&pits);
@@ -1422,7 +1424,7 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Added> {
         Ok(mut s) => {
             let [all, none] = s.unseen();
             let lod = stands.iter().map(|s| s.lod).fold(SEEN, f32::max);
-            let made = pictures.plain(set).and_then(|picture| plain_ground(set, &held, &mut s, lod, &donor, &zmap, &ztyp, &known, &picture));
+            let made = whole.iter().try_for_each(|f| s.leave_out(f)).and_then(|()| pictures.plain(set)).and_then(|picture| plain_ground(set, &held, &mut s, lod, &donor, &zmap, &ztyp, &known, &picture));
             match made {
                 Ok((l, files)) => {
                     (count, placed.notes.placed) = (count + l.len(), placed.notes.placed + l.len());

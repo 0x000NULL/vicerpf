@@ -47,6 +47,8 @@ pub struct Shape {
     around: Box3,
     /// what holds you, with its highest point in the cell
     held: CellMap<Cell, f32>,
+    /// The ground that did not go in.
+    cut: Cells,
     /// what faces down, with its lowest point
     over: CellMap<Cell, f32>,
     /// what faces up, and all of it that is not see-through
@@ -60,7 +62,7 @@ pub struct Shape {
 
 impl Shape {
     pub fn new(around: Box3) -> Self {
-        Shape { around, held: CellMap::default(), over: CellMap::default(), floors: Cells::default(), flat: Cells::default(), drawn: Cells::default(), walls: Cells::default(), budget: Budget::new(MOST) }
+        Shape { around, held: CellMap::default(), cut: Cells::default(), over: CellMap::default(), floors: Cells::default(), flat: Cells::default(), drawn: Cells::default(), walls: Cells::default(), budget: Budget::new(MOST) }
     }
 
     /// Adds some collision.
@@ -74,6 +76,21 @@ impl Shape {
             if !out(&(p, p)) {
                 let z = held.entry(slot(p)).or_insert(p[2]);
                 *z = z.max(p[2]);
+            }
+        })?;
+        self.fits()
+    }
+
+    /// Adds some collision that did not go in, or all of it. Only `bare` asks for it.
+    pub fn leave_out(&mut self, f: &Face) -> Result<()> {
+        if area(f).1.abs() < HOLDS {
+            return Ok(());
+        }
+        let Shape { around: (low, high), cut, budget, .. } = self;
+        let out = |b: &Box3| (0..3).any(|k| b.1[k] < low[k] - PAST || b.0[k] > high[k] + PAST);
+        look(f, COLUMN / 2.0, budget, |f| out(&box_of(f)), |p, _| {
+            if !out(&(p, p)) {
+                cut.insert(slot(p));
             }
         })?;
         self.fits()
@@ -108,7 +125,7 @@ impl Shape {
     }
 
     fn fits(&self) -> Result<()> {
-        ensure!(self.held.len() + self.over.len() + self.floors.blocks() + self.flat.blocks() + self.drawn.blocks() + self.walls.blocks() <= MOST_SLOTS, large());
+        ensure!(self.held.len() + self.cut.blocks() + self.over.len() + self.floors.blocks() + self.flat.blocks() + self.drawn.blocks() + self.walls.blocks() <= MOST_SLOTS, large());
         Ok(())
     }
 
@@ -131,7 +148,7 @@ impl Shape {
 
     /// The cells of ground that shows nothing.
     pub fn bare(&self) -> Cells {
-        crate::plainground::bare(&self.held, &self.drawn)
+        crate::plainground::bare(&self.held, &self.cut, &self.drawn)
     }
 
     /// Adds a plain surface over ground. It is no floor of the mod, so it makes no room of a hollow under a house.

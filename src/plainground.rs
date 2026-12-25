@@ -81,8 +81,9 @@ fn open(held: &Cells, drawn: &Cells) -> Cells {
     out
 }
 
-/// The cells of ground in `held` over which nothing is `drawn`, and the ones right next to them.
-pub fn bare(held: &CellMap<Cell, f32>, drawn: &Cells) -> Cells {
+/// The cells of ground in `held` over which nothing is `drawn`, and the ones right next to them. `cut` is the ground that
+/// did not go in: a roof is still one when the ground under it is gone.
+pub fn bare(held: &CellMap<Cell, f32>, cut: &Cells, drawn: &Cells) -> Cells {
     let up = |c: &Cell, by: i32| [c[0], c[1], c[2] + by];
     let held: Cells = held.keys().copied().collect();
     let left: Cells = open(&held, drawn).iter().filter(|c| !DRAWN.into_iter().any(|k| drawn.contains(&up(c, k)))).collect();
@@ -106,7 +107,7 @@ pub fn bare(held: &CellMap<Cell, f32>, drawn: &Cells) -> Cells {
         }
         let columns: CellSet<[i32; 2]> = piece.iter().map(|c| [c[0], c[1]]).collect();
         // what has ground under it is a roof or a ceiling
-        let there = |c: Cell| held.contains(&c) || drawn.contains(&c);
+        let there = |c: Cell| held.contains(&c) || cut.contains(&c) || drawn.contains(&c);
         let over = piece.iter().filter(|c| DOWN.into_iter().any(|z| there(up(c, -z)))).count();
         // the top of a wall has the ground further down over most of its edge, a roof over more than goes on
         let (mut edge, mut on, mut down, mut far) = (0, 0, 0, 0);
@@ -116,9 +117,12 @@ pub fn bare(held: &CellMap<Cell, f32>, drawn: &Cells) -> Cells {
                     continue;
                 }
                 edge += 1;
-                if near(*c, x, y).any(there) {
+                let below = DOWN.into_iter().find(|z| (1..=3).any(|k| there([c[0] + k * x, c[1] + k * y, c[2] - z])));
+                // the gutter of a roof is next to it too, and then it's over
+                let past = || (-3 * STEP..=3 * STEP).any(|z| there([c[0] + 3 * x, c[1] + 3 * y, c[2] + z]));
+                if near(*c, x, y).any(there) && (below.is_none() || past()) {
                     on += 1;
-                } else if let Some(z) = DOWN.into_iter().find(|z| (1..=3).any(|k| there([c[0] + k * x, c[1] + k * y, c[2] - z]))) {
+                } else if let Some(z) = below {
                     down += 1;
                     far += usize::from(z >= HIGH);
                 }
@@ -267,7 +271,7 @@ mod tests {
     }
 
     fn made(held: &[Face], shown: &[Face]) -> Vec<Face> {
-        surface(held, &bare(&cells(held), &drawn(shown))).unwrap()
+        surface(held, &bare(&cells(held), &Cells::default(), &drawn(shown))).unwrap()
     }
 
     #[test]
@@ -328,6 +332,14 @@ mod tests {
         let house = |z| sheet([10.0, 10.0], [20.0, 20.0], z);
         let held = [house(0.1), house(2.6), house(3.0)].concat();
         assert!(made(&held, &[house(0.1), house(3.0)].concat()).is_empty());
+        // a roof over ground that did not go in
+        let (yard, roof) = (sheet([0.0, 0.0], [30.0, 30.0], 0.1), sheet([10.0, 10.0], [18.0, 18.0], 2.9));
+        let with = |cut: &[Face]| bare(&cells(&roof), &drawn(cut), &Cells::default()).iter().count();
+        assert!(with(&[]) > 0 && with(&yard) == 0);
+        // one with a gutter around it that did not go in either, where the ground has a hole under it
+        let around = |z| [sheet([8.0, 8.0], [10.0, 20.0], z), sheet([18.0, 8.0], [20.0, 20.0], z), sheet([10.0, 8.0], [18.0, 10.0], z), sheet([10.0, 18.0], [18.0, 20.0], z)].concat();
+        let gutter = [[9.6, 9.6, 10.0, 18.4], [18.0, 9.6, 18.4, 18.4], [10.0, 9.6, 18.0, 10.0], [10.0, 18.0, 18.0, 18.4]].map(|[a, b, c, d]| sheet([a, b], [c, d], 3.3)).concat();
+        assert_eq!(with(&[around(0.1), gutter].concat()), 0);
         // a terrace is ground
         let high = [sheet([0.0, 0.0], [30.0, 10.0], 0.1), sheet([0.0, 10.0], [30.0, 30.0], 2.1)].concat();
         assert!(made(&high, &[]).iter().flatten().any(|p| p[2] > 2.0));
