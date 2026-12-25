@@ -388,7 +388,8 @@ pub fn apply(d: &[u8], virt: usize, edits: &[Edit]) -> Result<Vec<u8>> {
     }
     for (i, g) in read(&out, virt)?.groups.iter().enumerate() {
         for r in [&g.joint.turn, &g.joint.slide].into_iter().flatten().filter(|r| edits.iter().any(|e| (r.at..r.at + 0x1C).contains(&e.at))) {
-            ensure!((0..3).all(|k| r.min[k] <= r.max[k]), "group {i}: a min of its joint is over the max");
+            // a few of the game's own are over by a last bit
+            ensure!((0..3).all(|k| r.min[k] <= r.max[k] + 1e-6), "group {i}: a min of its joint is over the max");
         }
     }
     if edits.iter().any(|e| e.to == To::Force) {
