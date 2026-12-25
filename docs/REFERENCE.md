@@ -477,7 +477,8 @@ What it writes depends on what the entry holds:
 - Audio settings (`.dat<number>.rel` in `core.metadata.rpf` and the packs' `*.metadata.rpf`) go to `<entry>.json`: which sound plays
   when, how loud, and in what mix. Each of the `items` has its `name`, its `kind`, what it `uses` from other files, the `groups` it
   names and its bytes as `data`. The numbers and texts of the audio config have a `value` too. The two `.nametable` files go to a list of the
-  names of the audio config's items, in their order. What the bytes of the other items mean is not known. For reading only.
+  names of the audio config's items, in their order. What the bytes of the other items mean is not known. `mod pack`
+  takes an edited one back.
 - Small tables go to `<entry>.json`: which textures stand for which (`globalduplicates.ztdup`), the shader presets
   (`.spsdb`), how much of its picture a far away plant fills (`imposterextents.dat`), and the two `.zdatb` files. One of those
   has the names of car parts. The other has the 4,456 rows the story keeps of its shops, activities, events and secrets, each with
@@ -903,6 +904,18 @@ UTF-8. A refusal names the file and says what to give instead.
   above 0. A range with `flags` 0 is never picked. Any other change is an error: the clips, the ranges, the bones and `measured_from`
   stay as they are. Two mods can each change numbers of one file. An unedited one gives back the entry's own bytes. Not tried in the
   game yet.
+- `<entry>.json`, audio settings (`.dat<number>.rel`): you can change these, and any other change is an error:
+  - The `value` of an audio config item. A text can have up to 63 bytes.
+  - The `name` in `uses`, so an item plays or uses another one. It has to be of the type that `in` says. vicerpf does not check
+    that it exists.
+  - The names in one of the `groups` at the end. Every item with that group's number changes with it.
+  - The `group` number of an item. To give one item a group of its own, add a list at the end of `groups` and use its number. The first
+    one is 0. A group can have as many names as the longest one of the file.
+  - The `data` of an item, as long as its length, its kind and the places of its names and groups stay. What most of these bytes
+    mean is not known, so expect surprises.
+
+  Two mods can each change one file. If both change the `data` or `value` of one item, or the names of one group, the last one wins. An
+  unedited one gives back the entry's own bytes. Not tried in the game yet.
 - A sound from any common file: `<NNN_hash>.wav` (PCM of 8 to 32 bits, or float, any rate and channels),
   `.ogg` (Ogg Vorbis), `.flac` or `.mp3` is decoded (lewton, claxon, puremp3), given the stream's channels
   (mono is the average) and rate (linear interpolation), and encoded as the stream holds it: Ogg Opus in

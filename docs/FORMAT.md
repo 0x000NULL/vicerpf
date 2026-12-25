@@ -4199,6 +4199,11 @@ u24 where its name starts in the name table, u32 flags, and the value at +0x08. 
 float (12 bytes each), 3 a text (72 bytes), 7 a list of { u32 hash, u32 value } after its u32 count, 8 a slot for sounds (44 bytes).
 What the fields of the other types mean is not known.
 
+The game reads parts 3 and 10 by their counts, so both can grow. It keeps a pair's number in 20 bits. Many items share a pair or a
+group: in the biggest GameObjects file 450,138 places use 112,077 pairs, 22,188 of them more than once. So another name for one item
+needs a pair of its own.
+The hashes of each group are sorted, and no group is empty. The pairs lie in the order of their first use.
+
 The two AudioConfig files have a name table each (the same name and `.nametable`): the names of the items in their order, each with a
 0 after it. The joaat of each name is the hash its item has in part 5 (4,543 of 4,543 and 238 of 238).
 

@@ -9,6 +9,7 @@
 //! - `<entry>.json` (particle effects, `.zpt`): numbers and hashes, written in place, and the curves baked again from
 //!   them, `particles::apply`.
 //! - `<entry>.json` (motion matchers, `.zmmd`): weights and flags, written in place, `matcher::apply`.
+//! - `<entry>.json` (audio settings, `.dat<number>.rel`): values, bytes, names and groups, `audiosettings::apply`.
 //! - `<entry>.xml` (PSIN data, or a PSO resource that is not a text table): values, written in place,
 //!   `pso::apply`.
 //! - `<entry>.xml` (RBF0 data): the file written again from the XML, `rbf::apply`.
@@ -95,6 +96,13 @@ pub fn entry(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
                 edits.extend(texttable::from_json(utf8(&read(p)?, p)?.as_bytes()).with_context(|| format!("reading {}", p.display()))?);
             }
             texttable::apply(data, &edits)
+        }
+        _ if !files.is_empty() && files.iter().all(|f| f.0 == ".json") && crate::audiosettings::is(data) => {
+            let mut edits = Vec::new();
+            for (_, p) in &files {
+                edits.extend(crate::audiosettings::edits(data, &utf8(&read(p)?, p)?).with_context(|| format!("{name}: {}", p.display()))?);
+            }
+            crate::audiosettings::apply(data, &edits).with_context(|| name.to_string())
         }
         [(m, p)] if m == ".xml" && (data.starts_with(b"PSIN") || texttable::is_table(data)) => {
             let xml = utf8(&read(p)?, p)?;

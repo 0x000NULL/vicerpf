@@ -1,11 +1,14 @@
 //! Audio settings (`.dat166.rel` and its kind): what the game's sounds, music, mixers and sound tables are made of. A
 //! file is a run of items, an index of their names and lists of the places in them that name something else. The layout
-//! is in docs/FORMAT.md ("Audio settings"). Read only.
+//! is in docs/FORMAT.md ("Audio settings"). `edits` and `apply` write an edited JSON back.
 
 use crate::clip::{f32_at, u32_at};
 use crate::psin::Dict;
-use anyhow::{ensure, Context, Result};
-use serde_json::Value;
+use anyhow::{bail, ensure, Context, Result};
+use serde_json::{Map, Value};
+use std::collections::{BTreeSet, HashMap};
+use std::ops::Range;
+use vicerpf_core::hash::joaat;
 
 /// The first word of the items of every file.
 const ITEMS: u32 = 0x045A_88EA;
@@ -39,6 +42,8 @@ const WHERE: [(u32, &str); 7] = [
 
 pub struct Item<'a> {
     pub hash: u32,
+    /// Where it starts in the file.
+    at: usize,
     pub data: &'a [u8],
     /// The names in it: offset in the item, name and flags.
     pub uses: Vec<(usize, u32, u32)>,
@@ -52,6 +57,12 @@ pub struct Settings<'a> {
     /// In the order they lie in the file.
     pub items: Vec<Item<'a>>,
     pub groups: Vec<Vec<u32>>,
+    /// The parts that hold the groups and the names from other files, each from its count or size on.
+    groups_at: Range<usize>,
+    names_at: Range<usize>,
+    names: Vec<(u32, u32)>,
+    /// The offsets in the file of the words whose meaning is not known but which a list names, and of the empty group places.
+    kept: BTreeSet<usize>,
 }
 
 /// Whether `d` starts as audio settings do. Their entries often have no known name, so the bytes have to say it.
@@ -110,7 +121,9 @@ pub fn read(d: &[u8]) -> Result<Settings<'_>> {
     let &(_, kind, version) = TYPES.iter().find(|t| t.0 == number).with_context(|| format!("audio settings of type {number} are not known"))?;
     let data = part(&mut left)?;
     ensure!(u32_at(data, 0)? == ITEMS, "the items start with {:08X}", u32_at(data, 0)?);
+    let start = d.len() - left.len();
     let groups = read_groups(part(&mut left)?)?;
+    let groups_at = start..d.len() - left.len();
     part(&mut left)?;
 
     // The index is in the order of the names' low bytes; the items lie one after another.
@@ -125,7 +138,7 @@ pub fn read(d: &[u8]) -> Result<Settings<'_>> {
     let mut items: Vec<Item> = index
         .iter()
         .enumerate()
-        .map(|(i, &(at, hash))| Item { hash, data: &data[at..index.get(i + 1).map_or(data.len(), |n| n.0)], uses: vec![], groups: vec![] })
+        .map(|(i, &(at, hash))| Item { hash, at: at + PLACE, data: &data[at..index.get(i + 1).map_or(data.len(), |n| n.0)], uses: vec![], groups: vec![] })
         .collect();
 
     // Each place of a list: the item it is in, the offset there and the word it holds.
@@ -135,9 +148,13 @@ pub fn read(d: &[u8]) -> Result<Settings<'_>> {
         ensure!(at + 4 <= index.get(i + 1).map_or(data.len(), |n| n.0), "place {place} runs past its item");
         Ok((i, at - index[i].0, u32_at(data, at)?))
     };
-    for _ in 0..2 {
+    let mut kept = BTreeSet::new();
+    for list in 0..2 {
         for p in words(records(&mut left, 4)?) {
             held(p)?;
+            if list == 1 {
+                kept.insert(p as usize);
+            }
         }
     }
     if version >= 4 {
@@ -146,19 +163,24 @@ pub fn read(d: &[u8]) -> Result<Settings<'_>> {
             if group != u32::MAX {
                 ensure!((group as usize) < groups.len(), "item {i} uses group {group} of {}", groups.len());
                 items[i].groups.push((at, group));
+            } else {
+                kept.insert(p as usize);
             }
         }
     }
+    let (mut names, start) = (vec![], d.len() - left.len());
+    let mut names_at = start..start;
     if version >= 7 {
-        let names = words(records(&mut left, 8)?);
+        names = words(records(&mut left, 8)?).chunks_exact(2).map(|p| (p[0], p[1])).collect();
+        names_at.end = d.len() - left.len();
         for p in words(records(&mut left, 4)?) {
             let (i, at, n) = held(p)?;
-            let name = names.chunks_exact(2).nth(n as usize).with_context(|| format!("item {i} uses name {n} of {}", names.len() / 2))?;
-            items[i].uses.push((at, name[0], name[1]));
+            let name = names.get(n as usize).with_context(|| format!("item {i} uses name {n} of {}", names.len()))?;
+            items[i].uses.push((at, name.0, name.1));
         }
     }
     ensure!(left.is_empty(), "{} bytes after the end", left.len());
-    Ok(Settings { number, kind, items, groups })
+    Ok(Settings { number, kind, items, groups, groups_at, names_at, names, kept })
 }
 
 /// Whether `d` is a name table: names of letters, digits and `_.-`, each with a 0 after it. An entry seldom has a known
@@ -179,6 +201,16 @@ fn quoted(s: &str) -> String {
 
 fn named(names: &Dict, hash: u32) -> String {
     quoted(&(names.0)(hash).unwrap_or_else(|| format!("0x{hash:08X}")))
+}
+
+/// What a name's flags say, as texts.
+fn holders(flags: u32) -> Vec<String> {
+    let mut kinds: Vec<String> = WHERE.iter().filter(|w| flags & w.0 != 0).map(|w| w.1.to_string()).collect();
+    let rest = WHERE.iter().fold(flags, |f, w| f & !w.0);
+    if rest != 0 {
+        kinds.push(format!("0x{rest:X}"));
+    }
+    kinds
 }
 
 /// The value of an AudioConfig item, for the kinds that are known: 0 and 1 a whole number, 2 a float, 3 a text.
@@ -210,11 +242,7 @@ pub fn to_json(d: &[u8], names: &Dict) -> Result<String> {
                 .uses
                 .iter()
                 .map(|&(at, hash, flags)| {
-                    let mut kinds: Vec<String> = WHERE.iter().filter(|w| flags & w.0 != 0).map(|w| quoted(w.1)).collect();
-                    let rest = WHERE.iter().fold(flags, |f, w| f & !w.0);
-                    if rest != 0 {
-                        kinds.push(quoted(&format!("0x{rest:X}")));
-                    }
+                    let kinds: Vec<String> = holders(flags).iter().map(|k| quoted(k)).collect();
                     format!("{{\"at\": {at}, \"name\": {}, \"in\": [{}]}}", named(names, hash), kinds.join(", "))
                 })
                 .collect();
@@ -244,10 +272,248 @@ pub fn to_json(d: &[u8], names: &Dict) -> Result<String> {
     Ok(out)
 }
 
+/// A change to audio settings. Offsets are in the file.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Edit {
+    /// The bytes of an item, but for the names and groups in it.
+    Data { item: usize, to: Vec<u8> },
+    /// The name at an offset. Its flags stay.
+    Name { at: usize, to: u32 },
+    /// The number of the group at an offset, one of the file's own.
+    Group { at: usize, to: u32 },
+    /// The same with a group the file does not have yet.
+    NewGroup { at: usize, to: Vec<u32> },
+    /// The names a group is made of.
+    Members { group: usize, to: Vec<u32> },
+}
+
+/// The members of a JSON object that has to have these and no others.
+fn members<'a>(v: &'a Value, keys: &[&str]) -> Result<&'a Map<String, Value>> {
+    let o = v.as_object().context("this is not an object")?;
+    if let Some(k) = o.keys().find(|k| !keys.contains(&k.as_str())) {
+        bail!("{k:?} is not in the game's file");
+    }
+    if let Some(k) = keys.iter().find(|k| !o.contains_key(**k)) {
+        bail!("{k:?} is missing");
+    }
+    Ok(o)
+}
+
+fn list<'a>(v: &'a Value, what: &str) -> Result<&'a Vec<Value>> {
+    v.as_array().with_context(|| format!("{what} is not a list"))
+}
+
+/// The hash a name of the JSON stands for: `0x` and 8 digits is the hash itself.
+fn hash(v: &Value) -> Result<u32> {
+    let s = v.as_str().filter(|s| !s.is_empty()).with_context(|| format!("{v} is not a name"))?;
+    match s.strip_prefix("0x") {
+        Some(h) => u32::from_str_radix(h, 16).ok().filter(|_| h.len() == 8).with_context(|| format!("{v} is not a hash of 8 digits")),
+        None => Ok(joaat(s)),
+    }
+}
+
+fn bytes(v: &Value) -> Result<Vec<u8>> {
+    let digits: Option<Vec<u8>> = v.as_str().and_then(|s| s.chars().map(|c| c.to_digit(16).map(|d| d as u8)).collect());
+    let digits = digits.filter(|d| d.len() % 2 == 0).context("the data is not pairs of hex digits")?;
+    Ok(digits.chunks_exact(2).map(|d| d[0] << 4 | d[1]).collect())
+}
+
+/// An AudioConfig item with this value.
+fn with_value(d: &[u8], v: &Value) -> Result<Vec<u8>> {
+    let mut out = d.to_vec();
+    let to = match d[0] {
+        0 => v.as_i64().and_then(|n| i32::try_from(n).ok()).map(i32::to_le_bytes).with_context(|| format!("{v} is not a whole number from {} to {}", i32::MIN, i32::MAX))?,
+        1 => v.as_u64().and_then(|n| u32::try_from(n).ok()).map(u32::to_le_bytes).with_context(|| format!("{v} is not a whole number from 0 to {}", u32::MAX))?,
+        2 => v.as_f64().map(|n| n as f32).filter(|n| n.is_finite()).map(f32::to_le_bytes).with_context(|| format!("{v} is not a number the file can hold"))?,
+        _ => {
+            let room = d.len() - 8;
+            let s = v.as_str().filter(|s| s.len() < room && !s.contains('\0')).with_context(|| format!("{v} is not a text of up to {} bytes", room - 1))?;
+            // what lies after the end of an unchanged text stays
+            if value(d) != Some(quoted(s)) {
+                out[8..].fill(0);
+                out[8..8 + s.len()].copy_from_slice(s.as_bytes());
+            }
+            return Ok(out);
+        }
+    };
+    out[8..12].copy_from_slice(&to);
+    Ok(out)
+}
+
+/// What the JSON of audio settings changes in the file `d`.
+pub fn edits(d: &[u8], text: &str) -> Result<Vec<Edit>> {
+    let s = read(d)?;
+    let new: Value = serde_json::from_str(text).context("not JSON")?;
+    let top = members(&new, &["type", "number", "items", "groups"])?;
+    ensure!(top["type"] == s.kind && top["number"] == s.number, "these are not {} settings, which are type {}", s.kind, s.number);
+    let mut out = Vec::new();
+
+    let same = |a: &[u32], b: &[u32]| a.len() == b.len() && { let (mut a, mut b) = (a.to_vec(), b.to_vec()); a.sort_unstable(); b.sort_unstable(); a == b };
+    let longest = s.groups.iter().map(Vec::len).max().unwrap_or(0);
+    let group = |g: &Value| -> Result<Vec<u32>> {
+        let g: Vec<u32> = list(g, "a group")?.iter().map(hash).collect::<Result<_>>()?;
+        ensure!((1..=longest).contains(&g.len()), "{} names, where the groups of this file have 1 to {longest}", g.len());
+        Ok(g)
+    };
+    let groups = list(&top["groups"], "\"groups\"")?.iter().enumerate().map(|(n, g)| group(g).with_context(|| format!("groups/{n}"))).collect::<Result<Vec<_>>>()?;
+    ensure!(groups.len() >= s.groups.len(), "groups: {} of them where the game's file has {}: none can be taken out", groups.len(), s.groups.len());
+    for (n, (old, new)) in s.groups.iter().zip(&groups).enumerate() {
+        if !same(old, new) {
+            out.push(Edit::Members { group: n, to: new.clone() });
+        }
+    }
+
+    let items = list(&top["items"], "\"items\"")?;
+    ensure!(items.len() == s.items.len(), "items: {} of them where the game's file has {}: none can be added or taken out", items.len(), s.items.len());
+    let mut used = BTreeSet::new();
+    for (n, (old, new)) in s.items.iter().zip(items).enumerate() {
+        item_edits(&s, n, new, &groups, &mut used, &mut out).with_context(|| format!("items/{n} ({})", new["name"].as_str().map_or(format!("0x{:08X}", old.hash), str::to_string)))?;
+    }
+    if let Some(n) = (s.groups.len()..groups.len()).find(|n| !used.contains(n)) {
+        bail!("groups/{n}: no item uses this new group");
+    }
+    Ok(out)
+}
+
+fn item_edits(s: &Settings, n: usize, new: &Value, groups: &[Vec<u32>], used: &mut BTreeSet<usize>, out: &mut Vec<Edit>) -> Result<()> {
+    let old = &s.items[n];
+    let known = value(old.data).filter(|_| s.number == AUDIO_CONFIG);
+    let mut keys = vec!["name", "kind", "data"];
+    keys.extend(known.is_some().then_some("value"));
+    keys.extend((!old.uses.is_empty()).then_some("uses"));
+    keys.extend((!old.groups.is_empty()).then_some("groups"));
+    let new = members(new, &keys)?;
+    ensure!(hash(&new["name"])? == old.hash, "the name cannot be changed, and the items stay in their order");
+    ensure!(new["kind"] == old.data[0], "the kind cannot be changed");
+
+    let mut to = bytes(&new["data"])?;
+    ensure!(to.len() == old.data.len(), "the data has {} bytes where the game's has {}", to.len(), old.data.len());
+    if known.is_some() {
+        let with = with_value(old.data, &new["value"])?;
+        if to == old.data {
+            to = with;
+        } else if with != old.data {
+            ensure!(value(&to) == value(&with), "the value and the data say two different things: change one of them");
+        }
+    }
+    if to != old.data {
+        let differ = |r: Range<usize>| to[r.clone()] != old.data[r];
+        // the place of the name in the name table is a part of the head of an AudioConfig item
+        ensure!(!differ(0..if s.number == AUDIO_CONFIG { 4.min(to.len()) } else { 1 }), "the first bytes of the data say what the item is and cannot be changed");
+        ensure!(!(s.number == AUDIO_CONFIG && to[0] == 7 && to.len() >= 12 && differ(8..12)), "the length of a list cannot be changed");
+        for (at, what) in old.uses.iter().map(|u| (u.0, "\"uses\"")).chain(old.groups.iter().map(|g| (g.0, "\"groups\""))) {
+            ensure!(!differ(at..at + 4), "the data differs at byte {at}, where the item uses another: change it in {what}");
+        }
+        if let Some(at) = s.kept.range(old.at..old.at + to.len()).map(|p| p - old.at).find(|&at| differ(at..at + 4)) {
+            bail!("the 4 bytes of the data from byte {at} on cannot be changed: what they stand for is not known");
+        }
+        out.push(Edit::Data { item: n, to });
+    }
+
+    if !old.uses.is_empty() {
+        let uses = list(&new["uses"], "\"uses\"")?;
+        ensure!(uses.len() == old.uses.len(), "it uses {} names where the game's item uses {}", uses.len(), old.uses.len());
+        for (u, (&(at, name, flags), new)) in old.uses.iter().zip(uses).enumerate() {
+            let change = || -> Result<u32> {
+                let new = members(new, &["at", "name", "in"])?;
+                ensure!(new["at"] == at, "\"at\" cannot be changed");
+                ensure!(new["in"] == Value::from(holders(flags)), "\"in\" cannot be changed");
+                hash(&new["name"])
+            };
+            let to = change().with_context(|| format!("uses/{u}"))?;
+            if to != name {
+                out.push(Edit::Name { at: old.at + at, to });
+            }
+        }
+    }
+    if !old.groups.is_empty() {
+        let uses = list(&new["groups"], "\"groups\"")?;
+        ensure!(uses.len() == old.groups.len(), "it uses {} groups where the game's item uses {}", uses.len(), old.groups.len());
+        for (u, (&(at, group), new)) in old.groups.iter().zip(uses).enumerate() {
+            let change = || -> Result<usize> {
+                let new = members(new, &["at", "group"])?;
+                ensure!(new["at"] == at, "\"at\" cannot be changed");
+                let to = &new["group"];
+                to.as_u64().map(|g| g as usize).filter(|g| *g < groups.len()).with_context(|| format!("{to} is not one of the {} groups", groups.len()))
+            };
+            let to = change().with_context(|| format!("groups/{u}"))?;
+            used.insert(to);
+            if to >= s.groups.len() {
+                out.push(Edit::NewGroup { at: old.at + at, to: groups[to].clone() });
+            } else if to != group as usize {
+                out.push(Edit::Group { at: old.at + at, to: to as u32 });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The file `d` with these edits. A name or a group that is not in the file yet goes after the ones that are, so the numbers of
+/// those stay. The names of a changed group are sorted, as they are in all of the game's files.
+pub fn apply(d: &[u8], edits: &[Edit]) -> Result<Vec<u8>> {
+    let s = read(d)?;
+    let (mut head, mut names, mut groups) = (d[..s.groups_at.start].to_vec(), s.names.clone(), s.groups.clone());
+    let mut numbers = HashMap::new();
+    for (n, p) in names.iter().enumerate() {
+        numbers.entry(*p).or_insert(n as u32);
+    }
+    let put = |d: &mut [u8], at: usize, n: u32| d[at..at + 4].copy_from_slice(&n.to_le_bytes());
+    for e in edits {
+        if let Edit::Members { group, to } = e {
+            groups[*group] = to.clone();
+            groups[*group].sort_unstable();
+        }
+    }
+    for e in edits {
+        match e {
+            Edit::Members { .. } => {}
+            Edit::Data { item, to } => {
+                let i = &s.items[*item];
+                let others: Vec<usize> = i.uses.iter().map(|u| u.0).chain(i.groups.iter().map(|g| g.0)).collect();
+                for (o, b) in to.iter().enumerate().filter(|(o, _)| !others.iter().any(|a| (*a..a + 4).contains(o))) {
+                    head[i.at + o] = *b;
+                }
+            }
+            Edit::Name { at, to } => {
+                let flags = s.names[u32_at(d, *at)? as usize].1;
+                let n = *numbers.entry((*to, flags)).or_insert_with(|| { names.push((*to, flags)); names.len() as u32 - 1 });
+                put(&mut head, *at, n);
+            }
+            Edit::Group { at, to } => put(&mut head, *at, *to),
+            Edit::NewGroup { at, to } => {
+                let mut to = to.clone();
+                to.sort_unstable();
+                let own = s.groups.len();
+                let n = groups[own..].iter().position(|g| *g == to).map_or_else(|| { groups.push(to); groups.len() - 1 }, |n| own + n);
+                put(&mut head, *at, n as u32);
+            }
+        }
+    }
+    // the game takes 20 bits of a name's number
+    ensure!(names.len() <= 1 << 20, "{} names from other files are more than the game takes", names.len());
+    let mut out = head;
+    let mut lists = vec![groups.len() as u32];
+    let mut next = 0;
+    for g in &groups {
+        lists.extend([next, g.len() as u32]);
+        next += g.len() as u32;
+    }
+    lists.extend(groups.iter().flatten());
+    lists.insert(0, 4 * lists.len() as u32);
+    out.extend(lists.iter().flat_map(|w| w.to_le_bytes()));
+    out.extend_from_slice(&d[s.groups_at.end..s.names_at.start]);
+    if !s.names_at.is_empty() {
+        out.extend((names.len() as u32).to_le_bytes());
+        out.extend(names.iter().flat_map(|p| [p.0, p.1]).flat_map(u32::to_le_bytes));
+    }
+    out.extend_from_slice(&d[s.names_at.end..]);
+    read(&out)?;
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vicerpf_core::hash::joaat;
 
     fn list(out: &mut Vec<u8>, size: usize, w: &[u32]) {
         out.extend(((w.len() * 4 / size) as u32).to_le_bytes());
@@ -295,6 +561,116 @@ mod tests {
         assert!(name_table(b"one").is_err());
     }
 
+    /// The made-up file with one change to its JSON.
+    fn edited(change: impl Fn(&mut Value)) -> Result<(Vec<Edit>, Vec<u8>)> {
+        let d = made();
+        let mut v: Value = serde_json::from_str(&to_json(&d, &Dict(&|_| None))?)?;
+        change(&mut v);
+        let e = edits(&d, &v.to_string())?;
+        let out = apply(&d, &e)?;
+        Ok((e, out))
+    }
+
+    #[test]
+    fn audio_settings_write_back() {
+        let d = made();
+        let known = ["one", "two", "a_float", "a_slot", "a_number", "a_sound"];
+        let find = |h: u32| known.iter().find(|n| joaat(n) == h).map(|n| n.to_string());
+        // with names or without, an unedited one is the same file
+        for names in [Dict(&|_| None), Dict(&find)] {
+            let e = edits(&d, &to_json(&d, &names).unwrap()).unwrap();
+            assert_eq!((e.len(), apply(&d, &e).unwrap()), (0, d.clone()));
+        }
+
+        // values and bytes: the same size, and nothing else differs
+        let (e, out) = edited(|v| { v["items"][0]["value"] = 9.into(); v["items"][1]["value"] = 0.25.into(); }).unwrap();
+        assert_eq!((e.len(), out.len()), (2, d.len()));
+        let s = read(&out).unwrap();
+        assert_eq!((value(s.items[0].data).unwrap(), value(s.items[1].data).unwrap()), ("9".into(), "0.25".into()));
+        assert_eq!((0..d.len()).filter(|&i| d[i] != out[i]).all(|i| (20..24).contains(&i) || (32..36).contains(&i)), true);
+        let (_, by_data) = edited(|v| v["items"][0]["data"] = "000000000700000009000000".into()).unwrap();
+        assert_eq!(value(read(&by_data).unwrap().items[0].data).unwrap(), "9");
+
+        // another name goes after the ones the file has, with the same flags
+        let (e, out) = edited(|v| v["items"][2]["uses"][0]["name"] = "b_sound".into()).unwrap();
+        assert_eq!(e, [Edit::Name { at: 44, to: joaat("b_sound") }]);
+        let s = read(&out).unwrap();
+        assert_eq!((out.len(), s.names.clone()), (d.len() + 8, vec![(joaat("a_sound"), 0x82), (joaat("b_sound"), 0x82)]));
+        assert_eq!((s.items[2].uses.clone(), s.items[2].groups.clone()), (vec![(8, joaat("b_sound"), 0x82)], vec![(4, 1)]));
+
+        // groups: the names of one, another one, and a new one that is there once for two mods
+        let (_, out) = edited(|v| v["groups"][1] = serde_json::json!(["two", "one"])).unwrap();
+        let mut both = [joaat("one"), joaat("two")];
+        both.sort_unstable();
+        assert_eq!(read(&out).unwrap().groups, [vec![joaat("one")], both.to_vec()]);
+        assert_eq!(edited(|v| v["groups"][1] = serde_json::json!(["0x00001234", "two"])).unwrap().0, [], "the order says nothing");
+        let (_, out) = edited(|v| v["items"][2]["groups"][0]["group"] = 0.into()).unwrap();
+        assert_eq!(read(&out).unwrap().items[2].groups, [(4, 0)]);
+        let new = |v: &mut Value| { v["groups"].as_array_mut().unwrap().push(serde_json::json!(["three"])); v["items"][2]["groups"][0]["group"] = 2.into(); };
+        let (e, out) = edited(new).unwrap();
+        let s = read(&out).unwrap();
+        assert_eq!((s.groups.len(), s.groups[2].clone(), s.items[2].groups.clone()), (3, vec![joaat("three")], vec![(4, 2)]));
+        assert_eq!(apply(&d, &[e.clone(), e].concat()).unwrap(), out);
+    }
+
+    /// Two mods that change one item: the bytes of one and the name of the other are both there.
+    #[test]
+    fn audio_settings_of_two_mods() {
+        let d = made();
+        let (name, _) = edited(|v| v["items"][2]["uses"][0]["name"] = "b_sound".into()).unwrap();
+        let data = Edit::Data { item: 2, to: [8u32, 1, 0, u32::MAX].iter().enumerate().flat_map(|(i, w)| if i == 0 { 0x0508u32 } else { *w }.to_le_bytes()).collect() };
+        for both in [[name[0].clone(), data.clone()], [data, name[0].clone()]] {
+            let out = apply(&d, &both).unwrap();
+            let s = read(&out).unwrap();
+            assert_eq!((s.items[2].data[1], s.items[2].uses[0].1, s.items[2].groups[0]), (5, joaat("b_sound"), (4, 1)));
+        }
+    }
+
+    /// A text keeps what lies after it when it stays, and has only zeros after it when it does not.
+    #[test]
+    fn audio_settings_text() {
+        let mut item = vec![3, 0, 0, 0, 0, 0, 0, 0];
+        item.extend(b"old\0left");
+        item.resize(72, 0);
+        assert_eq!(with_value(&item, &"old".into()).unwrap(), item);
+        let out = with_value(&item, &"new text".into()).unwrap();
+        assert_eq!((out.len(), &out[8..17], out[17..].iter().all(|b| *b == 0)), (72, &b"new text\0"[..], true));
+        assert!(with_value(&item, &"x".repeat(63).into()).is_ok());
+        assert!(with_value(&item, &"x".repeat(64).into()).is_err());
+        assert!(with_value(&item, &"a\0b".into()).is_err());
+    }
+
+    #[test]
+    fn audio_settings_refused() {
+        type Change = fn(&mut Value);
+        let cases: [(Change, &str); 20] = [
+            (|v| v["type"] = "Sounds".into(), "not AudioConfig settings"),
+            (|v| v["extra"] = 1.into(), "\"extra\" is not in the game's file"),
+            (|v| { v["items"].as_array_mut().unwrap().pop(); }, "none can be added or taken out"),
+            (|v| { v["groups"].as_array_mut().unwrap().pop(); }, "none can be taken out"),
+            (|v| v["groups"].as_array_mut().unwrap().push(serde_json::json!(["three"])), "groups/2: no item uses this new group"),
+            (|v| v["groups"][0] = serde_json::json!([]), "groups/0: 0 names"),
+            (|v| v["groups"][0] = serde_json::json!(["a", "b", "c"]), "groups/0: 3 names"),
+            (|v| v["groups"][0] = serde_json::json!(["0x12"]), "not a hash of 8 digits"),
+            (|v| v["items"][0]["name"] = "other".into(), "items/0 (other): the name cannot be changed"),
+            (|v| v["items"][0]["kind"] = 1.into(), "the kind cannot be changed"),
+            (|v| v["items"][0]["value"] = 1.5.into(), "not a whole number"),
+            (|v| v["items"][1]["value"] = 1e39.into(), "not a number the file can hold"),
+            (|v| { v["items"][0].as_object_mut().unwrap().remove("value"); }, "\"value\" is missing"),
+            (|v| { v["items"][0]["value"] = 1.into(); v["items"][0]["data"] = "000000000700000009000000".into(); }, "two different things"),
+            (|v| v["items"][0]["data"] = "00000000".into(), "the data has 4 bytes where the game's has 12"),
+            (|v| v["items"][0]["data"] = "010000000700000009000000".into(), "cannot be changed"),
+            (|v| v["items"][2]["data"] = "08000000000000000000000000000000".into(), "change it in \"groups\""),
+            (|v| v["items"][2]["data"] = "080000000100000000000000fffffff0".into(), "the 4 bytes of the data from byte 12 on cannot be changed"),
+            (|v| v["items"][2]["uses"][0]["in"] = serde_json::json!(["Music"]), "uses/0: \"in\" cannot be changed"),
+            (|v| v["items"][2]["groups"][0]["group"] = 2.into(), "groups/0: 2 is not one of the 2 groups"),
+        ];
+        for (n, (change, says)) in cases.iter().enumerate() {
+            let e = format!("{:#}", edited(change).expect_err(&format!("case {n}")));
+            assert!(e.contains(says), "case {n}: {e}");
+        }
+    }
+
     #[test]
     fn audio_settings_cut_short() {
         let d = made();
@@ -312,7 +688,41 @@ mod tests {
         }
     }
 
-    /// Every audio settings file of the game reads, and its JSON is JSON with every item. The AudioConfig items that
+    /// Changes a value, a name, a group's number and a group of a game file and reads them back. How many of each were there.
+    fn change_all(d: &[u8], s: &Settings) -> [usize; 4] {
+        let mut v: Value = serde_json::from_str(&to_json(d, &Dict(&|_| None)).unwrap()).unwrap();
+        let config = s.number == AUDIO_CONFIG;
+        let number = s.items.iter().position(|i| config && i.data[0] < 2 && value(i.data).is_some());
+        let user = s.items.iter().rposition(|i| !i.uses.is_empty());
+        let grouped = s.items.iter().position(|i| !i.groups.is_empty());
+        if let Some(n) = number {
+            v["items"][n]["value"] = 77.into();
+        }
+        if let Some(n) = user {
+            v["items"][n]["uses"][0]["name"] = "a_name_of_ours".into();
+        }
+        if let Some(n) = grouped {
+            v["groups"].as_array_mut().unwrap().push(serde_json::json!(["a_new_group"]));
+            v["items"][n]["groups"][0]["group"] = s.groups.len().into();
+        }
+        if !s.groups.is_empty() {
+            v["groups"][0][0] = "a_name_of_ours".into();
+        }
+        let out = apply(d, &edits(d, &v.to_string()).unwrap()).unwrap();
+        let new = read(&out).unwrap();
+        let ours = joaat("a_name_of_ours");
+        assert_eq!(new.items.len(), s.items.len());
+        for (n, (a, b)) in s.items.iter().zip(&new.items).enumerate() {
+            assert!(Some(n) == number || Some(n) == user || Some(n) == grouped || (a.data == b.data && a.uses == b.uses && a.groups == b.groups), "item {n}");
+        }
+        assert!(number.is_none_or(|n| value(new.items[n].data).unwrap() == "77"));
+        assert!(user.is_none_or(|n| new.items[n].uses[0].1 == ours && new.items[n].uses[1..] == s.items[n].uses[1..]));
+        assert!(grouped.is_none_or(|n| new.items[n].groups[0].1 as usize == s.groups.len() && new.groups[s.groups.len()] == [joaat("a_new_group")]));
+        assert!(s.groups.is_empty() || new.groups[0].contains(&ours) && new.groups[1..s.groups.len()] == s.groups[1..]);
+        [number.is_some(), user.is_some(), grouped.is_some(), !s.groups.is_empty()].map(usize::from)
+    }
+
+    /// Every audio settings file of the game reads, and its JSON is JSON with every item. An unedited one gives the same bytes. The AudioConfig items that
     /// have a name table are in its order.
     #[test]
     #[ignore = "needs the game (VICERPF_GAME_DIR)"]
@@ -320,19 +730,22 @@ mod tests {
         let Some((dir, mut ctx)) = crate::tests::game() else { return };
         // the archives are found by their names
         ctx.names = vicerpf_core::names::Names::load(vicerpf_core::names::Names::default_path()).unwrap();
-        let (mut files, mut items, mut tables) = (0, 0, 0);
+        let (mut files, mut items, mut tables, mut written) = (0, 0, 0, [0; 4]);
         for a in ctx.archives(&dir).unwrap().iter().filter(|a| a.label.ends_with(".metadata.rpf")) {
             let mut configs: Vec<Vec<u32>> = Vec::new();
             let mut names: Vec<Vec<u8>> = Vec::new();
-            for e in a.entries.iter().filter(|e| !a.is_archive(e)) {
-                let d = a.read(&ctx.exe, e).unwrap();
+            for e0 in a.entries.iter().filter(|e| !a.is_archive(e)) {
+                let d = a.read(&ctx.exe, e0).unwrap();
                 if is(&d) {
-                    let s = read(&d).unwrap_or_else(|err| panic!("{}/{}: {err:#}", a.label, ctx.name(e)));
+                    let s = read(&d).unwrap_or_else(|err| panic!("{}/{}: {err:#}", a.label, ctx.name(e0)));
                     let v: Value = serde_json::from_str(&to_json(&d, &Dict(&|_| None)).unwrap()).unwrap();
                     assert_eq!((v["items"].as_array().unwrap().len(), v["groups"].as_array().unwrap().len()), (s.items.len(), s.groups.len()));
-                    println!("{}/{}: {} {}", a.label, ctx.name(e), s.kind, s.items.len());
+                    println!("{}/{}: {} {}", a.label, ctx.name(e0), s.kind, s.items.len());
                     files += 1;
                     items += s.items.len();
+                    let e = edits(&d, &to_json(&d, &Dict(&|_| None)).unwrap()).unwrap();
+                    assert!(e.is_empty() && apply(&d, &e).unwrap() == d, "{}/{}: not the same bytes", a.label, ctx.name(e0));
+                    change_all(&d, &s).iter().zip(&mut written).for_each(|(n, all)| *all += n);
                     if s.number == AUDIO_CONFIG {
                         configs.push(s.items.iter().map(|i| i.hash).collect());
                     }
@@ -346,7 +759,8 @@ mod tests {
                 tables += 1;
             }
         }
-        println!("audio settings: PASS {files} files, {items} items, {tables} name tables");
+        println!("audio settings: PASS {files} files, {items} items, {tables} name tables, written {written:?}");
+        assert!(written.iter().all(|n| *n > 0), "{written:?}");
         assert_eq!((files, items, tables), (34, 724_619, 2));
     }
 }
