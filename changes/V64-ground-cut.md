@@ -7,3 +7,4 @@
 - The window now says when a map is too large to add.
 - The window now says when a map has collision that vicerpf couldn't place, so you may fall through a floor or walk through a wall.
 - `gta5 addon-map` and the window now say how much of a map's ground shows nothing. Buildings can seem to float above GTA VI's ground there. It's most likely with a mod that only changes the buildings.
+- Ground of a map that shows nothing now gets a plain grey surface, so you see where you walk.

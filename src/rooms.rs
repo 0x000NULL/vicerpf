@@ -121,6 +121,20 @@ impl Shape {
         [held.len(), unseen].map(|n| n as f32 * COLUMN * COLUMN)
     }
 
+    /// The cells of ground that shows nothing.
+    pub fn bare(&self) -> Cells {
+        crate::plainground::bare(&self.held, &self.flat)
+    }
+
+    /// Adds a plain surface over ground. It is no floor of the mod, so it makes no room of a hollow under a house.
+    pub fn cover(&mut self, f: &Face) -> Result<()> {
+        let Shape { flat, budget, .. } = self;
+        look(f, COLUMN / 2.0, budget, |_| false, |p, _| {
+            flat.insert(slot(p));
+        })?;
+        self.fits()
+    }
+
     fn solid(&self, c: &Cell) -> bool {
         self.held.contains_key(c) || self.flat.contains(c) || self.over.contains_key(c)
     }
@@ -463,6 +477,10 @@ mod tests {
         sheet([18.0, 0.0, 0.1], [28.0, 6.0, 0.1]).iter().for_each(|f| s.show(f, true).unwrap());
         sheet([18.0, 0.0, -2.0], [28.0, 6.0, -2.0]).iter().for_each(|f| s.show(f, false).unwrap());
         assert_eq!(s.unseen(), [168.0, 60.0]);
+        // with a plain surface over it, it shows something, and that makes no room
+        assert!(s.bare().iter().all(|c| c[0] >= 34));
+        sheet([18.0, 0.0, 0.07], [28.0, 6.0, 0.07]).iter().for_each(|f| s.cover(f).unwrap());
+        assert_eq!((s.unseen(), s.bare().iter().count()), ([168.0, 0.0], 0));
     }
 
     #[test]

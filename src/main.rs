@@ -59,6 +59,7 @@ mod pedmod;
 mod pedpicture;
 mod pedwrite;
 mod place;
+mod plainground;
 mod psin;
 mod pso;
 mod rbf;

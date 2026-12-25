@@ -387,6 +387,9 @@ fn differs(w: &Want, came: Option<Came>, lacks: Lacks) -> Vec<String> {
             if let Some(m) = lacks.unseen {
                 out.push(format!("You can walk on about {:.0} square metres of this map where nothing is drawn, so buildings can seem to float above GTA VI's ground there. It's most likely with a mod that only changes the buildings.", (m / 10.0).round() * 10.0));
             }
+            if let Some(m) = lacks.plain {
+                out.push(format!("About {:.0} square metres of this map's ground are plain grey, because the mod doesn't bring how it looks. It's most likely with a mod that only changes the buildings.", (m / 10.0).round() * 10.0));
+            }
             if lacks.lost {
                 out.push("This map has collision that vicerpf couldn't place, so you may fall through a floor or walk through a wall.".into());
             }
@@ -1311,13 +1314,14 @@ mod tests {
 
         // the same name again is free: the map that has it goes
         let id = found(&app, &map());
-        let v = add(&app, &f, &id, true, json!([{ "n": 0 }]), &|d, w| Ok(Made { lacks: Lacks { lost: true, unseen: Some(2338.0) }, ..a_map(d, w, HELLO)? }));
+        let v = add(&app, &f, &id, true, json!([{ "n": 0 }]), &|d, w| Ok(Made { lacks: Lacks { lost: true, unseen: Some(2338.0), plain: Some(1257.0) }, ..a_map(d, w, HELLO)? }));
         assert_eq!(v["added"][0]["name"], "big_hall", "{v}");
-        // this one has ground that shows nothing and collision that is left out, which are two lines more
+        // this one has ground that shows nothing ground that is plain and collision that is left out, which are three lines more
         let more = v["added"][0]["differs"].as_array().unwrap();
-        assert_eq!((&more[..usual.len()], more.len()), (&usual[..], usual.len() + 2));
+        assert_eq!((&more[..usual.len()], more.len()), (&usual[..], usual.len() + 3));
         assert_eq!(more[usual.len()], "You can walk on about 2340 square metres of this map where nothing is drawn, so buildings can seem to float above GTA VI's ground there. It's most likely with a mod that only changes the buildings.");
-        assert_eq!(more[usual.len() + 1], "This map has collision that vicerpf couldn't place, so you may fall through a floor or walk through a wall.");
+        assert_eq!(more[usual.len() + 1], "About 1260 square metres of this map's ground are plain grey, because the mod doesn't bring how it looks. It's most likely with a mod that only changes the buildings.");
+        assert_eq!(more[usual.len() + 2], "This map has collision that vicerpf couldn't place, so you may fall through a floor or walk through a wall.");
         app.g5_undo(&id).unwrap();
         assert_eq!(snapshot(&f.root), one);
         end(app, &f);

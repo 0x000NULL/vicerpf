@@ -13,7 +13,7 @@ use crate::rooms::Shape;
 use crate::texture::{self, Image, Px, Texture};
 use crate::world::R;
 use crate::ymap::{self, Archetype, Entity, Map, Types};
-use crate::{Ctx, bound, gta5prop, modpack, ydr, ytd, zbn};
+use crate::{Ctx, bound, gta5prop, modpack, plainground, ydr, ytd, zbn};
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -148,6 +148,8 @@ pub struct Lacks {
     pub lost: bool,
     /// square metres of ground that show nothing, when that is much
     pub unseen: Option<f32>,
+    /// square metres of ground that got a plain surface, when that is much
+    pub plain: Option<f32>,
 }
 
 /// Something wrong with a map that was made, for which the window does not take it.
@@ -606,13 +608,18 @@ impl Pictures {
             (None, None) => Err("whose picture is not in the mod, or does not decode"),
             (None, Some(false)) => {
                 self.lacking.insert(texture.to_lowercase());
-                let name = format!("{set}_plain_d");
-                if !self.files.contains_key(&name) {
-                    self.files.insert(name.clone(), rgb_png(128, 128, &GREY.repeat(128 * 128))?);
-                }
-                Ok(name)
+                Ok(self.plain(set)?)
             }
         })
+    }
+
+    /// The name of the plain grey picture.
+    fn plain(&mut self, set: &str) -> Result<String> {
+        let name = format!("{set}_plain_d");
+        if !self.files.contains_key(&name) {
+            self.files.insert(name.clone(), rgb_png(128, 128, &GREY.repeat(128 * 128))?);
+        }
+        Ok(name)
     }
 }
 
@@ -840,8 +847,8 @@ fn shape(stands: &[Stand], spot: &Spot, props: &BTreeMap<u32, Vec<Piece>>, unsee
 }
 
 /// Whether so much of the ground shows nothing that a player sees it: 20 square metres, and a twentieth of it.
-fn much_unseen([all, none]: &[f32; 2]) -> bool {
-    *none >= 20.0 && *none >= all * 0.05
+fn much([all, none]: [f32; 2]) -> bool {
+    none >= 20.0 && none >= all * 0.05
 }
 
 /// What to say about the floors: those you fall through, and those with a gap.
@@ -894,6 +901,19 @@ fn around(mesh: &Mesh) -> (Box3, [f32; 3], f32) {
     let c: [f32; 3] = std::array::from_fn(|k| (b.0[k] + b.1[k]) / 2.0);
     let far = |p: [f64; 3]| (0..3).map(|k| (p[k] - c[k] as f64).powi(2)).sum::<f64>().sqrt() as f32;
     (b, c, mesh.vertices.iter().map(|v| far(v.position)).fold(0.0, f32::max))
+}
+
+/// Gives a prop its picture and the box of `mesh`, and takes the stock collision out. Gives what `around` does.
+fn finish(blocks: &mut [u8], virt: usize, picture: &str, mesh: &Mesh) -> Result<(Box3, [f32; 3], f32)> {
+    paint(blocks, virt, picture).with_context(|| format!("{PROP} of the game"))?;
+    let (bounds, centre, radius) = around(mesh);
+    for (o, f) in [(0x20, [centre[0], centre[1], centre[2], radius]), (0x30, [bounds.0[0], bounds.0[1], bounds.0[2], 0.0]), (0x40, [bounds.1[0], bounds.1[1], bounds.1[2], 0.0])] {
+        // the fourth number of the box's corners stays as it was
+        let n = if o == 0x20 { 4 } else { 3 };
+        blocks[o..o + 4 * n].copy_from_slice(&f[..n].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>());
+    }
+    blocks[INSIDE..INSIDE + 8].fill(0);
+    Ok((bounds, centre, radius))
 }
 
 /// The name of a model's props, before their number.
@@ -977,14 +997,7 @@ fn pieces(set: &str, m: &Mod, model: u32, archetypes: &[Option<&Archetype>], don
                 }
             };
             let mut virt = donor.1 as usize;
-            paint(&mut blocks, virt, &picture).with_context(|| format!("{PROP} of the game"))?;
-            let (bounds, centre, radius) = around(&mesh);
-            for (o, f) in [(0x20, [centre[0], centre[1], centre[2], radius]), (0x30, [bounds.0[0], bounds.0[1], bounds.0[2], 0.0]), (0x40, [bounds.1[0], bounds.1[1], bounds.1[2], 0.0])] {
-                // the fourth number of the box's corners stays as it was
-                let n = if o == 0x20 { 4 } else { 3 };
-                blocks[o..o + 4 * n].copy_from_slice(&f[..n].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>());
-            }
-            blocks[INSIDE..INSIDE + 8].fill(0);
+            let (bounds, centre, radius) = finish(&mut blocks, virt, &picture, &mesh)?;
             let mut has = None;
             if let Some((d, file)) = solid.take() {
                 let mut to = bound::IDENTITY;
@@ -1090,6 +1103,44 @@ fn lamps(zmap: &(Vec<u8>, u64), ztyp: &(Vec<u8>, u64), stock: &(Vec<u8>, u64), s
         (Some(one), None) => Ok([(format!("{set}.ztyp"), types), one]),
         _ => bail!("the lamps don't fit in one map file"),
     }
+}
+
+/// A plain grey surface over the ground of `held` that shows nothing in `shape`, which gets it too: its props, and the files
+/// that place them, seen from `lod` metres. `zmap` and `ztyp` are files of the game to start from.
+#[allow(clippy::too_many_arguments)]
+fn plain_ground(set: &str, held: &[Face], shape: &mut Shape, lod: f32, donor: &(Vec<u8>, u64), zmap: &(Vec<u8>, u64), ztyp: &(Vec<u8>, u64), had: &HashMap<u32, String>, picture: &str) -> Result<(Vec<Piece>, Vec<(String, Vec<u8>)>)> {
+    let surface = plainground::surface(held, &shape.bare())?;
+    let (mut out, mut known) = (Vec::new(), HashMap::new());
+    let (mut types, mut map) = (Types::default(), Map::default());
+    let set = format!("{set}_vr_ground");
+    for (offset, g) in plainground::parts(&surface) {
+        let mesh = gta5prop::join(std::slice::from_ref(&g))?.0;
+        if mesh.triangles.is_empty() {
+            continue;
+        }
+        let virt = donor.1 as usize;
+        let mut blocks = gta5prop::put(&donor.0, virt, &mesh)?.0;
+        let (bounds, centre, radius) = finish(&mut blocks, virt, picture, &mesh)?;
+        let own = format!("{set}_{}", out.len() + 1);
+        let name = joaat(&own);
+        ensure!(!had.contains_key(&name) && known.insert(name, own.clone()).is_none(), "two props get the hash 0x{name:08X}: give another --name");
+        types.archetypes.push(Archetype {
+            name, asset: name, asset_kind: 2, textures: 0, drawables: 0, physics: 0, clips: 0, low: bounds.0, high: bounds.1, centre, radius, lod, flags: 32, hours: None,
+            extensions: 0, interior: None,
+        });
+        map.entities.push(Entity {
+            archetype: name, position: offset, rotation: [0.0, 0.0, 0.0, 1.0], scale: [1.0; 2], flags: 32, parent: None, lod: lod + radius, child_lod: 0.0, level: 5, children: 0,
+            extensions: 0, interior: None,
+        });
+        out.push(Piece { name: own, picture: picture.into(), blocks, virt, offset, bounds, centre, radius, solid: None, faces: Vec::new() });
+    }
+    if out.is_empty() {
+        return Ok((out, Vec::new()));
+    }
+    let made = place::place((&zmap.0, zmap.1), (&ztyp.0, ztyp.1), None, &[map], &[types], &known, &set, Some([0.0; 3]), [0.0; 3], 0.0)?;
+    ensure!(made.notes.placed == out.len(), "only {} of its {} parts can be placed", made.notes.placed, out.len());
+    surface.iter().try_for_each(|f| shape.cover(f))?;
+    Ok((out, made.files))
 }
 
 /// The point of the model right above `p`, when it is at most `CEILING` up.
@@ -1224,7 +1275,7 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Added> {
             Err(e) => notes.push(format!("{}: left out: {e:#}", m.models[&model].0)),
         }
     }
-    let count: usize = props.values().map(Vec::len).sum();
+    let mut count: usize = props.values().map(Vec::len).sum();
     ensure!(count > 0, "no model of the mod could be converted. {} {}", listed(&left), notes.join(". "));
 
     // where they stand
@@ -1354,10 +1405,26 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Added> {
     if own {
         spots = hung(&stands, &lights).into_iter().map(|p| spot.point(p)).collect();
     }
-    let mut bare = None;
+    let (mut bare, mut plain, mut covered) = (None, Vec::new(), 0.0);
     let go = match shape(&stands, &spot, &props, &unseen, &held, b) {
-        Ok(s) => {
-            bare = Some(s.unseen());
+        Ok(mut s) => {
+            let [all, none] = s.unseen();
+            let lod = stands.iter().map(|s| s.lod).fold(SEEN, f32::max);
+            let made = pictures.plain(set).and_then(|picture| plain_ground(set, &held, &mut s, lod, &donor, &zmap, &ztyp, &known, &picture));
+            match made {
+                Ok((l, files)) => {
+                    (count, placed.notes.placed) = (count + l.len(), placed.notes.placed + l.len());
+                    placed.files.extend(files);
+                    plain = l;
+                }
+                Err(e) => notes.push(format!("its ground that shows nothing did not get a plain surface: {e:#}")),
+            }
+            let rest = s.unseen()[1];
+            covered = none - rest;
+            if much([all, covered]) {
+                notes.push(format!("the mod shows nothing on {covered:.0} of the {all:.0} square metres you can walk on, so that got a plain grey surface. That is most likely when a mod only changes the buildings"));
+            }
+            bare = Some([all, rest]);
             let rooms = s.rooms();
             if own {
                 let more = rooms.lamps(&spots);
@@ -1371,8 +1438,9 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Added> {
             None
         }
     };
-    let much = bare.filter(much_unseen);
-    if let Some([all, none]) = much {
+    // what is left after a plain surface is mostly the tops of walls
+    let unseen_much = bare.filter(|b| much(*b) && b[1] > covered);
+    if let Some([all, none]) = unseen_much {
         notes.push(format!("{none:.0} of the {all:.0} square metres you can walk on show nothing, so buildings can stand above GTA VI's own ground there. That is most likely when a mod only changes the buildings"));
     }
     if own && spots.len() > MOST_LAMPS {
@@ -1389,7 +1457,7 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Added> {
     let of = |ext: &str| placed.files.iter().filter(move |f| f.0.ends_with(ext)).map(|f| file(&f.0, &f.1)).collect::<Vec<_>>();
     let maps = open(MAPS)?;
     let like = crate::maprows::untagged(ctx, &maps)?.with_context(|| format!("{MAPS} has no type file to go by"))?;
-    let changes: Vec<write::Change> = props.values().flatten().map(|p| named(ctx, &format!("{}.zdr", p.name), p.blocks.clone(), Some(p.virt as u64))).collect();
+    let changes: Vec<write::Change> = props.values().flatten().chain(&plain).map(|p| named(ctx, &format!("{}.zdr", p.name), p.blocks.clone(), Some(p.virt as u64))).collect();
     let (on_map, types) = (of(".zmap"), of(".ztyp"));
     let (map_files, type_files) = (on_map.len(), types.len());
     let mut inside = vec![
@@ -1419,7 +1487,7 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Added> {
     if !lacking.is_empty() {
         notes.push(format!("these pictures are not in the mod, or do not decode, so what they are on is plain grey: {}. If they are GTA V's own, export the .ytd that has them, and GTA V's gtxd file, into the folder you give with --gta5", some(&lacking)));
     }
-    let shown: HashSet<&str> = props.values().flatten().map(|p| p.picture.as_str()).collect();
+    let shown: HashSet<&str> = props.values().flatten().chain(&plain).map(|p| p.picture.as_str()).collect();
     pictures.files.retain(|n, _| shown.contains(n.as_str()));
     // of what came from GTA V, only what is in the map
     let mut inside: HashSet<&Path> = props.iter().filter(|x| !x.1.is_empty()).map(|x| m.models[x.0].1.as_path()).collect();
@@ -1453,7 +1521,7 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Added> {
     if !from_gta5.is_empty() {
         notes.push("some of it is made from GTA V's own files. That is for your own game: don't share this map".into());
     }
-    let from_above = bare.map(|[all, none]| serde_json::json!({ "all": all, "shows_nothing": none }));
+    let from_above = bare.map(|[all, none]| serde_json::json!({ "all": all, "shows_nothing": none, "plain": covered }));
     if crate::quiet() {
     } else if ctx.json {
         crate::emit(&mut std::io::stdout(), serde_json::json!({
@@ -1487,7 +1555,7 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Added> {
         println!("  1. copy the folder {} into your mods folder. If that has a pack{}{PACK} from another map, stop: the new one would take its place", out.join("own").join("rpf").display(), std::path::MAIN_SEPARATOR);
         println!("  2. vicerpf mod install \"{}\" \"{}\"", game.display(), out.join("package").display());
     }
-    Ok(Added { refuse, go, lacks: Lacks { lost: !lost.is_empty(), unseen: much.map(|m| m[1]) } })
+    Ok(Added { refuse, go, lacks: Lacks { lost: !lost.is_empty(), unseen: unseen_much.map(|m| m[1]), plain: bare.filter(|b| much([b[0], covered])).map(|_| covered) } })
 }
 
 /// Why there is no map to build. A map of GTA V's props alone ends here, so all of them are named.
