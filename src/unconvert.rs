@@ -4,6 +4,7 @@
 //!
 //! - `<entry>.json` (text table): texts by label, `texttable::apply`.
 //! - `<entry>.json` (animation network, `.mrf`): the file written again from the JSON, `movenet::from_json`.
+//! - `<entry>.json` (frame filters, `.zfd`): the same, `framefilter::from_json`.
 //! - `<entry>.xml` (PSIN data, or a PSO resource that is not a text table): values, written in place,
 //!   `pso::apply`.
 //! - `<entry>.xml` (RBF0 data): the file written again from the XML, `rbf::apply`.
@@ -76,11 +77,12 @@ pub fn entry(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
     };
     let files: Vec<(String, PathBuf)> = files.iter().map(|(m, p)| (lower(m), p.clone())).collect();
     let more = |ext: &str| format!("{name}: more than one {ext} file for this entry ({}); only one can be applied", files.iter().map(|f| f.1.display().to_string()).collect::<Vec<_>>().join(", "));
+    let filters = virt > 0 && name.ends_with(&platform.ext("fd"));
     match &files[..] {
         // PSIN values are written in place from one file; two would leave the first one's edits out
         _ if files.iter().filter(|f| f.0 == ".xml").count() > 1 => bail!(more(".xml")),
         // these are written whole from one file
-        _ if files.iter().filter(|f| f.0 == ".json").count() > 1 && crate::movenet::is_network(data) => bail!(more(".json")),
+        _ if files.iter().filter(|f| f.0 == ".json").count() > 1 && (crate::movenet::is_network(data) || filters) => bail!(more(".json")),
         _ if files.iter().filter(|f| f.0 == ".swf").count() > 1 && crate::menu::is_menu(data) => bail!(more(".swf")),
         // several (one per mod): applied in order, each changing only the texts it differs from the game in
         _ if files.iter().all(|f| f.0 == ".json") && texttable::is_table(data) => {
@@ -101,6 +103,10 @@ pub fn entry(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
         _ if files.iter().filter(|f| f.0 == ".glb").count() > 1 => bail!(more(".glb")),
         [(m, p)] if m == ".json" && crate::movenet::is_network(data) => {
             crate::movenet::from_json(&utf8(&read(p)?, p)?).with_context(|| format!("{name}: {}", p.display()))
+        }
+        [(m, p)] if m == ".json" && filters => {
+            ensure!(data.len() as u64 == virt as u64, "{name}: frame filters with a physical block, which are not known");
+            crate::framefilter::from_json(data, &utf8(&read(p)?, p)?).with_context(|| format!("{name}: {}", p.display()))
         }
         [(m, p)] if m == ".swf" && crate::menu::is_menu(data) => {
             crate::menu::from_swf(data, &read(p)?).with_context(|| format!("{name}: {}", p.display()))

@@ -440,6 +440,10 @@ What it writes depends on what the entry holds:
   has a list for each corner, with `[point, weight of 127]`. Clips and points are counted from 0, and the ones in a
   part's weights from its `first_point`. A name that is not known is shown as its hash. For reading only: `patch` and
   `mod pack` do not take it back.
+- Frame filters (`.zfd`) go to `<entry>.json`. A filter says how much each bone counts when the game blends one animation into
+  another. Each of the `filters` has a line for each entry: the `bone`, the `kind` of track and the `weight`. An entry with no
+  `bone` is for any bone, and one with no `kind` for any kind. `below` means the bones below it count too. `bones` picks
+  bones by name, like `SKEL_*`. What no entry takes has weight 0. An edited one goes back (below).
 - Free space (`.zsp`, one for each 128 m square of the navmesh) goes to `<entry>.json`: `leaves`, the cubes that hold
   air, ground or water, each with its lowest corner, its side in metres and the height of the ground or of the water's
   top. `clearance` is how far solid things are at least, in metres. A place with no leaf has no free space, or no data.
@@ -798,6 +802,10 @@ UTF-8. A refusal names the file and says what to give instead.
   with `wiring`, give a new node an `id` that no other node of that state has, and when you take a node out, take its record out of
   `wiring` too. A dictionary that a clip comes from should be in `dictionaries` too, as in the game's files. A key that is not known is an error. An unedited
   one gives back the entry's own bytes. Not tried in the game yet.
+- `<entry>.json`, frame filters (`.zfd`): the file written again. You can change weights and add or take out entries and whole
+  filters. If each entry of a filter has a bone and a kind and nothing else but its weight, their order does not matter. In any
+  other filter the first entry that fits a bone wins, so put the general ones last. A key that is not known is an error. An
+  unedited one gives back the entry's own bytes. Not tried in the game yet.
 - A sound from any common file: `<NNN_hash>.wav` (PCM of 8 to 32 bits, or float, any rate and channels),
   `.ogg` (Ogg Vorbis), `.flac` or `.mp3` is decoded (lewton, claxon, puremp3), given the stream's channels
   (mono is the average) and rate (linear interpolation), and encoded as the stream holds it: Ogg Opus in
@@ -2372,7 +2380,7 @@ and `list` name the entries more than one mod changes. When one entry gets both 
 and converted edits (png, json, xml, opus, wav), the mod order decides: converted edits from a later mod are
 applied on top of the raw file; a raw file from a later mod replaces the entry and the earlier edits are
 dropped. The conflict report says which. Two `.xml` files for one entry are an error, and so are two
-`.glb` or `.swf` files, two `.json` files for one animation network, two
+`.glb` or `.swf` files, two `.json` files for one animation network or frame filter file, two
 `.opus` or `.wav` files for one sound in one mod's folder (an old and a new `NNN_hash` name of one stream) and a
 whole file for an archive together with files that go inside it. Uninstalling the last mod leaves nothing behind.
 
@@ -2486,7 +2494,7 @@ fills a resource's memory blocks from its chunks: docs/FORMAT.md, "Memory map of
 entries whose joaat column disagrees, with `--data` entries that do not decode to their size (zlib's
 Adler-32 covers compressed contents), and with `--deep` also entries of a kind vicerpf reads that do not
 read as it (text tables, PSIN files and PSO resources, RBF0 files, a texture dictionary's header and
-texture table, an AWC file's header and pages, a model's header, every value of a clip or an animation dictionary), each with the reason `convert` would
+texture table, an AWC file's header and pages, a model's header, every value of a clip or an animation dictionary, every entry of a frame filter), each with the reason `convert` would
 give, and PSO resources, clips, texture dictionaries and models with a part that lies across two of the game's memory blocks. `--deep` takes about three and a half times as long as `--data` (table below), so it is not part
 of `--data`; `mod check` and `mod pack` read every entry they write that way. It exits with 1 if there is a problem; notes alone leave it at 0,
 so the exit status tells a rebuilt archive that is in order from one that is not. The whole 1.0.2.1 package (1,255,039

@@ -831,7 +831,7 @@ other PSO resources) does not apply to them, and vicerpf lists them:
 | 78 | zad | a resource: a named dictionary of nodes, each node an animation as a clip has it (Types 78, 69, 109, 67, 70 and 102, and Clips, below) | 25,608 resources | 0x145BAE100, 0x1461CE610 (0x145BADFE0) | 0x1423CD670 | JSON (src/animdict.rs); takes an edited glTF back |
 | 79 | znv | a resource (Type 79 below) | 27,644 resources | 0x142575FD0, called at 0x143A8DE01; 0x1461FD2B0, written by the constructor | 0x14157C800 | converts the polygons to glTF |
 | 80 to 85 | znvs, zpl, znd, zvr, zwr, znh | no entry | none | none | | |
-| 86 | zfd | a resource: a dictionary of hashes and elements (Types 77 and 86 below) | 11 resources | 0x145CA77B0, 0x1461D0160 (0x1423C2D20, at 0x1423C372E) | 0x14583ECE0 | lists |
+| 86 | zfd | a resource: a dictionary of hashes and elements (Types 77 and 86 below) | 11 resources | 0x145CA77B0, 0x1461D0160 (0x1423C2D20, at 0x1423C372E) | 0x14583ECE0 | to JSON and back (src/framefilter.rs) |
 | 87 | zas | a PSO resource: `0DRP` at +0x10 in 20 of 20, root structure ids from 1 to 36 | 15,067 resources | 0x141CA01B0, called at 0x142B8FE37; 0x1461CF6B0, written by 0x141CA01B0 | 0x142221460 | to XML and back |
 | 88 | zsm | a resource (Type 88, and Moving cloth and hair, below) | 40,019 resources, 20,046 with a physical block | 0x141DB51A0, 0x14633DA60 (0x145BAC0B0) | 0x142BAEC50 | to JSON and glTF (src/cloth.rs) |
 | 89 | zscript | a resource: a root with arrays of records (Type 89 below) | 746 resources | 0x145CD9BA0, 0x146309050 (0x1429918F0) | 0x142994AA0 | lists |
@@ -1481,7 +1481,38 @@ The root constructors 0x141C84AC0 (type 77, from the place function 0x145966D60 
 0x1461D0380, fix +0x20, pass +0x30 to 0x145CA7AC0 and each of the u16 +0x38 pointers there to 0x14546A680
 (77) or 0x14157D2A0 (86): the shape of a texture dictionary (Type 16 above). In all 3 and all 11
 (anim.rpf): the u64 +0x18 is 1, +0x20 points at u16 +0x28 hashes in ascending order, as many as the
-pointers, and every pointer leads into the virtual block. What the elements hold is not decoded.
+pointers, and every pointer leads into the virtual block. What the elements of type 77 hold is not decoded.
+
+**Type 86, frame filters.** A filter says how much each bone counts when the game blends one animation into
+another. The 11 files hold 311 filters with 16,443 entries. A name hash is the joaat of the filter's name, without the
+`pack:/` before it and the `.iff` after it (311 of 311).
+
+| offset | in a filter (0x40 bytes) |
+|---|---|
+| +0x08 | u32 1 |
+| +0x0C | u32 signature |
+| +0x10 | u32 14, the type |
+| +0x18 | the name, `pack:/<name>.iff`: a pointer, u16 length, u16 length + 1 |
+| +0x28 | pointer to the entries, 0 if there are none; u16 count at +0x30, repeated at +0x32 |
+
+| offset | in an entry (0x30 bytes) |
+|---|---|
+| +0x00 | u32 bone (joaat of the lowercase name), 0xFFFFFFFF for any |
+| +0x04 | f32 weight |
+| +0x08 | a text: the bones by name, with `*` at its end for any end |
+| +0x18 | a text of the same form: which of the bones below count. Empty in every file |
+| +0x28 | u32 kind of track (Clips, below), 0 for any |
+| +0x2C | flags: 1 the bones are picked by the text at +0x08, 2 the bones below them count too, 4 they themselves do not (in no file) |
+
+A text is 16 bytes: a pointer and u16 length, or up to 15 letters in place with 0x80 + the length in the last byte. An
+empty one is all zero. Only two entries have one, both `SKEL_*` in one filter of player.zfd.
+
+What no entry takes has weight 0. If every entry has a bone, a kind and no flags, the game searches by halves, so the entries
+are in order of kind and then bone (256 of 256 such filters). In the other 55 the first entry that fits wins, and
+they are in an order of their own. The weights are from 0 to 1, but for 4, 6 and 1000.
+
+The signature is a CRC32 (the zlib one) over all entries in file order, each as its two texts, the weight, the bone, the flags
+byte and the kind. This gives the stored number for all 311.
 
 #### Type 99 (zcps)
 
@@ -3453,7 +3484,10 @@ clip_male_generic.rpf). Offsets are in the decoded entry; pointers are 0x5000000
 - A track is 12 bytes: u32 bone (joaat of the lowercase bone name: SKEL_L_Calf is joaat("skel_l_calf"), 0 for
   a track of the whole ped), u32 kind (joaat of a lowercase name: `bonerotation` 0x98E1750C, `bonetranslation`
   0xF791A95F, `bonescale` 0x7AAA9F60, `genericcontrol` 0x2DEEFADD, `generictranslation` 0xF5C3A5B6,
-  `cameratranslation` 0x6DDEF121, `footcyclephase` 0xAF65CA97; 12 more not named), u32 format (0 quaternion,
+  `cameratranslation` 0x6DDEF121, `footcyclephase` 0xAF65CA97, `camerarotation` 0xD9AD1A74, `genericrotation`
+  0xD1E00769, `facialtranslation` 0x364D3BDB, `moverabsolutetranslation` 0x7E58C0A0, `moverabsoluterotation` 0x103CA38A,
+  `moverabsolutescale` 0x39D10D6A, `moverdeltatranslation` 0x70977DD5, `moverdeltarotation` 0x70D27729,
+  `moverdeltascale` 0x81F6ED4E; others not named), u32 format (0 quaternion,
   2 vector, 4 float). Track i owns slots 4i to 4i+3.
 - A sequence: a 0x20-byte header (u32 offset of the frames from +0x20 at +0x0C, u16 frames at +0x16, u16 bytes
   a frame at +0x18, u16 words of type 5 data at +0x1A (5 and the palette's for each channel), u16 quantized bits

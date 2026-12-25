@@ -48,6 +48,7 @@ static QUIET: AtomicBool = AtomicBool::new(false);
 fn quiet() -> bool {
     QUIET.load(Ordering::Relaxed)
 }
+mod framefilter;
 mod modpack;
 mod menu;
 mod movenet;

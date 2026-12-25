@@ -262,7 +262,7 @@ fn source<'a>(v: &[u8], p: &'a [u8], t: usize, name: &str) -> Result<Source<'a>>
 
 /// How many memory blocks the game makes of a resource block of `size` bytes: one of the whole 64 KiB part, one
 /// of the rest (docs/FORMAT.md, Memory map of a resource).
-fn map_blocks(size: usize) -> usize {
+pub(crate) fn map_blocks(size: usize) -> usize {
     (size >= 0x1_0000) as usize + (size & 0xFFF0 != 0) as usize
 }
 

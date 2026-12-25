@@ -20,7 +20,11 @@ pub struct AnimDict {
 }
 
 /// The kinds of track that have a name (docs/FORMAT.md, Clips).
-const KINDS: [&str; 7] = ["bonerotation", "bonetranslation", "bonescale", "genericcontrol", "generictranslation", "cameratranslation", "footcyclephase"];
+pub(crate) const KINDS: [&str; 16] = [
+    "bonerotation", "bonetranslation", "bonescale", "genericcontrol", "generictranslation", "genericrotation", "cameratranslation", "camerarotation",
+    "footcyclephase", "facialtranslation", "moverabsolutetranslation", "moverabsoluterotation", "moverabsolutescale", "moverdeltatranslation",
+    "moverdeltarotation", "moverdeltascale",
+];
 
 /// The text of the 16 bytes at `o`: a pointer and a length, or a short text itself with its length in the last byte.
 pub(crate) fn text(d: &[u8], o: usize) -> Result<String> {
