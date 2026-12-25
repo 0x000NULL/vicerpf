@@ -49,6 +49,7 @@ fn quiet() -> bool {
     QUIET.load(Ordering::Relaxed)
 }
 mod framefilter;
+mod graph;
 mod jointlimit;
 mod modpack;
 mod menu;

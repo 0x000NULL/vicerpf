@@ -259,6 +259,16 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
         let d = data.get(..virt as usize).context("shorter than its virtual block")?;
         write(&with_ext(base, "json"), crate::framefilter::to_json(d, dict)?.as_bytes())?;
         n.json += 1;
+    } else if name.ends_with(&pf.ext("cg")) && virt > 0 {
+        // the commands of a compute graph (src/graph.rs)
+        let d = data.get(..virt as usize).context("shorter than its virtual block")?;
+        write(&with_ext(base, "json"), crate::graph::to_json(d)?.as_bytes())?;
+        n.json += 1;
+    } else if name.ends_with(&pf.ext("cps")) && virt > 0 {
+        // which track, joint or parameter goes into which value of a compute graph (src/graph.rs)
+        let d = data.get(..virt as usize).context("shorter than its virtual block")?;
+        write(&with_ext(base, "json"), crate::graph::scheme_json(d, dict)?.as_bytes())?;
+        n.json += 1;
     } else if name.ends_with(&pf.ext("jd")) && virt > 0 {
         // joint limits: how far each joint may turn and swing (src/jointlimit.rs)
         let d = data.get(..virt as usize).context("shorter than its virtual block")?;

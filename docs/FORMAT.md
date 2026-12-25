@@ -838,10 +838,10 @@ other PSO resources) does not apply to them, and vicerpf lists them:
 | 90, 91, 92 | zascript, zsma, iasf | no entry | none | none | | |
 | 93 | zfc | PSIN files (20 of 20) | 211 files | 0x141CA01B0, called at 0x1459A86BE; 0x1461CF6B0, written by 0x141CA01B0 | 0x142221460 | PSIN to XML and back |
 | 94 | zlfc | PSIN files (20 of 20) | 80 files | 0x141CA01B0, jumped to at 0x1459A86DB; 0x1461CF6B0, written by 0x141CA01B0 | 0x142221460 | PSIN to XML and back |
-| 95 | zcg | a resource: one block of bytes (Types 95 and 114 below) | 518 resources | 0x145B8CFA0, 0x14633C920 (0x145B8CF70) | 0x141FCA920 | lists |
+| 95 | zcg | a resource: a compute graph, a list of matrix commands (Types 95 and 114 below) | 518 resources | 0x145B8CFA0, 0x14633C920 (0x145B8CF70) | 0x141FCA920 | to JSON (src/graph.rs) |
 | 96 | zasd | a file: an object at its start with a table of 30,683 offsets the store turns into pointers (Type 96 below) | 1 file | 0x145CEFEC0, 0x14633C800 (0x142B8FB20) | 0x145AD02B0 | lists |
 | 97, 98 | rdb, zfbs | no entry | none | none | | |
-| 99 | zcps | a resource: two records of array pointers (Type 99 below) | 98 resources | 0x145CF1850, 0x14633D7E0 (0x142B94140) | 0x141855600 | lists |
+| 99 | zcps | a resource: two records of array pointers (Type 99 below) | 98 resources | 0x145CF1850, 0x14633D7E0 (0x142B94140) | 0x141855600 | to JSON (src/graph.rs) |
 | 100 | zsp | a resource: an octree of free space (Free space (type 100) below) | 27,482 resources | 0x14257B340, 0x1461FD4E0, written by the constructor | 0x1412E82B0 | JSON (src/freespace.rs) |
 | 101 | ztsl | a resource: how the normals of a face follow from its vertices (Face normals (type 101) below) | 5 resources, 5 with a physical block | 0x145B92CD0, 0x14633A6C0 (0x145B92CB0) | 0x14582EA60 | JSON (src/faceshape.rs) |
 | 102 | zmmd | a resource: a named dictionary of the shape of type 67 and one more level (Types 78, 69, 109, 67, 70 and 102 below) | 142 resources | 0x145B40DF0, 0x1461D1380 (0x145B40CD0) | 0x141697CC0 | lists |
@@ -855,7 +855,7 @@ other PSO resources) does not apply to them, and vicerpf lists them:
 | 111 | zldbmt | a text table, a PSO resource (Type 111 below) | 30,511 resources | 0x141CA01B0, called at 0x145BBDB18; 0x1461CF6B0, written by 0x141CA01B0 | 0x142221460 | to JSON and back |
 | 112 | znmd | no entry | none | none | | |
 | 113 | zkit | a PSO resource: `0DRP` at +0x10 in 20 of 20, root structure id 9 in 18 | 2,715 resources | 0x141CA01B0, called at 0x141ED3AF1; 0x1461CF6B0, written by 0x141CA01B0 | 0x142221460 | to XML and back |
-| 114 | zcgc | a resource: a buffer in the physical block, or a block of bytes (Types 95 and 114, and 101, 103 and 114 below) | 518 resources, 490 with a physical block | 0x145B8D050, 0x14633D6B0 (0x145B8CF70) | 0x141621400 | lists |
+| 114 | zcgc | a resource: the constants of a compute graph, in the physical or the virtual block (Types 95 and 114, and 101, 103 and 114 below) | 518 resources, 490 with a physical block | 0x145B8D050, 0x14633D6B0 (0x145B8CF70) | 0x141621400 | lists |
 | 115 | zcov | a PSO resource: `0DRP` at +0x10 in 20 of 20, root structure id 3 in 17 and 2 in 3 | 8,415 resources | 0x141CA01B0, called at 0x1459215EA; 0x1461CF6B0, written by 0x141CA01B0 | 0x142221460 | to XML and back |
 
 - The 19 types without a store (65, 68, 71, 75, 76, 80 to 85, 90, 91, 92, 97, 98, 106, 107, 112; 106 and
@@ -1402,7 +1402,7 @@ the physical block, +0x28 a pointer. 0x144EC5390 reads it so (+0x08 and +0x0C at
   block, +0x10 null and +0x18 pointing at V+0x30, where the u64 +0x28 of the root counts bytes that end
   before the page map (490 of the 518 have a physical block).
 
-What the elements of type 114 are is not decoded. Types 101 and 103 are below.
+What the elements of type 114 are is in Types 95 and 114 below, and types 101 and 103 have parts of their own.
 
 #### Face shapes (type 103) (zfid; src/faceshape.rs)
 
@@ -1468,11 +1468,75 @@ of the places. At about 1% the two point away from each other; why is not known.
 
 #### Types 95 and 114 (zcg, zcgc)
 
-Each of the 518 entries of either type shares its name hash with an entry of the other type in its
-archive. Type 95's place function 0x141FCA920 places the root itself: the base constructor, the object
-vtable 0x14633CB40, +0x18 fixed, 16 bytes at +0x20 cleared. In the 20 read the u32s +0x10 and +0x14 hold
-one length, +0x18 points at V+0x60 and that many bytes from there end before the page map (20 of 20); the
-u64 at +0x50 is 0x70007 in 19. The bytes are not decoded. Type 114: above.
+A `.zcg` is a compute graph: a flat list of matrix commands. The `.zcgc` of the same name holds the numbers they use. Each
+of the 518 entries of either type shares its name hash with an entry of the other type in its archive. For people the graphs
+turn face animation into how far each point of the head moves. For animals they move joints that follow other joints.
+
+| graphs | files | in | out |
+|---|---|---|---|
+| `a_rig_N`, `a_rig_N_lod1` | 35 | the controls of a face | the 128 strongest expressions, each a u32: weight 0 to 255 << 16, plus its number |
+| `a_rig_N_expressions` | 30 | the same | the weight of every expression |
+| all of facial_compute_graphs.rpf | 421 | the weights of the expressions, 0 to 1 | x, y and z of each point, in metres |
+| four with no known name | 4 | the controls | as many values as the graph of a head gives |
+| `crm_*` | 16 | joints and tracks of an animal | joints and tracks |
+| `face_styles_*` | 12 | tracks and parameters | tracks and parameters |
+
+Type 95's place function 0x141FCA920 places the root itself: the base constructor, the object vtable 0x14633CB40, +0x18
+fixed, 16 bytes at +0x20 cleared.
+
+| offset | in a `.zcg` (518 of 518) |
+|---|---|
+| +0x10, +0x14 | u32 bytes of the commands, twice |
+| +0x18 | pointer to them, always V+0x60 |
+| +0x20 | 16 bytes of 0 |
+| +0x30 | u32 bytes the graph keeps from one frame to the next. 0, but for face_styles_damage and face_styles_personality |
+| +0x34 | u32 bytes of scratch memory |
+| +0x38, +0x3C | u32 bytes of input, and that rounded up to 16 |
+| +0x40, +0x44 | u32 bytes of output, and that rounded up to 16 (11 have 16 or more on top; why is not known) |
+| +0x48 | u64 hash, the same as in the `.zcgc`. What it is a hash of is not known |
+| +0x50, +0x52 | u16 type of the input and the output: 7 half float, 8 u32 (the output of the 35 `a_rig_N`) |
+
+| offset | in a `.zcgc` (518 of 518) |
+|---|---|
+| +0x10 | pointer to the buffer object (above), whose constants start the physical block, in 490; else 0 |
+| +0x18 | pointer to the constants in the virtual block, in the other 28; else 0 |
+| +0x20 | u64 hash, the same as in the `.zcg` |
+| +0x28 | u32 bytes of the constants |
+
+The constants have no table. Only the commands say what lies where. Most are matrices of half floats, and the rest are lists of
+u32 and formula programs.
+
+A command is u8 operation, u8 batch, u16 0 and then u32 words, w1 the first. The batch never goes down, and commands of one
+batch do not wait for each other. The list ends with `00 FF 00 00`. A place is a u32: the low 3 bits pick the buffer (0 and 1 input, 2
+constants, 3 scratch, 4 kept, 5 output) and the rest is a byte offset in it. w1 is always where the result goes. The files use
+these operations, and the game knows more. The names are vicerpf's:
+
+| number | name | bytes | words |
+|---|---|---|---|
+| 0x01 | zero | 0x10 | w3 count |
+| 0x06, 0x08, 0x0A, 0x39 | sigmoid, relu, silu, copy | 0x10 | w2 from, w3 count |
+| 0x0B | clamp | 0x18 | w2 from, w3 count, w4 low and w5 high (f32) |
+| 0x0C | to_bytes | 0x18 | as clamp; what lies between low and high becomes a u8 |
+| 0x0E | largest | 0x18 | w2 from (u8), w3 0x200 bytes to count in, w4 the count and, in the high 16 bits, how many to keep, w5 the smallest value taken |
+| 0x11, 0x12, 0x13, 0x5D, 0x5F | add, subtract, multiply, add, multiply | 0x14 | w2 a, w3 b, w4 count |
+| 0x19 to 0x1C | add, subtract, multiply, divide with one side repeated | 0x3C | w2 a, w3 b, w4 to w7 strides of a, w8 to w11 strides of b, five u16 sizes at +0x30, u8 +0x3A: 1 a has one value a row, 2 b has |
+| 0x20 | sum | 0x1C | w2 from, w3 how many are summed, w4 outer count, w5 its stride, w6 inner count |
+| 0x2E | matrix | 0x60 | w2 x [rows, inner], w3 matrix [inner, columns], w4 rows, w5 inner, w6 columns |
+| 0x2F | matrix_turned | 0x9C | the same, with the matrix stored as [columns, inner] |
+| 0x30 | matrix_plus | 0x64 | w2 what is added, w3 x, w4 matrix, w5 rows, w6 inner, w7 columns |
+| 0x35 | join | 0x18 + 4 * (2 * m + rank) | w2 m (low 8 bits), w3 rank (low 4 bits) and axis, then from w6 m places, the sizes of the result, and the m sizes along the axis |
+| 0x36 | cut | 0xA0 | w2 from, w24 rank, w25 sizes, w30 sizes of the cut, w35 where it starts |
+| 0x3C | gather | 0x64 | w2 from, w3 list of u32, w4 rank, w5 sizes, w10 and w11 the same of the list, w16 and w17 of the result, w22 axis |
+| 0x3D | scatter | 0x50 | w2 base, w3 list of u32, w4 values, w5 rank, w6 sizes, w11 and w12 the same of the values, w17 axis, w18 count, w19 total |
+| 0x43, 0x44 | place, place_add | 0x18 | w2 from, w3 first value of the result, w4 first value taken, w5 count; 0x44 adds |
+| 0x45, 0x46 | weighted_sum, weighted_sum_add | 0x10 + 4 * m | w2 m (low 8 bits), w3 count, m places, the last one the weights; 0x46 takes its first with weight 1 |
+| 0x4E | formula | 0x18 | w2 inputs, w3 numbers, w4 program, w5 memory |
+| 0x5A | range_sum | 0x2C | w3 x, w4 its start, w5 low, w6 its start, w7 high, w8 its start, w9 lengths, w10 count: each result is the sum of the x that lie between a low and a high |
+| 0x5B, 0x5C | segment_gather, segment_product | 0x24 | w2 value of the result, w3 from, w5 index, w6 start, w7 length, w8 count |
+
+**The graph of a head.** All 421 use nine of these: zero, clamp, matrix, matrix_turned, join, cut, gather, place and place_add. After the clamp to
+0 to 1 they are all sums, so the result is one fixed shape for each expression, times its weight. With nothing put in
+nothing moves (421 of 421). 205 graphs move 5,154 points, 204 (`_lod1`) 1,287, 11 4,675 and one 6,266. src/graph.rs works them out.
 
 #### Types 77 and 86 (zjd, zfd): dictionaries
 
@@ -1543,7 +1607,27 @@ The place function 0x141855600 places the root itself: the base constructor, the
 its pointers +0x08, +0x18, +0x28 and every 16 bytes from +0x48 to +0xC8. In the 20 read (all 98 are in
 one archive of packs.rpf) the u32s +0x10 and +0x14 hold one value (20 of 20), each of the 24 pointers is
 null or points into the virtual block (480 of 480), and the first record's +0x08, +0x18 and +0x28 are
-set in all 20. What the arrays hold is not decoded.
+set in all 20.
+
+A scheme says which track, joint or parameter goes into which value of a compute graph (Types 95 and 114 above). +0x10 is the joaat
+of its own name. The record at +0x18 is for the graph's inputs and the one at +0xE8 for its outputs, which is empty in 71 files.
+An array is u32 count, the same count again and a pointer:
+
+| offset | in a record |
+|---|---|
+| +0x00 | tracks: u32 joaat of the name, u32 kind |
+| +0x10 | u16 the graph's values for them, all in one list |
+| +0x20 | u8 how many of those a track has, 1 to 3 |
+| +0x30 | four u32: 0, then how many tracks have 1, 2 and 3 values |
+| +0x40 | joints: u32 joaat of the name, u32 kind, the joaat of `bonerotation`, `bonetranslation` or `bonescale` |
+| +0x50 | u16 the graph's values for them |
+| +0x60 | u16 where a joint's values start in that list |
+| +0x70 | u8 axes of a joint: 1 x, 2 y, 4 z. With 0x80 the value is added to the pose the ped stands in |
+| +0x80 | parameters: u32 joaat of the name, u32 kind |
+| +0x90, +0xA0 | u16 the graph's value for each, and u8 its type, 5 (one float) in all |
+| +0xB0, +0xC0 | u16 the graph's value and u8 which special value goes in it: 0 is the time of a frame |
+
+Every value of the graph is there once (98 of 98). The names of the controls and of the expressions are not known.
 
 #### Type 72 (zpt)
 
