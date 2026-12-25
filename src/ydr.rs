@@ -337,6 +337,7 @@ pub(crate) fn geometry(r: &R, o: usize, shader: usize, seen: &mut Seen) -> Resul
 }
 
 /// Part `k` of each vertex of a geometry `geometry` has read: its type, and the vertex from there on. None when it has none.
+#[allow(clippy::type_complexity)]
 fn part<'a>(r: &'a R, o: usize, k: usize, seen: &mut Seen) -> Result<Option<(u8, Vec<&'a [u8]>)>> {
     let vb = r.ptr(o + 0x18)?.context("it has no vertices")?;
     let (stride, n) = (r.u16(vb + 8)? as usize, r.u32(vb + 0x18)? as usize);
