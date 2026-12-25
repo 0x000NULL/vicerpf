@@ -213,7 +213,7 @@ What will be different from the car in GTA V:
 - The hood, trunk and doors can open around the wrong spot. The command prints how far off they are.
 - Extra parts that GTA V shows only on some cars are all there at once.
 - Some cars and bikes have no plate.
-- Inner parts, like the seats or the engine, can take the color of the body.
+- Some parts, like the seats, the engine or the holder of the front plate, can take the color of the body, whole or in patches.
 - The car can come out bigger or smaller, so that its wheels fit. One test car came out at 139% of its size. The command prints the number.
 - If the mod has no `handling.meta`, the car drives like the banshee.
 

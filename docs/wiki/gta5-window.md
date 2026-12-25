@@ -55,7 +55,7 @@ The last screen tells you most of this, for the kind you added.
 - The wheels, sound and tuning parts are those of the GTA VI car it's built on.
 - The tail lamps stay dark or glow weakly at night. By day they can look clear or dark instead of red.
 - Some cars and bikes have no plate.
-- Inner parts, like the seats or the engine, can take the color of the body.
+- Some parts, like the seats, the engine or the holder of the front plate, can take the color of the body, whole or in patches.
 - The rear doors of a 4-door car stay shut, unless it's built on the feroci. The window picks that one for a 4-door car. They opened on the one car we tested in the game.
 - A mod that replaces a car of GTA V becomes a new car. Only its body comes along, so it drives like the GTA VI car it's built on.
 - A very short or very long car changes its size, so that its wheels fit. The last screen says so when it's more than 15%.

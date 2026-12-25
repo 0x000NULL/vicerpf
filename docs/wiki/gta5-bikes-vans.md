@@ -193,7 +193,7 @@ Both:
 - Badges, decals, dials and liveries are missing, and all paint has one color.
 - Extra parts that GTA V shows only on some are all there at once.
 - Some cars and bikes have no plate.
-- Inner parts, like the seats or the engine, can take the color of the body.
+- Some parts, like the seats, the engine or the holder of the front plate, can take the color of the body, whole or in patches.
 - Without a `handling.meta` in the mod, it drives like the donor.
 
 A van:
