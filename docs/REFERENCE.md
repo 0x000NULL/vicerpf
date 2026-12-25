@@ -1697,36 +1697,47 @@ vicerpf gta5 addon-map "C:\Mods\my place" --game "C:\Games\GTA6" --name my_place
 - A mod that changes a building of GTA V often has the model but not the map, because GTA V's own map places it. The
   command names the models that no map of the mod places. Export the `.ymap` that has them into the mod's folder.
 - An interior comes as its models and its collision, not as rooms. GTA VI's own light does not reach into it, so it is
-  dark without lamps, also by day. The command hangs one of the game's ceiling lamps at each light of the mod that has a
-  ceiling at most 1 m above it in the same model. Then it looks for rooms: a floor you can walk on, a ceiling 2 to 8 m
-  above it, and walls or glass around most of it. What the mod's own lights leave dark there gets more lamps under the
-  ceiling. Each room gets one before any gets two, up to 128 in all. They are all the same white lamp, and each lights
-  about 5 m around it. The housing of a street or wall lamp counts as a ceiling too, so such a lamp outdoors can get one.
-  The lamps for dark rooms have not been tried in the game yet.
-  `--no-lamps` hangs none. `--lamp x,y,z` hangs one where you say, in place of those, and you can give it more than once.
-  The point is one of GTA VI, at the ceiling. In the game, the lamps lit the rooms of a house at night, both the ones hung
-  with `--lamp` and the ones at the spots the command finds. In our last run, all 7 rooms were lit on the first
-  visit, and again after the player had gone 480 m away and come back. That was one house.
-- Many mods bring changed copies of GTA V's own maps, with the ground of a whole block. Only the part of a mod's ground
-  within about 1 m of its models goes in, and GTA VI's own ground is past that. The command says how many square metres
-  that is. An interior's collision stays whole. `--whole-ground` keeps all of the ground, and then the command names
-  collision that reaches far past the models. Leave a folder or file out with `--skip`, as in `--skip vanilla`. The cut
-  has not been tried in the game yet.
-- The command checks that the floors of the models have collision under them, at most 1 m down. A line that starts with
-  `WARNING:` says where you could fall through: a model with more than 20 square metres of floor and nothing under over
-  half of it, or a `.ybn` that is left out. The check doesn't look at the floors of models that are left out. The window
-  doesn't add a map with such a line, or one with collision more than 50 m past its models.
-- The last lines have a spot to go to, in whole metres: open floor of the map near its largest room, with nothing of the
-  map above it. Without such floor it is on the mod's ground, which you may not see. When only a roof is open, it is on
-  the roof. There is no line when the command finds no such spot. With `--json` it is `go`, three numbers or null, and
-  `lamps_in_rooms` says how many of the `lamps` are not at a light of the mod. The spot has not been tried in the game
-  yet.
+  dark without lamps, also by day. The command hangs one of the game's ceiling lamps at each light of the mod that has
+  a ceiling at most 1 m above it in the same model. Then it looks for rooms: a floor you can walk on, a ceiling 2 to 8
+  m above it, and walls or glass around most of it. What the mod's own lights leave dark there gets more lamps under
+  the ceiling. Each room without a lamp gets one before any gets a second. It hangs up to 128 in all, the mod's own
+  lights first. They are all the same white lamp, and each lights about 5 m around it. The housing of a street or wall
+  lamp counts as a ceiling too, so such a lamp outdoors can get one. The lamps for dark rooms were tried in the game
+  in two houses. The rooms were lit at night, also after going 500 m away and coming back. Ceilings and far corners
+  can stay close to black. `--no-lamps` hangs none. `--lamp x,y,z` hangs one where you say, in place of those, and you
+  can give it more than once. The point is one of GTA VI, at the ceiling. In the game, the lamps lit the rooms of a
+  house at night, both the ones hung with `--lamp` and the ones at the spots the command finds. In our last run, all 7
+  rooms were lit on the first visit, and again after the player had gone 480 m away and come back. That was one house.
+- Many mods bring changed copies of GTA V's own maps, with the ground of a whole block. Only the part of a mod's
+  ground within about 1 m of its models goes in, and yards up to 2,500 square metres that have this ground on most
+  sides. GTA VI's own ground is past that. The command says how many square metres that is. An interior's collision
+  stays whole. `--whole-ground` keeps all of the ground. The command names collision that reaches far past the models.
+  Leave a folder or file out with `--skip`, as in `--skip vanilla`. The cut was tried in the game with two houses.
+- Ground that the mod shows nothing for gets a plain grey surface. No option turns it off. It is made from the mod's
+  own collision, with a picture that comes with vicerpf. It ends where the mod's ground ends. Its edge is jagged and
+  goes 0.5 m down, so you can see under it where the map stands higher. Bridges, small hilltops and the ground over a
+  cellar or tunnel may not get one. A roof with ground under less than half of it, such as a carport at the edge of
+  the ground, can still get it. What doesn't get it is still solid, so you can bump into it or stand on it without
+  seeing it. We haven't tried that in the game. A glass floor with nothing under it gets it 3 cm below the glass.
+  Under 20 square metres, or under a twentieth of the ground, it is added without a line, and `--json` has the number.
+  It was tried in the game with one map. Glass floors, steep banks and how far away you see it were not tried.
+- The command checks that the floors of the models have collision under them, at most 1 m down. A line that starts
+  with `WARNING:` says where you could fall through: a model where more than 20 square metres of floor, and over half
+  of all its floor, has nothing under it, or a `.ybn` that can't be read or is near no model. It also says so when the
+  floors were not checked. Other collision that is left out gets a line without `WARNING:`. The check doesn't look at
+  the floors of models that are left out. The window doesn't add a map with a `WARNING:` line, or one with collision
+  more than 50 m past its models.
+- The last lines have a spot to go to, in whole metres: open floor of the map near its largest room, with nothing of
+  the map above it. Without such floor it is on the mod's ground, which can be plain grey. When only a roof is open,
+  it is on the roof. There is no line when the command finds no such spot. With `--json` it is `go`, three numbers or
+  null, and `lamps_in_rooms` says how many of the `lamps` are not at a light of the mod. The spot was tried in the
+  game with two houses. Both times the player stood outside, by the house.
 - With `--json`, `refuse` lists each reason the window would not add the map. Every one has a `why` and the `text`:
-  `unreadable` and `not_near` have the `file` that is left out, `too_far` has the `file` and how many metres it is `past`
-  the models, `bare_floor` has the `models`, each with its `name`, `all` its square metres of floor and how many are `bare`, and
-  `not_checked` says the floors were not looked at. `bare` has nothing at most 1 m down, `bare_30cm` nothing at most 30 cm
-  down. The list is empty when all is well.
-- A part of a model that is too large for one prop goes in as more than one.
+  `unreadable` and `not_near` have the `file` that is left out, `too_far` has the `file` and how many metres it is
+  `past` the models, `bare_floor` has the `models`, each with its `name`, `all` its square metres of floor and how
+  many are `bare`, and `not_checked` says the floors were not looked at. `bare` has nothing at most 1 m down,
+  `bare_30cm` nothing at most 30 cm down. The list is empty when all is well.
+- A part that reaches 127 m or more from its model's zero point goes in as more than one prop.
 - A map can have up to 4,096 collision files and 512 MB of collision, with a copy for each place an interior stands. With
   more, the command stops and writes nothing.
 - Trees and grass of the game stay where they are, also inside a house. Pick a clear spot.

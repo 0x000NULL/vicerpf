@@ -344,7 +344,8 @@ enum Gta5Cmd {
         /// ceiling of its own model, and more in rooms that are still dark
         #[arg(long, conflicts_with = "lamp")]
         no_lamps: bool,
-        /// Keep all of the mod's ground. Without this only what is within about 1 m of its models goes in
+        /// Keep all of the mod's ground. Without this only what is within about 1 m of its models goes in, and yards
+        /// with this ground on most sides
         #[arg(long)]
         whole_ground: bool,
         /// The new folder to write, not in the game folder

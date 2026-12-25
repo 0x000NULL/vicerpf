@@ -511,7 +511,7 @@ fn make(ctx: &Ctx, game: &Path, dir: &Path, root: &Path, w: &Want, peds: &Path) 
             // GTA V's ground under the map would lie over the whole place
             let far = refuse.iter().find(|r| r.why == mapmod::Why::TooFar);
             if let Some(r) = far.or(refuse.first()) {
-                let why = if far.is_some() { "This map brings GTA V's own ground along, so it can't be added." } else { "You could fall through this map, so it can't be added." };
+                let why = if far.is_some() { "This map's ground or walls reach far past its models, so it can't be added." } else { "You could fall through this map, so it can't be added." };
                 return Err(fail(why, Some(r.text.clone())));
             }
             Ok(Made { package: out.join("package"), pack: Some(out.join("own").join(PACK)), dir: out, name: w.name.clone(), came: None, go, lacks, _gone: None })

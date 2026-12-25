@@ -28,7 +28,7 @@ The examples use larp and a game in `D:\Games\GTA6`. Put your own folders there.
 - **A map mod that places its own models.** It has the files in the table below, or an `.rpf` with them inside.
 - **The version for GTA V Legacy.** Models made for GTA V Enhanced don't work.
 - **About 40 MB of free space** on the drive with your mods folder for a small map. The game files that vicerpf copies for it are 35 MB. The rest is the map itself.
-- **No other converted map in the game.** Only one can be in at a time.
+- **No other converted map in the game.** Only one can be in at a time. If you copy a second one in, it replaces the first one's files. So [take the old one out](#take-it-out-again) first.
 
 | File | What it is |
 |---|---|
@@ -84,7 +84,7 @@ A menu called ViceMenu shows them. It comes with [ViceHook](https://github.com/0
 4. Open **Teleport**, then **Saved positions**, and pick **Save this position now**. Now you can get back here later.
 5. Take about 1 off the z. The menu's height is about 1 m above your feet. So `4.2` becomes `3.2`.
 
-A good spot is flat, empty and larger than the map. The game's trees and grass stay, also inside a house. Its buildings stay too. Keep off the roads. The game's traffic still drives there, and in one run a truck stood in the living room.
+A good spot is flat, empty and larger than the map. The game's trees and grass stay, also inside a house. Its buildings stay too. Keep off the roads. The game's traffic still drives there, and in one run a truck stood in the living room. A map over a road blocks that traffic. GTA VI's own cars and boats can also stand inside a map that is placed where they usually are. In two runs a boat stood in the kitchen.
 
 ## 3. Convert the map
 
@@ -132,7 +132,9 @@ The mod gets the name of that folder. If you keep this one, type `my_place2` in 
 
 ### Leave a part out
 
-Many mods bring changed copies of GTA V's own maps, with the ground of a whole block. You don't want all of that ground in GTA VI. Since next, only the part within about 1 m of the mod's models goes in, and `--whole-ground` keeps all of it.
+Many mods bring changed copies of GTA V's own maps, with the ground of a whole block. You don't want all of that ground in GTA VI. Since next, only the part within about 1 m of the mod's models goes in, and yards up to 2,500 square metres that have this ground on most sides. `--whole-ground` keeps all of it.
+
+Some mods have ground to walk on but don't bring how it looks. Since next, that ground gets a plain grey surface, so you see where you walk. Its edge is jagged and goes only 0.5 m down. Where the map stands higher than that, you can see under it.
 
 To leave a changed copy out altogether, run it again with `--skip` and the name of the file, or of a folder in the mod:
 
@@ -193,13 +195,11 @@ It makes copies of two of the game's files in your mods folder, 35 MB together. 
 
 If you didn't save it, open **Teleport**, **Places (the map's regions)**, **Go to coordinates (type x y z)**. Type whole numbers with spaces, such as `-2436 -5771 5`, then pick **Save** to go. It doesn't take a point or commas.
 
-Since next, `gta5 addon-map` prints numbers you can type there, in the line `to see it, go to`. They put you on open floor of the map, or on its roof when nothing else is open. It can be right next to a wall. When the map has no open floor of its own, you can stand on ground you don't see. We haven't tried that in the game yet.
+Since next, `gta5 addon-map` prints numbers you can type there, in the line `to see it, go to`. They put you on open floor or ground of the map, or on its roof when nothing else is open. The line isn't there when the command finds no open spot, or when the map is very large. The spot can be right next to a wall. We tried it with two houses, and both times the player stood outside, by the house.
 
 If you end up under the floor or in a wall, use **Up 5 m** on the **Teleport** page. **No-clip** on the same page lets you fly around the map.
 
-GTA VI's own light doesn't reach into an interior. The command hangs ceiling lamps where the mod has a light right under the ceiling. Since 0.12.0. Since next, rooms that are still dark get some too. If a room is dark, hang a lamp there with [`--lamp`](gta5-map-commands.md#lamps).
-
-If a room has no lamp at all, convert the map again with [`--lamp`](gta5-map-commands.md#lamps) and a point at its ceiling.
+GTA VI's own light doesn't reach into an interior. Since 0.12.0, the command hangs ceiling lamps where the mod has a light right under the ceiling. Since next, rooms that are still dark get some too. If a room is dark anyway, convert the map again with [`--lamp`](gta5-map-commands.md#lamps) and a point at its ceiling. Then only the lamps you give are hung, so give one for each room.
 
 ## Take it out again
 
@@ -238,6 +238,7 @@ In the game:
 | Nothing is there | Check that both parts are in. `vicerpf mod list --mods "%LOCALAPPDATA%\larp\mods"` has to show the map, and `rpf\pack\v\v.rpf` has to be in the same mods folder. |
 | You fall through the floor | The mod has no collision for it, or you left it out with `--skip`. Look for a line with `WARNING:` in what the command printed. |
 | You walk through a wall or a door | The model has no collision that the game uses. The command names those models. |
+| The ground is plain grey | The mod has the ground to walk on but doesn't bring how it looks. It's most likely with a mod that only changes the buildings. |
 | Something is plain grey | Its picture isn't in the mod. The command names the picture. If it's GTA V's own, [export the `.ytd` that has it](#models-that-are-gta-vs-own). |
 | A room is dark | Hang a lamp there with [`--lamp`](gta5-map-commands.md#lamps). |
 | A lamp hangs where you don't want one | Convert it again with `--no-lamps`, or give the spots yourself with `--lamp`. |

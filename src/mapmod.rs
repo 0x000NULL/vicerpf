@@ -859,7 +859,7 @@ fn gaps(floors: &[Floor]) -> (Option<Refuse>, Option<String>) {
     let say = |l: &[&Floor]| some(&l.iter().map(|f| format!("{} ({:.0} of {:.0} square metres)", f.model, f.size[1], f.size[0])).collect::<Vec<_>>());
     let refuse = (!falls.is_empty()).then(|| Refuse {
         why: Why::BareFloor,
-        text: format!("the mod has no collision under the floors of these models, so you fall through them: {}", say(&falls)),
+        text: format!("the mod has no collision under the floors of these models, so you can fall through them: {}", say(&falls)),
         more: serde_json::json!({ "models": falls.iter().map(|f| {
             let mut one = floor_sizes(f.size);
             one["name"] = f.model.as_str().into();
@@ -1391,8 +1391,8 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Added> {
     }
     if gone > 0 {
         notes.push(format!(
-            "of the mod's {:.0} square metres of ground and walls, the {:.0} within about 1 m of its models are in. Past that is GTA VI's own ground. --whole-ground keeps all of it",
-            ground.0, ground.1
+            "{:.0} of the mod's {:.0} square metres of ground and walls are in: the part within about 1 m of its models, and yards with this ground on most sides. Past that is GTA VI's own ground. --whole-ground keeps all of it",
+            ground.1, ground.0
         ));
     }
     let with = props.values().flatten().filter(|p| p.solid.is_some()).count();

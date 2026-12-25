@@ -1080,7 +1080,7 @@
     },
     {
      "name": "--whole-ground",
-     "text": "Keep all of the mod's ground. Without this only what is within about 1 m of its models goes in",
+     "text": "Keep all of the mod's ground. Without this only what is within about 1 m of its models goes in, and yards with this ground on most sides",
      "since": "next"
     },
     {

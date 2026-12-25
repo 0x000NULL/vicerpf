@@ -58,14 +58,16 @@ vicerpf gta5 addon-map my-map --game "D:\Games\GTA6" --name my_place --at=-2436,
 
 ### Ground
 
-Many mods bring the ground of a whole GTA V block. Since next, only the part within about 1 m of the mod's models goes in. Past that you stand on GTA VI's own ground. The command says how many square metres went in.
+Many mods bring the ground of a whole GTA V block. Since next, only the part within about 1 m of the mod's models goes in, and yards up to 2,500 square metres that have this ground on most sides. Past that you stand on GTA VI's own ground. The command says how many square metres went in.
 
 - An interior's collision always stays whole.
 - `--whole-ground` keeps all of the ground.
 - The command also checks that the models' floors have collision at most 1 m under them. A line that starts with `WARNING:` says where you could fall through.
 - It doesn't check floors of models that are left out, such as GTA V's own.
 
-The cut hasn't been tried in the game yet.
+Ground that the mod shows nothing for gets a plain grey surface. No option turns it off. It ends where the mod's ground ends. Its edge is jagged and goes 0.5 m down, so where the map stands higher than GTA VI's ground you can see under it. Bridges, small hilltops and the ground over a cellar or tunnel may not get one. A roof with ground under less than half of it, such as a carport at the edge of the ground, can still get it. What doesn't get it is still solid, so you can bump into it or stand on it without seeing it. We haven't tried that in the game.
+
+We tried the cut in the game with two houses, and the grey surface with one of them. The house stood on it, and it looked right at noon and at night. We haven't tried steep banks, a glass floor, or how far away you see it.
 
 ### Lamps
 
@@ -76,7 +78,7 @@ The command hangs the game's ceiling lamps in two steps:
 1. One at each light of the mod that is right under a ceiling. Since 0.12.0. The ceiling has to be in the same model as the light, at most 1 m above it.
 2. More in rooms that are still dark. Since next. A room has a floor you can walk on, a ceiling 2 to 8 m above it, and walls or glass around most of it.
 
-Each room gets one before any gets two. It hangs up to 128 in all.
+In step 2, each room without a lamp gets one before any gets a second. It hangs up to 128 in all, the mod's own lights first.
 
 - They are all the same white lamp. Each one lights about 5 m around it.
 - The housing of a street lamp or a wall lamp counts as a ceiling too. So a lamp outdoors can get one.
@@ -84,7 +86,7 @@ Each room gets one before any gets two. It hangs up to 128 in all.
 
 To pick the spots yourself, give `--lamp` once for each. The point is one of GTA VI, at the ceiling. Then only those are hung. `--no-lamps` hangs none.
 
-In the game the lamps lit the rooms of a house at night. In our last run, all 7 rooms were lit on the first visit, and again after the player had gone 480 m away and come back. That was one house. The lamps from step 2 haven't been in the game yet.
+In the game the lamps lit the rooms of two houses at night, also after the player had gone away and come back. That includes the lamps from step 2. Ceilings and far corners can stay close to black.
 
 ### Files from your own GTA V
 
@@ -160,18 +162,21 @@ my_place is in my_place: 14 new props, placed 42 times, 11 pictures, 1 collision
 | It says | What it means |
 |---|---|
 | `the mod has no collision that fits, so you may fall through its floors` | No `.ybn` matches the map, and no model has collision inside. |
-| `WARNING: the mod has no collision under the floors of these models` | You fall through them. Each has more than 20 square metres of floor, and over half of it has nothing under it. Look for a `.ybn` that you didn't copy. |
+| `WARNING: the mod has no collision under the floors of these models` | You can fall through them. In each, more than 20 square metres of floor, and over half of all its floor, has nothing under it. Look for a `.ybn` that you didn't copy. |
 | `because no model of the mod is within about 1 m of it` | The whole `.ybn` is left out. It can be the floor of one of GTA V's own models. `--whole-ground` keeps it. |
+| `this collision is left out, so you may fall through what it is for` | It names the files. The mod doesn't place the interior or the model they belong to. |
 | `WARNING: the floors were not checked` | The map is too large for the check. Try the floors yourself. |
 | `some floor or roof has no collision right under it` | It names the models and how many square metres. Often it's a roof or a table. |
 | `square metres of ground and walls` | How much of the mod's ground is in. See [Ground](#ground). |
-| `reaches 141 m past the models` | You get this with `--whole-ground`. That `.ybn` is most likely GTA V's own ground. Leave it out with `--skip`. |
+| `reaches 141 m past the models` | You mostly get this with `--whole-ground`. That `.ybn` is most likely GTA V's own ground. Leave it out with `--skip`. |
+| `so that got a plain grey surface` | The mod brings the ground there but not how it looks. See [Ground](#ground). |
+| `2204 of the 4623 square metres you can walk on show nothing` | The mod brings the ground there but no model for it, so you see GTA VI's own ground. Buildings can stand above it. It's most likely with a mod that only changes the buildings. |
 | `it has collision inside, but its .ytyp does not name it, so you walk through it` | The mod didn't turn that model's collision on. |
 | `no map of the mod places` | The model takes the place of one of GTA V's. Export the `.ymap` of GTA V that has it into the mod's folder, not the `--gta5` one. |
 | `so what they are on is plain grey` | Those pictures aren't in the mod. If they're GTA V's own, export the `.ytd` that has them and the gtxd file into the `--gta5` folder. |
 | `the --gta5 folder has pictures that don't agree, so none of them are used` | Two picture files of one name differ. Keep the one your game uses and move the other out. |
-| `the map has room for more than 128 lamps, and only 128 are in` | Some of it is dark. Give the spots yourself with `--lamp`. |
-| `its rooms were not looked for, so some can be dark` | The map is too large for that. Only the mod's own lights got lamps. |
+| `the map has room for more than 128 lamps, and only 128 are in` | Some of it is dark. Give the spots yourself with `--lamp`. Then only those are hung. |
+| `its rooms were not looked for, so some can be dark` | The map is too large for that. Only the mod's own lights got lamps. There is no spot to go to either. |
 | `some of it is made from GTA V's own files` | The map is for your own game. Don't share it. |
 | `is outside the map: --lamp takes a point of GTA VI` | The lamp is still made. Check the point against the box it prints. |
 
