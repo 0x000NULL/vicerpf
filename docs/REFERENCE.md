@@ -1706,6 +1706,10 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
 - Trim, glass and lamps that don't fit are made with fewer triangles too. It says from how many to how many. That part
   gets a little rougher. What still doesn't fit is left out, and it says how much.
 - A car with only one level uses it in every file where it fits.
+- The far file gets at most about 14,000 vertices: 12,000 for the paint, the trim and the wheels, and 1,000 each for the
+  glass and the lamps. The 160 largest far files of stock cars have up to 14,828. What is over that is made with fewer
+  triangles, so small parts look rough from far away. The command says how many are left. A part that fits is not
+  changed, and neither are models you give `gta5 addon` with `--body`. This has not been tried in the game yet.
 - `--json` gives the same: the fit, every geometry written, what is left out and what will look wrong.
 
 `vicerpf gta5 prop bridge.ydr --game <game folder> --into levels.rpf/<path>/<prop>.zdr -o <mod folder>` puts the shape

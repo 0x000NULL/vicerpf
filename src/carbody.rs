@@ -7,6 +7,7 @@
 
 use crate::carplates::{self, joined, Triangle};
 use crate::carwrite::{self, Mesh, Nearest, Place, Vertex};
+use crate::farthin::Thinner;
 use crate::model::{self, Bone, Geometry, R};
 use crate::{carwheels, modpack, pedwrite, thin, ydr, yft};
 use anyhow::{ensure, Context, Result};
@@ -40,8 +41,10 @@ const MOST_VERTICES: usize = 65_000;
 const MOST_TRIANGLES: usize = 65_000;
 /// A job with more triangles than this is not made lighter, as that takes too long. What doesn't fit is left out.
 const MANY: usize = 1_000_000;
-/// The most triangles and vertices of the paint and of the trim in the far file, when they have to be made lighter for it.
-const FAR_ROOM: [usize; 2] = [20_000, 8_000];
+/// The most vertices the far file gets: for the paint, the trim and the wheels together, and for the glass and the lamps
+/// each. Of the 160 largest far files of stock cars none has more than 14,828 in a level.
+const FAR_BODY: usize = 12_000;
+const FAR_SMALL: usize = 1_000;
 
 /// The bones of the panes. Some cars draw these with a trim shader in their lower levels.
 const PANES: [&str; 6] = ["windscreen", "windscreen_r", "window_lf", "window_rf", "window_lr", "window_rr"];
@@ -364,14 +367,14 @@ fn lens(name: String, donor: &HashMap<&str, usize>) -> String {
 
 /// The triangles of one job, in the donor's place and on its bones.
 #[derive(Default)]
-struct Soup {
-    positions: Vec<[f64; 3]>,
-    normals: Vec<[f64; 3]>,
-    uvs: Vec<[f64; 2]>,
+pub(crate) struct Soup {
+    pub(crate) positions: Vec<[f64; 3]>,
+    pub(crate) normals: Vec<[f64; 3]>,
+    pub(crate) uvs: Vec<[f64; 2]>,
     /// A place in `names`.
-    bones: Vec<u16>,
-    names: Vec<String>,
-    triangles: Vec<[u32; 3]>,
+    pub(crate) bones: Vec<u16>,
+    pub(crate) names: Vec<String>,
+    pub(crate) triangles: Vec<[u32; 3]>,
 }
 
 /// What one level of the car has: the four jobs, and what no job takes.
@@ -487,7 +490,7 @@ fn sort(car: &yft::Body, level: &[yft::BodyPart], fit: &Fit, donor: &HashMap<&st
 }
 
 /// The side of the car a triangle looks to: the axis, and whether it is the positive side.
-type Side = (usize, bool);
+pub(crate) type Side = (usize, bool);
 
 /// Coordinates for a triangle that has none: the six sides of the car side by side, each seen straight on.
 fn cell(p: [f64; 3], side: Side, lo: [f64; 3], hi: [f64; 3]) -> [f64; 2] {
@@ -502,6 +505,12 @@ fn cell(p: [f64; 3], side: Side, lo: [f64; 3], hi: [f64; 3]) -> [f64; 2] {
 struct Cut {
     meshes: Vec<Mesh>,
     rest: usize,
+}
+
+impl Cut {
+    fn vertices(&self) -> usize {
+        self.meshes.iter().map(|m| m.vertices.len()).sum()
+    }
 }
 
 /// Up to `most` meshes to write for a job, each small enough for one geometry. Triangles whose bones all have a number that
@@ -586,10 +595,17 @@ fn cut(soup: &Soup, small: &dyn Fn(&str) -> bool, most: usize) -> Cut {
     out
 }
 
+/// The vertices of the paint and of the trim in the far file, when the paint has `paint` and the trim `trim` and there is
+/// `room` for both. The trim gets at least a third, as without it one can look through the car.
+fn far_shares(room: usize, paint: usize, trim: usize) -> [usize; 2] {
+    let paint = paint.min(room - trim.min(room / 3));
+    [paint, room - paint]
+}
+
 /// A job made lighter, so that all of it is in at most `most` meshes, with at most `room` triangles and vertices in all.
 /// Its parts stay whole and closed, with fewer triangles each. None when it can't get that small.
-fn lighter(soup: &Soup, small: &dyn Fn(&str) -> bool, most: usize, room: usize) -> Option<Cut> {
-    if most == 0 || room == 0 || soup.triangles.len() > MANY {
+fn lighter(soup: &Soup, small: &dyn Fn(&str) -> bool, most: usize, room: [usize; 2]) -> Option<Cut> {
+    if most == 0 || room.contains(&0) || soup.triangles.len() > MANY {
         return None;
     }
     let vertex = |v: usize| Vertex { position: soup.positions[v], normal: soup.normals[v], tangent: [0.0; 4], uv: [Some(soup.uvs[v]), None, None, None], colours: [None; 2], bone: None };
@@ -597,7 +613,7 @@ fn lighter(soup: &Soup, small: &dyn Fn(&str) -> bool, most: usize, room: usize) 
         shape: Mesh { vertices: (0..soup.positions.len()).map(vertex).collect(), triangles: soup.triangles.clone() },
         bones: soup.bones.iter().map(|&b| vec![(b as u32, 1.0)]).collect(),
     };
-    let (mut triangles, mut vertices) = (room.min(soup.triangles.len()), room);
+    let (mut triangles, mut vertices) = (room[0].min(soup.triangles.len()), room[1]);
     loop {
         mesh = thin::thin(&mesh, triangles, vertices);
         let (has, corners) = (mesh.shape.triangles.len(), &mesh.shape.vertices);
@@ -615,8 +631,7 @@ fn lighter(soup: &Soup, small: &dyn Fn(&str) -> bool, most: usize, room: usize) 
         };
         let cut = cut(&less, small, most);
         // a corner can become several vertices there, so what fits is known only now
-        let all: usize = cut.meshes.iter().map(|m| m.vertices.len()).sum();
-        if cut.rest == 0 && has <= room && all <= room {
+        if cut.rest == 0 && has <= room[0] && cut.vertices() <= room[1] {
             return Some(cut);
         }
         if has > triangles || corners.len() > vertices {
@@ -624,6 +639,30 @@ fn lighter(soup: &Soup, small: &dyn Fn(&str) -> bool, most: usize, room: usize) 
         }
         (triangles, vertices) = (has * 9 / 10, corners.len() * 9 / 10);
     }
+}
+
+/// The same for a job of the far file that `lighter` can't get small enough, as it has too many small pieces. Here they
+/// don't stay apart. None when nothing would be left of it.
+fn coarser(soup: &Soup, small: &dyn Fn(&str) -> bool, room: usize) -> Option<Cut> {
+    if soup.triangles.len() > MANY {
+        return None;
+    }
+    let mut thinner = Thinner::new(soup);
+    // a place takes one vertex or more
+    let mut places = room;
+    while places > 0 {
+        thinner.thin(places);
+        let cut = cut(&thinner.soup(), small, 1);
+        if cut.meshes.is_empty() {
+            return None;
+        }
+        let has = if cut.rest == 0 { cut.vertices() } else { 2 * room };
+        if has <= room {
+            return Some(cut);
+        }
+        places = (places * room / has).min(places * 19 / 20);
+    }
+    None
 }
 
 /// The donor's drawable.
@@ -1051,7 +1090,7 @@ fn fold(blocks: &mut [u8], virt: usize, level: usize, keep: &[At]) -> Result<()>
 }
 
 /// Corners in the order that starts at the lowest number, so that lists of triangles can be compared.
-fn turned(t: [u32; 3]) -> [u32; 3] {
+pub(crate) fn turned(t: [u32; 3]) -> [u32; 3] {
     let low = (0..3).fold(0, |m, i| if t[i] < t[m] { i } else { m });
     std::array::from_fn(|i| t[(low + i) % 3])
 }
@@ -1216,7 +1255,10 @@ fn convert(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, stock: Vec<(V
         let fits_with = |cuts: &[&Cut]| slot.file != 2 || fits(&wheels.iter().chain(cuts.iter().flat_map(|c| &c.meshes)).collect::<Vec<_>>());
         // the far file has the trim in the paint's geometry
         let most = |j: usize| if slot.file == 2 && j == TRIM { 1 } else { slot.jobs[j].len() };
-        let room = |j: usize| if slot.file == 2 && j <= TRIM { FAR_ROOM[j] } else { most(j) * MOST_TRIANGLES.min(MOST_VERTICES) };
+        // the most vertices a job gets in the far file. Elsewhere it only has to fit
+        let mut far = wheels.as_ref().map(|w| [0, FAR_BODY.saturating_sub(w.vertices.len()), FAR_SMALL, FAR_SMALL]);
+        let room = |j: usize, far: Option<[usize; 4]>| far.map_or([most(j) * MOST_TRIANGLES.min(MOST_VERTICES); 2], |f| [MOST_TRIANGLES, f[j]]);
+        let both = far.map_or(0, |f| f[TRIM]);
         // a level whose paint can't be written makes way for the next one. When none has a paint that fits, the first one
         // whose paint can be made lighter is used
         let mut order: VecDeque<(usize, bool)> = SOURCES[s].iter().map(|&k| (k, false)).collect();
@@ -1225,14 +1267,28 @@ fn convert(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, stock: Vec<(V
             let sorted = sort(body, parts, &fit, &names, slot.shaders[LAMPS] == COVERS);
             let had = |j: usize| sorted.jobs[j].triangles.len();
             let has = |c: &Cut| c.meshes.iter().map(|m| m.triangles.len()).sum::<usize>();
+            let light = |j: usize, far: Option<[usize; 4]>| lighter(&sorted.jobs[j], &small, most(j), room(j, far)).or_else(|| coarser(&sorted.jobs[j], &small, far?[j]));
             let mut made = Vec::new();
             let mut paint = cut(&sorted.jobs[PAINT], &small, most(PAINT));
-            if less {
-                let Some(cut) = lighter(&sorted.jobs[PAINT], &small, most(PAINT), room(PAINT)) else { continue };
-                made.push((PAINT, has(&cut), had(PAINT)));
-                paint = cut;
-                // it was named as passed over the first time
-                level.left.retain(|l| l.0 != format!("level {}", SOURCE_NAMES[k]));
+            if let Some(far) = &mut far {
+                let all = |c: &Cut| if c.rest == 0 { c.vertices() } else { usize::MAX };
+                far[PAINT] = far_shares(both, all(&paint), all(&cut(&sorted.jobs[TRIM], &small, most(TRIM))))[0];
+            }
+            let heavy = far.is_some_and(|f| paint.rest > 0 || paint.vertices() > f[PAINT]);
+            if less || heavy {
+                match light(PAINT, far) {
+                    Some(cut) => {
+                        made.push((PAINT, has(&cut), had(PAINT)));
+                        paint = cut;
+                        // it was named as passed over the first time
+                        level.left.retain(|l| l.0 != format!("level {}", SOURCE_NAMES[k]));
+                    }
+                    None if less => continue,
+                    None => {}
+                }
+            }
+            if let Some(far) = &mut far {
+                far[TRIM] = both.saturating_sub(paint.vertices());
             }
             let full = paint.rest > 0 || !fits_with(&[&paint]);
             if full && !less {
@@ -1256,8 +1312,8 @@ fn convert(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, stock: Vec<(V
             jobs[PAINT] = paint;
             // what the donor has no room for would be holes, so all of it is made lighter
             for j in [TRIM, GLASS, LAMPS] {
-                let whole = jobs[j].rest == 0 && (j != TRIM || fits_with(&[&jobs[PAINT], &jobs[TRIM]]));
-                if let Some(cut) = (!whole).then(|| lighter(&sorted.jobs[j], &small, most(j), room(j))).flatten() {
+                let whole = jobs[j].rest == 0 && far.is_none_or(|f| jobs[j].vertices() <= f[j]) && (j != TRIM || fits_with(&[&jobs[PAINT], &jobs[TRIM]]));
+                if let Some(cut) = (!whole).then(|| light(j, far)).flatten() {
                     made.push((j, has(&cut), had(j)));
                     jobs[j] = cut;
                 }
@@ -1464,7 +1520,8 @@ fn looks(donor: &Donor, done: &Done, roof: bool) -> Vec<String> {
             continue;
         };
         for &(j, has, had) in level.lighter.iter().filter(|l| level.written[l.0] > 0) {
-            out.push(format!("{at}: {had} triangles of {} don't fit, so it was made with {has}. That is a little rougher", JOBS[j]));
+            let why = if slot.file == 2 { "are too many for the far file" } else { "don't fit" };
+            out.push(format!("{at}: {had} triangles of {} {why}, so it was made with {has}. That is a little rougher", JOBS[j]));
         }
         // a windscreen that goes away a few metres off is easy to see, and what could not be written is listed as left out
         for j in [GLASS, LAMPS] {
@@ -1642,6 +1699,7 @@ pub fn print(exe: &Exe, yft: &Path, hi: Option<&Path>, donor: Option<&str>, game
 mod tests {
     use super::*;
     use crate::carwrite::tests::{cuboid, jointed, DRAWABLE, JOINTED};
+    use crate::farthin;
 
     fn bone(name: &str, parent: Option<usize>, translation: [f32; 3]) -> Bone {
         Bone { name: name.to_string(), hash: 0, parent, translation, rotation: [0.0, 0.0, 0.0, 1.0], scale: [1.0; 3], inverse_bind: [0.0; 16] }
@@ -2134,7 +2192,7 @@ mod tests {
             triangles: sheet.triangles,
         };
         assert_eq!(s.triangles.len(), 800);
-        let Cut { meshes, rest } = lighter(&s, &|_| true, 1, 400).unwrap();
+        let Cut { meshes, rest } = lighter(&s, &|_| true, 1, [400; 2]).unwrap();
         let mesh = &meshes[0];
         assert!(rest == 0 && meshes.len() == 1 && mesh.triangles.len() <= 400 && mesh.vertices.len() <= 400);
         assert!(mesh.triangles.len() > 300, "{}", mesh.triangles.len());
@@ -2154,11 +2212,48 @@ mod tests {
             assert!((uv[0] - v.position[0] * 0.4 - if right { 0.2 } else { 0.0 }).abs() < 1e-9 && (uv[1] - v.position[1]).abs() < 1e-9, "{uv:?}");
         }
         // there is no room at all, or too little for any shape
-        assert!(lighter(&s, &|_| true, 0, 400).is_none() && lighter(&s, &|_| true, 1, 0).is_none() && lighter(&s, &|_| true, 1, 1).is_none());
+        assert!(lighter(&s, &|_| true, 0, [400; 2]).is_none() && lighter(&s, &|_| true, 1, [0; 2]).is_none() && lighter(&s, &|_| true, 1, [1; 2]).is_none());
         // and triangles that draw nothing don't become a job that fits
         let mut s = soup(vec![[0.0; 2]; 4]);
         s.triangles = vec![[0, 0, 1]; 500];
-        assert!(lighter(&s, &|_| true, 1, 400).is_none());
+        assert!(lighter(&s, &|_| true, 1, [400; 2]).is_none());
+    }
+
+    /// A net of many small pieces, each with its own part of the picture, can only get small when they don't stay apart.
+    #[test]
+    fn a_far_job_of_small_pieces_gets_small_too() {
+        let whole = farthin::tests::sheet(61, 0.01);
+        let of = |v: &u32| *v as usize;
+        let all = || whole.triangles.iter().flatten().map(of);
+        let s = Soup {
+            positions: all().map(|v| whole.positions[v]).collect(),
+            normals: all().map(|v| whole.normals[v]).collect(),
+            // no two triangles share a corner of the picture
+            uvs: all().enumerate().map(|(i, v)| whole.uvs[v].map(|c| c + (i / 3) as f64)).collect(),
+            bones: all().map(|v| (v % 61 >= 30) as u16).collect(),
+            names: ["bodyshell", "door_dside_f"].map(str::to_string).to_vec(),
+            triangles: (0..whole.triangles.len() as u32).map(|i| [3 * i, 3 * i + 1, 3 * i + 2]).collect(),
+        };
+        assert_eq!(s.positions.len(), 21_600);
+        assert!(lighter(&s, &|_| true, 1, [MOST_TRIANGLES, 600]).is_none());
+        let cut = coarser(&s, &|_| true, 600).unwrap();
+        assert!(cut.rest == 0 && cut.meshes.len() == 1 && (300..=600).contains(&cut.vertices()), "{}", cut.vertices());
+        let area: f64 = cut.meshes[0].triangles.iter().map(|t| t.map(|v| cut.meshes[0].vertices[v as usize].position)).map(|p| 0.5 * long(cross(sub(p[1], p[0]), sub(p[2], p[0])))).sum();
+        assert!((area - 0.36).abs() < 1e-6, "{area}");
+        // there is no room, or nothing would be left
+        assert!(coarser(&s, &|_| true, 0).is_none() && coarser(&farthin::tests::sheet(40, 1e-6), &|_| true, 100).is_none());
+    }
+
+    #[test]
+    fn the_far_file_shares_its_room() {
+        // all fits, so nothing gets smaller
+        assert_eq!(far_shares(9000, 5000, 3000), [5000, 4000]);
+        // the trim keeps a third next to a heavy paint, and all it needs when that is less
+        assert_eq!(far_shares(9000, 50_000, 40_000), [6000, 3000]);
+        assert_eq!(far_shares(9000, usize::MAX, 1000), [8000, 1000]);
+        // a heavy trim gets what a small paint leaves, as on a bike
+        assert_eq!(far_shares(9000, 1000, usize::MAX), [1000, 8000]);
+        assert_eq!(far_shares(0, 10, 10), [0, 0]);
     }
 
     /// A donor with one model of two geometries, whose second one takes the paint.
@@ -2353,18 +2448,21 @@ mod tests {
         car.levels[0] = vec![sheet(0, 182), sheet(1, 152)];
         let done = convert(&car, None, &bike, vec![(stock, JOINTED); 3]).unwrap();
         assert_eq!(done.levels.len(), 4);
-        for (level, room) in done.levels.iter().zip([MOST_TRIANGLES, MOST_TRIANGLES, MOST_TRIANGLES, FAR_ROOM[PAINT]]) {
+        for level in &done.levels {
             assert!(level.from == Some(0) && level.lighter[0] == (PAINT, level.written[PAINT], 66_248), "{:?}", level.lighter);
-            assert!(level.written[PAINT] <= room && level.written[PAINT] > room * 8 / 10, "{:?}", level.written);
             // the level was passed over at first, and that is not said any more
             assert!(level.left.iter().all(|l| l.0.starts_with("trim")), "{:?}", level.left);
         }
+        assert!(done.levels[..3].iter().all(|l| (MOST_TRIANGLES * 8 / 10..=MOST_TRIANGLES).contains(&l.written[PAINT])));
         // this donor has a place for the trim only in the far file, beside the paint
         let far = &done.levels[3];
         assert!(far.left.is_empty() && far.lost == 0 && far.lighter[1] == (TRIM, far.written[TRIM], 46_208), "{:?} {:?}", far.left, far.lighter);
-        assert!((1..=FAR_ROOM[TRIM]).contains(&far.written[TRIM]));
+        // the far file is as small as a stock one, and the trim has its third
+        let vertices: usize = far.puts.iter().map(|p| p.mesh.vertices.len()).sum();
+        assert!((FAR_BODY * 8 / 10..=FAR_BODY).contains(&vertices), "{vertices}");
+        assert!(far.written[PAINT] > far.written[TRIM] && far.written[TRIM] > FAR_BODY / 4, "{:?}", far.written);
         let text = looks(&bike, &done, true).join("\n");
-        assert!(text.contains(&format!("46208 triangles of trim don't fit, so it was made with {}. That is a little rougher", far.written[TRIM])), "{text}");
+        assert!(text.contains(&format!("46208 triangles of trim are too many for the far file, so it was made with {}. That is a little rougher", far.written[TRIM])), "{text}");
     }
 
     /// The reason is that of the triangles left out, not of a geometry that was passed over on the way.

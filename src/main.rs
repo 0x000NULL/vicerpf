@@ -24,6 +24,7 @@ mod decompile;
 mod face;
 mod faceshape;
 mod foreign;
+mod farthin;
 mod freespace;
 mod fxdb;
 mod gta5;
