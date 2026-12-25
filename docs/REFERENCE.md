@@ -482,7 +482,8 @@ What it writes depends on what the entry holds:
 - Small tables go to `<entry>.json`: which textures stand for which (`globalduplicates.ztdup`), the shader presets
   (`.spsdb`), how much of its picture a far away plant fills (`imposterextents.dat`), and the two `.zdatb` files. One of those
   has the names of car parts. The other has the 4,456 rows the story keeps of its shops, activities, events and secrets, each with
-  its place on the map and its script. What is not known is there as its bytes. For reading only.
+  its place on the map and its script. What is not known is there as its bytes. `mod pack` takes an edited
+  `.zdatb` back. The other three are for reading only.
 - Motion matchers (`.zmmd`) go to `<entry>.json`: which clips the game may pick a movement from, like the way a ped gets up
   or stops, and what it compares to pick one. Each of the `features` is a `bone` with what a difference in its `position`,
   `rotation` or `velocity` costs, or the `root_path`, the way the ped still has to go. `measured_from` is the place on the body
@@ -916,6 +917,10 @@ UTF-8. A refusal names the file and says what to give instead.
 
   Two mods can each change one file. If both change the `data` or `value` of one item, or the names of one group, the last one wins. An
   unedited one gives back the entry's own bytes. Not tried in the game yet.
+- `<entry>.json`, data tables (`.zdatb`): written in place. You can change a `text` (up to 33 bytes), a `place`, the two names in
+  `script`, and the bytes of the other columns, as long as their length stays. Any other change is an error: the rows stay in their
+  order, with their `key`, `page`, `slot`, ids, `name` and `kind`. Two mods can each change one file. If both change the same number,
+  name or text, the last one wins. An unedited one gives back the entry's own bytes. Not tried in the game yet.
 - A sound from any common file: `<NNN_hash>.wav` (PCM of 8 to 32 bits, or float, any rate and channels),
   `.ogg` (Ogg Vorbis), `.flac` or `.mp3` is decoded (lewton, claxon, puremp3), given the stream's channels
   (mono is the average) and rate (linear interpolation), and encoded as the stream holds it: Ogg Opus in

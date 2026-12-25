@@ -288,7 +288,7 @@ pub enum Edit {
 }
 
 /// The members of a JSON object that has to have these and no others.
-fn members<'a>(v: &'a Value, keys: &[&str]) -> Result<&'a Map<String, Value>> {
+pub fn members<'a>(v: &'a Value, keys: &[&str]) -> Result<&'a Map<String, Value>> {
     let o = v.as_object().context("this is not an object")?;
     if let Some(k) = o.keys().find(|k| !keys.contains(&k.as_str())) {
         bail!("{k:?} is not in the game's file");
@@ -299,12 +299,12 @@ fn members<'a>(v: &'a Value, keys: &[&str]) -> Result<&'a Map<String, Value>> {
     Ok(o)
 }
 
-fn list<'a>(v: &'a Value, what: &str) -> Result<&'a Vec<Value>> {
+pub fn list<'a>(v: &'a Value, what: &str) -> Result<&'a Vec<Value>> {
     v.as_array().with_context(|| format!("{what} is not a list"))
 }
 
 /// The hash a name of the JSON stands for: `0x` and 8 digits is the hash itself.
-fn hash(v: &Value) -> Result<u32> {
+pub fn hash(v: &Value) -> Result<u32> {
     let s = v.as_str().filter(|s| !s.is_empty()).with_context(|| format!("{v} is not a name"))?;
     match s.strip_prefix("0x") {
         Some(h) => u32::from_str_radix(h, 16).ok().filter(|_| h.len() == 8).with_context(|| format!("{v} is not a hash of 8 digits")),
@@ -312,7 +312,7 @@ fn hash(v: &Value) -> Result<u32> {
     }
 }
 
-fn bytes(v: &Value) -> Result<Vec<u8>> {
+pub fn bytes(v: &Value) -> Result<Vec<u8>> {
     let digits: Option<Vec<u8>> = v.as_str().and_then(|s| s.chars().map(|c| c.to_digit(16).map(|d| d as u8)).collect());
     let digits = digits.filter(|d| d.len() % 2 == 0).context("the data is not pairs of hex digits")?;
     Ok(digits.chunks_exact(2).map(|d| d[0] << 4 | d[1]).collect())

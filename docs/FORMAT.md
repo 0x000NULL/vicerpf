@@ -781,7 +781,7 @@ the base vtable 0x14658FE50, itself or through 0x1419CA0B0) and then writes the 
 | 7, 8, 9, 10 | zbd, zpd, zbs, zsd | not known: no entry has the types | none | none: only the table 0x1462FCD30 refers to the extensions | | lists |
 | 11 | zmt | data described by a schema: a PSO resource, or a PSIN or RBF0 file | 28,328 resources, 20,284 files (156 of them raw deflate, in data.rpf's credits archive) | constructed by the call at 0x145C0B5BA (0x141CA01B0, 0x142221C50), 0x1461CF6B0, written by 0x141CA01B0 (0x141CA01C1) | 0x142221460: a resource is placed by 0x140465A70; a file goes to 0x1409DF920, which reads it as PSIN when it starts with `PSIN` | PSIN and RBF0 files and the resources to XML and back |
 | 12, 13 | zsc, zcs | not known: no entry has the types | none | none: only the table 0x1462FCD30 refers to the extensions | | lists |
-| 14 | zdatb | a file the store keeps as it is: nothing is placed (below) | 2 files | 0x145C7C920, 0x146554B30 (0x145C7C8C0, the second of its two writes, at 0x145C7C907) | 0x143E3F880 | to JSON (src/tables.rs) |
+| 14 | zdatb | a file the store keeps as it is: nothing is placed (below) | 2 files | 0x145C7C920, 0x146554B30 (0x145C7C8C0, the second of its two writes, at 0x145C7C907) | 0x143E3F880 | to JSON and back (src/tables.rs) |
 | 15 | zbdr | the ray tracing trees of a drawable, one for each model, named like it (below) | 250,434 resources | 0x145BA61F0, 0x1461CF8D0 (0x145BA61C0) | 0x1404B2140, through 0x147528D30 to 0x1404B2160; root constructor 0x1404B21C0 | to JSON (src/raytrace.rs) |
 | 16 | zbdd | a dictionary with the hashes of a drawable dictionary, whose elements name type-15 entries (below) | 22,382 resources | 0x145B92BD0, 0x1461CF9F0 (0x145B92BB0) | 0x140935880, through 0x147528D40 to 0x1409358A0 | to JSON (src/raytrace.rs) |
 | 17 | zbft | the same as type 15 for a fragment (below) | 22,440 resources | 0x145BA62D0, 0x1461CFB10 (0x145BA62A0) | 0x141F6DC90, through 0x147528D50 to 0x1404B2160, the function of type 15 | to JSON (src/raytrace.rs) |
@@ -4224,7 +4224,7 @@ of a view is never empty and is the largest. A model that is not in the file get
 
 The one in data.rpf holds 8 names of car parts: u16 1 at +0x02, the keys as a pool of texts at u16 +0x0E with its length at
 u16 +0x0C, and one table at +0x10: u32 +0x08 its rows and u32 +0x0C where they start, from the table. A row is 40
-bytes: the joaat of the key, a u16 length and the text.
+bytes: the joaat of the key, a u16 length and the text, then zeros.
 
 The one in story000_script.rpf lists the places of the story: shops, events, scene switches, secrets, contacts. It has 29
 tables with 4,456 rows. The header is 0x1C bytes: u32 +0x04 the size, u16 +0x08 the tables, u16 +0x0A the header's own size,
@@ -4250,6 +4250,8 @@ column at a time, each column from a multiple of 64. A cell with nothing in it i
 | 0x9537B4A4 | 8 | the joaat of the script and of a second name |
 
 The other 29 columns are not known and come out as their bytes.
+
+An edited cell or text goes in the place of the old one, so both files keep their size. The bytes that fill a cell stay.
 
 ### Interiors (src/interior.rs)
 
