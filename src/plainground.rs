@@ -43,42 +43,59 @@ fn beside(c: Cell) -> impl Iterator<Item = Cell> {
 }
 
 /// The cells of `held` that you can get to from where nothing is over you, and a little way in under what is low.
-fn open(held: &CellMap<Cell, f32>, flat: &Cells) -> CellSet<Cell> {
+fn open(held: &Cells, drawn: &Cells) -> Cells {
     let mut top: CellMap<[i32; 2], i32> = CellMap::default();
-    for c in held.keys().copied().chain(flat.iter()) {
+    for c in held.iter().chain(drawn.iter()) {
         let z = top.entry([c[0], c[1]]).or_insert(c[2]);
         *z = (*z).max(c[2]);
     }
-    let low = |c: &Cell| HEAD.into_iter().map(|k| [c[0], c[1], c[2] + k]).any(|n| held.contains_key(&n) || flat.contains(&n));
-    let mut far: CellMap<Cell, u8> = held.keys().filter(|c| top[&[c[0], c[1]]] <= c[2] + STEP).map(|c| (*c, 0)).collect();
-    let mut now: Vec<Cell> = far.keys().copied().collect();
-    while let Some(c) = now.pop() {
-        let from = far[&c];
-        for n in beside(c).filter(|n| held.contains_key(n)) {
-            let by = if low(&n) { from + 1 } else { 0 };
-            if by <= UNDER && far.get(&n).is_none_or(|had| by < *had) {
-                far.insert(n, by);
-                now.push(n);
+    let low = |c: &Cell| HEAD.into_iter().map(|k| [c[0], c[1], c[2] + k]).any(|n| held.contains(&n) || drawn.contains(&n));
+    // what is not in the open so far, and how far in under something low the ones of it are that are reached
+    let (mut rest, mut out, mut far) = (Cells::default(), Cells::default(), CellMap::<Cell, u8>::default());
+    // the ones to go on from, by how far in they are: the least first, so that none comes up more than a few times
+    let mut now: [Vec<Cell>; UNDER as usize + 1] = Default::default();
+    for c in held.iter() {
+        if top[&[c[0], c[1]]] <= c[2] + STEP {
+            out.insert(c);
+            now[0].push(c);
+        } else {
+            rest.insert(c);
+        }
+    }
+    while let Some((from, c)) = now.iter_mut().enumerate().find_map(|(i, l)| Some((i as u8, l.pop()?))) {
+        for n in beside(c) {
+            if !rest.contains(&n) {
+                continue;
+            }
+            if !low(&n) {
+                rest.remove(&n);
+                out.insert(n);
+                now[0].push(n);
+            } else if from < UNDER && far.get(&n).is_none_or(|had| from + 1 < *had) {
+                far.insert(n, from + 1);
+                now[from as usize + 1].push(n);
             }
         }
     }
-    far.into_keys().collect()
+    out.extend(far.into_keys());
+    out
 }
 
-/// The cells of ground in `held` over which nothing of `flat` is drawn, and the ones right next to them.
-pub fn bare(held: &CellMap<Cell, f32>, flat: &Cells) -> Cells {
+/// The cells of ground in `held` over which nothing is `drawn`, and the ones right next to them.
+pub fn bare(held: &CellMap<Cell, f32>, drawn: &Cells) -> Cells {
     let up = |c: &Cell, by: i32| [c[0], c[1], c[2] + by];
-    let left: CellSet<Cell> = open(held, flat).into_iter().filter(|c| !DRAWN.into_iter().any(|k| flat.contains(&up(c, k)))).collect();
+    let held: Cells = held.keys().copied().collect();
+    let left: Cells = open(&held, drawn).iter().filter(|c| !DRAWN.into_iter().any(|k| drawn.contains(&up(c, k)))).collect();
     // only what is part of a square of 3 by 3
     let near = |c: Cell, x: i32, y: i32| (-STEP..=STEP).map(move |z| [c[0] + x, c[1] + y, c[2] + z]);
-    let mut all: CellSet<Cell> = CellSet::default();
-    for c in &left {
-        if (0..9).all(|i| near(*c, i % 3 - 1, i / 3 - 1).any(|n| left.contains(&n))) {
-            all.extend(beside(*c).filter(|n| left.contains(n)));
+    let mut all = Cells::default();
+    for c in left.iter() {
+        if (0..9).all(|i| near(c, i % 3 - 1, i / 3 - 1).any(|n| left.contains(&n))) {
+            all.extend(beside(c).filter(|n| left.contains(n)));
         }
     }
-    let (mut seen, mut kept) = (CellSet::default(), Cells::default());
-    for c in all.iter().copied() {
+    let (mut seen, mut kept) = (Cells::default(), Cells::default());
+    for c in all.iter() {
         if !seen.insert(c) {
             continue;
         }
@@ -89,7 +106,7 @@ pub fn bare(held: &CellMap<Cell, f32>, flat: &Cells) -> Cells {
         }
         let columns: CellSet<[i32; 2]> = piece.iter().map(|c| [c[0], c[1]]).collect();
         // what has ground under it is a roof or a ceiling
-        let there = |c: Cell| held.contains_key(&c) || flat.contains(&c);
+        let there = |c: Cell| held.contains(&c) || drawn.contains(&c);
         let over = piece.iter().filter(|c| DOWN.into_iter().any(|z| there(up(c, -z)))).count();
         // the top of a wall has the ground further down over most of its edge, a roof over more than goes on
         let (mut edge, mut on, mut down, mut far) = (0, 0, 0, 0);
@@ -108,16 +125,12 @@ pub fn bare(held: &CellMap<Cell, f32>, flat: &Cells) -> Cells {
             }
         }
         if columns.len() >= SMALLEST && down * 2 <= edge && far <= on && over * 4 <= piece.len() {
-            piece.into_iter().for_each(|c| {
-                kept.insert(c);
-            });
+            kept.extend(piece);
         }
     }
     let mut out = Cells::default();
     for c in kept.iter() {
-        beside(c).filter(|n| held.contains_key(n)).for_each(|n| {
-            out.insert(n);
-        });
+        out.extend(beside(c).filter(|n| held.contains(n)));
     }
     out
 }
@@ -246,11 +259,7 @@ mod tests {
     }
 
     fn drawn(l: &[Face]) -> Cells {
-        let mut out = Cells::default();
-        cells(l).into_keys().for_each(|c| {
-            out.insert(c);
-        });
-        out
+        cells(l).into_keys().collect()
     }
 
     fn size(l: &[Face]) -> f32 {

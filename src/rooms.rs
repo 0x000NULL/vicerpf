@@ -23,6 +23,9 @@ const SHOWN: f32 = 0.5;
 /// A lamp lights what is this many cells of walking away. It hangs this many from a wall when it can.
 const LIT: i32 = 10;
 const FROM_WALL: i32 = 2;
+/// Up to this steep, what the mod shows is a bank and no wall. What holds you is less steep, and the two are never quite the
+/// same.
+const STEEP: f32 = 0.3;
 /// The most parts of triangles to look at, and the most cells and blocks of cells to keep.
 const MOST: usize = 400_000_000;
 const MOST_SLOTS: usize = 30_000_000;
@@ -49,13 +52,15 @@ pub struct Shape {
     /// what faces up, and all of it that is not see-through
     floors: Cells,
     flat: Cells,
+    /// those and what is steeper, up to a wall: a bank holds you too
+    drawn: Cells,
     walls: Cells,
     budget: Budget,
 }
 
 impl Shape {
     pub fn new(around: Box3) -> Self {
-        Shape { around, held: CellMap::default(), over: CellMap::default(), floors: Cells::default(), flat: Cells::default(), walls: Cells::default(), budget: Budget::new(MOST) }
+        Shape { around, held: CellMap::default(), over: CellMap::default(), floors: Cells::default(), flat: Cells::default(), drawn: Cells::default(), walls: Cells::default(), budget: Budget::new(MOST) }
     }
 
     /// Adds some collision.
@@ -81,9 +86,12 @@ impl Shape {
         if size == 0.0 {
             return Ok(());
         }
-        let Shape { over, floors, flat, walls, budget, .. } = self;
+        let Shape { over, floors, flat, drawn, walls, budget, .. } = self;
         look(f, COLUMN / 2.0, budget, |_| false, |p, _| {
             let c = slot(p);
+            if n > STEEP && !clear {
+                drawn.insert(c);
+            }
             if n.abs() <= FLOOR {
                 walls.insert(c);
             } else if n > 0.0 {
@@ -100,7 +108,7 @@ impl Shape {
     }
 
     fn fits(&self) -> Result<()> {
-        ensure!(self.held.len() + self.over.len() + self.floors.blocks() + self.flat.blocks() + self.walls.blocks() <= MOST_SLOTS, large());
+        ensure!(self.held.len() + self.over.len() + self.floors.blocks() + self.flat.blocks() + self.drawn.blocks() + self.walls.blocks() <= MOST_SLOTS, large());
         Ok(())
     }
 
@@ -114,7 +122,7 @@ impl Shape {
             }
             out
         }
-        let shown = tops(self.flat.iter());
+        let shown = tops(self.drawn.iter());
         let held = tops(self.held.keys().copied());
         // the ground of a step or a kerb can be a little higher than what is drawn
         let unseen = held.iter().filter(|(c, z)| shown.get(*c).is_none_or(|s| *s < **z - 2)).count();
@@ -123,14 +131,15 @@ impl Shape {
 
     /// The cells of ground that shows nothing.
     pub fn bare(&self) -> Cells {
-        crate::plainground::bare(&self.held, &self.flat)
+        crate::plainground::bare(&self.held, &self.drawn)
     }
 
     /// Adds a plain surface over ground. It is no floor of the mod, so it makes no room of a hollow under a house.
     pub fn cover(&mut self, f: &Face) -> Result<()> {
-        let Shape { flat, budget, .. } = self;
+        let Shape { flat, drawn, budget, .. } = self;
         look(f, COLUMN / 2.0, budget, |_| false, |p, _| {
             flat.insert(slot(p));
+            drawn.insert(slot(p));
         })?;
         self.fits()
     }
@@ -492,5 +501,22 @@ mod tests {
         assert!(s.held.len() < 2000, "{}", s.held.len());
         let [x, y, _] = s.rooms().go().unwrap();
         assert!((3.0..=7.0).contains(&x) && (3.0..=7.0).contains(&y), "{x} {y}");
+    }
+
+    #[test]
+    fn a_bank_that_is_drawn_is_no_bare_ground() {
+        // 20 m long and 6 m wide, `rise` metres up over those
+        let bank = |rise: f32| {
+            let [a, b, c, d] = [[0.0, 0.0, 0.0], [6.0, 20.0, rise], [6.0, 0.0, rise], [0.0, 20.0, 0.0]];
+            [[a, c, b], [a, b, d]]
+        };
+        // the mod's own can be a little steeper than what holds you
+        for shown in [Some(8.0), Some(10.5), None] {
+            let mut s = shape();
+            bank(8.0).iter().for_each(|f| s.hold(f).unwrap());
+            shown.iter().flat_map(|r| bank(*r)).for_each(|f| s.show(&f, false).unwrap());
+            let [all, none] = s.unseen();
+            assert_eq!((all, none == 0.0, s.bare().iter().count() == 0), (120.0, shown.is_some(), shown.is_some()), "{shown:?}");
+        }
     }
 }

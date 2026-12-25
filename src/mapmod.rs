@@ -71,6 +71,8 @@ const INSIDE: usize = 0xC8;
 
 /// The least distance a model is seen from, in metres.
 const SEEN: f32 = 60.0;
+/// Some mods write a distance of millions of metres, for always. No place in the game is further away than this.
+const FURTHEST: f32 = 20_000.0;
 
 /// How far past the models a mod's ground may reach before the command says so, in metres.
 const FAR: f32 = 50.0;
@@ -489,7 +491,7 @@ fn stands(m: &Mod, left: &mut Left) -> Result<(Vec<Stand>, Vec<Room>, BTreeSet<u
         if !position.iter().chain(&rotation).chain(&e.scale).all(|v| v.is_finite() && v.abs() < 1e6) {
             return no("things whose place is not a number");
         }
-        out.push(Stand { model, archetype: e.archetype, position, rotation, scale: e.scale, lod: [e.lod, least, SEEN].into_iter().fold(0.0, f32::max) });
+        out.push(Stand { model, archetype: e.archetype, position, rotation, scale: e.scale, lod: [e.lod, least, SEEN].into_iter().fold(0.0, f32::max).min(FURTHEST) });
     };
     // an interior is stored once and placed many times, so a small file can ask for more than fits in memory
     let mut asked = 0usize;
@@ -1669,6 +1671,10 @@ mod tests {
         near(&l[0].rotation, &back(QUARTER)); // outside it stays as the file has it
         near(&[l[0].lod, l[1].lod], &[80.0, 80.0]);
         assert!(rooms.is_empty());
+        let mut always = entity("wall", [0.0; 3], [0.0, 0.0, 0.0, 1.0], 5);
+        always.lod = 5e6;
+        let far = a_mod(&["wall"], vec![], vec![always]);
+        near(&[stands(&far, &mut Left::new()).unwrap().0[0].lod], &[FURTHEST]);
         assert_eq!(left.values().collect::<Vec<_>>(), [&1, &1, &2], "{left:?}");
         assert!(left.contains_key("things of 1 models that are GTA V's own and not in the mod"));
     }

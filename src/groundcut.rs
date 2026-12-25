@@ -212,6 +212,22 @@ fn block(c: [i32; 3]) -> ([i32; 3], u64) {
     (c.map(|c| c >> 2), 1 << (c[0] & 3 | (c[1] & 3) << 2 | (c[2] & 3) << 4))
 }
 
+impl Extend<[i32; 3]> for Cells {
+    fn extend<T: IntoIterator<Item = [i32; 3]>>(&mut self, l: T) {
+        l.into_iter().for_each(|c| {
+            self.insert(c);
+        });
+    }
+}
+
+impl FromIterator<[i32; 3]> for Cells {
+    fn from_iter<T: IntoIterator<Item = [i32; 3]>>(l: T) -> Cells {
+        let mut out = Cells::default();
+        out.extend(l);
+        out
+    }
+}
+
 impl Cells {
     /// True when it was not there yet.
     pub fn insert(&mut self, c: [i32; 3]) -> bool {
@@ -228,6 +244,13 @@ impl Cells {
         let new = *bits & bit == 0;
         *bits |= bit;
         new
+    }
+
+    pub fn remove(&mut self, c: &[i32; 3]) {
+        let (key, bit) = block(*c);
+        if let Some(at) = self.blocks.get(&key) {
+            self.bits[*at as usize] &= !bit;
+        }
     }
 
     fn bits(&self, block: &[i32; 3]) -> u64 {
