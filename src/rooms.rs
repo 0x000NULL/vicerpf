@@ -1,6 +1,6 @@
 //! The rooms of a map mod, where their lamps hang, and a spot on its floor to go to.
 
-use crate::groundcut::{Budget, COLUMN, CellMap, CellSet, Cells, FLOOR, Face, HOLDS, LARGE, LAYER, area, box_of, look, slot};
+use crate::groundcut::{Budget, COLUMN, CellMap, CellSet, Cells, FLOOR, Face, HOLDS, LAYER, area, box_of, large, look, slot};
 use crate::place::Box3;
 use anyhow::{Result, ensure};
 use std::collections::VecDeque;
@@ -100,7 +100,7 @@ impl Shape {
     }
 
     fn fits(&self) -> Result<()> {
-        ensure!(self.held.len() + self.over.len() + self.floors.blocks() + self.flat.blocks() + self.walls.blocks() <= MOST_SLOTS, "{LARGE}");
+        ensure!(self.held.len() + self.over.len() + self.floors.blocks() + self.flat.blocks() + self.walls.blocks() <= MOST_SLOTS, large());
         Ok(())
     }
 

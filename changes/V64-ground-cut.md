@@ -4,3 +4,5 @@
 - `gta5 addon-map`, `gta5 prop` and `gta5 model` now give GTA V's ground its pictures. It came out plain grey before. Each triangle gets the picture it has most of, so you see hard edges where GTA V blends them.
 - `gta5 addon-map --json` now has `refuse`, the list of reasons the window would not add the map.
 - The window now says when a map only moves GTA V's own objects around. It said "Something went wrong" before.
+- The window now says when a map is too large to add.
+- The window now says when a map has collision that vicerpf couldn't place, so you may fall through a floor or walk through a wall.

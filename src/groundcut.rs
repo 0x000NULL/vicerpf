@@ -128,12 +128,25 @@ impl Budget {
 
     fn take(&mut self, n: usize) -> Result<()> {
         self.used = self.used.saturating_add(n);
-        ensure!(self.used <= self.most, "{LARGE}");
+        ensure!(self.used <= self.most, large());
         Ok(())
     }
 }
 
-pub const LARGE: &str = "the map is too large to look for its floors";
+/// The map is over one of the limits.
+#[derive(Debug)]
+pub struct TooLarge(pub String);
+
+impl std::fmt::Display for TooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for TooLarge {}
+
+pub fn large() -> TooLarge {
+    TooLarge("the map is too large to look for its floors".into())
+}
 
 /// Gives `see` the middles of the parts of `f`, about `step` in size, each with its share of the whole. A long triangle is
 /// halved first, and halves that `skip` says are not looked at.
@@ -312,7 +325,7 @@ impl Near {
                 *around = place::join(*around, (c.map(|c| c as f32 * CELL), c.map(|c| (c as f32 + 1.0) * CELL)));
             }
         })?;
-        ensure!(self.close.blocks() <= MOST_BLOCKS, "{LARGE}");
+        ensure!(self.close.blocks() <= MOST_BLOCKS, large());
         Ok(())
     }
 
@@ -445,7 +458,7 @@ impl Ground {
         look(f, COLUMN / 2.0, budget, |_| false, |p, _| {
             cells.insert(slot(p));
         })?;
-        ensure!(self.cells.blocks() <= MOST_BLOCKS, "{LARGE}");
+        ensure!(self.cells.blocks() <= MOST_BLOCKS, large());
         Ok(())
     }
 
@@ -467,7 +480,7 @@ impl Ground {
                 let more = self.bare(&f, &mut budget)?;
                 size = std::array::from_fn(|k| size[k] + more[k]);
                 // the one count of all threads, so that they stop together
-                ensure!(used.fetch_add(budget.used, Ordering::Relaxed).saturating_add(budget.used) <= most, "{LARGE}");
+                ensure!(used.fetch_add(budget.used, Ordering::Relaxed).saturating_add(budget.used) <= most, large());
             }
             Ok(size)
         });
@@ -515,7 +528,7 @@ mod tests {
         g.budget = Budget::new(one);
         g.under(l()).unwrap();
         g.budget = Budget::new(one - 1);
-        assert_eq!(g.under(l()).unwrap_err().to_string(), LARGE);
+        assert!(g.under(l()).unwrap_err().is::<TooLarge>());
     }
 
     /// A floor of 4 m by 4 m from the origin on, at `z`.

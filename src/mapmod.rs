@@ -3,7 +3,7 @@
 //! model of the game changes. An interior comes as its models and its collision, not as rooms.
 
 use crate::carwrite::Mesh;
-use crate::groundcut::{Face, Ground, Near, tops};
+use crate::groundcut::{Face, Ground, Near, TooLarge, tops};
 use crate::gta5files::Files;
 use crate::model::Geometry;
 use crate::newped::{archive, archive_with, item, named, pack_installed, pack_texts, write_folder};
@@ -138,6 +138,8 @@ pub struct Added {
     pub refuse: Vec<Refuse>,
     /// a spot on its floor under the open sky, in whole metres
     pub go: Option<[f32; 3]>,
+    /// whether collision of the mod is left out because it has no place
+    pub lost: bool,
 }
 
 /// Something wrong with a map that was made, for which the window does not take it.
@@ -483,7 +485,7 @@ fn stands(m: &Mod, left: &mut Left) -> Result<(Vec<Stand>, Vec<Room>, BTreeSet<u
     let mut asked = 0usize;
     let mut more = |n: usize| {
         asked += n;
-        ensure!(asked <= MOST_PLACED, "the maps place more than {MOST_PLACED} things: leave some out with --skip");
+        ensure!(asked <= MOST_PLACED, TooLarge(format!("the maps place more than {MOST_PLACED} things: leave some out with --skip")));
         Ok(())
     };
     for e in m.maps.iter().flat_map(|x| &x.entities) {
@@ -743,8 +745,8 @@ fn apart(a: Box3, b: Box3) -> f32 {
 fn not_too_much(files: impl Iterator<Item = u64>, in_props: u64) -> Result<()> {
     let (n, bytes) = files.fold((0, in_props), |(n, b), s| (n + 1, b.saturating_add(s)));
     let (most, room) = MOST_GROUND;
-    ensure!(n <= most, "the map would get {n} collision files, and {most} is the most: leave some out with --skip");
-    ensure!(bytes <= room, "the map would get more than {} MB of collision, which is the most: leave some out with --skip", room >> 20);
+    ensure!(n <= most, TooLarge(format!("the map would get {n} collision files, and {most} is the most: leave some out with --skip")));
+    ensure!(bytes <= room, TooLarge(format!("the map would get more than {} MB of collision, which is the most: leave some out with --skip", room >> 20)));
     Ok(())
 }
 
@@ -1198,7 +1200,7 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Added> {
         match pieces(set, &m, model, &archetypes, &donor, &mut pictures, &mut left, &mut notes) {
             Ok((l, file, rest)) => {
                 all += times * l.len();
-                ensure!(all <= MOST_PLACED, "the map would place more than {MOST_PLACED} props: leave some out with --skip");
+                ensure!(all <= MOST_PLACED, TooLarge(format!("the map would place more than {MOST_PLACED} props: leave some out with --skip")));
                 // models that name the same file have a copy each
                 in_props += l.iter().filter_map(|p| p.solid).sum::<u64>();
                 not_too_much(std::iter::empty(), in_props)?;
@@ -1465,7 +1467,7 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Added> {
         println!("  1. copy the folder {} into your mods folder. If that has a pack{}{PACK} from another map, stop: the new one would take its place", out.join("own").join("rpf").display(), std::path::MAIN_SEPARATOR);
         println!("  2. vicerpf mod install \"{}\" \"{}\"", game.display(), out.join("package").display());
     }
-    Ok(Added { refuse, go })
+    Ok(Added { refuse, go, lost: !lost.is_empty() })
 }
 
 /// Why there is no map to build. A map of GTA V's props alone ends here, so all of them are named.
@@ -1878,8 +1880,8 @@ mod tests {
         let rooms = stands(&m, &mut Left::new()).unwrap().1;
         let (l, _) = solids(&m, &rooms, &HashSet::new(), Spot { from: [0.0; 3], at: [0.0; 3], turn: 0.0 }, place::NOTHING, &mut Left::new());
         assert_eq!(l.len(), 5000);
-        assert!(not_too_much(l.iter().map(|_| 100), 0).is_err());
-        assert!(not_too_much([1 << 20; 512].into_iter(), 0).is_ok() && not_too_much([1 << 20; 513].into_iter(), 0).is_err());
+        assert!(not_too_much(l.iter().map(|_| 100), 0).unwrap_err().is::<TooLarge>());
+        assert!(not_too_much([1 << 20; 512].into_iter(), 0).is_ok() && not_too_much([1 << 20; 513].into_iter(), 0).unwrap_err().is::<TooLarge>());
         assert!(not_too_much([u64::MAX; 2].into_iter(), 0).is_err());
         // the copies inside the props count too
         assert!(not_too_much([1 << 20; 256].into_iter(), 256 << 20).is_ok() && not_too_much([1 << 20; 256].into_iter(), 257 << 20).is_err());

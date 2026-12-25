@@ -113,6 +113,8 @@ pub(super) struct Made {
     came: Option<Came>,
     /// the spot on a map's floor to go to, when it has one
     go: Option<[f32; 3]>,
+    /// whether a map has collision that is left out
+    lost: bool,
     /// a folder outside the set's, which goes when this does
     _gone: Option<Gone>,
 }
@@ -176,6 +178,9 @@ fn said(e: &anyhow::Error) -> Value {
         (None, r.0.clone(), None, false)
     } else if e.is::<mapmod::OnlyStock>() {
         (None, crate::gta5mod::MOVES.to_string(), all(), false)
+    } else if e.is::<crate::groundcut::TooLarge>() {
+        // the details name an option of the command, which the window doesn't have
+        (None, "This map is too large, so it can't be added.".to_string(), None, false)
     } else {
         (None, GENERIC.to_string(), all(), false)
     };
@@ -366,16 +371,23 @@ fn want(item: &Item, a: &Value) -> Result<Want> {
     })
 }
 
-/// What is known not to be as in GTA V, for the page's last screen. `came` is how a car's body came over.
-fn differs(w: &Want, came: Option<Came>) -> Vec<String> {
+/// What is known not to be as in GTA V, for the page's last screen. `came` is how a car's body came over, `lost`
+/// whether a map has collision that is left out.
+fn differs(w: &Want, came: Option<Came>, lost: bool) -> Vec<String> {
     let say = |all: &[&str]| all.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     match w.item.kind {
         "ped" => say(&["No hats or glasses.", "One set of clothes, and it can't be changed.", "The voice and behavior are those of the GTA VI ped.", "Hair can look rough or have small gaps.", "After a game update you have to add it again."]),
-        "map" => say(&[
-            "Glass, leaves, railings and other see-through parts are left out, so windows are open holes.",
-            "Doors don't open, and there is no sound or water.",
-            "Things from GTA V itself that the mod only points to are missing.",
-        ]),
+        "map" => {
+            let mut out = say(&[
+                "Glass, leaves, railings and other see-through parts are left out, so windows are open holes.",
+                "Doors don't open, and there is no sound or water.",
+                "Things from GTA V itself that the mod only points to are missing.",
+            ]);
+            if lost {
+                out.push("This map has collision that vicerpf couldn't place, so you may fall through a floor or walk through a wall.".into());
+            }
+            out
+        }
         "handling" => say(&["Grip isn't carried over in full."]),
         kind => {
             let mut out = say(&["The mod's own textures, badges and liveries don't come along. The car gets one plain color."]);
@@ -455,7 +467,7 @@ fn make(ctx: &Ctx, game: &Path, dir: &Path, root: &Path, w: &Want, peds: &Path) 
         Ok(p)
     };
     let out = work.join(&w.name);
-    let plain = |out: PathBuf| Made { dir: out.clone(), package: out, pack: None, name: w.name.clone(), came: None, go: None, _gone: None };
+    let plain = |out: PathBuf| Made { dir: out.clone(), package: out, pack: None, name: w.name.clone(), came: None, go: None, lost: false, _gone: None };
     match &w.item.from {
         Source::Vehicle { meta, handling, yft, hi, model } => {
             let [y] = files(dir, [yft])?;
@@ -488,14 +500,14 @@ fn make(ctx: &Ctx, game: &Path, dir: &Path, root: &Path, w: &Want, peds: &Path) 
                 let p = under(&from, path.rsplit(['/', '\\']).next().unwrap_or(path))?;
                 std::fs::write(&p, b).with_context(|| format!("writing {}", p.display()))?;
             }
-            let mapmod::Added { refuse, go } = mapmod::addon(ctx, &mapmod::Ask { folder: &from, game, gta5: None, name: &w.name, at: w.at, from: None, turn: w.turn, skip: &[], lamps: &[], no_lamps: !w.lamps, whole_ground: false, out: &out })?;
+            let mapmod::Added { refuse, go, lost } = mapmod::addon(ctx, &mapmod::Ask { folder: &from, game, gta5: None, name: &w.name, at: w.at, from: None, turn: w.turn, skip: &[], lamps: &[], no_lamps: !w.lamps, whole_ground: false, out: &out })?;
             // GTA V's ground under the map would lie over the whole place
             let far = refuse.iter().find(|r| r.why == mapmod::Why::TooFar);
             if let Some(r) = far.or(refuse.first()) {
                 let why = if far.is_some() { "This map brings GTA V's own ground along, so it can't be added." } else { "You could fall through this map, so it can't be added." };
                 return Err(fail(why, Some(r.text.clone())));
             }
-            Ok(Made { package: out.join("package"), pack: Some(out.join("own").join(PACK)), dir: out, name: w.name.clone(), came: None, go, _gone: None })
+            Ok(Made { package: out.join("package"), pack: Some(out.join("own").join(PACK)), dir: out, name: w.name.clone(), came: None, go, lost, _gone: None })
         }
         Source::Ped { at } => {
             // on the drive of the kept ones, so that it can take their place at once
@@ -512,7 +524,7 @@ fn make(ctx: &Ctx, game: &Path, dir: &Path, root: &Path, w: &Want, peds: &Path) 
             }
             let to = if w.base == "a woman" { "a_f_y_aa_genpop_casual_mixed_mid_00" } else { "cs_ricardo_diaz" };
             ydd::addon(ctx, &ydd::Addon { install: None, ped: &dir.join("in"), pick: Some(at), all: false, to: Some(to), name: Some(&w.name), wear: &[], yft: None, ytd: None, game, out: &copy })?;
-            Ok(Made { package: copy.join("package"), dir: copy, pack: None, name: w.name.clone(), came: None, go: None, _gone: Some(gone) })
+            Ok(Made { package: copy.join("package"), dir: copy, pack: None, name: w.name.clone(), came: None, go: None, lost: false, _gone: Some(gone) })
         }
     }
 }
@@ -828,7 +840,7 @@ impl App<'_> {
             }
         }
         let go = (w.item.kind == "map").then(|| typed(made.go.unwrap_or_else(|| beside(w.at))));
-        Ok((json!({ "kind": w.item.kind, "title": w.item.title, "name": made.name, "base": w.base, "differs": differs(w, made.came), "go": go }), dir))
+        Ok((json!({ "kind": w.item.kind, "title": w.item.title, "name": made.name, "base": w.base, "differs": differs(w, made.came, made.lost), "go": go }), dir))
     }
 
     /// The converted map in the mods folder, copied so that it can go back.
@@ -1068,7 +1080,7 @@ mod tests {
 
     fn a_car(dir: &Path, w: &Want, files: &[(&str, &[u8])]) -> Result<Made> {
         let out = a_mod(&dir.join("work"), &w.name, files);
-        Ok(Made { dir: out.clone(), package: out, pack: None, name: w.name.clone(), came: None, go: None, _gone: None })
+        Ok(Made { dir: out.clone(), package: out, pack: None, name: w.name.clone(), came: None, go: None, lost: false, _gone: None })
     }
 
     fn change(package: &Path, with: impl FnOnce(&mut Value)) {
@@ -1107,7 +1119,7 @@ mod tests {
             m["peds"] = json!(peds);
             m["pack"] = mods::sha256(pack.as_bytes()).into();
         });
-        Ok(Made { package: dir.join("package"), dir, pack: None, name: w.name.clone(), came: None, go: None, _gone: Some(Gone(new)) })
+        Ok(Made { package: dir.join("package"), dir, pack: None, name: w.name.clone(), came: None, go: None, lost: false, _gone: Some(Gone(new)) })
     }
 
     fn never(_: &Path, w: &Want) -> Result<Made> {
@@ -1273,6 +1285,7 @@ mod tests {
         let id = found(&app, &map());
         let v = add(&app, &f, &id, false, json!([{ "n": 0 }]), &|d, w| Ok(Made { go: Some([-176.0, 1722.0, 28.0]), ..a_map(d, w, HELLO)? }));
         assert_eq!(v["added"][0]["go"], "-176 1722 28", "{v}");
+        let usual = v["added"][0]["differs"].as_array().unwrap().clone();
         let one = snapshot(&f.root);
         let id = found(&app, &map());
         let next = json!([{ "n": 0, "name": "next" }]);
@@ -1294,8 +1307,12 @@ mod tests {
 
         // the same name again is free: the map that has it goes
         let id = found(&app, &map());
-        let v = add(&app, &f, &id, true, json!([{ "n": 0 }]), &|d, w| a_map(d, w, HELLO));
+        let v = add(&app, &f, &id, true, json!([{ "n": 0 }]), &|d, w| Ok(Made { lost: true, ..a_map(d, w, HELLO)? }));
         assert_eq!(v["added"][0]["name"], "big_hall", "{v}");
+        // this one has collision that is left out, which is one line more
+        let more = v["added"][0]["differs"].as_array().unwrap();
+        assert_eq!((&more[..usual.len()], more.len()), (&usual[..], usual.len() + 1));
+        assert_eq!(more[usual.len()], "This map has collision that vicerpf couldn't place, so you may fall through a floor or walk through a wall.");
         app.g5_undo(&id).unwrap();
         assert_eq!(snapshot(&f.root), one);
         end(app, &f);
@@ -1589,7 +1606,7 @@ mod tests {
 
     #[test]
     fn a_car_says_how_it_drives_and_how_its_body_came_over() {
-        let of = |meta, came| differs(&want(&item(Source::Vehicle { meta, handling: None, yft: String::new(), hi: None, model: "car".into() }), &json!({ "base": "boxville" })).unwrap(), came);
+        let of = |meta, came| differs(&want(&item(Source::Vehicle { meta, handling: None, yft: String::new(), hi: None, model: "car".into() }), &json!({ "base": "boxville" })).unwrap(), came, false);
         let (body, whole) = (of(None, None), of(Some(String::new()), None));
         assert_eq!(body.iter().filter(|l| !whole.contains(l)).collect::<Vec<_>>(), ["It drives like the boxville. A handling file in the mod isn't used."]);
         // one that had to grow or shrink a lot says so, also when it is a whole car
@@ -1604,7 +1621,7 @@ mod tests {
         // the rear doors open only on the one that has some
         let shut = |base: &str| {
             let car = item(Source::Vehicle { meta: None, handling: None, yft: String::new(), hi: None, model: "car".into() });
-            differs(&want(&car, &json!({ "base": base })).unwrap(), None).iter().any(|l| l == "The rear doors of a 4-door car don't open.")
+            differs(&want(&car, &json!({ "base": base })).unwrap(), None, false).iter().any(|l| l == "The rear doors of a 4-door car don't open.")
         };
         assert_eq!(["banshee", "feroci", "boxville"].map(shut), [true, false, true]);
     }
@@ -1636,6 +1653,9 @@ mod tests {
         assert_eq!(said(&anyhow::Error::from(Refused("no".into())).context("more"))["why"], "no");
         // a map that only moves GTA V's own objects says so
         assert_eq!(said(&mapmod::only_stock().context("more"))["why"], crate::gta5mod::MOVES);
+        // and so does one over a limit, without the command's options
+        let v = said(&anyhow::Error::from(crate::groundcut::large()).context("--whole-ground"));
+        assert_eq!((&v["why"], &v["details"]), (&json!("This map is too large, so it can't be added."), &Value::Null));
         let v = said(&anyhow::anyhow!("deep").context("top"));
         assert_eq!((&v["why"], &v["replace"]), (&json!(GENERIC), &json!(false)));
         assert!(v["details"].as_str().unwrap().contains("deep"));
