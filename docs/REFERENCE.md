@@ -466,7 +466,7 @@ What it writes depends on what the entry holds:
   changed model needs no such file: the game builds the tree itself. I have not checked that in the game.
 - Moving cloth and hair (`.zsm`) go to `<entry>.json`, and to `<entry>.glb` when there is something to draw. Hair and ropes are lines, cloth is a
   mesh and a coarser one, and the shapes that cloth bumps into are boxes, spheres and capsules. A cloth mesh has `_INVERSE_MASS` on
-  each vertex, where 0 is a point that is held. Small rigs, such as an ear or a mudguard, only have the JSON. Which file goes with which model is in the
+  each vertex, where 0 is a point that is held, and its vertex maps by their hash (`_E4DF46D5`, and `_E4DF46D5_2` for a second one of the same name). Small rigs, such as an ear or a mudguard, only have the JSON. Which file goes with which model is in the
   five `.zsmam` files, which go to JSON: `model` is its name64, and `cloth` and `others` are name64s of `.zsm` files. For reading only.
 - Models (drawables `.zdr`, drawable dictionaries `.zdd`, fragments `.zft`) go to glTF binary (`.glb`),
   which Blender opens (File > Import > glTF 2.0): the highest level of detail of every drawable in the

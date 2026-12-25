@@ -90,7 +90,7 @@ fn zero(d: &[u8]) -> bool {
 
 /// The pairs of triangles: groups of up to 2048, whose fields each lie together, 128 KiB apart.
 fn leaves(h: &mut Once, at: usize, n: usize) -> Result<Vec<Leaf>> {
-    let mut out = Vec::with_capacity(n);
+    let mut out = Vec::new();
     for from in (0..n).step_by(2048) {
         let m = (n - from).min(2048);
         let g = h.take(at + from * 64, 11 * m, "leaves")?;

@@ -741,7 +741,12 @@ fn drawn(a: &Asset) -> Vec<Drawn> {
                     indices.extend((2..c.len()).flat_map(|k| [c[0], c[k - 1], c[k]]).map(u32::from));
                 }
                 let mut more = vec![("_INVERSE_MASS".to_string(), m.particles.points.iter().map(|p| p[3]).collect())];
-                more.extend(m.maps.iter().map(|(h, v)| (format!("_{h:08X}"), v.iter().map(|&x| x as f32).collect())));
+                for (i, (h, v)) in m.maps.iter().enumerate() {
+                    // seven of the game's files have two maps of one name
+                    let before = m.maps[..i].iter().filter(|x| x.0 == *h).count();
+                    let name = if before == 0 { format!("_{h:08X}") } else { format!("_{h:08X}_{}", before + 1) };
+                    more.push((name, v.iter().map(|&x| x as f32).collect()));
+                }
                 Drawn { name, lines: false, points: m.particles.points.iter().map(place).collect(), indices, more }
             }).collect();
             let r = &c.ropes;
@@ -799,6 +804,7 @@ pub fn glb(a: &Asset) -> Result<Option<Vec<u8>>> {
         let points: Vec<[f32; 3]> = m.points.iter().map(|p| [p[0], p[2], -p[1]]).collect();
         let side = |f: fn(f32, f32) -> f32| points.iter().copied().reduce(|a, b| std::array::from_fn(|k| f(a[k], b[k])));
         let n = points.len();
+        ensure!(points.iter().flatten().all(|v| v.is_finite()), "{} has a place that is not a number", m.name);
         let place = add(floats(&mut points.iter().flatten().copied()), 34962, json!({ "componentType": 5126, "count": n, "type": "VEC3", "min": side(f32::min), "max": side(f32::max) }));
         let mut attributes = json!({ "POSITION": place });
         for (name, v) in &m.more {
@@ -999,8 +1005,10 @@ mod tests {
             for k in 0..4 {
                 m.array(o + 0x140 + 16 * k, 8, &[0; 16]);
             }
-            let maps = m.array(o + 0x228, 1, &[words(&[0xE4DF_46D5]), vec![0; 20]].concat());
+            let map = [words(&[0xE4DF_46D5]), vec![0; 20]].concat();
+            let maps = m.array(o + 0x228, 2, &[map.clone(), map].concat());
             m.array(maps + 8, 4, &[0, 0, 128, 255]);
+            m.array(maps + 24 + 8, 4, &[1, 2, 3, 4]);
             m.array(o + 0x238, 4, &shorts(&[0, 1, 2, 3]));
             let row = |k: usize| (0..8).map(move |i: usize| if i >= 4 { 0.0 } else { [0, 1, 2, 9, 9, 9, 8, 3, 9].get(k).map_or(0.0, |&c| match c { 8 => 1.0, 9 => 0.0, c => points[i][c] }) });
             m.array(o + 0x258, 72, &floats(&(0..9).flat_map(row).collect::<Vec<f32>>()));
@@ -1017,6 +1025,7 @@ mod tests {
         let at = |v: &Value| doc["bufferViews"][v.as_u64().unwrap() as usize]["byteOffset"].as_u64().unwrap() as usize;
         assert_eq!(bin[at(&mesh["indices"])..][..24], words(&[0, 1, 2, 0, 2, 3]));
         assert_eq!(bin[at(&mesh["attributes"]["_E4DF46D5"])..][..16], floats(&[0.0, 0.0, 128.0, 255.0]));
+        assert_eq!(bin[at(&mesh["attributes"]["_E4DF46D5_2"])..][..16], floats(&[1.0, 2.0, 3.0, 4.0]));
         assert_eq!(bin[at(&mesh["attributes"]["POSITION"])..][..12], floats(&[0.0, 1.0, -0.0]));
         // an edge that no link holds
         let mut loose = m.0.clone();
@@ -1095,6 +1104,10 @@ mod tests {
                     // every place in the glTF is a number, and every index has its point
                     let doc: Value = serde_json::from_slice(&g[20..20 + u32_at(&g, 12)? as usize])?;
                     ensure!(doc["accessors"].as_array().is_some_and(|a| a.iter().all(|x| x["count"].as_u64() > Some(0) && x["min"][0] != Value::Null || x["type"] == "SCALAR")), "an accessor of nothing");
+                    if let Kind::Cloth(c) = &a.kind {
+                        // a place, a mass and each of its vertex maps
+                        ensure!(c.meshes.iter().zip(doc["meshes"].as_array().context("no meshes")?).all(|(m, x)| m.faces.is_empty() || x["primitives"][0]["attributes"].as_object().is_some_and(|o| o.len() == 2 + m.maps.len())), "a vertex map is lost");
+                    }
                     mine.extend([("glb", 1), ("glb, bytes", g.len())]);
                 }
                 None => mine.push(("only JSON", 1)),
