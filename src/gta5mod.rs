@@ -88,6 +88,8 @@ const ENHANCED: &str = "It's made for GTA V Enhanced. Get the version for Legacy
 const ENCRYPTED: &str = "This file is encrypted. Get the mod from its author's page.";
 const PASSWORD: &str = "This zip has a password. Unpack it first, then drop the folder.";
 pub(crate) const DAMAGED: &str = "This file is damaged. Download it again.";
+/// For a file that unpacks, so a new download wouldn't help.
+const UNREADABLE: &str = "vicerpf can't read this car yet.";
 const PACKED: &str = "Unpack this .rar or .7z first, then drop the folder.";
 const XML_MAP: &str = "The map in it is an .xml file. Get the version with .ymap files.";
 const SCRIPT: &str = "It's a script, and scripts for GTA V don't run in GTA VI.";
@@ -123,7 +125,7 @@ pub(crate) fn find(path: &Path) -> Result<Found> {
     // a body that no vehicles.meta names and no ped has: the mod puts it in the place of one of GTA V's cars
     let of_peds: HashSet<&str> = all_peds.iter().filter_map(|p| p.yft.as_deref()).collect();
     let replaces = mod_.of(".yft").any(|(i, _)| ours(i, crate::yft::YFT) && !of_peds.contains(i.path.as_str()));
-    let mut unread = false;
+    let mut unread = None;
     if out.is_empty() && replaces {
         (out, unread) = mod_.bodies(&of_peds, &mut taken)?;
     }
@@ -144,9 +146,9 @@ pub(crate) fn find(path: &Path) -> Result<Found> {
     if let Some(why) = no_map.filter(|_| !replaces) {
         return Ok(Found::No(why.into()));
     }
-    let why = match () {
+    let why = match unread {
         // one that can't be read could be the whole car
-        _ if unread => DAMAGED,
+        Some(why) => why,
         _ if replaces => REPLACES_CAR,
         _ if !models.is_empty() && has(&[".ymap.xml"]) => XML_MAP,
         _ if models.iter().any(|(_, s)| s.starts_with("w_")) => WEAPON,
@@ -343,17 +345,21 @@ impl<'a> Mod<'a> {
     }
 
     /// The cars of a mod that only has bodies to put in the place of GTA V's. The wheels say what each one is, and it
-    /// becomes a new car. One that can't be read, and a tuning part, is none. Also whether one couldn't be read.
-    fn bodies(&self, of_peds: &HashSet<&str>, taken: &mut BTreeSet<String>) -> Result<(Vec<Item>, bool)> {
+    /// becomes a new car. One that can't be read, and a tuning part, is none. Also why, when one couldn't be read.
+    fn bodies(&self, of_peds: &HashSet<&str>, taken: &mut BTreeSet<String>) -> Result<(Vec<Item>, Option<&'static str>)> {
         let mut all: Vec<_> = self.of(".yft").filter(|(i, _)| ours(i, crate::yft::YFT) && !of_peds.contains(i.path.as_str())).map(|(i, s)| (i.path.as_str(), s)).collect();
         all.sort_by_key(|(p, _)| in_archive(p));
         let mut seen = HashSet::new();
         let cars: Vec<_> = all.iter().filter(|(_, s)| !s.ends_with("_hi") && seen.insert(s)).collect();
-        let (mut out, mut read) = (Vec::new(), 0);
+        let (mut out, mut whole, mut unreadable) = (Vec::new(), 0, false);
         self.each_body(cars.iter().enumerate().map(|(n, c)| (n, c.0.to_string())).collect(), |n, b| {
-            let Ok(wheels) = carbody::by_wheels(b) else { return };
-            read += 1;
-            let Some(wheels) = wheels else { return };
+            let wheels = carbody::by_wheels(b);
+            if wheels.is_err() && ytd::blocks(b).is_err() {
+                return;
+            }
+            whole += 1;
+            unreadable |= wheels.is_err();
+            let Ok(Some(wheels)) = wheels else { return };
             let (kind, base, bases): (_, _, &[&str]) = match wheels {
                 Wheels::Bike => ("bike", "double", &[]),
                 Wheels::Car { base, rear } => ("car", carbody::closest(base, &[if rear { carbody::FOUR_DOORS } else { CARS[0] }, "boxville"]).unwrap_or(CARS[0]), CARS),
@@ -365,7 +371,8 @@ impl<'a> Mod<'a> {
             let from = From::Vehicle { meta: None, handling: None, yft: yft.to_string(), hi, model: "car".into() };
             out.push(Item { kind, title: title(s), name: free(&name_of_car(s), 15, taken), shown: title(s), base: base.into(), bases, colour: Some(COLOUR), secs: 18, why: (wheels == Wheels::Other).then_some(TRUCK), from });
         })?;
-        Ok((out, read < cars.len()))
+        let damaged = whole < cars.len();
+        Ok((out, damaged.then_some(DAMAGED).or(unreadable.then_some(UNREADABLE))))
     }
 
     /// A truck can say it is a car. Its body has wheels in the middle, which no vehicle it could be built on has. A car
@@ -743,8 +750,13 @@ pub(crate) mod tests {
         refused(&[("m/oldcar_bumper.yft", body(&[], 0.0))], REPLACES_CAR);
         // one that can't be read could be the whole car, so it isn't called a part. Beside a car it is left out
         let broken = ("m/broken.yft", part(162, "wheel_lf"));
-        refused(&[broken.clone()], DAMAGED);
-        refused(&[("m/oldcar_bumper.yft", body(&[], 0.0)), broken.clone()], DAMAGED);
+        refused(std::slice::from_ref(&broken), UNREADABLE);
+        refused(&[("m/oldcar_bumper.yft", body(&[], 0.0)), broken.clone()], UNREADABLE);
+        // a new download can only help with one that doesn't unpack
+        let short = ("m/short.yft", four[..four.len() / 2].to_vec());
+        refused(std::slice::from_ref(&short), DAMAGED);
+        refused(&[broken.clone(), short.clone()], DAMAGED);
+        assert_eq!(items(&[short, ("m/oldcar.yft", four.clone())]), [item("Oldcar", "oldcar", "banshee", from("m/oldcar.yft", None))]);
         assert_eq!(items(&[broken, ("m/oldcar.yft", four.clone())]), [item("Oldcar", "oldcar", "banshee", from("m/oldcar.yft", None))]);
         // with a new car in the mod it is left alone
         let mut both = car("coolcar");
