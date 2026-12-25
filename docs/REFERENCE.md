@@ -456,6 +456,10 @@ What it writes depends on what the entry holds:
   `<entry>.json`: the `nodes` by number, and under each one its states, transitions, clips and inputs. `{ "parameter": ... }`
   is a value that the game's code gives. A number or name that is 0 is left out, so a transition with no `seconds` is
   at once. `+2C` or `f6` is a value whose meaning is not known. An edited one goes back (below).
+- Particle effects (`.zpt`) go to `<entry>.json`: the `effects`, whose `events` each name an emitter and a particle, the
+  `emitters`, which say where and how many, and the `particles`, with their behaviours, textures and models. A key of a curve is `[time, x, y, z, w]`,
+  with time from 0 to 1. Most curves have a hash for a name, because the game has no name for them. A value that is 0 and a curve with no keys
+  are left out. `+78` is a value whose meaning is not known. For reading only.
 - Models (drawables `.zdr`, drawable dictionaries `.zdd`, fragments `.zft`) go to glTF binary (`.glb`),
   which Blender opens (File > Import > glTF 2.0): the highest level of detail of every drawable in the
   entry, every UV set it has (up to eight, `TEXCOORD_0` and on), and a material for each shader a primitive uses, with its diffuse texture and its

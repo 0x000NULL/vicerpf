@@ -58,6 +58,7 @@ mod navmesh;
 mod newcar;
 mod newped;
 mod package;
+mod particles;
 mod patch;
 mod pedfit;
 mod pedhair;

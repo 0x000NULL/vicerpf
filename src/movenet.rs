@@ -180,7 +180,7 @@ fn param(t: u8) -> Result<Option<F>> {
     }))
 }
 
-fn float(v: u32) -> Option<Number> {
+pub(crate) fn float(v: u32) -> Option<Number> {
     let x: f64 = format!("{}", f32::from_bits(v)).parse().ok()?;
     if (x as f32).to_bits() == v { Number::from_f64(x) } else { None }
 }
@@ -1129,7 +1129,7 @@ fn line(v: &Value, out: &mut String) {
 }
 
 /// What fits in a line goes on one.
-fn print(v: &Value, depth: usize, out: &mut String) {
+pub(crate) fn print(v: &Value, depth: usize, out: &mut String) {
     let mut one = String::new();
     line(v, &mut one);
     if one.len() + 2 * depth <= 160 || !(v.is_array() || v.is_object()) {

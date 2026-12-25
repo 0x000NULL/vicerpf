@@ -823,7 +823,7 @@ other PSO resources) does not apply to them, and vicerpf lists them:
 | 69 | zpmd | a resource: a named dictionary of nodes, as type 78 (Types 78, 69, 109, 67, 70 and 102 below) | 1 resource | 0x145B92B00, 0x1461CF460 (0x145B92AE0) | 0x145AEB550 | lists |
 | 70 | zpm | a resource: a named dictionary of the shape of type 67 (Types 78, 69, 109, 67, 70 and 102, and Motions, below) | 8,443 resources | 0x145B54EA0, 0x1461D1130 (0x145B54D80) | 0x14088ABA0 | JSON (src/motion.rs) |
 | 71 | zed | no entry | none | none | | |
-| 72 | zpt | a resource: four objects and two tables of chains (Type 72 below) | 226 resources, 223 with a physical block | 0x145C37770, 0x146306520 (0x145C37660) | 0x1429816E0 | lists |
+| 72 | zpt | a resource: four objects and two tables of chains (Type 72, and Particle effects, below) | 226 resources, 223 with a physical block | 0x145C37770, 0x146306520 (0x145C37660) | 0x1429816E0 | to JSON (src/particles.rs) |
 | 73 | zmap | a PSO resource (Type 73 below) | 166,072 resources, 138,827 with a physical block | 0x145BECA30, 0x1461CED80 (0x145BEC8B0) | 0x1404659B0 | to XML and back |
 | 74 | ztyp | a PSO resource: `0DRP` at +0x10 in 20 of 20, root structure ids from 1 to 32; the place function places the root with 0x140465A70, as type 73's does | 6,308 resources | 0x145BB1EE0, 0x1461CEEA0 (0x145BB1EA0) | 0x144E8B270 | to XML and back |
 | 75, 76 | zch, zldb | no entry | none | none | | |
@@ -1583,6 +1583,44 @@ and no edited one was tried in the game. The exact order of every record is in s
   13 (402) merges two, 02 (2,186) is an input, 10 (404) names another node of the file, 19 (86) and 1B (46) run another network.
 - 09 (562) and 1C (216) are nodes of a class, 27 and 42 of them. A class has a list of parameter types in the
   executable, which says how many words each one takes: the tables in src/movenet.rs.
+
+#### Particle effects (type 72) (zpt; src/particles.rs)
+
+Smoke, sparks, splashes and the rest. All 226 files of build 1.0.2.1 read, and every byte that is not zero belongs to an object the
+reader knows. They hold 3,487 effects with 13,747 events, 11,314 emitters and 10,521 particles. The layout is from
+the game's constructors and from the files. No edited one was tried in the game. What a curve is for is a guess from
+its values wherever it says so. An array is a pointer, u16 count, u16 room and u32 0. A text is a pointer to a string that ends with 0.
+
+- Root, 0x70 bytes (0x141038A00): name at +0x10, a table at +0x20 that is the same in all files (the order of the baked
+  curves, below), dictionaries of effects at +0x28, emitters at +0x30 and particles at +0x38, and two hash maps at +0x40 and +0x58,
+  whose hashes are not known. A dictionary is 0x40 bytes: at +0x20 the sorted joaat of each name, at +0x30 the pointers in that order.
+- Effect, 0x240 bytes (0x141038F90): name +0x20, events +0x38, evolutions +0x48, loops +0x50 (-1 for ever), five curves
+  from +0xC0, 0x40 bytes apart. +0x78 and +0x7C look like the least and the most seconds it lasts, a guess.
+- Event, 0x88 bytes (0x140986450): one emitter and one particle that work together. Start and end at +0x10 and +0x14, as a
+  part of the effect's time, the names at +0x40 and +0x48, the two objects at +0x50 and +0x58, evolutions at +0x30. +0x60 has data for evolutions and
+  a texture, `evoTexture`, whose pixels are not worked out.
+- Emitter, 0x300 bytes (0x141039370): name +0x20, up to three domains at +0x30, ten curves from +0x48. Guesses from their
+  values: 0x61C50318 how many a second, 0xE00E5025 how many for a distance, 0x9FC4652B seconds each one lives, 0xC9FE6ABB
+  speed, 0x4AF0FFA1 size in percent.
+- Domain, 0x1B0 bytes (0x1409CD4E0): a shape that particles start in or go to, with six curves from +0x08, u32 slot at
+  +0x188 and u32 kind 0 to 4 at +0x18C. Kind 4 is a mesh and has 0x18 bytes more, with the mesh's name at +0x1B0.
+- Curve, 0x40 bytes (0x140AEB560): keys at +0x08, u32 id at +0x28, u32 at +0x2C, flags at +0x30. Key, 0x20 bytes: f32 time from 0 to 1, f32 1 / (time
+  since the key before), u64 0, four f32. The game has no string for any id, so they stay hashes.
+- Evolutions, 0x38 bytes (0x1405DED00): names that the game's code gives a number for, such as a speed, and for each one curves that
+  take part in the curve with the same id. How the two are put together is not known.
+- Particle, 0x430 bytes (0x141039740): name +0x178, a bit for each of its behaviours at +0x180 and the behaviours in that
+  order at +0x188, three places for an effect that it starts at +0x18, +0x88 and +0xF8 (406 are used), its shader at +0x1E0,
+  its models at +0x3B0 and a chance for each at +0x3D0, and at +0x411 what it draws: 0 a sprite, 1 a model, 2 a trail.
+- Behaviour: one of 30 classes, `ptxu_Age` to `ptxd_Model`, each with its size and fields in the table in src/particles.rs. The fields are
+  from the game's own description of each class. 68 of them have a name whose joaat, with capitals as written, is the
+  field's hash. Guesses from values: in `ptxu_Size` 0x1F641348 is the least size, 0x3DC78098 the most and 0xA67A1155 the size over its
+  life, and in `ptxu_Colour` 0xE7851995 and 0xC1444D14 are the two ends of the colour.
+- Shader, 0x1D0 bytes (0x144ADCE80): 26 f32 constants, seven curves of up to 16 points from +0x68 (u16 times, half or f32 values), 14 textures by name64 at
+  +0x110 (419 of the 425 are in `vfx/ttdb_vfx.ttpf`), pairs of hashes at +0x190 that are its options, its variant at +0x1C8.
+- The curves are there twice. The behaviours' (texture at the particle's +0x1B8) and the shader's (at the shader's +0x1A8) are also baked
+  into two small textures of four halves a pixel, and the constants are in a buffer too. In the behaviours' one the first two
+  rows have a pixel for each of 29 curves: the value, or NaN and the row that holds the curve at 16 times. The files agree in
+  267,205 of 267,206 of those values. An edit has to change both, and which one the game draws from is not tested. That is why it is not written back yet.
 
 #### Surface mask (type 104) (zmsk; src/surfacemask.rs)
 
