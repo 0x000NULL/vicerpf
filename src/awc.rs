@@ -1,14 +1,16 @@
 //! AWC audio to Ogg Opus, without decoding: GTA VI's AWC streams (codec 0x0B) carry Opus packets, which
 //! the console's audio processor (xapu) decodes. They go into an Ogg Opus file as they are. Streams of
-//! codec 0x00 (16-bit PCM) go into a WAV file; other codecs (0x02: frequency-domain blocks of an impulse
-//! response, not samples; 0x05) are listed and not decoded.
+//! codec 0x00 (16-bit PCM) go into a WAV file. Impulse responses (codec 0x02, stored as blocks of
+//! frequencies) are turned back into samples, a WAV file of 32-bit floats. Codec 0x05 is XMA2: its packets
+//! go into an XMA file as they are. Another codec is listed and not read.
 //!
 //! - Header: "ADAT", u32 flags (0xFF00_0001 masked), u32 stream count n, u32 end of the tags; then,
 //!   each when its flag is set, one u32 (0x400000), n u16 = each stream's first tag (0x10000), one u32
 //!   and n u32 (0x200000); then n u32 = hash (29 bits) | tag count << 29, then the tags. Without the
 //!   three flags this is vgmstream's layout (GTA V).
 //! - Tag: u64 = type << 56 | size << 28 | offset. 0x55 data, 0x48 music header (blocked data), 0x76
-//!   sound header (u32 samples, u32 loop start at +4 (0xFFFFFFFF: none), u16 rate at +8, codec at +0x1C).
+//!   sound header (u32 samples, u32 loop start at +4 (0xFFFFFFFF: none), u16 rate at +8, codec at +0x1C;
+//!   for codecs 0x02 and 0x05 the samples are the u32 at +0xC).
 //!   A PCM sound's data is its samples, mono, as the header's count says (size = samples x 2).
 //! - Data: 2 KiB pages of u16 length + Opus packet, until a zero length. Music data is blocks of the
 //!   header's block size: per channel { start, pages, skip, samples, 0, 0 } (24 bytes), a u32 per page (its first sample),
@@ -27,12 +29,15 @@ pub const PRE_SKIP: u16 = 312;
 #[derive(Default)]
 pub struct Stream {
     pub hash: u32,
-    /// The header's codec byte: 0x0B Opus, 0x00 16-bit PCM; another is not decoded.
+    /// The header's codec byte: 0x0B Opus, 0x00 16-bit PCM, 0x02 impulse response, 0x05 XMA2; another is
+    /// not read.
     pub codec: u8,
     /// The header's sample rate (a PCM sound's; an Opus stream decodes at 48 kHz whatever it says).
     pub rate: u16,
     /// A PCM sound's samples, as stored.
     pub pcm: Vec<u8>,
+    /// The data of an impulse response (0x02) or an XMA2 sound (0x05), as stored (`kept`).
+    pub raw: Vec<u8>,
     pub packets: Vec<Vec<u8>>,
     /// Samples (per channel) the header gives, when it does.
     pub samples: Option<u64>,
@@ -99,7 +104,8 @@ fn tags(d: &[u8]) -> Result<Vec<(u32, Vec<Tag>)>> {
 }
 
 /// The streams of an AWC file: one per sound, or one per channel of a music stream. Opus ones have
-/// packets, PCM ones samples; another codec's stream has neither (`codec` says which).
+/// packets, PCM ones samples, impulse responses and XMA2 ones their data; another codec's stream has none
+/// of these (`codec` says which).
 pub fn streams(d: &[u8]) -> Result<Vec<Stream>> {
     let mut out = Vec::new();
     for (k, (hash, list)) in tags(d)?.into_iter().enumerate() {
@@ -137,14 +143,20 @@ pub fn streams(d: &[u8]) -> Result<Vec<Stream>> {
             out.extend(chans);
         } else {
             let (codec, rate, samples) = match find(0x76) {
-                Some((_, _, h, _)) => (*d.get(h + 0x1C).context("AWC header out of range")?, u16::from_le_bytes(d.get(h + 8..h + 10).context("AWC header out of range")?.try_into()?), Some(rd32(d, h)? as u64)),
+                Some((_, _, h, _)) => {
+                    let codec = *d.get(h + 0x1C).context("AWC header out of range")?;
+                    // the first count is of stored values for 0x02 and of whole XMA2 frames for 0x05
+                    let count = if matches!(codec, 0x02 | 0x05) { h + 0xC } else { h };
+                    (codec, u16::from_le_bytes(d.get(h + 8..h + 10).context("AWC header out of range")?.try_into()?), Some(rd32(d, count)? as u64))
+                }
                 None => (0x0B, 0, None),
             };
             let mut s = Stream { hash, codec, rate, samples, src: Some(k), ..Default::default() };
             match codec {
                 0x0B => data.chunks(PAGE).for_each(|p| page(p, &mut s.packets)),
                 0x00 => s.pcm = data.to_vec(),
-                // shortcut: a stream of another codec (0x05: 1,818 streams in 151 files, in 2 KiB blocks; 0x02: 227 impulse responses as frequency-domain blocks, not samples) is listed but has no data here, until its codec is decoded
+                0x02 | 0x05 => s.raw = data.to_vec(),
+                // no other codec is in the game's files
                 _ => {}
             }
             out.push(s);
@@ -239,6 +251,118 @@ pub fn wav(s: &Stream) -> Result<Vec<u8>> {
     out.extend_from_slice(&s.pcm);
     out.resize(out.len() + s.pcm.len() % 2, 0); // a chunk of an odd size is followed by a pad byte
     Ok(out)
+}
+
+/// Values in a block of an impulse response: the frequencies of as many samples.
+const BLOCK: usize = 2048;
+/// Bytes of the table after the blocks. It starts with this word.
+const TABLE: usize = 8192;
+const TABLE_WORD: u32 = 0xFFFF_ACE1;
+
+/// The inverse discrete Fourier transform of `v` (real and imaginary parts; a power of two of them), not scaled.
+fn inverse(v: &mut [(f64, f64)]) {
+    let n = v.len();
+    for i in 1..n {
+        let j = i.reverse_bits() >> (usize::BITS - n.trailing_zeros());
+        if i < j {
+            v.swap(i, j);
+        }
+    }
+    let mut half = 1;
+    while half < n {
+        for k in 0..half {
+            let (sin, cos) = (std::f64::consts::PI * k as f64 / half as f64).sin_cos();
+            for a in (k..n).step_by(2 * half) {
+                let (x, y) = (v[a], v[a + half]);
+                let t = (y.0 * cos - y.1 * sin, y.0 * sin + y.1 * cos);
+                v[a] = (x.0 + t.0, x.1 + t.1);
+                v[a + half] = (x.0 - t.0, x.1 - t.1);
+            }
+        }
+        half *= 2;
+    }
+}
+
+/// The 2,048 samples of one block of an impulse response: value 0 is the lowest frequency, value 1 is 0 in
+/// every block of the game, then come 1,023 frequencies as real and imaginary part.
+fn block_samples(b: &[u8]) -> Vec<f32> {
+    let f: Vec<f64> = b.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap()) as f64).collect();
+    let mut v = vec![(0.0, 0.0); BLOCK];
+    v[0].0 = f[0];
+    // the upper half mirrors these, so twice the lower half has the same real part
+    for k in 1..BLOCK / 2 {
+        v[k] = (2.0 * f[2 * k], 2.0 * f[2 * k + 1]);
+    }
+    inverse(&mut v);
+    v.iter().map(|x| (x.0 / BLOCK as f64) as f32).collect()
+}
+
+/// The blocks of an impulse response's data, without the table after them.
+fn blocks(raw: &[u8]) -> Result<&[u8]> {
+    let n = raw.len().saturating_sub(TABLE);
+    ensure!(n > 0 && n % (4 * BLOCK) == 0 && rd32(raw, n)? == TABLE_WORD, "an impulse response of {} bytes that is not blocks and a table", raw.len());
+    Ok(&raw[..n])
+}
+
+/// An impulse response (codec 0x02) as a WAV file: mono, 32-bit floats. Block k has the samples from
+/// (k - 1) x 1,024 to (k + 1) x 1,024, so the sound is the second half of each.
+fn impulse(s: &Stream) -> Result<Vec<u8>> {
+    let mut out: Vec<f32> = blocks(&s.raw)?.chunks_exact(4 * BLOCK).flat_map(|b| block_samples(b).split_off(BLOCK / 2)).collect();
+    let n = s.samples.context("an impulse response without a sample count")? as usize;
+    ensure!(n <= out.len(), "an impulse response of {n} samples in blocks for {}", out.len());
+    out.truncate(n);
+    let rate = s.rate as u32;
+    let mut w = b"RIFF".to_vec();
+    w.extend_from_slice(&(50 + 4 * n as u32).to_le_bytes());
+    w.extend_from_slice(b"WAVEfmt ");
+    for v in [18u32, 3 | 1 << 16, rate, rate * 4, 4 | 32 << 16] {
+        w.extend_from_slice(&v.to_le_bytes());
+    }
+    w.extend_from_slice(&0u16.to_le_bytes()); // nothing more in the format
+    w.extend_from_slice(b"fact");
+    w.extend_from_slice(&4u32.to_le_bytes());
+    w.extend_from_slice(&(n as u32).to_le_bytes());
+    w.extend_from_slice(b"data");
+    w.extend_from_slice(&(4 * n as u32).to_le_bytes());
+    out.iter().for_each(|v| w.extend_from_slice(&v.to_le_bytes()));
+    Ok(w)
+}
+
+/// An XMA2 sound (codec 0x05) as an XMA file (RIFF, format 0x0166): mono, its packets as they are.
+fn xma(s: &Stream) -> Result<Vec<u8>> {
+    ensure!(!s.raw.is_empty() && s.raw.len() % PAGE == 0, "an XMA2 sound of {} bytes, which is not whole packets", s.raw.len());
+    // a packet starts with its count of frames (6 bits), each of 512 samples
+    let whole = s.raw.chunks(PAGE).map(|p| (p[0] >> 2) as u32 * 512).sum::<u32>();
+    let n = s.samples.context("an XMA2 sound without a sample count")? as u32;
+    let (rate, size) = (s.rate as u32, s.raw.len() as u32);
+    let mut w = b"RIFF".to_vec();
+    w.extend_from_slice(&(72 + size).to_le_bytes());
+    w.extend_from_slice(b"WAVEfmt ");
+    for v in [52u32, 0x166 | 1 << 16, rate, rate * 2, 2 | 16 << 16] {
+        w.extend_from_slice(&v.to_le_bytes());
+    }
+    w.extend_from_slice(&34u16.to_le_bytes());
+    w.extend_from_slice(&1u16.to_le_bytes()); // streams
+    // speakers (the middle one), samples of whole frames, bytes per block, first sample and count played, loop start, length
+    for v in [4, whole, PAGE as u32, 0, n, 0, 0] {
+        w.extend_from_slice(&v.to_le_bytes());
+    }
+    w.extend_from_slice(&[0, 4]); // loop count, version of the encoder
+    w.extend_from_slice(&((size / PAGE as u32) as u16).to_le_bytes());
+    w.extend_from_slice(b"data");
+    w.extend_from_slice(&size.to_le_bytes());
+    w.extend_from_slice(&s.raw);
+    Ok(w)
+}
+
+/// The file of a sound that is read and not replaced, with its extension: an impulse response's WAV or an
+/// XMA2 sound's XMA.
+pub fn kept(s: &Stream) -> Result<(&'static str, Vec<u8>)> {
+    match s.codec {
+        0x02 => Ok(("wav", impulse(s)?)),
+        0x05 => Ok(("xma", xma(s)?)),
+        c => bail!("AWC codec 0x{c:02X} is not an impulse response or XMA2"),
+    }
 }
 
 /// A WAV file's (format tag, channels, rate, bits, data). Only the plain `fmt ` and `data` chunks are read.
@@ -631,7 +755,11 @@ pub fn import(d: &[u8], edits: &[(usize, Vec<u8>)]) -> Result<Vec<u8>> {
             }
             continue;
         }
-        ensure!(s.codec == 0x0B, "stream {i} is codec 0x{:02X}, which is not decoded, so it cannot be replaced", s.codec);
+        // an impulse response's or XMA2 sound's own file, not edited, changes nothing
+        if kept(s).is_ok_and(|(_, f)| f == *file) {
+            continue;
+        }
+        ensure!(s.codec == 0x0B, "stream {i} is codec 0x{:02X}, which vicerpf reads at most, so it cannot be replaced", s.codec);
         ensure!(!is_wav, "stream {i} is Opus: it is replaced by an .opus file, not a .wav one");
         let (packets, samples, channels) = read_ogg(file)?;
         if packets == s.packets && Some(samples) == s.samples {
@@ -1182,8 +1310,7 @@ pub(crate) mod tests {
         assert_eq!((listed(&m, h, 5000), listed(&m, h, 6000), listed(&m, h, 7000), listed(&m, h + 1, 7000)), (2, 1, 0, 1));
     }
 
-    /// 16-bit PCM sounds go to WAV and come back from it; a sound of another codec (0x02 is an impulse
-    /// response in frequency-domain blocks, not samples) is listed and is not touched.
+    /// 16-bit PCM sounds go to WAV and come back from it; a sound of another codec is not touched.
     #[test]
     fn pcm_sounds_become_wav_files_and_come_back() {
         let d = pack(&[(0x00, 4, 44100, pcm16(&[1, -2, 300, -32768])), (0x02, 3, 48000, vec![1; 12]), (0x05, 100, 32000, vec![7; 64])]);
@@ -1205,6 +1332,137 @@ pub(crate) mod tests {
         let odd = wav(&Stream { codec: 0, rate: 8000, pcm: vec![1, 0, 2], ..Default::default() }).unwrap();
         assert_eq!((odd.len(), rd32(&odd, 4).unwrap() as usize), (48, 40));
         assert_eq!(read_wav(&odd).unwrap().4, &[1, 0, 2][..]);
+    }
+
+    /// The data of an impulse response of `x`, as the game stores one: blocks and the table.
+    fn response(x: &[f64]) -> Vec<u8> {
+        let mut d = Vec::new();
+        for k in 0..x.len().div_ceil(BLOCK / 2) {
+            // the samples from (k - 1) x 1,024 on; the transform by its definition
+            let part: Vec<f64> = (0..BLOCK).map(|i| (k * BLOCK / 2 + i).checked_sub(BLOCK / 2).and_then(|i| x.get(i)).copied().unwrap_or(0.0)).collect();
+            for f in 0..BLOCK / 2 {
+                let sum = |g: fn(f64) -> f64| part.iter().enumerate().filter(|p| *p.1 != 0.0).map(|(i, v)| v * g(std::f64::consts::TAU * (f * i % BLOCK) as f64 / BLOCK as f64)).sum::<f64>() as f32;
+                d.extend_from_slice(&sum(f64::cos).to_le_bytes());
+                d.extend_from_slice(&(if f == 0 { 0.0 } else { -sum(f64::sin) }).to_le_bytes());
+            }
+        }
+        d.extend_from_slice(&TABLE_WORD.to_le_bytes());
+        d.resize(d.len() + TABLE - 4, 0);
+        d
+    }
+
+    #[test]
+    fn an_impulse_response_becomes_a_float_wav() {
+        // no part at the highest frequency, which the blocks have no place for: each value twice in a row, in one block
+        let mut x = vec![0.0; 2500];
+        for (i, v) in [(0, 0.5), (1, 0.5), (700, -0.25), (701, -0.25), (1022, 0.125), (1023, 0.125), (2300, 0.0625), (2301, 0.0625)] {
+            x[i] = v;
+        }
+        let d = pack(&[(0x02, 2500, 48000, response(&x))]);
+        let s = streams(&d).unwrap();
+        assert_eq!((s.len(), s[0].codec, s[0].rate, s[0].samples, s[0].pcm.len()), (1, 2, 48000, Some(2500), 0));
+        let (ext, w) = kept(&s[0]).unwrap();
+        assert_eq!((ext, &w[..4], rd32(&w, 4).unwrap() as usize + 8, &w[38..50]), ("wav", &b"RIFF"[..], w.len(), &b"fact\x04\0\0\0\xC4\x09\0\0"[..]));
+        let (tag, channels, rate, bits, body) = read_wav(&w).unwrap();
+        assert_eq!((tag, channels, rate, bits, body.len()), (3, 1, 48000, 32, 10000));
+        for (i, c) in body.chunks(4).enumerate() {
+            let v = f32::from_le_bytes(c.try_into().unwrap()) as f64;
+            assert!((v - x[i]).abs() < 1e-6, "sample {i}: {v}, not {}", x[i]);
+        }
+        // its own file changes nothing, another is refused, and so is a count past the blocks
+        assert_eq!(import(&d, &[(0, w.clone())]).unwrap(), d);
+        let mut edited = w;
+        *edited.last_mut().unwrap() ^= 1;
+        assert!(format!("{:#}", import(&d, &[(0, edited)]).unwrap_err()).contains("codec 0x02"));
+        assert!(kept(&streams(&pack(&[(0x02, 3073, 48000, response(&x))])).unwrap()[0]).is_err());
+        assert!(kept(&streams(&pack(&[(0x02, 1, 48000, vec![0; 8192])])).unwrap()[0]).is_err());
+    }
+
+    #[test]
+    fn an_xma2_sound_becomes_an_xma_file() {
+        let mut raw = vec![7u8; 2 * PAGE];
+        raw[0] = 5 << 2;
+        raw[PAGE] = 3 << 2 | 1;
+        let mut d = pack(&[(0x05, 8 * 512, 32000, raw.clone())]);
+        let h = tags(&d).unwrap()[0].1.iter().find(|t| t.0 == 0x76).unwrap().2;
+        d[h + 0xC..h + 0x10].copy_from_slice(&3500u32.to_le_bytes());
+        let s = streams(&d).unwrap();
+        assert_eq!((s[0].samples, &s[0].raw), (Some(3500), &raw), "the second count is the sound's length");
+        let (ext, x) = kept(&s[0]).unwrap();
+        assert_eq!((ext, x.len(), rd32(&x, 4).unwrap() as usize + 8), ("xma", 80 + raw.len(), x.len()));
+        assert_eq!((&x[8..20], &x[20..24], &x[72..76], &x[80..]), (&b"WAVEfmt \x34\0\0\0"[..], &[0x66, 1, 1, 0][..], &b"data"[..], &raw[..]));
+        // format, then streams and speakers: whole samples, bytes per block, first sample, samples played
+        assert_eq!([24, 28, 44, 48, 52, 56, 76].map(|o| rd32(&x, o).unwrap()), [32000, 64000, 4096, 2048, 0, 3500, 4096]);
+        assert_eq!(&x[68..72], &[0, 4, 2, 0]);
+        // its own file changes nothing, also by its name in a mod folder; another is refused
+        assert_eq!(import(&d, &[(0, x.clone())]).unwrap(), d);
+        let file = std::env::temp_dir().join(format!("vicerpf-awc-{}.xma", std::process::id()));
+        let back = |b: &[u8]| {
+            std::fs::write(&file, b).unwrap();
+            crate::unconvert::entry(&[], &vicerpf_core::platform::XBOX_SERIES, &d, "s.awc", 0, &[(".xma".into(), file.clone())])
+        };
+        let same = back(&x);
+        let other = back(&x[..x.len() - 1]);
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(same.unwrap(), d);
+        assert!(format!("{:#}", other.unwrap_err()).contains("codec 0x05"));
+        assert!(kept(&Stream { codec: 5, samples: Some(1), raw: vec![4; 100], ..Default::default() }).is_err());
+    }
+
+    /// Every impulse response and XMA2 sound of the package (VICERPF_GAME_DIR). Each block of a response
+    /// starts with the second half of the one before, the first with silence, and after the samples of the
+    /// header there is silence; an XMA2 sound's frames add up to the header's first count. Each file put back
+    /// gives the pack's own bytes.
+    #[test]
+    #[ignore = "needs the game (VICERPF_GAME_DIR)"]
+    fn every_impulse_response_and_xma2_sound() {
+        let Some((dir, ctx)) = crate::tests::game() else { return };
+        let (mut seen, mut good, mut files, mut worst) = ([0; 2], [0; 2], 0, 0f32);
+        for a in ctx.archives(&dir).unwrap() {
+            for e in a.entries.iter().filter(|e| e.chunks.is_empty() && e.cipher.is_none() && e.stored >= 16) {
+                let head = a.src.read_at(a.base + e.offset, 16).unwrap();
+                if !head.starts_with(b"ADAT") {
+                    continue;
+                }
+                let top = a.src.read_at(a.base + e.offset, (rd32(&head, 12).unwrap() as u64).min(e.size) as usize).unwrap();
+                let at = |l: &[Tag], ty| l.iter().find(|t| t.0 == ty).map(|t| t.2);
+                let rare = |l: &[Tag]| at(l, 0x48).is_none() && at(l, 0x55).is_some() && at(l, 0x76).is_some_and(|h| matches!(a.src.read_at(a.base + e.offset + h as u64 + 0x1C, 1).unwrap()[0], 2 | 5));
+                if !tags(&top).unwrap().iter().any(|(_, l)| rare(l)) {
+                    continue;
+                }
+                files += 1;
+                let d = a.read(&ctx.exe, e).unwrap();
+                let (list, mut edits) = (tags(&d).unwrap(), Vec::new());
+                for (i, s) in streams(&d).unwrap().iter().enumerate().filter(|(_, s)| matches!(s.codec, 2 | 5)) {
+                    let k = (s.codec == 5) as usize;
+                    seen[k] += 1;
+                    let first = rd32(&d, at(&list[s.src.unwrap()].1, 0x76).unwrap()).unwrap() as usize;
+                    let file = kept(s).unwrap().1;
+                    let ok = if k == 0 {
+                        let mut last = vec![0f32; BLOCK / 2];
+                        let mut all = Vec::new();
+                        let mut off = 0f32;
+                        for b in blocks(&s.raw).unwrap().chunks_exact(4 * BLOCK) {
+                            let x = block_samples(b);
+                            off = x.iter().zip(&last).map(|(p, q)| (p - q).abs()).fold(off, f32::max);
+                            last = x[BLOCK / 2..].to_vec();
+                            all.extend_from_slice(&last);
+                        }
+                        let peak = all.iter().fold(0f32, |m, v| m.max(v.abs()));
+                        off = all[s.samples.unwrap() as usize..].iter().fold(off, |m, v| m.max(v.abs())) / peak;
+                        worst = worst.max(off);
+                        off < 0.002 && first * 4 == s.raw.len()
+                    } else {
+                        rd32(&file, 44).unwrap() as usize == first && (384..896).contains(&(first - s.samples.unwrap() as usize))
+                    };
+                    good[k] += ok as usize;
+                    edits.push((i, file));
+                }
+                assert_eq!(import(&d, &edits).unwrap(), d, "{}/{}", a.label, ctx.name(e));
+            }
+        }
+        println!("impulse responses: PASS {} of {}, largest difference {worst} of the peak; XMA2 sounds: PASS {} of {}; {files} files", good[0], seen[0], good[1], seen[1]);
+        assert!(seen[0] > 0 && seen[1] > 0 && good == seen);
     }
 
     /// An Ogg Opus file of another pre-skip than 312 (libopus's low-delay mode, or 2.5 ms frames) is

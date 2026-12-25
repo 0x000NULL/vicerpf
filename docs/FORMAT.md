@@ -3902,7 +3902,7 @@ count of 69,285 here did not say what it counted).
 - Tag: u64 = `type << 56 | size << 28 | offset`. 0x55 data, 0x76 sound format, 0x48 music format, 0xA3
   seek table, 0x36 peaks, 0xBD markers (rare).
 - Sound format (0x76, 32 bytes): u32 samples, u32 loop start (-1: none) at +0x04, u16 rate (48000) at
-  +0x08, s16 headroom, u32 samples again at +0x0C (for a PCM sound; 0x02 below differs), u16 the first
+  +0x08, s16 headroom, u32 samples again at +0x0C (the sound's length; 0x02 and 0x05 below have another first count), u16 the first
   peak at +0x1A, u8 codec at +0x1C, u8 1 at +0x1D. The u16 at +0x16 repeats the loop start (0xFFFF for
   none) in the 17 PCM sounds of vehicles.horns.awc (two with a loop start, 7011 and 3937; the others none).
 - Codec 0x0B is Opus. The data is pages of 2 KiB: u16 length and an Opus packet, repeated until a zero
@@ -3923,30 +3923,39 @@ count of 69,285 here did not say what it counted).
 - Codec 0x00 is 16-bit PCM, little-endian, mono: in all 19 sounds the data size is the header's sample
   count times 2, and the little-endian reading is the smoother one (mean step against mean level) in
   all 19. The data is the samples and nothing else (no pages). Tags are 0x55 and 0x76, and 0x36 on 4.
-- Codec 0x02 is not PCM and vicerpf does not decode it. Its data (4 bytes per u32 of the header's first
-  field, in all 227 sounds, all of them in core.system.rpf) is little-endian floats in blocks of 2,048,
-  and the last 8,192 bytes are a table, not floats: they begin with the word 0xFFFFACE1 (a NaN as a
-  float) followed by u16 pairs (32, 9, 16, 19, ...). Seen in 227 of 227 sounds: the float at index
-  1 + 2,048k of every block is exactly 0; the table starts at the data's size minus 8,192, which is a
-  multiple of 8,192; the header's u32 at +0x0C is smaller than the one at +0x00 (17,224 against 40,960 in
-  car_interior_generic): +0x00 counts the stored floats, table included, and +0x0C is the sound's
-  length in samples; the peaks tag 0x36, on 181, has floor(+0x0C / 4096) - 1 values. Read as a
-  signal, the first block of car_interior_generic is a decaying burst (block RMS 0.8, then falling) and
-  has 759 values beyond +-1 (the largest 5.87) over its blocks, so it is not a recording of the sound
-  and a WAV of it (what earlier builds of vicerpf wrote) was noise. The executable has class names for a
-  convolution impulse-response sound and for convolution (file offsets 0x67830DA and 0x6784E79), and
-  the blocks fit overlapping, zero-padded FFT partitions of an impulse response (an inverse
-  transform of block 0, read as 1,024 interleaved complex bins, has its energy in one half; the
-  partitions' energies run on from block to block): not confirmed here, not decoded. A
-  sound of this codec is listed with no data, `convert` names the codec, and a mod cannot replace it.
-  Its tags are 0x55 and 0x76, and 0x36 on 181 of the 227.
-- Codec 0x05 (32,000 Hz, a few hundred bytes of data per 1,000 samples: 14,336 bytes for 45,568 samples in
-  the one looked at) is compressed, in 2 KiB blocks, and vicerpf does not decode it. vgmstream's table
-  gives 0x05 as XMA2; nothing here confirms or refutes that.
+- Codec 0x02 is an impulse response (a reverb: car_interior_generic), mono, stored as blocks of frequencies.
+  In all 227 sounds, all of them in core.system.rpf:
+  - The data is n blocks of 2,048 little-endian floats, then a table of 8,192 bytes. The header's first
+    u32 is the data's size / 4, table included. The u32 at +0x0C is the sound's length in samples.
+  - A block is the Fourier transform of 2,048 samples, not scaled. Float 0 is frequency 0, float 1 is 0,
+    then come frequencies 1 to 1,023 as real and imaginary part. The inverse, divided by 2,048, gives the
+    samples.
+  - Block k (from 0) holds the samples (k - 1) x 1,024 to (k + 1) x 1,024. So the first half of block 0 is
+    silent, each other first half is the second half of the block before (within 0.001 of the peak), and
+    the sound is the second halves in a row. After the length in the header it is silent.
+  - n is ceil(length / 1,024) + 2, and at least 19.
+  - The s16 at +0x0A is a gain in 1/100 dB. The peaks (+0x1A and tag 0x36) are those of the sound times this
+    gain, so they were measured before the sound got its level.
+  - The table starts with the u16s 0xACE1 and 0xFFFF, then 15 pairs of u16 (values, block), then 0s. The
+    values are from 768, 640, 512, 256, 128, 64, 32 and 16 and never rise; the blocks never fall, and the last is
+    n. It fits a list of how many frequencies still matter from which block on: above that many every
+    one is at least 31.5 dB below the loudest. What reads the table was not found.
+  The tags are 0x55 and 0x76, and 0x36 on 181 of the 227.
+  vicerpf writes the sound as a WAV file of 32-bit floats (`awc::tests::every_impulse_response_and_xma2_sound`).
+- Codec 0x05 is XMA2, mono. In all 1,818 sounds, all of them in core.vehicles.engines.rpf:
+  - The data is packets of 2,048 bytes. A packet starts with a big-endian u32: 6 bits the count of frames
+    that begin in it, 15 bits where the first begins (0), 3 bits 1, 8 bits packets to skip (0). So no frame
+    crosses from one packet into the next.
+  - A frame is 512 samples. The header's first u32 is all frames times 512, and the u32 at +0x0C is the
+    sound's length, 384 to 895 less.
+  - The seek table (0xA3) is the first sample of each packet: 512 for each frame before it.
+  - 6 sounds loop, from sample 0. Their rates are 32,007 to 32,040, the others' 32,000.
+  vicerpf copies the packets into an XMA file (RIFF, format 0x0166) and does not decode them. ffmpeg decodes
+  all 1,818 of these files with no error. The length it gives is the header's, up to the next multiple of 128.
 - Where the numbers come from: vgmstream's AWC reader (src/meta/awc.c) gives 0x00 and 0x01 as 16-bit PCM
   and 0x05 as XMA2, and reads the codec of a 0x76 header at +0x1C and of a 0x48 channel at +0x0C of its
-  16-byte entry; it has no 0x02 and no 0x0B (its Opus is 0x0D). Codec 0x0B as Opus and what 0x02 is not
-  and is are from the data above and the executable's class names. In the game the header reader 0x1401104C0 copies each music channel's entry
+  16-byte entry; it has no 0x02 and no 0x0B (its Opus is 0x0D). Codec 0x0B as Opus, 0x02 as an impulse
+  response and 0x05 as XMA2 are from the data above. In the game the header reader 0x1401104C0 copies each music channel's entry
   into a 32-byte record (sample count to +0, the u16 at +0x0A to +0x08, the codec byte of +0x0C to +0x1C,
   the byte of +0x0D to +0x1D, which it sets to 1 when it is 0 or 0x10); where the game then picks a decoder
   by that byte was not found.
@@ -3994,7 +4003,7 @@ Writing back (vicerpf): a WAV file (mono, 16-bit integer, for codec 0x00) for a 
 data; the two sample counts and the rate of the format header follow the file, a loop start (+0x04 and
 the u16 at +0x16) that the new length does not reach becomes none (0xFFFFFFFF, 0xFFFF), and the peaks
 (0x36) are measured again (none left when the length gives none: the tag stays with no bytes, as a
-header cannot lose a tag; not tried in the game). A sound of codec 0x02 or 0x05 is not replaced. An Ogg
+header cannot lose a tag; not tried in the game). A sound of codec 0x02 or 0x05 is not replaced: only its own file, not edited, is taken. An Ogg
 Opus file's packets go into new pages with a new seek table; the format's two sample counts are updated;
 the peaks are measured again from the decoded sound. So are the loudness records (0xB2, `{u32 sample, f32
 level}`): one for each 400 ms window from every 4,800th sample that fits, `(samples - 19200) / 4800 + 1` of
@@ -4029,8 +4038,8 @@ Checked against:
   found. Each packet's first byte reads as an Opus table-of-contents byte (RFC 6716, 3.1), and the
   packets decode to the header's sample count plus 312 and at most one packet more. A music stream of one
   channel laid out again by vicerpf gives its own data and block table byte for byte;
-- codecs 0x00, 0x02 and 0x05: vgmstream's table (0x00 16-bit PCM, 0x05 XMA2) and the data (0x00, 0x02),
-  as said above; not checked against the executable.
+- codecs 0x00, 0x02 and 0x05: the data, as said above, and vgmstream's table for 0x00 and 0x05; not checked
+  against the executable.
 
 ### Audio settings (`.dat<number>.rel`; src/audiosettings.rs)
 

@@ -289,7 +289,7 @@ vicerpf convert textures.rpf -o out -r                      # texture dictionari
 vicerpf convert data/ttdb/ui/platform.ttpf -o out           # a loose texture store to PNG
 vicerpf convert data/ttdb/ui/ttdb_ui.ttpf/filter_story -o out   # one texture of a store (name or hash)
 vicerpf convert textures.rpf/textures/ui/ui_pausemenu.rpf/pausemenu_textures.ztd/index_map -o out   # one texture of a dictionary (index_map.dds: as DDS)
-vicerpf convert audio.rpf/sfx/core.ambience.bankloaded.rpf -o out   # AWC audio to Ogg Opus (WAV for PCM sounds)
+vicerpf convert audio.rpf/sfx/core.ambience.bankloaded.rpf -o out   # AWC audio to Ogg Opus (WAV for PCM sounds and impulse responses, XMA for XMA2 ones)
 vicerpf convert levels.rpf/levels/americas/vehicles/vehicles_cars_pickup.rpf/picador_hi.zft -o out   # a model to glTF
 vicerpf convert pack/story000/story000_script.rpf -o out -r   # script programs to listings (.asm) and C-like text (.c)
 vicerpf script pack/story000/story000_script.rpf/levels/americas/script/script_story000_master.rpf/native.zscript --function f_1bb42   # one function as C-like text
@@ -422,10 +422,12 @@ What it writes depends on what the entry holds:
   streams (codec 0x0B) hold Opus packets, which are copied as they are: no decoding, no re-encoding.
   Sounds of codec 0x00 (16-bit PCM: 19 sounds of three packs, vehicles.horns.awc among them) go to a mono
   WAV file of the same samples (`<pack>.awc.wav` for a pack of one sound, `NNN_hash.wav` in the pack's
-  folder else). A sound of another codec is not converted: the message names the codec, and the other
-  sounds of the pack are written. Codec 0x05 (1,818 sounds of 151 packs) is not decoded; codec 0x02 (227
-  sounds of 43 packs, in core.system.rpf) is not PCM at all but an impulse response (a reverb) kept as
-  blocks of frequencies, which has no WAV form here.
+  folder else). Impulse responses (codec 0x02: 227 reverbs of 43 packs, in core.system.rpf) are turned
+  back into samples and go to a mono WAV file of 32-bit floats. XMA2 sounds (codec 0x05: 1,818 engine
+  sounds of 151 packs, in core.vehicles.engines.rpf) go to an `.xma` file, their packets copied as they
+  are; ffmpeg plays and converts it (`ffmpeg -i sound.xma sound.wav`). `--wav` does not change that. A
+  loop is not written in either file. A sound of another codec would be named and left out; the game has
+  none.
   core.ambience.bankloaded.rpf: 8,600 sounds in 12 s.
 - Animation dictionaries (`.zad`, the cutscenes' animations) and clips (`.zcd`) go to `<entry>.json`: each
   animation's name, frames and seconds, and a line for each track with its bone, its kind and its values. A track
@@ -679,8 +681,7 @@ What it writes depends on what the entry holds:
   too, and names it: its model lies at the ped's feet, and where the game puts it on the wrist was not found.
 
 `convert` prints how many entries it wrote, how many it did not convert (a form it has no converter for,
-or one of the limits above that vicerpf does not read, array and volume textures and sounds of a codec it
-does not decode, each counted with its reason: not a failure) and how many failed (an entry it should
+or one of the limits above that vicerpf does not read, such as array and volume textures, each counted with its reason: not a failure) and how many failed (an entry it should
 have read), and exits with status 1 when at least one failed.
 
 bcpack-rs (MIT OR Apache-2.0, https://github.com/Ahmet-Dedeler/bcpack-rs) by Ahmet Dedeler decodes
@@ -774,7 +775,8 @@ UTF-8. A refusal names the file and says what to give instead.
   (a PCM sound): the WAV's samples replace the sound's, and the header's sample count and rate follow the
   file; a loop start the new length does not reach is cleared, and the sound's peak levels are measured
   again. The WAV must be mono and 16-bit PCM (its extensible form too); a WAV of another kind, a `.wav`
-  for an Opus sound, an `.opus` for a PCM sound and any file for a sound of codec 0x02 or 0x05 are refused.
+  for an Opus sound and an `.opus` for a PCM sound are refused. An impulse response or XMA2 sound (codec 0x02
+  or 0x05) cannot be replaced yet: its own file, not edited, changes nothing, and any other is refused.
 - `<store>.ttpf/<texture>.png` (a loose texture store, `data/ttdb/ui/ttdb_ui.ttpf/filter_story.png`):
   a store's texture, at its size, in the store's own format, every level the store holds made from the
   image as above. Its chunks are written again as zlib; every other texture keeps its stored bytes. An

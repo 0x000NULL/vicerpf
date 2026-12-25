@@ -12,7 +12,8 @@
 //!   of a store when the path names it (`<store>.ttpf/<texture>`).
 //! - Effect databases (`.fxdb`) to JSON: effects, their techniques, passes and parameters, and the
 //!   shaders with their bindings (src/fxdb.rs).
-//! - AWC audio to Ogg Opus, one file per sound or music channel, without re-encoding (src/awc.rs).
+//! - AWC audio to Ogg Opus, one file per sound or music channel, without re-encoding; PCM sounds and
+//!   impulse responses to WAV, XMA2 sounds to XMA (src/awc.rs).
 //! - Drawables, drawable dictionaries and fragments (`.zdr`, `.zdd`, `.zft`) to glTF binary, with their
 //!   diffuse textures from the texture stores beside the executable, and a vehicle fragment's paint
 //!   colour from the vehicle's metadata (src/vehicle.rs); vertex buffer dictionaries (`.zvert`) to
@@ -98,6 +99,7 @@ struct Count {
     dds: usize,
     opus: usize,
     wav: usize,
+    xma: usize,
     glb: usize,
     swf: usize,
     asm: usize,
@@ -141,7 +143,7 @@ fn with_ext(base: &Path, ext: &str) -> PathBuf {
 pub fn entry_to(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict) -> Result<String> {
     let mut n = Count::default();
     entry(ctx, data, name, virt, base, dict, false, false, None, &mut n)?;
-    Ok(format!("{} XML, {} JSON, {} PNG, {} DDS, {} Opus, {} WAV, {} glTF, {} SWF, {} script listings, {} by plugins written under {}", n.xml, n.json, n.png, n.dds, n.opus, n.wav, n.glb, n.swf, n.asm, n.plugin, base.display()))
+    Ok(format!("{} XML, {} JSON, {} PNG, {} DDS, {} Opus, {} WAV, {} XMA, {} glTF, {} SWF, {} script listings, {} by plugins written under {}", n.xml, n.json, n.png, n.dds, n.opus, n.wav, n.xma, n.glb, n.swf, n.asm, n.plugin, base.display()))
 }
 
 /// One entry: what it converts to, written under `base` (its own path in the output folder); of a
@@ -359,14 +361,24 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
         let mut undecoded = None;
         for (i, s) in streams.iter().enumerate() {
             let pcm = s.codec == 0x00;
+            let name = |ext: &str| if streams.len() == 1 { with_ext(base, ext) } else { base.join(format!("{i:03}_{:08x}.{ext}", s.hash)) };
+            if matches!(s.codec, 0x02 | 0x05) {
+                let (ext, bytes) = awc::kept(s)?;
+                write(&name(ext), &bytes)?;
+                if ext == "xma" {
+                    n.xma += 1;
+                } else {
+                    n.wav += 1;
+                }
+                continue;
+            }
             if s.packets.is_empty() && s.pcm.is_empty() {
                 if s.codec != 0x0B {
                     undecoded.get_or_insert(s.codec);
                 }
                 continue;
             }
-            let ext = if pcm || wav { "wav" } else { "opus" };
-            let file = if streams.len() == 1 { with_ext(base, ext) } else { base.join(format!("{i:03}_{:08x}.{ext}", s.hash)) };
+            let file = name(if pcm || wav { "wav" } else { "opus" });
             if pcm {
                 write(&file, &awc::wav(s)?)?;
                 n.wav += 1;
@@ -386,8 +398,8 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
         }
         // the rest of the pack is written; the entry is said as not converted, so the codec is not missed
         if let Some(c) = undecoded {
-            let why = format!("AWC codec 0x{c:02X} is not decoded{}: only Opus (0x0B) and 16-bit PCM (0x00) are", if c == 2 { " (an impulse response in frequency-domain blocks, not samples)" } else { "" });
-            return Err(anyhow::Error::new(NotRead("sounds of a codec vicerpf does not decode")).context(why));
+            let why = format!("AWC codec 0x{c:02X} is not read: only Opus (0x0B), 16-bit PCM (0x00), impulse responses (0x02) and XMA2 (0x05) are");
+            return Err(anyhow::Error::new(NotRead("sounds of a codec vicerpf does not read")).context(why));
         }
     } else {
         n.skipped += 1;
@@ -805,11 +817,11 @@ pub fn programs(ctx: &Ctx, a: &Archive) -> Result<Vec<(String, Vec<u8>)>> {
 
 fn report(ctx: &Ctx, n: &Count) -> Result<()> {
     if ctx.json {
-        println!("{}", serde_json::json!({ "xml": n.xml, "json": n.json, "png": n.png, "dds": n.dds, "opus": n.opus, "wav": n.wav, "glb": n.glb, "swf": n.swf, "asm": n.asm, "c": n.c, "plugin": n.plugin, "skipped": n.skipped, "not_read": n.not_read, "failed": n.failed }));
+        println!("{}", serde_json::json!({ "xml": n.xml, "json": n.json, "png": n.png, "dds": n.dds, "opus": n.opus, "wav": n.wav, "xma": n.xma, "glb": n.glb, "swf": n.swf, "asm": n.asm, "c": n.c, "plugin": n.plugin, "skipped": n.skipped, "not_read": n.not_read, "failed": n.failed }));
     } else {
         let why: Vec<String> = n.not_read.iter().map(|(r, c)| format!("{c} {r}")).collect();
         let why = if why.is_empty() { String::new() } else { format!(" (among them {}: not read by vicerpf)", why.join(", ")) };
-        println!("{} XML, {} JSON, {} PNG, {} DDS, {} Opus, {} WAV, {} glTF, {} SWF, {} script listings, {} scripts as C, {} by plugins written; {} entries not converted{why}, {} failed", n.xml, n.json, n.png, n.dds, n.opus, n.wav, n.glb, n.swf, n.asm, n.c, n.plugin, n.skipped, n.failed);
+        println!("{} XML, {} JSON, {} PNG, {} DDS, {} Opus, {} WAV, {} XMA, {} glTF, {} SWF, {} script listings, {} scripts as C, {} by plugins written; {} entries not converted{why}, {} failed", n.xml, n.json, n.png, n.dds, n.opus, n.wav, n.xma, n.glb, n.swf, n.asm, n.c, n.plugin, n.skipped, n.failed);
     }
     if n.glb > 0 && face::ON.get().is_some() && !face::FOUND.load(std::sync::atomic::Ordering::Relaxed) {
         eprintln!("--face: the game has no expressions for the models written. Only 201 heads have them, in their two most detailed levels");

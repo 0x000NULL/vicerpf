@@ -55,7 +55,7 @@
   },
   "convert": {
    "since": "0.2.0",
-   "about": "Convert entries to formats other tools read: PSIN and RBF0 files (menu and HUD layouts) and other PSO resources to XML, text tables to JSON, textures to PNG/DDS (also loose .ttpf stores), AWC audio to Ogg Opus (PCM sounds to WAV), models to glTF, menus to SWF",
+   "about": "Convert entries to formats other tools read: PSIN and RBF0 files (menu and HUD layouts) and other PSO resources to XML, text tables to JSON, textures to PNG/DDS (also loose .ttpf stores), AWC audio to Ogg Opus (PCM sounds and impulse responses to WAV, XMA2 sounds to XMA), models to glTF, menus to SWF",
    "usage": "vicerpf convert [OPTIONS] <PATH>",
    "arguments": [
     {
@@ -98,6 +98,11 @@
      "name": "--clip <ENTRY>",
      "text": "An animation clip (a .zcd or .zad entry, by its full path) to add to each model written, as a glTF animation: the bone rotations and translations of the bones the model has (a ped's walk on its skeleton)",
      "since": "0.5.0"
+    },
+    {
+     "name": "--face",
+     "text": "Add the expressions of a ped's head to its model as shape keys (glTF morph targets): `expression 0` and on, one for each weight the game gives a face. With --join the head of the whole ped gets them",
+     "since": "next"
     }
    ]
   },

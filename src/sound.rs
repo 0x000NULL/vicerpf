@@ -161,7 +161,8 @@ pub fn decode_opus(packets: &[Vec<u8>], channels: usize) -> Result<Vec<i16>> {
 /// `decode` reads converted: to Ogg Opus at 48 kHz with the stream's channels, or to a 16-bit mono WAV at
 /// the PCM stream's rate.
 pub fn for_stream(s: &crate::awc::Stream, ext: &str, bytes: Vec<u8>) -> Result<Vec<u8>> {
-    if ext == "opus" {
+    // an impulse response or XMA2 sound takes its own file alone (awc::import)
+    if ext == "opus" || matches!(s.codec, 0x02 | 0x05) {
         return Ok(bytes);
     }
     let p = decode(&bytes)?;
@@ -177,7 +178,7 @@ pub fn for_stream(s: &crate::awc::Stream, ext: &str, bytes: Vec<u8>) -> Result<V
             }
             Ok(wav16(&conform(&p, 1, s.rate as u32)))
         }
-        c => bail!("a stream of codec 0x{c:02X}, which is not decoded, so it cannot be replaced"),
+        c => bail!("a stream of codec 0x{c:02X}, which is not read, so it cannot be replaced"),
     }
 }
 

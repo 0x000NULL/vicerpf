@@ -27,13 +27,13 @@ use vicerpf_core::plugin::Converter;
 
 /// The extensions of the converted forms that stand for a whole entry (`<entry>.<ext>`). The sound
 /// files (`SOUND_EXTS`) stand for an AWC entry's stream.
-pub const WHOLE: &[&str] = &["json", "opus", "wav", "xml", "ogg", "flac", "mp3", "glb", "swf"];
+pub const WHOLE: &[&str] = &["json", "opus", "wav", "xml", "ogg", "flac", "mp3", "xma", "glb", "swf"];
 
 /// The sound files a stream of an AWC takes (sound.rs makes each what the stream holds).
 const SOUND_EXTS: &[&str] = &["opus", "wav", "ogg", "flac", "mp3"];
 
 /// The extensions of converted forms, taken in any letter case (`.PNG` is `.png`).
-const FORMS: &[&str] = &["json", "opus", "wav", "xml", "ogg", "flac", "mp3", "png", "dds", "glb", "swf"];
+const FORMS: &[&str] = &["json", "opus", "wav", "xml", "ogg", "flac", "mp3", "xma", "png", "dds", "glb", "swf"];
 
 /// A text file a modder saved, as UTF-8: a leading byte order mark (Notepad and PowerShell write one) is
 /// skipped; UTF-16 and other encodings are refused with what to do.
@@ -181,7 +181,8 @@ fn replace_streams(data: &[u8], name: &str, files: &[(String, PathBuf)], read: i
         .iter()
         .map(|(m, p)| {
             let (stem, ext) = m.rsplit_once('.').unwrap_or((m, ""));
-            ensure!(SOUND_EXTS.contains(&ext), "{}: a sound is replaced by an .opus (Ogg Opus), .wav, .ogg (Ogg Vorbis), .flac or .mp3 file", p.display());
+            // an .xma is a sound's own file, which changes nothing (awc::import)
+            ensure!(SOUND_EXTS.contains(&ext) || ext == "xma", "{}: a sound is replaced by an .opus (Ogg Opus), .wav, .ogg (Ogg Vorbis), .flac or .mp3 file", p.display());
             if stem.is_empty() {
                 return Ok(0);
             }

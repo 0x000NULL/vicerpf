@@ -25,7 +25,7 @@ fn tools(writes: bool) -> Value {
         { "name": "find", "description": "Entries anywhere in the package whose name matches a pattern with * and ?.",
           "inputSchema": { "type": "object", "required": ["pattern"], "properties": {
             "pattern": { "type": "string" }, "limit": { "type": "integer", "description": "default 500" } } } },
-        { "name": "convert", "description": "An entry in a form other tools read: PSIN data and other PSO resources as XML, text tables as JSON and script programs as C-like text are returned; with out, every form (textures as PNG, sounds as Ogg Opus, or WAV for PCM) is written under that folder.",
+        { "name": "convert", "description": "An entry in a form other tools read: PSIN data and other PSO resources as XML, text tables as JSON and script programs as C-like text are returned; with out, every form (textures as PNG, sounds as Ogg Opus, WAV or XMA) is written under that folder.",
           "inputSchema": { "type": "object", "required": ["path"], "properties": { "path": path,
             "out": { "type": "string", "description": "a folder to write the converted files to, below the folder the server was given with --out" },
             "max_bytes": { "type": "integer", "description": "at most this many bytes returned (default 65536)" } } } },
