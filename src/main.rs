@@ -83,6 +83,7 @@ mod script;
 mod search;
 mod sound;
 mod surfacemask;
+mod tables;
 mod texlabels;
 mod texttable;
 mod texture;

@@ -776,7 +776,7 @@ the base vtable 0x14658FE50, itself or through 0x1419CA0B0) and then writes the 
 | 7, 8, 9, 10 | zbd, zpd, zbs, zsd | not known: no entry has the types | none | none: only the table 0x1462FCD30 refers to the extensions | | lists |
 | 11 | zmt | data described by a schema: a PSO resource, or a PSIN or RBF0 file | 28,328 resources, 20,284 files (156 of them raw deflate, in data.rpf's credits archive) | constructed by the call at 0x145C0B5BA (0x141CA01B0, 0x142221C50), 0x1461CF6B0, written by 0x141CA01B0 (0x141CA01C1) | 0x142221460: a resource is placed by 0x140465A70; a file goes to 0x1409DF920, which reads it as PSIN when it starts with `PSIN` | PSIN and RBF0 files and the resources to XML and back |
 | 12, 13 | zsc, zcs | not known: no entry has the types | none | none: only the table 0x1462FCD30 refers to the extensions | | lists |
-| 14 | zdatb | a file the store keeps as it is: nothing is placed (below) | 2 files | 0x145C7C920, 0x146554B30 (0x145C7C8C0, the second of its two writes, at 0x145C7C907) | 0x143E3F880 | lists |
+| 14 | zdatb | a file the store keeps as it is: nothing is placed (below) | 2 files | 0x145C7C920, 0x146554B30 (0x145C7C8C0, the second of its two writes, at 0x145C7C907) | 0x143E3F880 | to JSON (src/tables.rs) |
 | 15 | zbdr | the ray tracing trees of a drawable, one for each model, named like it (below) | 250,434 resources | 0x145BA61F0, 0x1461CF8D0 (0x145BA61C0) | 0x1404B2140, through 0x147528D30 to 0x1404B2160; root constructor 0x1404B21C0 | to JSON (src/raytrace.rs) |
 | 16 | zbdd | a dictionary with the hashes of a drawable dictionary, whose elements name type-15 entries (below) | 22,382 resources | 0x145B92BD0, 0x1461CF9F0 (0x145B92BB0) | 0x140935880, through 0x147528D40 to 0x1409358A0 | to JSON (src/raytrace.rs) |
 | 17 | zbft | the same as type 15 for a fragment (below) | 22,440 resources | 0x145BA62D0, 0x1461CFB10 (0x145BA62A0) | 0x141F6DC90, through 0x147528D50 to 0x1404B2160, the function of type 15 | to JSON (src/raytrace.rs) |
@@ -982,11 +982,8 @@ data; for this store (handler vtable 0x146554B30) that is 0x145EFEB70, `mov rax,
 the start itself. 0x145DC0D50 then files that address under the entry's slot in a table at store +0xC8.
 The code that reads the contents was not found.
 
-Both entries are files. The one in data.rpf (1,280 bytes): u32 +0x04 is the file's size; u16 +0x0E is
-0x330, where a pool of 8 texts ending in 0 starts, and u16 +0x0C 67, the pool's length; u32 +0x18 is 8;
-from 0x3C0 follow 8 records of 40 bytes: u32 the joaat of the pool's text in the same place, u16 a
-length, then that many bytes of another text (8 of 8). The bytes 0x1A8 to 0x32F are 0xCD. The one in
-story000_script.rpf (672,576 bytes): u32 +0x04 is its size too; the rest is not decoded.
+Both entries are files, one in data.rpf (1,280 bytes) and one in story000_script.rpf (672,576 bytes). What they hold:
+Small tables, below.
 
 #### Ray tracing trees (types 15 and 17) (zbdr, zbft; src/raytrace.rs)
 
@@ -3965,6 +3962,50 @@ Checked against:
 - codecs 0x00, 0x02 and 0x05: vgmstream's table (0x00 16-bit PCM, 0x05 XMA2) and the data (0x00, 0x02),
   as said above; not checked against the executable.
 
+### Small tables (src/tables.rs)
+
+**Duplicate textures (`ttdb/globalduplicates.ztdup`, `EDUP`)** are under Texture stores above.
+
+**Shader presets (`.spsdb`, `SPS1`)**, one file with 858. After the magic a u32 count, then each preset: its name, the
+shader's name and a byte (0 to 7, not known). A text is a u8 length that counts the 0 at its end, then the text. The
+game's reader 0x14249A480 looks the shader up by its name and leaves out a preset whose shader is not there.
+
+**Flat plants (`common.rpf/data/imposterextents.dat`)**: how much of its picture a plant fills when it is far away and
+drawn flat. A u32 count (801), then 0x510 bytes a model: its name64 twice (the reader 0x1426047C0 uses the second), then
+64 views of 5 boxes. A box is 4 bytes: lowest x, highest x, lowest y, highest y. 255 to 0 is an empty box. The first box
+of a view is never empty and is the largest. A model that is not in the file gets full boxes.
+
+**Type 14 (`.zdatb`)**, two files with a different header each. Both have their size at +0x04.
+
+The one in data.rpf holds 8 names of car parts: u16 1 at +0x02, the keys as a pool of texts at u16 +0x0E with its length at
+u16 +0x0C, and one table at +0x10: u32 +0x08 its rows and u32 +0x0C where they start, from the table. A row is 40
+bytes: the joaat of the key, a u16 length and the text.
+
+The one in story000_script.rpf lists the places of the story: shops, events, scene switches, secrets, contacts. It has 29
+tables with 4,456 rows. The header is 0x1C bytes: u32 +0x04 the size, u16 +0x08 the tables, u16 +0x0A the header's own size,
+u32 +0x14 the rows of all tables. The descriptions of the tables follow, one after the other:
+
+| Offset | Type | Meaning |
+|---|---|---|
+| 0x00 | u16 | size of the description |
+| 0x04 | u16 | columns |
+| 0x06 | u16 | where the columns start (0x3C) |
+| 0x08, 0x0C | u32, u32 | blocks of rows, and where their list starts |
+| 0x10, 0x14 | u32, u32 | rows, and where they start, from the description |
+
+A column is 0x190 bytes: u32 the hash of its name, u8 +0x05 the bytes of a cell. The rest is not known. The rows are stored a
+column at a time, each column from a multiple of 64. A cell with nothing in it is filled with the column's number and one.
+
+| Column | Bytes | Cell |
+|---|---|---|
+| 0x1E723101 | 8 | where the game keeps the row: u16 page, u16 slot, two more u16 |
+| 0x4348C901 | 8 | a bit for each column the row has a cell in |
+| 0xFF431401 | 24 | two u64 ids, the joaat of the name, the joaat of the kind (`shop`, `activity`, `secret`) |
+| 0xCE11CB07 | 24 | a place: joaat of the name, i32 index, x, y, z, a byte that is not known |
+| 0x9537B4A4 | 8 | the joaat of the script and of a second name |
+
+The other 29 columns are not known and come out as their bytes.
+
 ### Interiors (src/interior.rs)
 
 An interior is a definition in a `.ztyp`, a room file (`.zmt`), collision (`.zbn`) and one `.zmap` for each place it
@@ -4185,3 +4226,9 @@ the box agrees with the name in all, and every row covers the 64 cells. In 62 of
 highest is below the lowest. Over s02_w01 the lowest heights agree with the top of the terrain's collision
 within 3 m in 88% of 3,654 cells. The highest are about 10 m above it (median), up to 240 m, so they count
 the buildings as well.
+
+Three more height maps are plain files. `common.rpf/data/levels/americas/fallback_heightmap.dat` is `PAMH` too: the whole world in 144 x 164
+cells of 128 m. `pause_map_heightmap.dat` and `pause_map_heightmap_everything.dat` are `MHIU`, 2,048 x 2,048 cells of 9.77 m
+with one height a cell. Their header is u16 +0x04 1, u16 +0x06 and +0x08 the grid's width and height, the box from
++0x0C, u32 +0x24 the bytes after the header and u32 +0x28, not known. A row's start there is an i32 and counts from cell 0, so its
+first cell is at start and first cell added up.

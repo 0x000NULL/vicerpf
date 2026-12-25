@@ -822,14 +822,9 @@ impl Stores {
         Stores { files, index, stores, png: HashMap::new(), alias: HashMap::new() }
     }
 
-    /// Adds a duplicates table (`ttdb/globalduplicates.ztdup` of an archive): `EDUP`, a u32 count, that
-    /// many `{ u64 duplicate hash, u64 hash the stores hold }` sorted by the first (the game's reader is
-    /// 0x141ACD830). More data follows the pairs, which that reader does not use.
+    /// Adds a duplicates table (`ttdb/globalduplicates.ztdup` of an archive; src/tables.rs reads it).
     pub fn duplicates(&mut self, d: &[u8]) -> Result<()> {
-        ensure!(d.starts_with(b"EDUP"), "not a duplicates table");
-        let n = u32::from_le_bytes(d.get(4..8).context("duplicates table: cut short")?.try_into()?) as usize;
-        let pairs = n.checked_mul(16).and_then(|b| d.get(8..8usize.checked_add(b)?)).context("duplicates table: cut short")?;
-        self.alias.extend(pairs.chunks_exact(16).map(|p| (u64::from_le_bytes(p[..8].try_into().unwrap()), u64::from_le_bytes(p[8..].try_into().unwrap()))));
+        self.alias.extend(crate::tables::duplicates(d)?);
         Ok(())
     }
 

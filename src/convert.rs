@@ -240,10 +240,17 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
         };
         write(&with_ext(base, "glb"), &crate::world::glb(stem, parts)?)?;
         n.glb += 1;
-    } else if name.ends_with(&pf.ext("hdat")) && data.starts_with(b"PAMH") {
-        // a tile of the height map: its highest heights as grey (src/heightmap.rs)
+    } else if crate::heightmap::is(data) {
+        // a tile of the height map or a map of the whole world: its highest heights as grey (src/heightmap.rs)
         write(&with_ext(base, "png"), &crate::heightmap::png(&crate::heightmap::read(data)?)?)?;
         n.png += 1;
+    } else if crate::tables::contents(data).is_some() {
+        // a small table, known by what is in it (src/tables.rs)
+        write(&with_ext(base, "json"), crate::tables::to_json(data, &|h| ctx.names.get(h).map(str::to_string))?.as_bytes())?;
+        n.json += 1;
+    } else if name.ends_with(&pf.ext("datb")) {
+        write(&with_ext(base, "json"), crate::tables::datb_json(data, dict)?.as_bytes())?;
+        n.json += 1;
     } else if (name.ends_with(&pf.ext("ad")) || name.ends_with(&pf.ext("cd"))) && virt > 0 {
         // animations: every track's values, frame by frame (src/animdict.rs)
         let d = data.get(..virt as usize).context("shorter than its virtual block")?;

@@ -266,7 +266,7 @@ when that button is clicked. On Windows neither the app nor its backend opens a 
 - **World**: one map tile (512 m square, 752 of them) at a time: its collision (the triangle meshes; spheres,
   capsules, boxes and cylinders are counted, not drawn), navmesh, lights (from the map's light files: position,
   colour, range), water (the sea, where the ground is below 0 m; not rivers or canals) and height map, each in 3D
-  with Export glTF. `convert` writes collision (.zbn) and navmeshes (.znv) as glTF and height maps (.zhdat) as PNG.
+  with Export glTF. `convert` writes collision (.zbn) and navmeshes (.znv) as glTF and height maps (.zhdat and the three `*heightmap*.dat`) as PNG.
   The formats are in FORMAT.md, "World data on a tile".
 - **Languages**: the list at the top right: English, and machine-made German, Spanish, French, Japanese, Korean,
   Polish, Portuguese (Brazil), Russian, Turkish and Chinese (simplified and traditional), each marked
@@ -453,6 +453,10 @@ What it writes depends on what the entry holds:
   `.zcgc` entry of the same name. For reading only.
 - Compute schemes (`.zcps`) go to `<entry>.json`: the `inputs` and `outputs` of a graph, with the `track`, `joint` or `parameter` of
   each and the numbers of its `values` in the graph. For reading only.
+- Small tables go to `<entry>.json`: which textures stand for which (`globalduplicates.ztdup`), the shader presets
+  (`.spsdb`), how much of its picture a far away plant fills (`imposterextents.dat`), and the two `.zdatb` files. One of those
+  has the names of car parts. The other has the 4,456 rows the story keeps of its shops, activities, events and secrets, each with
+  its place on the map and its script. What is not known is there as its bytes. For reading only.
 - Motion matchers (`.zmmd`) go to `<entry>.json`: which clips the game may pick a movement from, like the way a ped gets up
   or stops, and what it compares to pick one. Each of the `features` is a `bone` with what a difference in its `position`,
   `rotation` or `velocity` costs, or the `root_path`, the way the ped still has to go. `measured_from` is the place on the body
@@ -2521,7 +2525,7 @@ fills a resource's memory blocks from its chunks: docs/FORMAT.md, "Memory map of
 entries whose joaat column disagrees, with `--data` entries that do not decode to their size (zlib's
 Adler-32 covers compressed contents), and with `--deep` also entries of a kind vicerpf reads that do not
 read as it (text tables, PSIN files and PSO resources, RBF0 files, a texture dictionary's header and
-texture table, an AWC file's header and pages, a model's header, every value of a clip or an animation dictionary, every entry of a frame filter, every joint limit, every command of a compute graph and its constants, every row of a motion matcher), each with the reason `convert` would
+texture table, an AWC file's header and pages, a model's header, every value of a clip or an animation dictionary, every entry of a frame filter, every joint limit, every command of a compute graph and its constants, every row of a motion matcher or a small table), each with the reason `convert` would
 give, and PSO resources, clips, texture dictionaries and models with a part that lies across two of the game's memory blocks. `--deep` takes about three and a half times as long as `--data` (table below), so it is not part
 of `--data`; `mod check` and `mod pack` read every entry they write that way. It exits with 1 if there is a problem; notes alone leave it at 0,
 so the exit status tells a rebuilt archive that is in order from one that is not. The whole 1.0.2.1 package (1,255,039
