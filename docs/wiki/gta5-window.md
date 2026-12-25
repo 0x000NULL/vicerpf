@@ -27,7 +27,7 @@ You need the newest [vicerpf](install.md), and a game that already runs in [your
 | You added | In ViceMenu |
 |---|---|
 | A car, van, bike or ped | Press F4, then **Spawn**, then **Spawn by name or key**. The last screen has the name, with a **Copy** button. |
-| A map | Press F4, then **Teleport**, **Places**, **Go to coordinates**. The last screen has the numbers. Since next, they put you on open floor or ground of the map, or on its roof when nothing else is open. We tried it with two houses, and both times the player stood outside, by the house. When the window finds neither, they can put you next to the map, on top of it or under it. **No-clip** on the **Teleport** page lets you fly to where you want to be. |
+| A map | Press F4, then **Teleport**, **Places**, **Go to coordinates**. The last screen has the numbers. Since 0.14.0, they put you on open floor or ground of the map, or on its roof when nothing else is open. We tried it with two houses, and both times the player stood outside, by the house. When the window finds neither, they can put you next to the map, on top of it or under it. **No-clip** on the **Teleport** page lets you fly to where you want to be. |
 | A handling file | Nothing to spawn. Drive the car it changed. |
 
 Got more mods? Press **Add another**.
@@ -72,7 +72,7 @@ The last screen tells you most of this, for the kind you added.
 
 ### Maps
 
-Most downloaded maps are still refused. We tried 17, and since next 7 go in as downloaded. In 0.12.0 it was 3. The other 10 don't:
+Most downloaded maps are still refused. We tried 17, and since 0.14.0 7 go in as downloaded. In 0.12.0 it was 3. The other 10 don't:
 
 - 3 only move GTA V's own objects around.
 - 2 have a floor with nothing under it.
@@ -86,9 +86,9 @@ A map that does go in isn't the same as in GTA V either:
 - Glass, leaves, railings and other see-through parts are left out, so windows are open holes.
 - Doors don't open, and there is no sound or water.
 - Lamps, furniture and other things that are GTA V's own are missing. A house can be almost empty.
-- Some floors can be missing, so you may fall through them. Since next, a map with a large floor like that is refused. The window doesn't say so for smaller gaps. The last screen does say when there was collision it couldn't place.
-- Rooms can be very dark, also by day. Since next, rooms that are still dark get lamps. We tried them in two houses. Ceilings and far corners can stay close to black.
-- Ground can be plain grey, when the mod doesn't bring how it looks. Since next. You can see under its edge where the map stands higher than GTA VI's ground.
+- Some floors can be missing, so you may fall through them. Since 0.14.0, a map with a large floor like that is refused. The window doesn't say so for smaller gaps. The last screen does say when there was collision it couldn't place.
+- Rooms can be very dark, also by day. Since 0.14.0, rooms that are still dark get lamps. We tried them in two houses. Ceilings and far corners can stay close to black.
+- Ground can be plain grey, when the mod doesn't bring how it looks. Since 0.14.0. You can see under its edge where the map stands higher than GTA VI's ground.
 - GTA VI's own cars and boats can stand inside the map, and a map over a road blocks the traffic.
 - The place can stand on its own block of ground, above the ground of GTA VI. You can fall off its edge.
 - On a very large map, big parts can be missing, and the window doesn't say so. There may also be nothing near the spot the window gives you.

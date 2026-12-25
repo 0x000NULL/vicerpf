@@ -54,11 +54,11 @@ vicerpf gta5 addon-map my-map --game "D:\Games\GTA6" --name my_place --at=-2436,
 | `--gta5 <folder>` | none | A folder with files you exported from your own GTA V. It takes the ones the map uses and the mod doesn't have. Since 0.12.0. |
 | `--lamp <x,y,z>` | see [Lamps](#lamps) | Hangs one of the game's ceiling lamps at a point of GTA VI, in place of the ones the command finds a spot for. Can be given more than once. |
 | `--no-lamps` | off | Hangs no lamps. Since 0.12.0. |
-| `--whole-ground` | off | Keeps all of the mod's ground, also far from its models. See [Ground](#ground). Since next. |
+| `--whole-ground` | off | Keeps all of the mod's ground, also far from its models. See [Ground](#ground). Since 0.14.0. |
 
 ### Ground
 
-Many mods bring the ground of a whole GTA V block. Since next, only the part within about 1 m of the mod's models goes in, and yards up to 2,500 square metres that have this ground on most sides. Past that you stand on GTA VI's own ground. The command says how many square metres went in.
+Many mods bring the ground of a whole GTA V block. Since 0.14.0, only the part within about 1 m of the mod's models goes in, and yards up to 2,500 square metres that have this ground on most sides. Past that you stand on GTA VI's own ground. The command says how many square metres went in.
 
 - An interior's collision always stays whole.
 - `--whole-ground` keeps all of the ground.
@@ -76,7 +76,7 @@ An interior is dark without lamps, also by day. GTA VI's own light doesn't reach
 The command hangs the game's ceiling lamps in two steps:
 
 1. One at each light of the mod that is right under a ceiling. Since 0.12.0. The ceiling has to be in the same model as the light, at most 1 m above it.
-2. More in rooms that are still dark. Since next. A room has a floor you can walk on, a ceiling 2 to 8 m above it, and walls or glass around most of it.
+2. More in rooms that are still dark. Since 0.14.0. A room has a floor you can walk on, a ceiling 2 to 8 m above it, and walls or glass around most of it.
 
 In step 2, each room without a lamp gets one before any gets a second. It hangs up to 128 in all, the mod's own lights first.
 

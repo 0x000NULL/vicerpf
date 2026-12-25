@@ -132,9 +132,9 @@ The mod gets the name of that folder. If you keep this one, type `my_place2` in 
 
 ### Leave a part out
 
-Many mods bring changed copies of GTA V's own maps, with the ground of a whole block. You don't want all of that ground in GTA VI. Since next, only the part within about 1 m of the mod's models goes in, and yards up to 2,500 square metres that have this ground on most sides. `--whole-ground` keeps all of it.
+Many mods bring changed copies of GTA V's own maps, with the ground of a whole block. You don't want all of that ground in GTA VI. Since 0.14.0, only the part within about 1 m of the mod's models goes in, and yards up to 2,500 square metres that have this ground on most sides. `--whole-ground` keeps all of it.
 
-Some mods have ground to walk on but don't bring how it looks. Since next, that ground gets a plain grey surface, so you see where you walk. Its edge is jagged and goes only 0.5 m down. Where the map stands higher than that, you can see under it.
+Some mods have ground to walk on but don't bring how it looks. Since 0.14.0, that ground gets a plain grey surface, so you see where you walk. Its edge is jagged and goes only 0.5 m down. Where the map stands higher than that, you can see under it.
 
 To leave a changed copy out altogether, run it again with `--skip` and the name of the file, or of a folder in the mod:
 
@@ -195,11 +195,11 @@ It makes copies of two of the game's files in your mods folder, 35 MB together. 
 
 If you didn't save it, open **Teleport**, **Places (the map's regions)**, **Go to coordinates (type x y z)**. Type whole numbers with spaces, such as `-2436 -5771 5`, then pick **Save** to go. It doesn't take a point or commas.
 
-Since next, `gta5 addon-map` prints numbers you can type there, in the line `to see it, go to`. They put you on open floor or ground of the map, or on its roof when nothing else is open. The line isn't there when the command finds no open spot, or when the map is very large. The spot can be right next to a wall. We tried it with two houses, and both times the player stood outside, by the house.
+Since 0.14.0, `gta5 addon-map` prints numbers you can type there, in the line `to see it, go to`. They put you on open floor or ground of the map, or on its roof when nothing else is open. The line isn't there when the command finds no open spot, or when the map is very large. The spot can be right next to a wall. We tried it with two houses, and both times the player stood outside, by the house.
 
 If you end up under the floor or in a wall, use **Up 5 m** on the **Teleport** page. **No-clip** on the same page lets you fly around the map.
 
-GTA VI's own light doesn't reach into an interior. Since 0.12.0, the command hangs ceiling lamps where the mod has a light right under the ceiling. Since next, rooms that are still dark get some too. If a room is dark anyway, convert the map again with [`--lamp`](gta5-map-commands.md#lamps) and a point at its ceiling. Then only the lamps you give are hung, so give one for each room.
+GTA VI's own light doesn't reach into an interior. Since 0.12.0, the command hangs ceiling lamps where the mod has a light right under the ceiling. Since 0.14.0, rooms that are still dark get some too. If a room is dark anyway, convert the map again with [`--lamp`](gta5-map-commands.md#lamps) and a point at its ceiling. Then only the lamps you give are hung, so give one for each room.
 
 ## Take it out again
 
