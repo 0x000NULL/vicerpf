@@ -446,6 +446,8 @@ What it writes depends on what the entry holds:
 - Surface masks (`.zmsk`, one for each 512 m tile of the map) go to `<entry>.png`, 16-bit grey with a pixel for each
   4 m cell and north at the top, and to `<entry>.json` with the same numbers and the tile's place. Each bit of a cell is a
   kind of deep surface. Which bit is which is not known. For reading only.
+- Face shapes (`.zfid`) go to `<entry>.json`: an offset in metres for each vertex of the head model that all faces share.
+  Which vertex each one moves is not known yet, so there is no model of the face. For reading only.
 - Models (drawables `.zdr`, drawable dictionaries `.zdd`, fragments `.zft`) go to glTF binary (`.glb`),
   which Blender opens (File > Import > glTF 2.0): the highest level of detail of every drawable in the
   entry, every UV set it has (up to eight, `TEXCOORD_0` and on), and a material for each shader a primitive uses, with its diffuse texture and its

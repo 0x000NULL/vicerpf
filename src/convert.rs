@@ -264,6 +264,10 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
         write(&with_ext(base, "json"), crate::surfacemask::to_json(&m, name).as_bytes())?;
         n.png += 1;
         n.json += 1;
+    } else if name.ends_with(&pf.ext("fid")) && virt > 0 {
+        // the offsets that make the shared head one person's (src/faceshape.rs)
+        write(&with_ext(base, "json"), crate::faceshape::to_json(&crate::faceshape::read(data, virt as usize)?).as_bytes())?;
+        n.json += 1;
     } else if data.starts_with(b"ADAT") {
         let streams = awc::streams(data)?;
         let mut undecoded = None;

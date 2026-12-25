@@ -845,7 +845,7 @@ other PSO resources) does not apply to them, and vicerpf lists them:
 | 100 | zsp | a resource: an octree of free space (Free space (type 100) below) | 27,482 resources | 0x14257B340, 0x1461FD4E0, written by the constructor | 0x1412E82B0 | JSON (src/freespace.rs) |
 | 101 | ztsl | a resource: a buffer of 4-byte elements in the physical block (Types 101, 103 and 114 below) | 5 resources, 5 with a physical block | 0x145B92CD0, 0x14633A6C0 (0x145B92CB0) | 0x14582EA60 | lists |
 | 102 | zmmd | a resource: a named dictionary of the shape of type 67 and one more level (Types 78, 69, 109, 67, 70 and 102 below) | 142 resources | 0x145B40DF0, 0x1461D1380 (0x145B40CD0) | 0x141697CC0 | lists |
-| 103 | zfid | a resource: a buffer of 4-byte elements in the physical block (Types 101, 103 and 114 below) | 6,762 resources, 6,762 with a physical block | 0x145BA6990, 0x14633A570 (0x145BA6960) | 0x140CDF750 | lists |
+| 103 | zfid | a resource: an offset for each vertex of a head (Face shapes (type 103) below) | 6,762 resources, 6,762 with a physical block | 0x145BA6990, 0x14633A570 (0x145BA6960) | 0x140CDF750 | JSON (src/faceshape.rs) |
 | 104 | zmsk | files: the kinds of deep surface on a tile of the map; the store reads them from memory (Types 64, 104 and 105, and Surface mask (type 104), below) | 1,476 files | 0x145BBBB50, 0x1461CEC60 (0x145BBBAF0) | 0x1423CBA60 | PNG and JSON (src/surfacemask.rs) |
 | 105 | zhdat | files: `PAMH`, a 64 x 64 grid over a box and its data; the store reads them from memory (Types 64, 104 and 105 below) | 1,476 files | 0x145BBBD70, 0x146206990 (0x145BBBD10) | 0x14264E210 | converts the highest heights to PNG |
 | 106, 107 | znmd, zsmm | no entry | none | none | | |
@@ -1293,7 +1293,37 @@ the physical block, +0x28 a pointer. 0x144EC5390 reads it so (+0x08 and +0x0C at
   block, +0x10 null and +0x18 pointing at V+0x30, where the u64 +0x28 of the root counts bytes that end
   before the page map (490 of the 518 have a physical block).
 
-What the elements are is not decoded.
+What the elements of types 101 and 114 are is not decoded.
+
+#### Face shapes (type 103) (zfid; src/faceshape.rs)
+
+The shape of a face: an offset for each vertex of the head model that all faces share. All 6,762 entries of build
+1.0.2.1 read. The buffer is the one above, with u32 +0x08 = 8 + 2 * vertices elements of 4 bytes. Its data:
+
+| Offset | Type | Meaning |
+|---|---|---|
+| 0x00 | u32 | 1 in all, not known |
+| 0x04 | 3 floats | the lowest offset on each axis |
+| 0x10 | 3 floats | the size of a step on each axis |
+| 0x1C | u32 | 0 in all |
+| 0x20 | u64 each | a vertex: the first axis in bits 8 to 31, the second in bits 32 to 47 above bits 0 to 7, the third in bits 48 to 63 |
+
+An offset is the lowest one plus the number times the step, in metres by its size: the largest of all is 0.181. The
+first axis is left to right. That the second and third are y and z is a guess. A name that ends in `_lod`, `_lod2` or
+`_lod3` is a lower level of detail:
+
+| Vertices | Entries |
+|---|---|
+| 8,983 | 1,597 |
+| 8,988 | 283 |
+| 7,934 | 1 |
+| 2,958 (`_lod`) | 1,627 |
+| 1,680 (`_lod2`) | 1,627 |
+| 599 (`_lod3`) | 1,627 |
+
+A head of the same name (`.zdd`) has as many vertices at each level (37 of 37 compared), but in another order: with
+the offsets put on it in file order, the two sides of a seam come apart. The right order is not known, so vicerpf
+writes the offsets as JSON and no model. The game hands the buffer to the shader of the faces' blend shapes (0x144E3E410).
 
 #### Types 95 and 114 (zcg, zcgc)
 

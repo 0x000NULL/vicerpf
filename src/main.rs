@@ -19,6 +19,7 @@ mod map;
 mod convert;
 mod dav;
 mod decompile;
+mod faceshape;
 mod foreign;
 mod freespace;
 mod fxdb;
