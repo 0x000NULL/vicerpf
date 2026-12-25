@@ -104,13 +104,8 @@ impl Launcher {
 
     fn save(&self) -> Result<()> {
         let f = self.file.as_ref().context("there is no folder to keep it in")?;
-        if let Some(d) = f.parent() {
-            std::fs::create_dir_all(d)?;
-        }
         let vodka = self.vodka.as_ref().map(|v| v.display().to_string()).unwrap_or_default();
-        let part = f.with_extension("partial");
-        std::fs::write(&part, format!("{}\n{vodka}\n", self.layer.map_or("", Layer::id)))?;
-        std::fs::rename(&part, f).with_context(|| f.display().to_string())
+        crate::put_new(f, format!("{}\n{vodka}\n", self.layer.map_or("", Layer::id)).as_bytes(), true)
     }
 
     pub fn json(&self, env: Env) -> Value {

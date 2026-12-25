@@ -1094,8 +1094,8 @@ fn may_go_in(name: &str, peds: &[&str], there: &[WithPeds], other: Option<(&Path
 
 /// Puts `pack` in the place `to` and runs `install`. When that fails, the place is as it was.
 pub(crate) fn with_pack(pack: &Path, to: &Path, install: impl FnOnce() -> Result<()>) -> Result<()> {
-    // each run has names of its own for the two
-    let new = to.with_extension(format!("rpf.{}.partial", std::process::id()));
+    // each run has names of its own for the two; the next `mod` command removes a new one that was left (`State::tidy`)
+    let new = to.with_extension(format!("rpf.{}-0.partial", std::process::id()));
     let old = (0..).map(|n| to.with_extension(format!("rpf.before-{}-{n}", std::process::id()))).find(|p| !p.exists()).unwrap();
     let closed = |p: &Path| format!("writing {}: close the game first", p.display());
     let dir = to.parent().with_context(|| format!("{} is not a file to write", to.display()))?;
@@ -1104,7 +1104,7 @@ pub(crate) fn with_pack(pack: &Path, to: &Path, install: impl FnOnce() -> Result
     let mut aside = false;
     let mut put = || -> Result<()> {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-        std::fs::copy(pack, &new).with_context(|| format!("writing {}", new.display()))?;
+        crate::mods::new_file(&new).map(drop).and_then(|()| std::fs::copy(pack, &new)).with_context(|| format!("writing {}", new.display()))?;
         if there {
             crate::mods::patiently(|| std::fs::rename(to, &old)).with_context(|| closed(to))?;
             aside = true;

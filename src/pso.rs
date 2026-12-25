@@ -3162,6 +3162,28 @@ pub(crate) mod tests {
         assert_eq!(to_xml(&e, nv, &Dict(&none)).unwrap().unwrap(), y);
     }
 
+    /// A long text and new items together: the block is padded once, after all of it, and no region is cut. Padded after
+    /// the items too, the last case would take four pages.
+    #[test]
+    fn a_long_text_in_a_resource_is_in_one_memory_block() {
+        let list = [far(2, 0, 21), short("base/a")].concat();
+        let root = texts_root(&far(2, 22, 22), 2);
+        let (d, virt) = resource::tests::resource(&[(0xC1, 0x20, TEXTS)], (0xE1, &[]), &[(0x44, list), (0x10, CHARS.to_vec()), (0xC1, root)], 3);
+        let none = |_: u32| None;
+        let x = to_xml(&d, virt, &Dict(&none)).unwrap().unwrap();
+        for (n, items, pages) in [(1000, 1, 0), (0xFFFE, 1, 2), (0xFFFE, 5000, 3)] {
+            let more = format!("    <Item>base/a</Item>\n{}", "    <Item>vrcar2</Item>\n".repeat(items));
+            let y = x.replace("    <Item>base/a</Item>\n", &more).replace("n=\"2\"", &format!("n=\"{}\"", 2 + items)).replace("other_pack/vehicleinfo", &"t".repeat(n));
+            let e = apply(&d, virt, &y).unwrap();
+            let nv = e.len() - (d.len() - virt as usize);
+            assert_eq!(to_xml(&e, nv as u64, &Dict(&none)).unwrap().unwrap(), y);
+            assert!(if pages == 0 { nv < 0x1_0000 } else { nv == pages * 0x1_0000 }, "{n}: {nv:#x}");
+            let doc = Doc::parse(&e, nv as u64).unwrap().unwrap();
+            let parts: Vec<_> = doc.blocks.iter().map(|b| (b.1, b.2)).collect();
+            assert_eq!(vicerpf_core::write::cut_part(nv, e.len() - nv, parts), None);
+        }
+    }
+
     /// XML that earlier builds wrote, with text and a list of it as hex, is taken as it was.
     #[test]
     fn old_xml_with_text_as_hex_applies() {

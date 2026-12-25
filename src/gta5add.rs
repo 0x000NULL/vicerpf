@@ -1353,7 +1353,7 @@ mod tests {
         add(&app, &f, &id, false, json!([{ "n": 0 }]), &|d, w| a_map(d, w, HELLO));
         let one = snapshot(&f.root);
         // no pack can be written while this is there
-        let stop = f.root.join(PACK).with_extension(format!("rpf.{}.partial", std::process::id()));
+        let stop = f.root.join(PACK).with_extension(format!("rpf.{}-0.partial", std::process::id()));
         let blocked = |d: &Path, w: &Want| {
             std::fs::create_dir_all(&stop).unwrap();
             a_map(d, w, HELLO)

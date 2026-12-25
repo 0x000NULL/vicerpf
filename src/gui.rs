@@ -1250,10 +1250,9 @@ impl App<'_> {
     }
 }
 
-/// A temporary folder of a test, removed when it goes out of use.
-#[cfg(test)]
+/// A folder that is removed when this goes out of use.
 struct Gone(PathBuf);
-#[cfg(test)]
+
 impl Drop for Gone {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);

@@ -20,6 +20,8 @@
   stopped there, the next one that writes to that folder puts it back and says so. `mod pack` calls it
   `<name>.vicerpf-pack-<number>.old`, and only the next `mod pack` into that folder puts it back. The other `mod` commands
   leave it alone, and name it when the archive is missing. A file of your own called `<name>.old` or `<name>.partial` stays.
+- If a command was killed while it put a converted ped or map into the mods folder, the next `mod` command removes the
+  half-written pack. `gta5 handling` leaves a file of your own beside the patch alone.
 - `repack --only` refuses a folder that holds no files, and names it.
 - **Changed for scripts:** `mod init` in a folder that has a manifest changes only the files and the game version in it, and
   keeps every other field. `--name`, `--version` and the like no longer change a field that is there: it warns, the exit code

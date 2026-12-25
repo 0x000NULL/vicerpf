@@ -563,8 +563,7 @@ pub fn print_handling(meta: &Path, car: Option<&str>, to: &str, out: &Path, json
     let h = handling(&meta_text(meta)?, car, to).with_context(|| meta.display().to_string())?;
     let file = out.join("data.rpf").join("data").join("vehiclehandling.zmt.patch.json");
     ensure!(!file.exists(), "{} is there already: give another folder", file.display());
-    std::fs::create_dir_all(file.parent().unwrap())?;
-    std::fs::write(&file, serde_json::to_string_pretty(&h.patch)?).with_context(|| file.display().to_string())?;
+    crate::put_new(&file, serde_json::to_string_pretty(&h.patch)?.as_bytes(), false)?;
     if json {
         println!("{}", serde_json::json!({ "file": file, "from": h.car, "to": to, "set": h.done.iter().map(|(f, v)| serde_json::json!({ "field": f, "value": v })).collect::<Vec<_>>(), "left_out": h.left.iter().map(|(f, why)| serde_json::json!({ "field": f, "why": why })).collect::<Vec<_>>() }));
         return Ok(());

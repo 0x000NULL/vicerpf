@@ -454,12 +454,15 @@ fn one(five: &Five, cars: &Cars, to: u32, guess: bool, left: &mut Vec<(String, &
 fn write_patch(file: &Path, patch: &serde_json::Value, entry: &[u8]) -> Result<()> {
     let dir = file.parent().unwrap();
     let new: Vec<_> = dir.ancestors().take_while(|d| !d.as_os_str().is_empty() && !d.exists()).collect();
-    let part = file.with_extension("json.part");
+    let part = crate::mods::partial(file);
     let wrote = std::fs::create_dir_all(dir)
         .with_context(|| dir.display().to_string())
-        .and_then(|_| std::fs::write(&part, serde_json::to_string_pretty(patch)?).with_context(|| part.display().to_string()))
+        .and_then(|_| {
+            let text = serde_json::to_string_pretty(patch)?;
+            crate::mods::new_file(&part).and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes())).with_context(|| part.display().to_string())
+        })
         .and_then(|_| crate::patch::apply(&part, entry, entry.to_vec(), 0, ENTRY).context("the patch does not fit the game's file, nothing was written"))
-        .and_then(|_| std::fs::rename(&part, file).with_context(|| file.display().to_string()));
+        .and_then(|_| crate::mods::patiently(|| std::fs::rename(&part, file)).with_context(|| file.display().to_string()));
     if wrote.is_err() {
         let _ = std::fs::remove_file(&part);
         // only an empty folder goes
@@ -916,6 +919,12 @@ mod tests {
         std::fs::create_dir(top.join("mod")).unwrap();
         assert!(write_patch(&file, &patch, b"not the game's file").is_err());
         assert!(top.join("mod").exists() && !top.join("mod").join("data").exists());
+        // a file of somebody's own beside it stays
+        std::fs::create_dir(top.join("mod").join("data")).unwrap();
+        let own = file.with_extension("json.part");
+        std::fs::write(&own, b"mine").unwrap();
+        assert!(write_patch(&file, &patch, b"not the game's file").is_err());
+        assert!(std::fs::read(&own).unwrap() == b"mine" && std::fs::read_dir(top.join("mod").join("data")).unwrap().count() == 1);
         let _ = std::fs::remove_dir_all(&top);
     }
 
