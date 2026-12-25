@@ -6,6 +6,8 @@
 //! - `<entry>.json` (animation network, `.mrf`): the file written again from the JSON, `movenet::from_json`.
 //! - `<entry>.json` (frame filters, `.zfd`): the same, `framefilter::from_json`.
 //! - `<entry>.json` (fragment, `.zft`): the numbers of its pieces, written in place, `fragment::apply`.
+//! - `<entry>.json` (particle effects, `.zpt`): numbers and hashes, written in place, and the curves baked again from
+//!   them, `particles::apply`.
 //! - `<entry>.xml` (PSIN data, or a PSO resource that is not a text table): values, written in place,
 //!   `pso::apply`.
 //! - `<entry>.xml` (RBF0 data): the file written again from the XML, `rbf::apply`.
@@ -120,6 +122,14 @@ pub fn entry(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
                 Some((_, p)) => crate::modeledit::apply(&data, virt as usize, &read(p)?).with_context(|| format!("{name}: {}", p.display())),
                 None => Ok(data),
             }
+        }
+        // the numbers of each mod's file in order
+        _ if virt > 0 && name.ends_with(&platform.ext("pt")) && !files.is_empty() && files.iter().all(|f| f.0 == ".json") => {
+            let mut edits = Vec::new();
+            for (_, p) in &files {
+                edits.extend(crate::particles::edits(data, virt as usize, &utf8(&read(p)?, p)?).with_context(|| format!("{name}: {}", p.display()))?);
+            }
+            crate::particles::apply(data, virt as usize, &edits).with_context(|| name.to_string())
         }
         [(m, p)] if m == ".swf" && crate::menu::is_menu(data) => {
             crate::menu::from_swf(data, &read(p)?).with_context(|| format!("{name}: {}", p.display()))

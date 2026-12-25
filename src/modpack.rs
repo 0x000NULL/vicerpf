@@ -239,7 +239,7 @@ fn contents(pf: &'static Platform, d: &[u8], name: &str, virt: u64, table: bool)
 fn taken(pf: &'static Platform, d: &[u8], name: &str, virt: u64) -> String {
     match () {
         _ if d.starts_with(b"PSIN") || d.starts_with(crate::rbf::MAGIC) || crate::convert::pso_resource(d) => format!("{name}.xml"),
-        _ if texttable::is_table(d) || crate::movenet::is_network(d) || name.ends_with(&pf.ext("fd")) && virt > 0 => format!("{name}.json"),
+        _ if texttable::is_table(d) || crate::movenet::is_network(d) || ["fd", "pt"].iter().any(|x| name.ends_with(&pf.ext(x))) && virt > 0 => format!("{name}.json"),
         _ if crate::menu::is_menu(d) => format!("{name}.swf"),
         _ if name.ends_with(&pf.ext("td")) && virt > 0 => format!("{name}/<texture>.png or .dds"),
         _ if name.ends_with(&pf.ext("ft")) && virt > 0 => format!("{name}.glb or .json"),

@@ -823,7 +823,7 @@ other PSO resources) does not apply to them, and vicerpf lists them:
 | 69 | zpmd | a resource: a named dictionary of nodes, as type 78 (Types 78, 69, 109, 67, 70 and 102, and Motion matchers and pose sets, below) | 1 resource | 0x145B92B00, 0x1461CF460 (0x145B92AE0) | 0x145AEB550 | to JSON (src/matcher.rs) |
 | 70 | zpm | a resource: a named dictionary of the shape of type 67 (Types 78, 69, 109, 67, 70 and 102, and Motions, below) | 8,443 resources | 0x145B54EA0, 0x1461D1130 (0x145B54D80) | 0x14088ABA0 | JSON (src/motion.rs) |
 | 71 | zed | no entry | none | none | | |
-| 72 | zpt | a resource: four objects and two tables of chains (Type 72, and Particle effects, below) | 226 resources, 223 with a physical block | 0x145C37770, 0x146306520 (0x145C37660) | 0x1429816E0 | to JSON (src/particles.rs) |
+| 72 | zpt | a resource: four objects and two tables of chains (Type 72, and Particle effects, below) | 226 resources, 223 with a physical block | 0x145C37770, 0x146306520 (0x145C37660) | 0x1429816E0 | to JSON, and an edited one back (src/particles.rs) |
 | 73 | zmap | a PSO resource (Type 73 below) | 166,072 resources, 138,827 with a physical block | 0x145BECA30, 0x1461CED80 (0x145BEC8B0) | 0x1404659B0 | to XML and back |
 | 74 | ztyp | a PSO resource: `0DRP` at +0x10 in 20 of 20, root structure ids from 1 to 32; the place function places the root with 0x140465A70, as type 73's does | 6,308 resources | 0x145BB1EE0, 0x1461CEEA0 (0x145BB1EA0) | 0x144E8B270 | to XML and back |
 | 75, 76 | zch, zldb | no entry | none | none | | |
@@ -2034,7 +2034,7 @@ its values wherever it says so. An array is a pointer, u16 count, u16 room and u
   from +0xC0, 0x40 bytes apart. +0x78 and +0x7C look like the least and the most seconds it lasts, a guess.
 - Event, 0x88 bytes (0x140986450): one emitter and one particle that work together. Start and end at +0x10 and +0x14, as a
   part of the effect's time, the names at +0x40 and +0x48, the two objects at +0x50 and +0x58, evolutions at +0x30. +0x60 has data for evolutions and
-  a texture, `evoTexture`, whose pixels are not worked out.
+  a texture, `evoTexture`, at its +0x80 (below).
 - Emitter, 0x300 bytes (0x141039370): name +0x20, up to three domains at +0x30, ten curves from +0x48. Guesses from their
   values: 0x61C50318 how many a second, 0xE00E5025 how many for a distance, 0x9FC4652B seconds each one lives, 0xC9FE6ABB
   speed, 0x4AF0FFA1 size in percent.
@@ -2055,8 +2055,17 @@ its values wherever it says so. An array is a pointer, u16 count, u16 room and u
   +0x110 (419 of the 425 are in `vfx/ttdb_vfx.ttpf`), pairs of hashes at +0x190 that are its options, its variant at +0x1C8.
 - The curves are there twice. The behaviours' (texture at the particle's +0x1B8) and the shader's (at the shader's +0x1A8) are also baked
   into two small textures of four halves a pixel, and the constants are in a buffer too. In the behaviours' one the first two
-  rows have a pixel for each of 29 curves: the value, or NaN and the row that holds the curve at 16 times. The files agree in
-  267,205 of 267,206 of those values. An edit has to change both, and which one the game draws from is not tested. That is why it is not written back yet.
+  rows have a pixel for each of 29 curves: the value, or NaN and the row that holds the curve at 16 times. Which copy the game draws from is not tested,
+  so an edit changes both.
+- Baked row: 256 bytes, 16 pixels of four halves and 128 zero bytes. Pixel i is the curve at the time f32(i) * (1 / 15), all in f32: before the first
+  key the first value, after the last key the last one, and between two keys the value on the line, with the second key's 1 / (time since
+  the key before). The half is the f32 with its last bits cut off, not rounded. A curve with one key is only a pixel in the first
+  two rows, at its place in the order of the 29. The ones with more keys have rows from 2 on, in that order.
+- The evolutions' texture has eight rows of index and then a row for each evolved curve that is one of the 29, in the order of the curve and
+  then of the evolution. The index has four pixels for each of the 29, a half for each evolution: (row + 0.5) / height, or 0 for none.
+- The shader's texture is 16 x 4. Row and channel of the seven curves: 0 and 0, 0 and 1, 1 and 2 (two values), 1 and 0, 0 and 2, 3 and 0, 3 and 1. A time is
+  u16 / 65535. vicerpf makes each baked row of all 226 files again from its keys with the same bytes, but for the last
+  bit in 27 of the shaders' curves.
 
 #### Surface mask (type 104) (zmsk; src/surfacemask.rs)
 
