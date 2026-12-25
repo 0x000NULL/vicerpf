@@ -430,7 +430,8 @@ What it writes depends on what the entry holds:
 - Animation dictionaries (`.zad`, the cutscenes' animations) and clips (`.zcd`) go to `<entry>.json`: each
   animation's name, frames and seconds, and a line for each track with its bone, its kind and its values. A track
   that never changes has one `value`, any other has `values`, one for each frame. A rotation is x, y, z, w. A bone
-  without a known name is shown as its hash. The JSON is about 20 times the size of the entry, and it is for
+  without a known name is shown as its hash. The JSON is about 20 times the size of the entry: 205 GB for all 62,384
+  clips and 42 GB for all 25,608 animation dictionaries, so convert the ones you need. It is for
   reading: `patch` and `mod pack` do not take it back. To change an animation use the glb of `--clip`, below.
 - Motions (`.zpm`: walks, idles, aiming and other sets of clips the game blends) go to `<entry>.json`. Each motion has
   its `clips`, with their dictionary and seconds, and its `points`: a point is a clip, or a mix of `[clip, share, ...]`.
@@ -1198,8 +1199,8 @@ file, as `cat --loose` writes it, or a sized one (`VRES`), since those say where
 A new resource is checked as a replacement is: `mod check` and `mod pack` (with `--loose` too) refuse one that doesn't
 read as what its name says, that holds no model, texture or vertex buffer, or that is of another kind than the archive's
 own ones of its type. An empty texture dictionary with a good header passes, since the game has some. A damaged file is
-an error that names the file, or its entry's hash. Two things are not checked: a new clip (`.zcd`) is not read through, since vicerpf does
-not decode every clip of the game yet, and a file under `stream/` has no archive to compare its kind with. A resource of
+an error that names the file, or its entry's hash. A clip (`.zcd`) and an animation dictionary (`.zad`) are read to
+their last value. A file under `stream/` has no archive to compare its kind with, so that is not checked. A resource of
 a type vicerpf does not read goes in unread.
 
 `add`, `replace`, `repack` and MCP `patch` refuse a resource that does not read too, but not a model file in which they
@@ -2465,7 +2466,7 @@ fills a resource's memory blocks from its chunks: docs/FORMAT.md, "Memory map of
 entries whose joaat column disagrees, with `--data` entries that do not decode to their size (zlib's
 Adler-32 covers compressed contents), and with `--deep` also entries of a kind vicerpf reads that do not
 read as it (text tables, PSIN files and PSO resources, RBF0 files, a texture dictionary's header and
-texture table, an AWC file's header and pages, a model's header), each with the reason `convert` would
+texture table, an AWC file's header and pages, a model's header, every value of a clip or an animation dictionary), each with the reason `convert` would
 give, and PSO resources, clips, texture dictionaries and models with a part that lies across two of the game's memory blocks. `--deep` takes about three and a half times as long as `--data` (table below), so it is not part
 of `--data`; `mod check` and `mod pack` read every entry they write that way. It exits with 1 if there is a problem; notes alone leave it at 0,
 so the exit status tells a rebuilt archive that is in order from one that is not. The whole 1.0.2.1 package (1,255,039

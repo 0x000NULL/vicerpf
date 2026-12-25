@@ -212,6 +212,8 @@ fn contents(pf: &'static Platform, d: &[u8], name: &str, virt: u64, table: bool)
         _ if texttable::is_table(d) => ("a text table", "texts", texttable::entries(d).map(|l| l.map_or(0, |l| l.len()))),
         _ if name.ends_with(&pf.ext("td")) && virt > 0 => ("a texture dictionary", "textures", crate::texture::dictionary(pf, d, v).map(|t| t.len())),
         _ if name.ends_with(&pf.ext("vert")) && virt > 0 => ("a vertex buffer dictionary", "vertex buffers", crate::model::vertex_sets(d, v).map(|m| m.len())),
+        _ if name.ends_with(&pf.ext("cd")) && virt > 0 => ("a clip", "animations", d.get(..v).context("shorter than its virtual block").and_then(|d| crate::animdict::count(d, &crate::animdict::of_clip(d)?))),
+        _ if name.ends_with(&pf.ext("ad")) && virt > 0 => ("an animation dictionary", "animations", d.get(..v).context("shorter than its virtual block").and_then(|d| crate::animdict::count(d, &[crate::animdict::read(d, 0)?]))),
         _ if ["dr", "dd", "ft"].iter().any(|x| name.ends_with(&pf.ext(x))) && virt > 0 => ("a model", "drawables", crate::model::drawables(d, v).map(|m| m.len())),
         _ if d.starts_with(b"ADAT") => ("an AWC file", "sounds", crate::awc::streams(d).map(|s| s.len())),
         _ => return None,
@@ -2030,6 +2032,39 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// An animation dictionary and a clip are read through to their last value.
+    #[test]
+    fn an_animation_that_does_not_read_is_named() {
+        let pf = Exe::empty().platform;
+        let good = crate::animdict::tests::made_up();
+        assert_eq!(contents(pf, &good, "x.zad", good.len() as u64, true).unwrap().2.unwrap(), 1);
+        assert_eq!(unreadable(pf, &good, "x.zad", good.len() as u64), None);
+        // a clip of one item, which is that dictionary: the pointers in it move with it
+        let clip = |dict: &[u8]| {
+            let mut d = vec![0u8; 0x100];
+            d[0x70..0x78].copy_from_slice(&0x5000_0080u64.to_le_bytes());
+            d[0x78] = 1;
+            d[0x80..0x88].copy_from_slice(&0x5000_0100u64.to_le_bytes());
+            d[0x8C] = 1;
+            let mut moved = dict.to_vec();
+            for o in (0..moved.len() - 7).step_by(8) {
+                let p = u64::from_le_bytes(moved[o..o + 8].try_into().unwrap());
+                if (0x5000_0000..0x5000_0000 + dict.len() as u64).contains(&p) {
+                    moved[o..o + 8].copy_from_slice(&(p + 0x100).to_le_bytes());
+                }
+            }
+            d.extend(moved);
+            d
+        };
+        let d = clip(&good);
+        assert_eq!(contents(pf, &d, "x.zcd", d.len() as u64, true).unwrap().2.unwrap(), 1);
+        for (name, d, why) in [("x.zad", good.clone(), "an animation dictionary that does not read: "), ("x.zcd", d, "a clip that does not read: ")] {
+            let short = &d[..d.len() - 0x40];
+            assert!(unreadable(pf, short, name, short.len() as u64).is_some_and(|p| p.starts_with(why)), "{name}: {:?}", unreadable(pf, short, name, short.len() as u64));
+            assert!(unreadable(pf, short, name, d.len() as u64).is_some_and(|p| p.contains("shorter than its virtual block")));
+        }
+    }
+
     /// They refuse a texture dictionary, a model and a vertex buffer dictionary that do not read too, by the entry's
     /// name; whole ones go in.
     #[test]
@@ -2154,7 +2189,7 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// Nothing `new_problem` and `cut` refuse is in the game: every `VICERPF_SAMPLE`th (20th) model, texture and
+    /// Nothing `new_problem` and `cut` refuse is in the game: every `VICERPF_SAMPLE`th (20th) model, clip, animation, texture and
     /// vertex buffer dictionary of the package reads, holds something (or is an empty texture dictionary) and has no part across two blocks, and the
     /// resources of a type in one archive are of one kind.
     #[test]
@@ -2170,7 +2205,7 @@ pub(crate) mod tests {
             let mut seen = std::collections::HashMap::<Option<u8>, Option<&str>>::new();
             for e in &a.entries {
                 let Some(x) = e.ty.and_then(|t| ctx.exe.ext(t)) else { continue };
-                let model = ["dr", "dd", "ft", "td", "vert"].iter().any(|k| format!(".{x}") == pf.ext(k));
+                let model = ["dr", "dd", "ft", "td", "vert", "cd", "ad"].iter().any(|k| format!(".{x}") == pf.ext(k));
                 if !model && e.virt == 0 {
                     continue;
                 }

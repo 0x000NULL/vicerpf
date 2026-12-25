@@ -79,6 +79,16 @@ pub fn of_clip(d: &[u8]) -> Result<Vec<AnimDict>> {
     Ok(out)
 }
 
+/// How many animations the dictionaries hold, when every value of each decodes.
+pub fn count(d: &[u8], dicts: &[AnimDict]) -> Result<usize> {
+    let mut n = 0;
+    for (path, at) in dicts.iter().flat_map(|x| &x.anims) {
+        crate::clip::animation(d, *at).with_context(|| path.clone())?;
+        n += 1;
+    }
+    Ok(n)
+}
+
 /// A number as JSON has it: the shortest text that reads back the same, null for a value no channel sets.
 fn num(v: f32) -> String {
     if v.is_finite() { format!("{v}") } else { "null".into() }
@@ -120,12 +130,12 @@ pub fn to_json(d: &[u8], dicts: &[AnimDict], names: &Dict) -> Result<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::clip::{write_sequence, ROTATION};
 
     /// A made-up dictionary of one animation: a still bone and a moving value over five frames.
-    fn made_up() -> Vec<u8> {
+    pub(crate) fn made_up() -> Vec<u8> {
         const B: u64 = 0x5000_0000;
         let tracks = [(joaat("skel_head"), ROTATION, 0), (0, joaat("genericcontrol"), 4)];
         let nan = f32::NAN;
