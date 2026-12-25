@@ -461,13 +461,14 @@ impl Ground {
     pub fn under<I: Iterator<Item = Face> + Send>(&mut self, l: Vec<I>) -> Result<Vec<[f32; 3]>> {
         let (used, most) = (AtomicUsize::new(self.budget.used), self.budget.most);
         let out = l.into_par_iter().map(|faces| {
-            let (mut size, mut budget) = ([0.0; 3], Budget::new(most));
+            let mut size = [0.0; 3];
             for f in faces {
+                let mut budget = Budget::new(most);
                 let more = self.bare(&f, &mut budget)?;
                 size = std::array::from_fn(|k| size[k] + more[k]);
+                // the one count of all threads, so that they stop together
+                ensure!(used.fetch_add(budget.used, Ordering::Relaxed).saturating_add(budget.used) <= most, "{LARGE}");
             }
-            // each has its own count, and this is the one of all of them
-            ensure!(used.fetch_add(budget.used, Ordering::Relaxed).saturating_add(budget.used) <= most, "{LARGE}");
             Ok(size)
         });
         let out = out.collect::<Result<Vec<_>>>()?;
