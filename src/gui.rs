@@ -2208,7 +2208,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// A song title's forms are the ones the radio's entries are named by.
+    /// The first 500 hits, in the order the tree is walked.
     #[test]
     fn a_search_gives_the_first_500_names_with_the_word_in_them() {
         let mut t = Tree { nodes: vec![Node::Dir(Default::default())], archives: Vec::new() };
@@ -2227,6 +2227,7 @@ mod tests {
         assert!(paths("nosuchname").is_empty());
     }
 
+    /// A song title's forms are the ones the radio's entries are named by.
     #[test]
     fn a_title_gives_the_names_of_its_entry() {
         let has = |t: &str, k: &str| title_keys(t).contains(&k.to_string());

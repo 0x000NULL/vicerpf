@@ -253,7 +253,7 @@ const runSearch = () => {
       tree.append(r);
     }
     if (!hits.length) tree.innerHTML = '<div class="row" style="color:var(--dim)">nothing found</div>';
-  }, 60);
+  }, $('#qmode').value === 'text' ? 250 : 60);
 };
 $('#q').addEventListener('input', runSearch);
 $('#qmode').onchange = () => { $('#q').placeholder = $('#qmode').value === 'text' ? 'Search the text inside entries (words, "a phrase")…' : 'Search entries (name contains)…'; runSearch(); };
