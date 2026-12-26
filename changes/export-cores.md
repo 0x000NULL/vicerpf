@@ -1,0 +1,1 @@
+- `convert` works on up to four entries at once, so exporting a whole archive takes less time. The files, the counts and the order of the messages are the same.

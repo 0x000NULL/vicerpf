@@ -2805,6 +2805,19 @@ fn behind() -> Result<rayon::ThreadPool> {
     Ok(pool.build()?)
 }
 
+/// Puts this thread behind every normal one, so a game that runs beside a long job gets the processor first.
+fn below_normal() {
+    #[cfg(windows)]
+    {
+        extern "system" {
+            fn GetCurrentThread() -> isize;
+            fn SetThreadPriority(thread: isize, priority: i32) -> i32;
+        }
+        // THREAD_PRIORITY_BELOW_NORMAL
+        unsafe { SetThreadPriority(GetCurrentThread(), -1) };
+    }
+}
+
 /// `names build --quick-first`: the list can be used after the quick part, and gets the rest behind it. A list that has its quick
 /// part goes on from there.
 fn names_quick_first(ctx: Ctx, dir: &Path, max_mb: u64) -> Result<()> {

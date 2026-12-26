@@ -114,12 +114,14 @@ struct Count {
     failed: usize,
     /// what the first of the failed said
     first: Option<String>,
+    /// the lines for stderr, kept until its turn comes; None: each is printed at once
+    said: Option<Vec<String>>,
 }
 
 impl Count {
     /// `err` said on stderr under `what`, and counted as not converted when it is a NotRead, else as failed.
     fn miss(&mut self, what: &str, err: anyhow::Error) {
-        eprintln!("{what}: {err:#}");
+        self.say(format!("{what}: {err:#}"));
         match err.downcast_ref::<NotRead>() {
             Some(r) => {
                 self.skipped += 1;
@@ -130,6 +132,41 @@ impl Count {
                 self.first.get_or_insert_with(|| format!("{err:#}"));
             }
         }
+    }
+
+    fn say(&mut self, line: String) {
+        match &mut self.said {
+            Some(lines) => lines.push(line),
+            None => eprintln!("{line}"),
+        }
+    }
+
+    /// What another counted, on top of this; its lines are said.
+    fn add(&mut self, o: Count) {
+        let Count { xml, json, png, dds, opus, wav, xma, glb, swf, asm, c, plugin, skipped, not_read, failed, first, said } = o;
+        for (mine, more) in [
+            (&mut self.xml, xml),
+            (&mut self.json, json),
+            (&mut self.png, png),
+            (&mut self.dds, dds),
+            (&mut self.opus, opus),
+            (&mut self.wav, wav),
+            (&mut self.xma, xma),
+            (&mut self.glb, glb),
+            (&mut self.swf, swf),
+            (&mut self.asm, asm),
+            (&mut self.c, c),
+            (&mut self.plugin, plugin),
+            (&mut self.skipped, skipped),
+            (&mut self.failed, failed),
+        ] {
+            *mine += more;
+        }
+        for (why, k) in not_read {
+            *self.not_read.entry(why).or_default() += k;
+        }
+        self.first = self.first.take().or(first);
+        said.into_iter().flatten().for_each(|l| self.say(l));
     }
 }
 
@@ -247,7 +284,7 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
                     write(ctx, &with_ext(base, "json"), crate::fragment::to_json(&f).as_bytes())?;
                     n.json += 1;
                 }
-                Err(err) => eprintln!("{name}: its pieces do not read: {err:#}"),
+                Err(err) => n.say(format!("{name}: its pieces do not read: {err:#}")),
             }
         }
         let mut ds = if name.ends_with(&pf.ext("vert")) { model::vertex_sets(data, virt as usize)? } else { model::drawables(data, virt as usize)? };
@@ -455,9 +492,8 @@ fn glb(ctx: &Ctx, mut ds: Vec<model::Drawable>, name: &str, base: &Path, dict: &
     for b in ds.iter_mut().flat_map(|d| &mut d.bones).filter(|b| b.name.is_empty()) {
         b.name = (dict.0)(b.hash).unwrap_or_default();
     }
-    let mut stores = STORES.lock().unwrap();
     let game = GAME.get().cloned();
-    let mut tex = |h: u64| game.as_ref().and_then(|g| stores.get_or_insert_with(|| open_stores(&ctx.exe, g)).png(h));
+    let mut tex = |h: u64| game.as_ref().and_then(|g| STORES.lock().unwrap().get_or_insert_with(|| open_stores(&ctx.exe, g)).png(h));
     let mut glb = model::glb(&crate::safe(name), &ds, &mut tex)?;
     if let (Some(g), Some((data, virt, own))) = (&game, frag) {
         glb = crate::vehicle::painted(&ctx.exe, g, name, data, virt, &ds[..own], glb);
@@ -685,6 +721,77 @@ fn store_texture(st: &crate::ttpf::Store, t: &bcpack::ttpf::Texture, up: &Upstre
     }
 }
 
+/// How many entries are converted at a time: few enough that a game beside it keeps its cores, and no more than four entries are in memory.
+const AT_ONCE: usize = 4;
+
+/// Whether no two of `bases` (in lower case) are one file, and none is, or is in, a folder with the name of another or of another's
+/// file: `a` writes `a.json`, and `a.json` could be a folder.
+fn apart(bases: &[PathBuf]) -> bool {
+    let mut all = std::collections::HashSet::with_capacity(bases.len());
+    bases.iter().all(|b| all.insert(b.as_path())) && bases.iter().all(|b| b.ancestors().enumerate().all(|(i, p)| (i == 0 || !all.contains(p)) && (p.extension().is_none() || !all.contains(p.with_extension("").as_path()))))
+}
+
+/// `one` for each number below `len`, on `workers` threads, and what each counted given to `done` in the order of the numbers, as
+/// soon as those before it are done. Threads of its own, not rayon's: a rayon thread that waits takes up other work meanwhile, and
+/// could then wait for a lock it holds itself (the texture stores').
+fn in_order(len: usize, workers: usize, one: impl Fn(usize, &mut Count) + Sync, mut done: impl FnMut(Count)) -> Result<()> {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        for _ in 0..workers.min(len) {
+            let (tx, next, one) = (tx.clone(), &next, &one);
+            // as much stack as the first thread of a program has at the most
+            std::thread::Builder::new().stack_size(8 << 20).spawn_scoped(s, move || {
+                crate::below_normal();
+                loop {
+                    let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if k >= len {
+                        break;
+                    }
+                    let mut n = Count { said: Some(Vec::new()), ..Count::default() };
+                    one(k, &mut n);
+                    if tx.send((k, n)).is_err() {
+                        break;
+                    }
+                }
+            })?;
+        }
+        drop(tx);
+        let (mut early, mut turn) = (HashMap::new(), 0);
+        for (k, n) in rx {
+            early.insert(k, n);
+            while let Some(n) = early.remove(&turn) {
+                done(n);
+                turn += 1;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// The script programs among the entries `idx` of `a` as C-like text, with the archive's other programs for calls, types and vtables.
+fn scripts_as_c(ctx: &Ctx, exe: &Path, a: &Archive, idx: &[usize], base_of: &dyn Fn(&Archive, &str) -> PathBuf, n: &mut Count) -> Result<()> {
+    let progs = programs(ctx, a)?;
+    let consts = script_consts(ctx, exe);
+    let pk = crate::decompile::Package::new(&progs, crate::script::named())?.with_consts(&consts);
+    for &i in idx {
+        let e = &a.entries[i];
+        if e.ty != Some(SCRIPT) || a.is_archive(e) {
+            continue;
+        }
+        let name = ctx.name(e);
+        let base = base_of(a, &name);
+        if crate::claim(&base, &format!("{}/{name}", a.label)).is_err() {
+            continue; // another entry has this file: `run` says so
+        }
+        match pk.program(&name, None).and_then(|text| write(ctx, &with_ext(&base, "c"), text.as_bytes())) {
+            Ok(()) => n.c += 1,
+            Err(err) => n.miss(&format!("{}/{name}", a.label), err),
+        }
+    }
+    Ok(())
+}
+
 pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_too: bool, wav: bool, join: Option<(&[String], &str)>) -> Result<()> {
     if let Some(g) = exe.parent() {
         let _ = GAME.set(g.to_path_buf());
@@ -743,52 +850,50 @@ pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_t
             }
         }
     }
-    for (a, idx) in &jobs {
-        // script programs also as C-like text, with the archive's other programs for calls, types and vtables
-        if idx.iter().any(|&i| a.entries[i].ty == Some(SCRIPT) && !a.is_archive(&a.entries[i])) {
-            match programs(ctx, a).and_then(|progs| {
-                let consts = script_consts(ctx, exe);
-                let pk = crate::decompile::Package::new(&progs, crate::script::named())?.with_consts(&consts);
-                for &i in idx {
-                    let e = &a.entries[i];
-                    if e.ty != Some(SCRIPT) || a.is_archive(e) {
-                        continue;
-                    }
-                    let name = ctx.name(e);
-                    let mut base = out.to_path_buf();
-                    for part in a.label.split('/').chain(name.split('/')) {
-                        base.push(crate::safe(part));
-                    }
-                    if crate::claim(&base, &format!("{}/{name}", a.label)).is_err() {
-                        continue; // another entry has this file: the loop below says so
-                    }
-                    match pk.program(&name, None).and_then(|text| write(ctx, &with_ext(&base, "c"), text.as_bytes())) {
-                        Ok(()) => n.c += 1,
-                        Err(err) => n.miss(&format!("{}/{name}", a.label), err),
-                    }
-                }
-                Ok(())
-            }) {
-                Ok(()) => {}
-                Err(err) => n.miss(&a.label, err),
+    // each archive's scripts, then each of its entries
+    let work: Vec<(&Archive, Option<usize>)> = jobs
+        .iter()
+        .flat_map(|(a, idx)| {
+            let plain = || idx.iter().copied().filter(|&i| !a.is_archive(&a.entries[i]));
+            let scripts = plain().any(|i| a.entries[i].ty == Some(SCRIPT)).then_some((a, None));
+            scripts.into_iter().chain(plain().map(move |i| (a, Some(i))))
+        })
+        .collect();
+    let base_of = |a: &Archive, name: &str| {
+        let mut base = out.to_path_buf();
+        base.extend(a.label.split('/').chain(name.split('/')).map(crate::safe));
+        base
+    };
+    // two entries whose files would come out as one, or one in the folder of the other's: the first has it, so they go one after the
+    // other. A plugin is a program of someone else's, which may count on being alone.
+    let bases: Vec<PathBuf> = work.iter().filter_map(|&(a, i)| i.map(|i| PathBuf::from(base_of(a, &ctx.name(&a.entries[i])).to_string_lossy().to_lowercase()))).collect();
+    let workers = if ctx.plugins.is_empty() && apart(&bases) { AT_ONCE } else { 1 };
+    drop(bases);
+    let scripts = Mutex::new(());
+    let one = |k: usize, n: &mut Count| {
+        let (a, i) = work[k];
+        let Some(i) = i else {
+            // one archive's at a time: they take the whole name list and all cores
+            let _alone = scripts.lock().unwrap();
+            let idx = jobs.iter().find(|j| std::ptr::eq(&j.0, a)).map_or(&[][..], |j| &j.1);
+            if let Err(err) = scripts_as_c(ctx, exe, a, idx, &base_of, n) {
+                n.miss(&a.label, err);
             }
+            return;
+        };
+        let e = &a.entries[i];
+        let Ok(data) = a.read(&ctx.exe, e) else {
+            n.failed += 1;
+            return;
+        };
+        let name = ctx.name(e);
+        let base = base_of(a, &name);
+        let lookup = |h: u32| names.get(&h).cloned();
+        if let Err(err) = crate::claim(&base, &format!("{}/{name}", a.label)).and_then(|_| entry(ctx, &data, &name, e.virt, &base, &Dict(&lookup), dds_too, wav, only.map(|o| o.0), n)) {
+            n.miss(&format!("{}/{name}", a.label), err);
         }
-        for &i in idx {
-            let e = &a.entries[i];
-            if a.is_archive(e) {
-                continue;
-            }
-            let Ok(data) = a.read(&ctx.exe, e) else { n.failed += 1; continue };
-            let name = ctx.name(e);
-            let mut base = out.to_path_buf();
-            for part in a.label.split('/').chain(name.split('/')) {
-                base.push(crate::safe(part));
-            }
-            if let Err(err) = crate::claim(&base, &format!("{}/{name}", a.label)).and_then(|_| entry(ctx, &data, &name, e.virt, &base, &dict, dds_too, wav, only.map(|o| o.0), &mut n)) {
-                n.miss(&format!("{}/{name}", a.label), err);
-            }
-        }
-    }
+    };
+    in_order(work.len(), workers, one, |c| n.add(c))?;
     report(ctx, &n)
 }
 
@@ -918,6 +1023,40 @@ mod tests {
         assert!(one.contains("// program 00000001 (lib)") && one.contains("return 1;"), "{one}");
         assert!(two.contains("// program 00000002 (lib.extra)") && two.contains("return 2;"), "{two}");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Entries that end in any order are counted and said in theirs, and the first that failed stays the first.
+    #[test]
+    fn entries_done_at_once_are_told_in_their_order() {
+        let one = |k: usize, n: &mut Count| {
+            std::thread::sleep(std::time::Duration::from_millis((40 - k as u64) % 7));
+            n.png += 1;
+            if k % 10 == 3 {
+                n.miss(&format!("entry {k}"), anyhow::anyhow!("no {k}"));
+            }
+        };
+        for workers in [1, 4] {
+            let (mut all, mut order) = (Count { said: Some(Vec::new()), ..Count::default() }, 0);
+            in_order(40, workers, one, |c| {
+                assert_eq!(c.failed, usize::from(order % 10 == 3), "entry {order}");
+                order += 1;
+                all.add(c);
+            })
+            .unwrap();
+            assert_eq!((order, all.png, all.failed, all.first.as_deref()), (40, 40, 4, Some("no 3")));
+            assert_eq!(all.said.unwrap(), ["entry 3: no 3", "entry 13: no 13", "entry 23: no 23", "entry 33: no 33"]);
+        }
+        in_order(0, 4, one, |_| panic!("nothing to do")).unwrap();
+    }
+
+    #[test]
+    fn entries_with_one_file_are_not_converted_at_once() {
+        let of = |l: &[&str]| apart(&l.iter().map(PathBuf::from).collect::<Vec<_>>());
+        assert!(of(&["o/a.ztd", "o/b.ztd", "o/a.ztd2", "o/x/a.ztd"]));
+        assert!(!of(&["o/a.ztd", "o/b.ztd", "o/a.ztd"]));
+        assert!(!of(&["o/a.ztd/sky", "o/a.ztd"]));
+        assert!(!of(&["o/a", "o/a.json"]));
+        assert!(!of(&["o/a", "o/a.json/sky"]));
     }
 
     /// Two names of the list with one joaat: the text shows the same one in every run, whatever order the list gives.
