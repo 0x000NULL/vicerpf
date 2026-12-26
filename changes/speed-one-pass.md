@@ -1,0 +1,1 @@
+- Installing an edited texture is faster: the tight packing tries one pass first and only takes more when the texture does not fit.

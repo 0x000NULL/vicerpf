@@ -230,6 +230,10 @@ fn tight_zlib(piece: &[u8], iterations: u64) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// The passes `tight_zlib` is asked for in turn, until a changed chunk fits where the old one was. One pass saves
+/// nearly as much as 15, in less than half the time.
+const PASSES: [u64; 3] = [1, 15, 100];
+
 /// A chunk's codec and stored bytes: zlib (3) when `compress` and that is smaller, else the bytes as
 /// they are (0), which is how the game's own archives choose for files and resources alike.
 fn pack(piece: &[u8], compress: bool) -> Result<(u8, Vec<u8>)> {
@@ -876,7 +880,7 @@ fn in_place(exe: &Exe, a: &Archive, e: &crate::rpf::Entry, bytes: &[u8]) -> Resu
                 // tighter and slower until it fits
                 3 => {
                     let mut z = zlib(piece)?;
-                    for n in [15, 100] {
+                    for n in PASSES {
                         if z.len() <= c.stored as usize {
                             break;
                         }
@@ -2179,6 +2183,39 @@ mod tests {
         assert!(err(vec![ch(0x77, 7, b"new".to_vec())]).contains("an added entry changes the table of contents"));
         let noise: Vec<u8> = (0..1000u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
         assert!(err(vec![ch(9, 9, noise)]).contains("bytes stored, and the entry has"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A changed chunk is stored with the fewest passes that make it fit where the old one was, and reads back.
+    #[test]
+    fn a_changed_chunk_takes_the_first_passes_that_fit() {
+        let exe = Exe::empty();
+        let dir = std::env::temp_dir().join(format!("vicerpf-passes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (p0, p1) = (dir.join("0.rpf"), dir.join("1.rpf"));
+        // blocks of a texture: a few colours that repeat, with noise between
+        let mut x = 1u32;
+        let new: Vec<u8> = (0..0x8000u32).map(|i| { x = x.wrapping_mul(1664525).wrapping_add(1013904223); if x >> 29 < 3 { (x >> 24) as u8 & 0x3F } else { (i % 16 * (i / 640 % 7)) as u8 } }).collect();
+        let sizes = [zlib(&new).unwrap(), tight_zlib(&new, 1).unwrap(), tight_zlib(&new, 15).unwrap()];
+        let [z, one, more] = &sizes;
+        assert!(z.len() > one.len() && one.len() > more.len(), "{:?}", sizes.each_ref().map(Vec::len));
+        let noise: Vec<u8> = (0..0x8000).map(|_| { x = x.wrapping_mul(1664525).wrapping_add(1013904223); (x >> 24) as u8 }).collect();
+        for (k, want) in sizes.iter().enumerate() {
+            // an old chunk that has room for this one and not for the one before it: noise, then zeros
+            let old = (want.len() - 200..).map(|n| [&noise[..n], &vec![0; 0x8000 - n]].concat()).find(|o| zlib(o).unwrap().len() >= want.len()).unwrap();
+            let room = zlib(&old).unwrap().len();
+            assert!(k == 0 || room < sizes[k - 1].len(), "room {room}");
+            synthetic(&p0, &[(COL_LOC, 24), (COL_NAME, 8), (COL_CHUNKS, 8)], 0, vec![item(7, Some(7), vec![loc(COL_LOC, 7, 0, 0, false)], &old, Form::Chunks(3))], &[], &[]);
+            let a = Archive::open(&exe, &p0).unwrap();
+            assert_eq!((a.entries[0].chunks[0].codec, a.entries[0].chunks[0].stored as usize), (3, room));
+            let plan = patch_plan(&exe, &a, &[Change { name: 7, hash32: None, ty: Some(7), bytes: new.clone(), raw: false, virt: None }]).unwrap();
+            let mut out = Vec::new();
+            patch(&a, &plan, &mut out).unwrap();
+            std::fs::write(&p1, &out).unwrap();
+            let b = Archive::open(&exe, &p1).unwrap();
+            assert!(b.read_raw(&b.entries[0]).unwrap()[..want.len()] == want[..], "room for {room} bytes, {} asked", want.len());
+            assert!(b.read(&exe, &b.entries[0]).unwrap() == new);
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
