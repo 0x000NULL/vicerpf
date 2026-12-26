@@ -3348,9 +3348,12 @@ pub(crate) mod tests {
         static EACH: std::cell::RefCell<Option<(PathBuf, PathBuf, usize)>> = const { std::cell::RefCell::new(None) };
     }
 
+    /// Whether the move or removal with this number fails.
+    type Refused = Box<dyn Fn(usize) -> bool>;
+
     thread_local! {
         /// The moves and removals in this thread that fail, by number from the first, and how many there were.
-        static REFUSED: std::cell::RefCell<Option<(Box<dyn Fn(usize) -> bool>, usize)>> = const { std::cell::RefCell::new(None) };
+        static REFUSED: std::cell::RefCell<Option<(Refused, usize)>> = const { std::cell::RefCell::new(None) };
     }
 
     /// Before each move and removal: whether it fails.
@@ -7506,6 +7509,11 @@ pub(crate) mod tests {
     /// The added cars the game would see in the mods folder, and whether they are in the copy. A game that starts has what
     /// its change set names, and every car it lists has its handling and its model.
     fn cars_seen(ctx: &Ctx, root: &Path, at: &str) -> (Vec<String>, bool) {
+        cars_seen_but(ctx, root, at, None)
+    }
+
+    /// The same with the car `live` of a mod that is not installed: `mod live` leaves its model out, and says so.
+    fn cars_seen_but(ctx: &Ctx, root: &Path, at: &str, live: Option<&str>) -> (Vec<String>, bool) {
         let rpf = root.join("rpf");
         let set = reads_entry(ctx, &rpf.join("common.rpf"), modpack::CHANGE_SET).map(|b| String::from_utf8(b).unwrap());
         let small = set.is_some_and(|s| s.contains(modpack::COPY));
@@ -7520,7 +7528,7 @@ pub(crate) mod tests {
         if small {
             for c in &cars {
                 assert!(reads_entry(ctx, &rpf.join("data.rpf"), &format!("{c}.txt")).is_some(), "{at}: {c} is listed without its handling");
-                assert!(root.join(format!("loose/{c}/stream/{c}.zft")).is_file(), "{at}: {c} is listed without its model");
+                assert!(live == Some(c) || root.join(format!("loose/{c}/stream/{c}.zft")).is_file(), "{at}: {c} is listed without its model");
             }
         }
         (cars, small)
@@ -7630,7 +7638,7 @@ pub(crate) mod tests {
             let cars = ["vrone", "vrtwo"].map(|n| a_car_mod(&dir, n));
             let run = |what: &str, f: &dyn Fn(&Path) -> Result<()>| {
                 let (before, on) = (unlocked(&root), dir.join("on"));
-                let try_with = |refused: Box<dyn Fn(usize) -> bool>, at: &str| {
+                let try_with = |refused: Refused, at: &str| {
                     let _ = std::fs::remove_dir_all(&on);
                     copy_as_it_is(&root, &on);
                     REFUSED.set(Some((refused, 0)));
@@ -7774,6 +7782,58 @@ pub(crate) mod tests {
                 cars_seen(&ctx, &stop, &at);
                 redeploy(&ctx, &g, &stop).unwrap();
                 assert!(files(&stop) == before, "{at}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The same for moves and removals of `mod live` that fail, the ones at its end too: each one alone, all from one on and
+    /// each two. Also for a car that is only live, beside an installed mod in the same archives.
+    #[test]
+    fn a_move_that_fails_in_mod_live_the_small_way_leaves_a_game_that_starts() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-smalllivefails-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (ctx, g) = small_game(&dir, 1);
+        let cars = ["vrone", "vrtwo"].map(|n| a_car_mod(&dir, n));
+        let both = a_mod(&dir, "both", &[("script.rpf/scripts.txt", b"s"), ("common.rpf/common.txt", b"n")]);
+        let shared = a_mod(&dir, "shared", &[("script.rpf/scripts.txt", b"live"), ("common.rpf/common.txt", b"live")]);
+        let own = a_mod(&dir, "own", &[(&format!("common.rpf/{}", modpack::CHANGE_SET), b"<a/>")]);
+        let (with_cars, without) = (dir.join("cars"), dir.join("nocars"));
+        for c in &cars {
+            install(&ctx, &g, &with_cars, c, false).unwrap();
+        }
+        install(&ctx, &g, &without, &both, false).unwrap();
+        // (the list is written anew, and an archive that was put back goes off the list of those written in place)
+        let files = |r: &Path| unlocked(r).into_iter().filter(|f| f.0 != "vicerpf/mods.json" && !f.0.ends_with(modpack::SIGNED)).collect::<Vec<_>>();
+        for (what, root, src, live) in [("shared", &with_cars, &shared, None), ("a car", &with_cars, &cars[1], None), ("the old way", &with_cars, &own, None), ("a new car", &without, &cars[0], Some("vrone"))] {
+            let (before, on) = (files(root), dir.join("on"));
+            let try_with = |refused: Refused, at: &str| {
+                let _ = std::fs::remove_dir_all(&on);
+                copy_as_it_is(root, &on);
+                REFUSED.set(Some((refused, 0)));
+                let _ = crate::live::run_as(&ctx, &g, src, Some(&on.join("rpf")), None, &std::sync::atomic::AtomicBool::new(true));
+                let n = REFUSED.take().unwrap().1;
+                cars_seen_but(&ctx, &on, at, live);
+                REFUSED.set(Some((Box::new(|k| k == 0), 0)));
+                let _ = redeploy(&ctx, &g, &on);
+                REFUSED.take();
+                cars_seen_but(&ctx, &on, &format!("{at}, then the redeploy's first move"), live);
+                list(false, &on, None, &[]).unwrap();
+                cars_seen_but(&ctx, &on, &format!("{at}, then the next command"), live);
+                redeploy(&ctx, &g, &on).unwrap();
+                let now = files(&on);
+                let odd: Vec<_> = now.iter().filter(|f| !before.contains(f)).chain(before.iter().filter(|f| !now.contains(f))).map(|f| &f.0).collect();
+                assert!(odd.is_empty(), "{at}: {odd:?}");
+                n
+            };
+            let n = try_with(Box::new(|_| false), what);
+            assert!(n > 6, "{what}: {n} steps");
+            for i in 0..n {
+                let m = try_with(Box::new(move |k| k == i), &format!("live of {what}, {i} of {n} fails"));
+                for j in i + 1..m {
+                    try_with(Box::new(move |k| k == i || k == j), &format!("live of {what}, {i} and {j} of {n} fail"));
+                }
+                try_with(Box::new(move |k| k >= i), &format!("live of {what}, all from {i} of {n} fail"));
             }
         }
         std::fs::remove_dir_all(&dir).unwrap();

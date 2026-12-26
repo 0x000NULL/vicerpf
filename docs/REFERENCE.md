@@ -2245,6 +2245,10 @@ vicerpf mod install <game folder> mycar
   installed mods, always do it that way.
 - Cars that 0.15.0 or older installed move to the small way at the next `mod install`, `mod uninstall` or `mod redeploy`.
   vicerpf's own `packs.rpf` is removed from the mods folder then, unless another mod changes it.
+- Don't use an older vicerpf on that mods folder afterwards. `mod live` in 0.15.0 doesn't know the small way and can leave a
+  game that doesn't start. `mod redeploy` with this version puts it right.
+- `mod uninstall` of the last car stops with an error when another program has the mods folder's `common.rpf` open. The car
+  stays installed. Close that program and try again.
 - The handling is a copy of the record the stock car uses. That record can have another name: `blazer4` and 19 other
   stock cars don't use one with their own name.
 - A handling record only has the values that differ from its parent's, the record named in `_0x49A01A86`. The game takes
