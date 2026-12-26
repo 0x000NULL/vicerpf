@@ -88,7 +88,11 @@ impl El {
         out.push('<');
         out.push_str(&self.name);
         for (k, v) in &self.attrs {
-            out.push_str(&format!(" {k}=\"{}\"", esc(v, true)));
+            out.push(' ');
+            out.push_str(k);
+            out.push_str("=\"");
+            esc(v, true, out);
+            out.push('"');
         }
         if self.kids.is_empty() {
             out.push_str("/>");
@@ -98,11 +102,17 @@ impl El {
         for k in &self.kids {
             match k {
                 Node::El(e) => e.write(out),
-                Node::Text(t) => out.push_str(&esc(t, false)),
-                Node::Comment(c) => out.push_str(&format!("<!--{c}-->")),
+                Node::Text(t) => esc(t, false, out),
+                Node::Comment(c) => {
+                    out.push_str("<!--");
+                    out.push_str(c);
+                    out.push_str("-->");
+                }
             }
         }
-        out.push_str(&format!("</{}>", self.name));
+        out.push_str("</");
+        out.push_str(&self.name);
+        out.push('>');
     }
 
     /// `new` put inside, last: before the whitespace that ends this element, each on a line of the
@@ -120,14 +130,48 @@ impl El {
     }
 }
 
-fn esc(s: &str, attr: bool) -> String {
-    let s = s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-    if attr { s.replace('"', "&quot;") } else { s }
+fn esc(s: &str, attr: bool, out: &mut String) {
+    let mut from = 0;
+    for (i, b) in s.bytes().enumerate() {
+        let to = match b {
+            b'&' => "&amp;",
+            b'<' => "&lt;",
+            b'>' => "&gt;",
+            b'"' if attr => "&quot;",
+            _ => continue,
+        };
+        out.push_str(&s[from..i]);
+        out.push_str(to);
+        from = i + 1;
+    }
+    out.push_str(&s[from..]);
+}
+
+/// The hash the XML has instead of a name or value.
+fn hashed(xml: &str) -> Option<u32> {
+    xml.strip_prefix("_0x").or_else(|| xml.strip_prefix("0x")).filter(|h| h.len() == 8).and_then(|h| u32::from_str_radix(h, 16).ok())
 }
 
 /// A name or value the patch gives against the XML's: the same, or the XML's is the joaat of it.
 fn same(patch: &str, xml: &str) -> bool {
-    patch == xml || xml.strip_prefix("_0x").or_else(|| xml.strip_prefix("0x")).filter(|h| h.len() == 8).and_then(|h| u32::from_str_radix(h, 16).ok()).is_some_and(|h| joaat(patch) == h)
+    patch == xml || hashed(xml).is_some_and(|h| joaat(patch) == h)
+}
+
+/// A name or value of a path, which is held against every element: its joaat is made once.
+struct Want {
+    text: String,
+    joaat: u32,
+}
+
+impl Want {
+    fn new(text: &str) -> Want {
+        Want { text: text.to_string(), joaat: joaat(text) }
+    }
+
+    /// `same`
+    fn is(&self, xml: &str) -> bool {
+        self.text == xml || hashed(xml) == Some(self.joaat)
+    }
 }
 
 /// An XML document: what comes before its root element (declaration, comments), the root under an
@@ -179,15 +223,15 @@ fn fragment(s: &str) -> Result<Vec<El>> {
 enum Pred {
     Pos(usize),
     Last,
-    Attr(String, Option<String>),
-    Has(String),
-    Child(String, String),
-    Text(String),
+    Attr(Want, Option<Want>),
+    Has(Want),
+    Child(Want, Want),
+    Text(Want),
 }
 
 struct Step {
     deep: bool,
-    name: String,
+    name: Want,
     preds: Vec<Pred>,
 }
 
@@ -211,11 +255,11 @@ fn pred(p: &str) -> Result<Pred> {
         None => (p, None),
     };
     Ok(match (k.strip_prefix('@'), v) {
-        (Some(a), v) => Pred::Attr(a.to_string(), v),
-        (None, Some(v)) if k == "text()" => Pred::Text(v),
+        (Some(a), v) => Pred::Attr(Want::new(a), v.as_deref().map(Want::new)),
+        (None, Some(v)) if k == "text()" => Pred::Text(Want::new(&v)),
         (None, v) if !k.is_empty() && !k.contains(['(', '[', '/', ' ', '\'', '"']) => match v {
-            Some(v) => Pred::Child(k.to_string(), v),
-            None => Pred::Has(k.to_string()),
+            Some(v) => Pred::Child(Want::new(k), Want::new(&v)),
+            None => Pred::Has(Want::new(k)),
         },
         _ => bail!("[{p}]: not a test this XPath has (a position, last(), @name, @name='v', name, name='v' or text()='v')"),
     })
@@ -257,59 +301,49 @@ fn parse_path(path: &str) -> Result<(Vec<Step>, Option<String>)> {
             s = &rest[close + 1..];
         }
         ensure!(s.is_empty() || s.starts_with('/'), "{path}: {s} is not a step");
-        steps.push(Step { deep, name: name.to_string(), preds });
+        steps.push(Step { deep, name: Want::new(name), preds });
     }
     Ok((steps, None))
 }
 
-fn under(doc: &Doc, p: &[usize], out: &mut Vec<Vec<usize>>) {
-    out.push(p.to_vec());
-    for (i, k) in doc.at(p).kids.iter().enumerate() {
-        if matches!(k, Node::El(_)) {
-            under(doc, &[p, &[i]].concat(), out);
+/// What `s` finds inside `e` (and with `//` inside each element under it), as paths of child indices from the top; `p` is
+/// the path of `e`. A path is only made for an element that is found.
+fn find<'a>(e: &'a El, p: &mut Vec<usize>, s: &Step, out: &mut Vec<(Vec<usize>, &'a El)>) {
+    let kids = || e.kids.iter().enumerate().filter_map(|(i, k)| if let Node::El(k) = k { Some((i, k)) } else { None });
+    let mut cand: Vec<(usize, &El)> = kids().filter(|(_, k)| s.name.text == "*" || s.name.is(&k.name)).collect();
+    for pr in &s.preds {
+        match pr {
+            Pred::Pos(n) => cand = cand.get(n - 1).copied().into_iter().collect(),
+            Pred::Last => cand = cand.last().copied().into_iter().collect(),
+            Pred::Attr(k, v) => cand.retain(|(_, e)| e.attrs.iter().find(|a| k.is(&a.0)).is_some_and(|a| v.as_ref().is_none_or(|v| v.is(&a.1)))),
+            Pred::Has(k) => cand.retain(|(_, e)| e.elements().any(|e| k.is(&e.name))),
+            Pred::Child(k, v) => cand.retain(|(_, e)| e.elements().any(|e| k.is(&e.name) && v.is(&e.text()))),
+            Pred::Text(v) => cand.retain(|(_, e)| v.is(&e.text())),
+        }
+    }
+    out.extend(cand.into_iter().map(|(i, k)| ([&p[..], &[i]].concat(), k)));
+    if s.deep {
+        for (i, k) in kids() {
+            p.push(i);
+            find(k, p, s, out);
+            p.pop();
         }
     }
 }
 
 /// The elements `steps` find, in document order, as paths of child indices from the top.
 fn select(doc: &Doc, steps: &[Step]) -> Vec<Vec<usize>> {
-    let mut ctx = vec![Vec::new()];
+    let mut ctx = vec![(Vec::new(), &doc.top)];
     for s in steps {
         let mut next = Vec::new();
-        for c in &ctx {
-            let mut parents = Vec::new();
-            if s.deep {
-                under(doc, c, &mut parents);
-            } else {
-                parents.push(c.clone());
-            }
-            for p in parents {
-                let mut cand: Vec<Vec<usize>> = doc
-                    .at(&p)
-                    .kids
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, k)| matches!(k, Node::El(e) if s.name == "*" || same(&s.name, &e.name)))
-                    .map(|(i, _)| [&p[..], &[i]].concat())
-                    .collect();
-                for pr in &s.preds {
-                    cand = match pr {
-                        Pred::Pos(n) => cand.get(n - 1).cloned().into_iter().collect(),
-                        Pred::Last => cand.last().cloned().into_iter().collect(),
-                        Pred::Attr(k, v) => cand.into_iter().filter(|c| doc.at(c).attr(k).is_some_and(|x| v.as_ref().is_none_or(|v| same(v, x)))).collect(),
-                        Pred::Has(k) => cand.into_iter().filter(|c| doc.at(c).elements().any(|e| same(k, &e.name))).collect(),
-                        Pred::Child(k, v) => cand.into_iter().filter(|c| doc.at(c).elements().any(|e| same(k, &e.name) && same(v, &e.text()))).collect(),
-                        Pred::Text(v) => cand.into_iter().filter(|c| same(v, &doc.at(c).text())).collect(),
-                    };
-                }
-                next.extend(cand);
-            }
+        for (p, e) in &ctx {
+            find(e, &mut p.clone(), s, &mut next);
         }
-        next.sort();
-        next.dedup();
+        next.sort_by(|a, b| a.0.cmp(&b.0));
+        next.dedup_by(|a, b| a.0 == b.0);
         ctx = next;
     }
-    ctx
+    ctx.into_iter().map(|x| x.0).collect()
 }
 
 /// Whether `path` finds something in `xml`.
@@ -427,7 +461,7 @@ fn apart(op: &Value, list: &[String]) -> bool {
     // a name and its hash are one name, whichever of the two has which
     let hash = |n: &str| n.strip_prefix("_0x").or_else(|| n.strip_prefix("0x")).filter(|h| h.len() == 8).and_then(|h| u32::from_str_radix(h, 16).ok()).unwrap_or_else(|| joaat(n));
     op["xpath"].as_str().and_then(|p| parse_path(p).ok()).is_some_and(|(steps, _)| {
-        steps.iter().all(|s| !s.deep && s.preds.iter().all(|p| matches!(p, Pred::Pos(_)))) && steps.iter().zip(list).any(|(s, n)| s.name != "*" && hash(&s.name) != hash(n))
+        steps.iter().all(|s| !s.deep && s.preds.iter().all(|p| matches!(p, Pred::Pos(_)))) && steps.iter().zip(list).any(|(s, n)| s.name.text != "*" && hash(&s.name.text) != hash(n))
     })
 }
 
@@ -898,5 +932,80 @@ mod tests {
         assert!(xml.contains("<_0xCCAB9307 n=\"30\">") && back.contains("<_0xCCAB9307 n=\"31\">"));
         assert_eq!(back.matches(item.lines().nth(1).unwrap().trim()).count(), 2, "the copy is there beside the original");
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// Each kind of path against a plain reading of what it means, on an XML with lists in lists and names as hashes.
+    #[test]
+    fn paths_find_the_same_as_a_plain_search() {
+        let h = |t: &str| format!("_0x{:08X}", joaat(t));
+        let item = |n: u32, name: &str, inner: &str| format!("<Item k=\"{}\"><{}>{name}</{}><Size>{}</Size>{inner}</Item>", n % 3, h("Name"), h("Name"), n % 4);
+        let list = |from: u32, inner: &str| format!("<List n=\"5\">{}<!-- c --></List>", (from..from + 5).map(|n| item(n, if n % 2 == 0 { "one" } else { "0x5F1C1A2B" }, inner)).collect::<String>());
+        let x = format!("<root><List>{}</List>{}<Other k=\"1\"> one </Other></root>", item(9, &h("two"), &list(0, &list(20, ""))), list(5, ""));
+        let doc = Doc::parse(&x).unwrap();
+        let mut all = Vec::new();
+        fn every<'a>(e: &'a El, p: Vec<usize>, all: &mut Vec<(Vec<usize>, &'a El)>) {
+            all.push((p.clone(), e));
+            for (i, k) in e.kids.iter().enumerate() {
+                if let Node::El(k) = k {
+                    every(k, [&p[..], &[i]].concat(), all);
+                }
+            }
+        }
+        every(&doc.top, Vec::new(), &mut all);
+        // the elements of `path`'s steps, each the slow way: every element of the document is tried under every one before
+        let plain = |steps: &[(bool, &str, &dyn Fn(usize, usize, &El) -> bool)]| -> Vec<Vec<usize>> {
+            let mut ctx = vec![Vec::new()];
+            for (deep, name, test) in steps {
+                let named = |e: &El| *name == "*" || same(name, &e.name);
+                ctx = all
+                    .iter()
+                    .filter(|(p, e)| {
+                        let Some((_, parent)) = p.split_last() else { return false };
+                        let under = ctx.iter().any(|c: &Vec<usize>| if *deep { parent.starts_with(c) } else { parent == &c[..] });
+                        let like: Vec<&Vec<usize>> = all.iter().filter(|(q, e)| q.split_last().is_some_and(|q| q.1 == parent) && named(e)).map(|a| &a.0).collect();
+                        under && named(e) && test(like.iter().position(|q| *q == p).unwrap(), like.len(), e)
+                    })
+                    .map(|a| a.0.clone())
+                    .collect();
+            }
+            ctx
+        };
+        let any = |_: usize, _: usize, _: &El| true;
+        let child = |e: &El, k: &str, v: &str| e.elements().any(|c| same(k, &c.name) && same(v, &c.text()));
+        let find = |p: &str| select(&doc, &parse_path(p).unwrap().0);
+        let cases: [(&str, Vec<Vec<usize>>); 12] = [
+            ("/root/List", plain(&[(false, "root", &any), (false, "List", &any)])),
+            ("//Item", plain(&[(true, "Item", &any)])),
+            ("//Item[2]", plain(&[(true, "Item", &|i, _, _| i == 1)])),
+            ("//Item[last()]", plain(&[(true, "Item", &|i, n, _| i + 1 == n)])),
+            ("//Item[@k]", plain(&[(true, "Item", &|_, _, e| e.attr("k").is_some())])),
+            ("//Item[@k='1']", plain(&[(true, "Item", &|_, _, e| e.attr("k") == Some("1"))])),
+            ("//Item[List]//Size", plain(&[(true, "Item", &|_, _, e| e.elements().any(|c| c.name == "List")), (true, "Size", &any)])),
+            ("//Item[Name='one']/Size", plain(&[(true, "Item", &|_, _, e| child(e, "Name", "one")), (false, "Size", &any)])),
+            ("//Item[Name='two']", plain(&[(true, "Item", &|_, _, e| child(e, "Name", "two"))])),
+            ("//*[text()='one']", plain(&[(true, "*", &|_, _, e| e.text() == "one")])),
+            ("//List//List//Item", plain(&[(true, "List", &any), (true, "List", &any), (true, "Item", &any)])),
+            ("//Nothing", Vec::new()),
+        ];
+        for (p, want) in cases {
+            assert_eq!(find(p), want, "{p}");
+            assert!(want.is_empty() == (p == "//Nothing"), "{p}");
+        }
+        // a test after a test counts what the first one left
+        let two = find("//Item[Name='one'][2]");
+        assert!(!two.is_empty() && two.iter().all(|p| child(doc.at(p), "Name", "one")), "{two:?}");
+        assert!(two.len() < find("//Item[Name='one']").len());
+    }
+
+    /// What is written has the text it was read from, also where a value holds what XML writes another way.
+    #[test]
+    fn values_are_written_as_xml_needs_them() {
+        let x = "<r a=\"&lt;&amp;&quot;'&gt;\"><b>&amp;amp; \"\u{e9}\" &lt;b&gt;&amp;</b><!-- <c> & --><d/><e k=\"\">\u{4e16}&gt;</e></r>";
+        let doc = Doc::parse(x).unwrap();
+        assert_eq!(doc.write(), x);
+        let mut s = String::new();
+        esc("a\"&", false, &mut s);
+        esc("a\"&", true, &mut s);
+        assert_eq!(s, "a\"&amp;a&quot;&amp;");
     }
 }
