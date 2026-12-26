@@ -3,19 +3,41 @@
 //! keeps how it found each name (a game file, or one of the [`RULES`]), which `names build --with-source`
 //! writes beside the list: names/vicerpf-names.tsv.gz in the repository is that file for Xbox 1.0.2.1.
 
-use crate::hash::name64;
+use crate::hash::{murmur3_lo, name64};
 use anyhow::{ensure, Context, Result};
+use rayon::prelude::*;
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::path::{Path, PathBuf};
 
 #[derive(Default)]
 pub struct Names {
-    by_hash: HashMap<u64, String>,
+    /// every name, lowercase, in one piece: a list has over a million, too many to allocate one by one
+    text: String,
+    /// where in `text` the name with a hash starts and how long it is
+    by_hash: HashMap<u64, (u32, u32), BuildHasherDefault<Hashed>>,
     /// how each name added by `add_how` was found: a game file or a rule of [`RULES`]
     how: HashMap<u64, String>,
     pub path: Option<PathBuf>,
     /// the list's file as it was just before `load` read it
     pub read: Option<Stamp>,
+}
+
+/// The hasher of keys that are a `name64` already: their bits are mixed, so they are taken as they are.
+#[derive(Default)]
+struct Hashed(u64);
+
+impl Hasher for Hashed {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, _: &[u8]) {
+        unreachable!("only u64 keys");
+    }
+    fn write_u64(&mut self, h: u64) {
+        self.0 = h;
+    }
 }
 
 /// A list's file as it was at one time: its length and when it was last written.
@@ -522,14 +544,19 @@ impl Names {
     pub fn load(path: Option<PathBuf>) -> Result<Names> {
         let mut n = Names { path: path.clone(), read: path.as_deref().and_then(Names::stamp), ..Names::default() };
         let Some(p) = path else { return Ok(n) };
-        let text = match std::fs::read_to_string(&p) {
+        let mut text = match std::fs::read_to_string(&p) {
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(n),
             Err(e) => return Err(e).with_context(|| format!("reading {}", p.display())),
         };
-        for line in text.lines() {
-            n.add(line.trim());
-        }
+        ensure!(u32::try_from(text.len()).is_ok(), "{} is too large for a name list", p.display());
+        text.make_ascii_lowercase();
+        let start = text.as_ptr() as usize;
+        let lines = text.par_lines().map(str::trim).filter(|l| !l.is_empty());
+        let found: Vec<_> = lines.map(|l| (murmur3_lo(l.as_bytes()), ((l.as_ptr() as usize - start) as u32, l.len() as u32))).collect();
+        n.by_hash.reserve(found.len());
+        n.by_hash.extend(found);
+        n.text = text;
         Ok(n)
     }
 
@@ -543,7 +570,22 @@ impl Names {
         if name.is_empty() {
             return false;
         }
-        self.by_hash.insert(name64(name), name.to_ascii_lowercase()).is_none()
+        let name = name.to_ascii_lowercase();
+        let end = u32::try_from(self.text.len() + name.len()).expect("a name list under 4 GB");
+        let place = (end - name.len() as u32, name.len() as u32);
+        match self.by_hash.entry(murmur3_lo(name.as_bytes())) {
+            Entry::Occupied(e) if at(&self.text, *e.get()) == name => return false,
+            Entry::Occupied(mut e) => {
+                e.insert(place);
+                self.text.push_str(&name);
+                false
+            }
+            Entry::Vacant(e) => {
+                e.insert(place);
+                self.text.push_str(&name);
+                true
+            }
+        }
     }
 
     /// `add`, keeping `how` the name was found when the list has no way for it yet.
@@ -582,11 +624,11 @@ impl Names {
     }
 
     pub fn get(&self, hash: u64) -> Option<&str> {
-        self.by_hash.get(&hash).map(String::as_str)
+        self.by_hash.get(&hash).map(|p| at(&self.text, *p))
     }
 
     pub fn all(&self) -> impl Iterator<Item = &str> {
-        self.by_hash.values().map(String::as_str)
+        self.by_hash.values().map(|p| at(&self.text, *p))
     }
 
     pub fn len(&self) -> usize {
@@ -594,7 +636,7 @@ impl Names {
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
-        let mut all: Vec<&str> = self.by_hash.values().map(String::as_str).collect();
+        let mut all: Vec<&str> = self.all().collect();
         all.sort_unstable();
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d)?;
@@ -661,6 +703,11 @@ pub const PART_STOPPED: &str = "the last run stopped before its end";
 pub const PART_DOWNLOAD: &str = "ViceViewerVI's list could not be downloaded";
 /// `Names::part`: the quick part is in the list, and the build goes on with the rest or has yet to.
 pub const PART_QUICK: &str = "the game's archives were not read yet";
+
+/// The name at `place` of a list's `text`.
+fn at(text: &str, place: (u32, u32)) -> &str {
+    &text[place.0 as usize..][..place.1 as usize]
+}
 
 fn beside(path: &Path, end: &str) -> PathBuf {
     let mut n = path.file_name().unwrap_or_default().to_os_string();
@@ -1158,6 +1205,41 @@ mod tests {
         n.save(&p).unwrap();
         let m = Names::load(Some(p)).unwrap();
         assert_eq!(m.get(0xb251_91f9_e85d_fda4), Some("data/version.txt"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A list written by hand: Windows line ends, spaces around a name, empty lines, a name twice in other
+    /// case, no line end after the last one. Names added later stand beside the ones of the file.
+    #[test]
+    fn a_list_reads_the_same_as_its_names_added_one_by_one() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-names-hand-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("names.txt");
+        let text = "Data/Version.txt\r\n\r\n  a b \t\ndata/version.TXT\n\u{a0}caf\u{c9}\u{a0}\n\n   \nLast_One";
+        std::fs::write(&p, text).unwrap();
+        let mut one = Names::default();
+        for l in text.lines() {
+            one.add(l.trim());
+        }
+        let sorted = |n: &Names| {
+            let mut v: Vec<String> = n.all().map(str::to_string).collect();
+            v.sort();
+            v
+        };
+        let mut n = Names::load(Some(p.clone())).unwrap();
+        assert_eq!(sorted(&n), ["a b", "caf\u{c9}", "data/version.txt", "last_one"]);
+        assert_eq!((sorted(&n), n.len()), (sorted(&one), one.len()));
+        let size = n.text.len();
+        assert!(!n.add("DATA/version.txt") && !n.add("") && n.text.len() == size);
+        assert!(n.add("New") && !n.add("new"));
+        for name in ["a b", "caf\u{c9}", "data/version.txt", "last_one", "new"] {
+            assert_eq!(n.get(name64(name)), Some(name));
+        }
+        assert_eq!((n.get(name64("b")), n.len()), (None, 5));
+        std::fs::write(&p, "").unwrap();
+        assert_eq!(Names::load(Some(p.clone())).unwrap().len(), 0);
+        std::fs::write(&p, b"ok\n\xff\n").unwrap();
+        assert!(Names::load(Some(p.clone())).is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
