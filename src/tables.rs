@@ -183,7 +183,7 @@ fn texts(d: &[u8]) -> Result<Vec<Text>> {
     let at = 0x10 + u32_at(d, 0x1C)? as usize;
     // the first column's cell: the key's joaat, the text's length, the text
     let size = (u16_at(d, 0x24)? >> 4) as usize;
-    ensure!(size >= 6, "rows of {size} bytes");
+    ensure!(size > 6, "rows of {size} bytes");
     (0..rows).map(|i| {
         let start = i.checked_mul(size).and_then(|o| at.checked_add(o)).with_context(|| format!("row {i} runs past the end"))?;
         let row = d.get(start..).and_then(|d| d.get(..size)).with_context(|| format!("row {i} runs past the end"))?;
