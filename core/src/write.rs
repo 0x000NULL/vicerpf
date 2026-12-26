@@ -193,6 +193,26 @@ pub fn cut_part(virt: usize, phys: usize, parts: impl IntoIterator<Item = (usize
     parts.into_iter().enumerate().find_map(|(i, (at, len))| cuts.iter().flatten().find(|&&c| at < c && c < at + len).map(|&c| (i, c)))
 }
 
+/// Refuses packed bytes that do not unpack (`from`) to `piece`, what went in: asked of all that is packed, before any of
+/// it is written.
+fn unpacks_to(mut from: impl std::io::Read, piece: &[u8]) -> Result<()> {
+    /// what is still to come
+    struct Left<'a>(&'a [u8]);
+    impl Write for Left<'_> {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.strip_prefix(b).ok_or_else(|| std::io::Error::other("other bytes"))?;
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut left = Left(piece);
+    std::io::copy(&mut from, &mut left).context("packed bytes do not unpack to what went in")?;
+    ensure!(left.0.is_empty(), "packed bytes unpack to {} bytes less than went in", left.0.len());
+    Ok(())
+}
+
 fn zlib(piece: &[u8]) -> Result<Vec<u8>> {
     let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
     z.write_all(piece)?;
@@ -216,6 +236,7 @@ fn pack(piece: &[u8], compress: bool) -> Result<(u8, Vec<u8>)> {
     if compress {
         let z = zlib(piece)?;
         if z.len() < piece.len() {
+            unpacks_to(flate2::read::ZlibDecoder::new(&z[..]), piece)?;
             return Ok((3, z));
         }
     }
@@ -827,7 +848,9 @@ fn in_place(exe: &Exe, a: &Archive, e: &crate::rpf::Entry, bytes: &[u8]) -> Resu
         let s = if e.size > e.stored {
             let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
             z.write_all(bytes)?;
-            z.finish()?
+            let z = z.finish()?;
+            unpacks_to(flate2::read::DeflateDecoder::new(&z[..]), bytes)?;
+            z
         } else {
             bytes.to_vec()
         };
@@ -864,6 +887,9 @@ fn in_place(exe: &Exe, a: &Archive, e: &crate::rpf::Entry, bytes: &[u8]) -> Resu
                 n => bail!("chunk {k} has codec {n}, which is not written yet"),
             };
             ensure!(s.len() <= c.stored as usize, "chunk {k} compresses to {} bytes, and it has {}", s.len(), c.stored);
+            if c.codec == 3 {
+                unpacks_to(flate2::read::ZlibDecoder::new(&s[..]), piece).with_context(|| format!("chunk {k}"))?;
+            }
             Ok(Some(s))
         })?;
         for ((_, span, _), s) in places.into_iter().zip(packed) {
@@ -2043,6 +2069,33 @@ mod tests {
             assert!(serialize(&toc, h, &cols, 2, &long, &[0x1000], &[], None).is_err(), "a length of 0x{past:X} in column {kind:016x}");
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Packed bytes with one byte changed are refused, unless they still unpack to the same (a copy from further back can);
+    /// so are those of other or longer contents.
+    #[test]
+    fn a_packed_piece_with_one_byte_changed_is_refused() {
+        let piece: Vec<u8> = (0..3000u32).map(|i| (i / 3 % 251) as u8 ^ (i.wrapping_mul(2654435761) >> 30) as u8).collect();
+        let ok = |z: &[u8], p: &[u8]| unpacks_to(flate2::read::ZlibDecoder::new(z), p).is_ok();
+        let same = |z: &[u8]| {
+            let mut out = Vec::new();
+            std::io::Read::read_to_end(&mut flate2::read::ZlibDecoder::new(z), &mut out).is_ok() && out == piece
+        };
+        for z in [zlib(&piece).unwrap(), tight_zlib(&piece, 1).unwrap(), tight_zlib(&piece, 15).unwrap()] {
+            assert!(ok(&z, &piece));
+            let mut refused = 0;
+            for i in 0..z.len() {
+                let mut bad = z.clone();
+                bad[i] ^= 0xFF;
+                assert_eq!(ok(&bad, &piece), same(&bad), "byte {i} of {}", z.len());
+                refused += !ok(&bad, &piece) as usize;
+            }
+            assert!(refused * 100 > z.len() * 99, "{refused} of {}", z.len());
+            assert!(!ok(&z[..z.len() - 5], &piece) && !ok(&z, &piece[..2999]) && !ok(&z, &[&piece[..], &[0]].concat()));
+            let mut other = piece.clone();
+            other[1500] ^= 1;
+            assert!(!ok(&z, &other));
+        }
     }
 
     /// Pieces made side by side come out in order, and the first one in order that fails gives the error.
