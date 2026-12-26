@@ -471,6 +471,8 @@ fn plan_edits(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits) -> Re
     let rsc_of: HashMap<Option<u8>, Vec<u8>> = a.entries.iter().zip(&raws).filter_map(|(e, r)| Some((e.ty, r.iter().find(|x| x.0 == COL_LOC_RSC)?.1.clone()))).collect();
     // how the archive stores each type (entries taken out count too: a new archive made from this one stores as it does): its first file form, else Resource when all are resources
     let mut typed: HashMap<Option<u8>, Form> = HashMap::new();
+    // the first entry of each type stored without a chunk table, not a resource: an added one starts with as many zeros
+    let mut whole: HashMap<Option<u8>, (&crate::rpf::Entry, Form)> = HashMap::new();
     let chunk4 = a.entries.iter().any(|e| e.chunk_fmt == 4);
     for ((e, mut raw), c) in a.entries.iter().zip(raws).zip(picked) {
         let align = (1u64 << e.offset.trailing_zeros().min(16)).max(16);
@@ -478,6 +480,9 @@ fn plan_edits(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits) -> Re
         let f = typed.entry(e.ty).or_insert(form);
         if matches!(f, Form::Resource(_)) {
             *f = form;
+        }
+        if matches!(form, Form::Plain | Form::Deflate) {
+            whole.entry(e.ty).or_insert((e, form));
         }
         if edits.delete.iter().any(|k| hit(k, e)) {
             ensure!(c.is_none(), "{}: entry {:016x} is both replaced and taken out", a.label, e.name);
@@ -497,7 +502,8 @@ fn plan_edits(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits) -> Re
             Some(c) => {
                 let form = collision_row(&mut raw, &c, form, chunk4, &has).with_context(|| format!("{}: entry {:016x}", a.label, e.name))?;
                 ensure!(c.virt.is_none() || matches!(form, Form::Resource(_)), "{}: entry {:016x} is stored as an ordinary file, not as a resource: give the plain file, without an RSC8 or VRES header", a.label, e.name);
-                items.push(new_item(raw, c, form, &has, align).with_context(|| format!("{}: entry {:016x}", a.label, e.name))?)
+                let item = new_item(raw, c, form, &has, align).and_then(|it| behind_zeros(it, form, a, Some((e, form))));
+                items.push(item.with_context(|| format!("{}: entry {:016x}", a.label, e.name))?)
             }
         }
     }
@@ -507,6 +513,10 @@ fn plan_edits(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits) -> Re
     for c in added {
         let name = c.name;
         let bounds = c.ty == Some(TYPE_BOUNDS); // collision_row gives it its form and location
+        let old = match edits.like.iter().find(|l| l.0 == (c.name, c.ty)) {
+            Some(l) => a.entries.iter().find(|e| hit(&l.1, e)).zip(likes.get(&l.0).map(|x| x.1)),
+            None => whole.get(&c.ty).copied(),
+        };
         let like = likes.remove(&(c.name, c.ty));
         let ext = || c.ty.map_or("untyped".into(), |t| exe.ext(t).map_or(format!("type {t}"), |x| format!(".{x}")));
         let form = match typed.get(&c.ty) {
@@ -554,7 +564,8 @@ fn plan_edits(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits) -> Re
             }
         }
         let form = collision_row(&mut raw, &c, form, chunk4, &has).with_context(|| format!("{}: entry {name:016x}", a.label))?;
-        items.push(new_item(raw, c, form, &has, 0x1000).with_context(|| format!("{}: entry {name:016x}", a.label))?);
+        let item = new_item(raw, c, form, &has, 0x1000).and_then(|it| behind_zeros(it, form, a, old));
+        items.push(item.with_context(|| format!("{}: entry {name:016x}", a.label))?);
     }
     in_table_order(exe, &mut items);
     let hashes = set_textures(a, &toc, &mut items, &edits.textures).with_context(|| format!("{}: a model's texture list", a.label))?;
@@ -1139,6 +1150,22 @@ fn new_item(mut raw: RawValues, c: Change, form: Form, has: &dyn Fn(u64) -> bool
         raw.push((COL_CHUNKS, v));
     }
     Ok(Item { raw, src: Err(stored), size, ty: c.ty, align: alignment })
+}
+
+/// `it`, stored in `form`, behind as many zero bytes as the entry `old` starts with (the one it replaces, or one the archive
+/// has): the PS5's entries without a chunk table start with 16, the Xbox build's with none. A resource has its own.
+fn behind_zeros(mut it: Item, form: Form, a: &Archive, old: Option<(&crate::rpf::Entry, Form)>) -> Result<Item> {
+    let lead = match old {
+        // one stored as it is shows them in its sizes
+        Some((e, Form::Plain)) if e.stored < e.size + LEAD as u64 => 0,
+        Some((e, Form::Plain | Form::Deflate)) if matches!(form, Form::Plain | Form::Deflate) => crate::rpf::lead(e, &a.read_raw(e)?)?,
+        _ => 0,
+    };
+    if let (Err(stored), true) = (&mut it.src, lead > 0) {
+        stored.splice(0..0, vec![0; lead]);
+        ensure!(form != Form::Deflate || (stored.len() as u64) < it.size, "contents that deflate does not shrink cannot replace a deflate-stored entry");
+    }
+    Ok(it)
 }
 
 /// The rows of columns `js`, whose values start at `base` in the TOC, then their out-of-line data in
@@ -2308,11 +2335,14 @@ mod tests {
         let cols = [(COL_LOC, 24), (COL_NAME, 8), (COL_LOC_RSC, 20)];
         let mut deflated = item(4, Some(9), vec![loc(COL_LOC, 9, 0, 0, true)], &[9; 1000], Form::Deflate);
         deflated.src = Err([vec![0; 16], deflated.src.err().unwrap()].concat());
+        let mut led = item(5, Some(11), vec![loc(COL_LOC, 11, 0, 0, false)], b"behind zeros", Form::Plain);
+        led.src = Err([vec![0; 16], led.src.err().unwrap()].concat());
         let items = vec![
             item(1, Some(5), vec![loc(COL_LOC_RSC, 5, 0x40, 0x20, false)], &[1; 0x60], Form::Resource(0)),
             item(2, Some(5), vec![loc(COL_LOC_RSC, 5, 0x20, 0x10, false)], &[2; 0x30], Form::Resource(0)),
             item(3, Some(7), vec![loc(COL_LOC, 7, 0, 0, false)], b"file", Form::Plain),
             deflated,
+            led,
         ];
         synthetic(&p0, &cols, 0, items, &[], &[]);
         let a = Archive::open(&exe, &p0).unwrap();
@@ -2337,6 +2367,23 @@ mod tests {
         let read = |a: &Archive, n: u64| a.read(&exe, &find(a, n)).unwrap();
         assert_eq!((read(&b, 3), read(&b, 4), read(&b, 11)), (b"file".to_vec(), vec![9; 1000], b"another".to_vec()));
         assert_eq!(b.read_raw(&find(&b, 11)).unwrap().len(), 16);
+
+        // files too start with the zeros the entry they replace has, or for an added one those the archive has of its type
+        let mut out = Vec::new();
+        let zeros = [vec![0; 0x20], b"a file".to_vec()].concat();
+        let changes = vec![change(4, 9, vec![6; 1000], None), change(5, 11, zeros.clone(), None), change(13, 11, zeros.clone(), None), change(14, 9, b"like".to_vec(), None), change(3, 7, zeros.clone(), None)];
+        let like = Edits { like: vec![((14, Some(9)), (4, Some(9)))], ..Default::default() };
+        rebuild_edits(&exe, &a, changes, &like, &mut out).unwrap();
+        std::fs::write(&p1, out).unwrap();
+        let b = Archive::open(&exe, &p1).unwrap();
+        for (n, bytes, stored) in [(4, vec![6; 1000], None), (5, zeros.clone(), Some(64)), (13, zeros.clone(), Some(64)), (14, b"like".to_vec(), Some(32)), (3, zeros, Some(48))] {
+            let e = find(&b, n);
+            let raw = b.read_raw(&e).unwrap();
+            assert_eq!((b.read(&exe, &e).unwrap(), &raw[..16]), (bytes, &[0; 16][..]), "{n}");
+            assert!(stored.is_none_or(|s| s == raw.len()), "{n}: {}", raw.len());
+        }
+        // 16 zeros are no gain any more: a stream that is only just smaller
+        assert!(check(&exe, &a, vec![change(4, 9, vec![6; 20], None)]).is_err());
 
         // one like an entry there
         let mut out = Vec::new();

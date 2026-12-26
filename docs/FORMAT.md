@@ -647,8 +647,10 @@ none in that field. The 39 without a label are vehicle weapons, animals and kind
   type in the archive is a resource, and the message names the archive and why. An added nested archive
   (type 0), or an added file in an archive without a chunk column, is stored as it is.
 - A resource in an archive without a chunk column, as the PS5's `.pkit` entries are, is 16 zero bytes and
-  then its contents, virtual block first: added and replaced ones are written so. A write in place keeps
-  the zeros an entry starts with, also those before a deflate stream.
+  then its contents, virtual block first: added and replaced ones are written so. A file stored without a
+  chunk table (as it is, or as a deflate stream) gets the zeros the entry it replaces starts with, and an
+  added one those of the entry it is like, or of the archive's first such entry of its type. A write in
+  place keeps the zeros an entry starts with. Nobody has tried any of this on a PS5.
 - Layout: each entry keeps its own old alignment (up to 64 KiB); a new one is aligned to 4 KiB. After
   that, an entry that does not fit in what is left of its 4 KiB page is aligned to 4096 (Placement of
   entries).
