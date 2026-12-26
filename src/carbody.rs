@@ -427,6 +427,38 @@ struct Sorted {
     flat: usize,
     /// The car's extra parts, by the job they are in.
     extras: [BTreeSet<String>; 4],
+    /// Triangles of lamps that are with the glass.
+    clear: usize,
+}
+
+impl Sorted {
+    /// Puts the lamps that are not on `bone` with the glass. The double's far file has only its tail lamp in the lamps'
+    /// geometry, and that takes no other bone.
+    fn only_lamps_on(&mut self, bone: &str) {
+        let [_, _, glass, lamps] = &mut self.jobs;
+        let on = |t: &[u32; 3]| t.iter().all(|&v| lamps.names[lamps.bones[v as usize] as usize] == bone);
+        let (stay, go): (Vec<_>, Vec<_>) = lamps.triangles.iter().copied().partition(|t| on(t));
+        if go.is_empty() {
+            return;
+        }
+        let first = glass.positions.len() as u32;
+        let places: Vec<u16> = lamps.names.iter().map(|n| {
+            let at = glass.names.iter().position(|g| g == n).unwrap_or_else(|| {
+                glass.names.push(n.clone());
+                glass.names.len() - 1
+            });
+            at as u16
+        }).collect();
+        glass.positions.extend(&lamps.positions);
+        glass.normals.extend(&lamps.normals);
+        glass.uvs.extend(&lamps.uvs);
+        glass.bones.extend(lamps.bones.iter().map(|&b| places[b as usize]));
+        glass.triangles.extend(go.iter().map(|t| t.map(|v| first + v)));
+        self.clear = go.len();
+        lamps.triangles = stay;
+        let extras = self.extras[LAMPS].clone();
+        self.extras[GLASS].extend(extras);
+    }
 }
 
 /// The extra part (`extra_1` and so on) that bone `i` belongs to.
@@ -989,6 +1021,8 @@ struct Level {
     wheels: usize,
     flat: usize,
     extras: [BTreeSet<String>; 4],
+    /// Triangles of lamps that are with the glass.
+    clear: usize,
 }
 
 /// How far in front of the car's lamps the covers go, in metres.
@@ -1486,6 +1520,13 @@ fn convert(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, stock: Vec<(V
         } else {
             None
         };
+        // the bone all lamps have to be on, where the donor's geometry for them follows one bone as a whole
+        let lamp = {
+            let (d, virt) = &files[slot.file];
+            let r = R { d, virt: *virt };
+            let whole = slot.jobs[LAMPS].iter().find_map(|&at| carwrite::whole_bone(&r, geometry(&r, slot.level, at).ok()?));
+            whole.and_then(|w| all[slot.file].get(w as usize)).map(|b| b.name.as_str())
+        };
         // whether these go into one geometry with the wheels. Only the far file asks for that
         let fits_with = |cuts: &[&Cut]| slot.file != 2 || fits(&wheels.iter().chain(cuts.iter().flat_map(|c| &c.meshes)).collect::<Vec<_>>());
         // the far file has the trim in the paint's geometry
@@ -1499,7 +1540,13 @@ fn convert(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, stock: Vec<(V
         let mut order: VecDeque<(usize, bool)> = SOURCES[s].iter().map(|&k| (k, false)).collect();
         while let Some((k, less)) = order.pop_front() {
             let Some((body, parts)) = source(k).filter(|s| !s.1.is_empty()) else { continue };
-            let by_job = |edges| sort(body, parts, &fit, &names, &spare, slot.shaders[LAMPS] == COVERS, edges);
+            let by_job = |edges| {
+                let mut sorted = sort(body, parts, &fit, &names, &spare, slot.shaders[LAMPS] == COVERS, edges);
+                if let Some(bone) = lamp {
+                    sorted.only_lamps_on(bone);
+                }
+                sorted
+            };
             let mut sorted = by_job(true);
             let mut paint = cut(&sorted.jobs[PAINT], &small, most(PAINT));
             // what the far file has room for depends on its trim too
@@ -1553,6 +1600,10 @@ fn convert(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, stock: Vec<(V
             }
             let mut jobs: [Cut; 4] = std::array::from_fn(|j| if j == PAINT { Cut::default() } else { cut(&sorted.jobs[j], &small, most(j)) });
             jobs[PAINT] = paint;
+            // the lamps that are with the glass bring the room with them that the others don't need
+            if let Some(far) = far.as_mut().filter(|_| sorted.clear > 0) {
+                far[GLASS] = 2 * FAR_SMALL - all(&jobs[LAMPS]).min(FAR_SMALL);
+            }
             // what the donor has no room for would be holes, so all of it is made lighter
             for j in [TRIM, GLASS, LAMPS] {
                 let whole = jobs[j].rest == 0 && far.is_none_or(|f| jobs[j].vertices() <= f[j]) && (j != TRIM || fits_with(&[&jobs[PAINT], &jobs[TRIM]]));
@@ -1561,7 +1612,7 @@ fn convert(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, stock: Vec<(V
                     jobs[j] = cut;
                 }
             }
-            let mut tried = Level { from: Some(k), lighter: made, others: sorted.others, wheels: sorted.wheels, flat: sorted.flat, extras: sorted.extras, ..Level::default() };
+            let mut tried = Level { from: Some(k), lighter: made, others: sorted.others, wheels: sorted.wheels, flat: sorted.flat, extras: sorted.extras, clear: sorted.clear, ..Level::default() };
             let (blocks, virt) = &mut files[slot.file];
             fill(blocks, *virt, slot, donor.tinted, &jobs, &mut tried).with_context(|| format!("{}{} level {}", donor.name, ENDS[slot.file], slot.level))?;
             if tried.from.is_none() {
@@ -1790,9 +1841,12 @@ fn looks(donor: &Donor, done: &Done, roof: bool) -> Vec<String> {
             let why = if slot.file == 2 { "are too many for the far file" } else { "don't fit" };
             out.push(format!("{at}: {had} triangles of {} {why}, so it was made with {has}. That is a little rougher", JOBS[j]));
         }
+        if level.clear > 0 && level.written[GLASS] > 0 {
+            out.push(format!("{at}: {} triangles of the lamps look like glass, as the {}'s own lamps there are only its tail lamp", level.clear, donor.name));
+        }
         // a windscreen that goes away a few metres off is easy to see, and what could not be written is listed as left out
         for j in [GLASS, LAMPS] {
-            let gone = level.written[j] == 0 && !level.left.iter().any(|l| l.0.starts_with(JOBS[j]));
+            let gone = level.written[j] == 0 && (j != LAMPS || level.clear == 0) && !level.left.iter().any(|l| l.0.starts_with(JOBS[j]));
             if gone && done.levels.iter().any(|l| l.written[j] > 0) {
                 out.push(format!("{at} has no {}: {} of the original has none", JOBS[j], SOURCE_NAMES[from]));
             }
@@ -3047,6 +3101,40 @@ mod tests {
         assert_eq!(other_side("brakelight_glass_m"), "brakelight_glass_m");
     }
 
+    /// Where the lamps' geometry follows the tail lamp's bone as a whole, the other lamps go to the glass.
+    #[test]
+    fn the_other_lamps_go_to_the_glass() {
+        let soup = |names: [&str; 2], bones: Vec<u16>, triangles: Vec<[u32; 3]>| Soup {
+            positions: (0..bones.len()).map(|v| [v as f64, 0.0, 0.0]).collect(),
+            normals: vec![[0.0, 0.0, 1.0]; bones.len()],
+            uvs: vec![[0.0; 2]; bones.len()],
+            bones,
+            names: names.map(str::to_string).to_vec(),
+            triangles,
+        };
+        let new = || {
+            let mut s = Sorted::default();
+            s.jobs[GLASS] = soup(["windscreen", "bodyshell"], vec![0; 3], vec![[0, 1, 2]]);
+            // the last one has a corner on each bone
+            s.jobs[LAMPS] = soup(["bodyshell", "taillight_l_glass"], vec![1, 1, 1, 0, 0, 0], vec![[0, 1, 2], [3, 4, 5], [2, 3, 4]]);
+            s.extras[LAMPS].insert("extra_2".to_string());
+            s
+        };
+        let mut s = new();
+        s.only_lamps_on("taillight_l_glass");
+        assert_eq!((&s.jobs[LAMPS].triangles[..], s.clear), (&[[0, 1, 2]][..], 2));
+        let glass = &s.jobs[GLASS];
+        assert_eq!(glass.triangles, [[0, 1, 2], [6, 7, 8], [5, 6, 7]]);
+        let on: Vec<&str> = glass.triangles.iter().flatten().map(|&v| glass.names[glass.bones[v as usize] as usize].as_str()).collect();
+        assert_eq!(on, ["windscreen", "windscreen", "windscreen", "bodyshell", "bodyshell", "bodyshell", "taillight_l_glass", "bodyshell", "bodyshell"]);
+        assert_eq!((glass.positions[6], glass.normals.len(), glass.uvs.len()), ([3.0, 0.0, 0.0], 9, 9));
+        assert!(s.extras[GLASS].contains("extra_2"));
+        // a lamp geometry on a bone the car has no lamp on gets nothing
+        let mut s = new();
+        s.only_lamps_on("headlight_l");
+        assert_eq!((s.jobs[LAMPS].triangles.len(), s.jobs[GLASS].triangles.len(), s.clear), (0, 4, 3));
+    }
+
     #[test]
     fn lamps_get_the_donors_coloured_covers() {
         let mut stock = donor();
@@ -3064,6 +3152,14 @@ mod tests {
             r.v(g + 0x40).and_then(|o| r.v(o)).and_then(|o| r.p(o + 0x18)).unwrap() + 2
         };
         stock[flags..flags + 2].copy_from_slice(&0xE000u16.to_le_bytes());
+        let whole = |d: &[u8]| {
+            let r = R { d, virt: JOINTED };
+            [0, 1].map(|i| carwrite::whole_bone(&r, geometry(&r, 0, (0, i)).unwrap()))
+        };
+        assert_eq!(whole(&stock), [Some(0), None]);
+        let mut other = stock.clone();
+        other[flags..flags + 2].copy_from_slice(&0xE02Cu16.to_le_bytes());
+        assert_eq!(whole(&other), [Some(22), None]);
         // the kind of lamp and the glass of the three vertices on the glass bone: the second one is the red tail lamp
         for (stream, byte, values) in [(24, 2, [255, 5, 5, 5]), (25, 0, [14, 14, 2, 14])] {
             let decl = 0x900;

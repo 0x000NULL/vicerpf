@@ -102,8 +102,7 @@ pub fn write(data: &[u8], virt: usize, at: Place, mesh: &Mesh, keep: bool) -> Re
 
     // the entry's own meshlets
     let flags = r.u16(md + 2)?;
-    // a geometry without bones is written like one that follows bone 0 as a whole, but has no bone table
-    let whole = (flags >> 13 == 7).then_some(flags >> 1 & 0xFFF).or((flags == NO_BONES).then_some(0));
+    let whole = whole(flags);
     ensure!(whole.is_some() || matches!(flags, 0xC000 | 0xC002), "meshlet flags 0x{flags:04x} are not handled");
 
     // the streams
@@ -343,6 +342,18 @@ pub(crate) fn check(mesh: &Mesh) -> Result<()> {
         ensure!(t[0] != t[1] && t[1] != t[2] && t[2] != t[0], "triangle {i} names a vertex twice");
     }
     Ok(())
+}
+
+/// The bone a geometry with these meshlet flags follows as a whole. One without bones is written like one that follows bone
+/// 0, but has no bone table.
+fn whole(flags: u16) -> Option<u16> {
+    (flags >> 13 == 7).then_some(flags >> 1 & 0xFFF).or((flags == NO_BONES).then_some(0))
+}
+
+/// The bone the geometry at `g` follows as a whole. `write` puts nothing on another bone there.
+pub(crate) fn whole_bone(r: &R, g: usize) -> Option<u16> {
+    let meshlets = r.v(g + 0x40).and_then(|o| r.v(o)).and_then(|o| r.p(o + 0x18))?;
+    r.u16(meshlets + 2).ok().and_then(whole)
 }
 
 /// The number of the bone each vertex of the mesh follows. `whole` is the bone of a geometry that follows one bone

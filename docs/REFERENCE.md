@@ -1812,6 +1812,8 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   handlebars and swingarm can sit a few cm off. All of the bike's extras show at once, and its badges and decals are
   missing. Two bikes made this way have been driven in the game. An earlier build of one stood on its nose
   the first time it was spawned, and that is not fixed yet.
+- From far away only the tail lamp of a bike is a lamp, as on the stock `double`. Its other lamps look like glass there.
+  They bring the glass there the vertices with them that the tail lamp leaves of its 1,000.
 - `--name` gives the files a new name, for a car added next to the donor. That car needs metadata of its own, and this
   command does not write it.
 - The car is sized by its wheelbase. The donor's wheels then go where the car has its own, with the radius and width of the
