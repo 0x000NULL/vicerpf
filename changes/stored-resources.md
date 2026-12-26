@@ -1,0 +1,1 @@
+Fixed: a resource could not be added or replaced in an archive that stores its resources whole, as the PS5 build's `.pkit` archives do, so `ped copy` on a PS5 folder stopped with "is given as a resource" (#22). `patch` also keeps the 16 zero bytes such an entry starts with. This is about the files only: nothing here was run on a PS5.

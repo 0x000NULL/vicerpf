@@ -262,19 +262,38 @@ pub fn chunk_word(c: &Chunk, fmt: u8, at: u64) -> Result<u64> {
     })
 }
 
-/// The whole 16-byte blocks of zeros `data` starts with: an unchunked deflate entry's lead (no deflate stream starts
-/// with 16 zeros).
 /// The zero lead of a stored entry of `size` bytes whose stored `data` is longer: at most its excess, in whole 16s.
 fn stored_lead(data: &[u8], size: u64) -> usize {
     zero_lead(data).min(data.len().saturating_sub(size as usize) & !15)
 }
 
+/// The whole 16-byte blocks of zeros `data` starts with: an unchunked deflate entry's lead (no deflate stream starts
+/// with 16 zeros).
 fn zero_lead(data: &[u8]) -> usize {
     let mut pos = 0;
     while data.get(pos..pos + 16).is_some_and(|b| b.iter().all(|&x| x == 0)) {
         pos += 16;
     }
     pos
+}
+
+/// How many zero bytes come before the contents of `e` in its stored bytes `data`; the cipher's stripes and counter
+/// start after them.
+pub(crate) fn lead(e: &Entry, data: &[u8]) -> Result<usize> {
+    // Some entries carry zero bytes ahead of their chunks (16 in those seen): the chunks end the stored data.
+    if !e.chunks.is_empty() {
+        let chunked: usize = e.chunks.iter().map(|c| c.stored as usize + c.pad as usize).sum();
+        return data.len().checked_sub(chunked).context("chunks larger than the stored data");
+    }
+    // An unchunked deflate entry may lead with zero bytes too (16 on PS5: 598,184 of them in 01.002.001; none on
+    // Xbox): a deflate stream can't start with 16 zeros (a stored block whose length and its complement are both
+    // 0), so whole zero blocks at the start are the lead.
+    if e.size > e.stored {
+        return Ok(zero_lead(data));
+    }
+    // A stored (not deflated) entry leads with them too on PS5: it shows as 16 or more stored bytes past the
+    // size, where padding to 16 leaves fewer. The lead can't be longer than that excess.
+    Ok(if e.stored - e.size >= 16 { stored_lead(data, e.size) } else { 0 })
 }
 
 impl Archive {
@@ -366,21 +385,7 @@ impl Archive {
     /// The entry's bytes: decrypted and decompressed.
     pub fn read(&self, exe: &Exe, e: &Entry) -> Result<Vec<u8>> {
         let mut data = self.read_raw(e)?;
-        // Some entries carry zero bytes ahead of their chunks (16 in those seen): the chunks end the stored
-        // data, and the cipher's stripes and counter start with them.
-        let chunked: usize = e.chunks.iter().map(|c| c.stored as usize + c.pad as usize).sum();
-        let mut pos = if e.chunks.is_empty() { 0 } else { data.len().checked_sub(chunked).context("chunks larger than the stored data")? };
-        // An unchunked deflate entry may lead with zero bytes too (16 on PS5: 598,184 of them in 01.002.001; none on
-        // Xbox): a deflate stream can't start with 16 zeros (a stored block whose length and its complement are both
-        // 0), so whole zero blocks at the start are the lead, and the stream and the cipher's counter start after it.
-        if e.chunks.is_empty() && e.size > e.stored {
-            pos = zero_lead(&data);
-        }
-        // A stored (not deflated) entry leads with them too on PS5: it shows as 16 or more stored bytes past the
-        // size, where padding to 16 leaves fewer. The lead can't be longer than that excess.
-        if e.chunks.is_empty() && e.stored >= e.size + 16 {
-            pos = stored_lead(&data, e.size);
-        }
+        let mut pos = lead(e, &data)?;
         if let Some(c) = &e.cipher {
             let key = exe.key(c.key, MAGIC_ENC)?;
             if let Some(first) = e.chunks.first().filter(|c| c.codec == 3) {

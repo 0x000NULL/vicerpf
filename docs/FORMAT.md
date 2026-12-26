@@ -645,7 +645,10 @@ none in that field. The 39 without a label are vehicle weapons, animals and kind
 - An added entry never takes the deflate form: it gets the archive's chunk form. A type whose entries
   are files and resources takes the first file form; the add is refused only when every entry of that
   type in the archive is a resource, and the message names the archive and why. An added nested archive
-  (type 0), or an added entry in an archive without a chunk column, is stored as it is.
+  (type 0), or an added file in an archive without a chunk column, is stored as it is.
+- A resource in an archive without a chunk column, as the PS5's `.pkit` entries are, is 16 zero bytes and
+  then its contents, virtual block first: added and replaced ones are written so. A write in place keeps
+  the zeros an entry starts with, also those before a deflate stream.
 - Layout: each entry keeps its own old alignment (up to 64 KiB); a new one is aligned to 4 KiB. After
   that, an entry that does not fit in what is left of its 4 KiB page is aligned to 4096 (Placement of
   entries).

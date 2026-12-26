@@ -123,7 +123,8 @@ enum Form {
     /// larger than 64 KB is refused
     Chunks(u8),
     /// 16 zero bytes, then a chunk per piece of each memory block, zlib or stored, under descriptors of
-    /// this format: 2, or 4 in those eight archives
+    /// this format: 2, or 4 in those eight archives. 0 is one stored whole after the 16 bytes, with no chunk table: the
+    /// PS5's archives without a chunk column have those
     Resource(u8),
 }
 
@@ -511,9 +512,10 @@ fn plan_edits(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits) -> Re
         let form = match typed.get(&c.ty) {
             _ if bounds => Form::Plain,
             // given as a resource and like one: stored as that one is, also where another of the type is a file
-            _ if c.virt.is_some() && has(COL_CHUNKS) && matches!(like, Some((_, Form::Resource(_)))) => like.as_ref().unwrap().1,
+            _ if c.virt.is_some() && matches!(like, Some((_, Form::Resource(_)))) => like.as_ref().unwrap().1,
             _ if matches!(like, Some((_, Form::Plain | Form::Chunks(_)))) => like.as_ref().unwrap().1,
-            _ if c.ty == Some(0) || !has(COL_CHUNKS) => Form::Plain,
+            // without a chunk column a file is stored whole, and so is a resource (below), as in a PS5 archive of .pkit files
+            f if c.ty == Some(0) || !has(COL_CHUNKS) && !matches!(f, Some(Form::Resource(_))) => Form::Plain,
             // never a deflate stream: the game goes by the flag in the location, which is a new one here and has it 0
             _ if matches!(like, Some((_, Form::Deflate))) => chunked,
             // a resource takes the location of one of its type (its flags are one value per type), with the
@@ -835,11 +837,7 @@ fn in_place(exe: &Exe, a: &Archive, e: &crate::rpf::Entry, bytes: &[u8]) -> Resu
     let was = a.read(exe, e)?;
     let mut old = a.read_raw(e)?;
     let mut data = vec![0u8; old.len()];
-    let mut lead = 0;
-    let chunked: usize = e.chunks.iter().map(|c| (c.stored + c.pad) as usize).sum();
-    if !e.chunks.is_empty() {
-        lead = old.len().checked_sub(chunked).context("chunks larger than the stored data")?;
-    }
+    let lead = crate::rpf::lead(e, &old)?;
     let cipher = match &e.cipher {
         Some(ci) => Some((exe.key(ci.key, crate::exe::MAGIC_ENC)?, ci)),
         None => None,
@@ -858,8 +856,8 @@ fn in_place(exe: &Exe, a: &Archive, e: &crate::rpf::Entry, bytes: &[u8]) -> Resu
         } else {
             bytes.to_vec()
         };
-        ensure!(s.len() <= data.len(), "it takes {} bytes stored, and the entry has {}", s.len(), data.len());
-        data[..s.len()].copy_from_slice(&s);
+        ensure!(s.len() <= data.len() - lead, "it takes {} bytes stored, and the entry has {}", s.len(), data.len() - lead);
+        data[lead..lead + s.len()].copy_from_slice(&s);
     } else {
         data[..lead].copy_from_slice(&old[..lead]);
         let (mut pos, mut at) = (lead, 0);
@@ -906,6 +904,8 @@ fn in_place(exe: &Exe, a: &Archive, e: &crate::rpf::Entry, bytes: &[u8]) -> Resu
     if let Some((key, ci)) = cipher {
         crate::crypto::ctr_stripes(exe.enc(), key, &ci.iv, &mut data[lead..], ci.stripes);
     }
+    // zeros the new contents start with must not read as more of the lead
+    ensure!(crate::rpf::lead(e, &data)? == lead, "its new contents start with zeros that read as part of the {lead} before them");
     Ok(data)
 }
 
@@ -1096,10 +1096,14 @@ fn new_item(mut raw: RawValues, c: Change, form: Form, has: &dyn Fn(u64) -> bool
         Form::Resource(fmt) => {
             let r = raw.iter_mut().find(|r| r.0 == COL_LOC_RSC).context("a resource without a resource location")?;
             let virt = resource_words(&mut r.1, size, c.virt)?;
-            ensure!(has(COL_CHUNKS), "a resource in an archive without a chunk column");
-            let (data, t) = resource_chunks(&c.bytes, virt as usize, fmt, !c.raw)?;
-            table = Some((t, fmt));
-            data
+            if fmt == 0 {
+                raw_stored(&c.bytes, virt)?
+            } else {
+                ensure!(has(COL_CHUNKS), "a resource in an archive without a chunk column");
+                let (data, t) = resource_chunks(&c.bytes, virt as usize, fmt, !c.raw)?;
+                table = Some((t, fmt));
+                data
+            }
         }
         Form::Chunks(fmt) if has(COL_CHUNKS) => {
             let (data, t) = file_chunks(&c.bytes, fmt, !c.raw)?;
@@ -2290,6 +2294,74 @@ mod tests {
                 assert!(own == Some(vec![was as u8; 8]) || own.is_none() && new.contains(&e.name), "{i}: {}: {own:?}", e.name);
             }
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The PS5's archives of .pkit files have resources and no chunk column: each lies whole behind 16 zero bytes. One
+    /// is added, replaced and written in place so, and a file stays a file.
+    #[test]
+    fn resources_without_a_chunk_column_are_stored_whole() {
+        let exe = Exe::empty();
+        let dir = std::env::temp_dir().join(format!("vicerpf-whole-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (p0, p1) = (dir.join("0.rpf"), dir.join("1.rpf"));
+        let cols = [(COL_LOC, 24), (COL_NAME, 8), (COL_LOC_RSC, 20)];
+        let mut deflated = item(4, Some(9), vec![loc(COL_LOC, 9, 0, 0, true)], &[9; 1000], Form::Deflate);
+        deflated.src = Err([vec![0; 16], deflated.src.err().unwrap()].concat());
+        let items = vec![
+            item(1, Some(5), vec![loc(COL_LOC_RSC, 5, 0x40, 0x20, false)], &[1; 0x60], Form::Resource(0)),
+            item(2, Some(5), vec![loc(COL_LOC_RSC, 5, 0x20, 0x10, false)], &[2; 0x30], Form::Resource(0)),
+            item(3, Some(7), vec![loc(COL_LOC, 7, 0, 0, false)], b"file", Form::Plain),
+            deflated,
+        ];
+        synthetic(&p0, &cols, 0, items, &[], &[]);
+        let a = Archive::open(&exe, &p0).unwrap();
+        let change = |name, ty, bytes: Vec<u8>, virt| Change { name, hash32: None, ty: Some(ty), bytes, raw: false, virt };
+        let find = |a: &Archive, n: u64| a.entries.iter().find(|e| e.name == n).unwrap().clone();
+        let whole = |a: &Archive, n: u64, bytes: &[u8], virt: u64| {
+            let e = find(a, n);
+            assert_eq!((a.read(&exe, &e).unwrap(), a.read_raw(&e).unwrap(), e.virt, e.chunk_fmt), (bytes.to_vec(), [&[0; 16], bytes].concat(), virt, 0), "{n}");
+        };
+        whole(&a, 1, &[1; 0x60], 0x40);
+
+        // new contents that start with zeros too
+        let new = [vec![0; 0x20], vec![8; 0x60]].concat();
+        let mut out = Vec::new();
+        let changes = vec![change(2, 5, new.clone(), Some(0x70)), change(10, 5, new.clone(), Some(0x30)), change(11, 7, b"another".to_vec(), None)];
+        rebuild(&exe, &a, changes, &mut out).unwrap();
+        std::fs::write(&p1, out).unwrap();
+        let b = Archive::open(&exe, &p1).unwrap();
+        whole(&b, 1, &[1; 0x60], 0x40);
+        whole(&b, 2, &new, 0x70);
+        whole(&b, 10, &new, 0x30);
+        let read = |a: &Archive, n: u64| a.read(&exe, &find(a, n)).unwrap();
+        assert_eq!((read(&b, 3), read(&b, 4), read(&b, 11)), (b"file".to_vec(), vec![9; 1000], b"another".to_vec()));
+        assert_eq!(b.read_raw(&find(&b, 11)).unwrap().len(), 16);
+
+        // one like an entry there
+        let mut out = Vec::new();
+        let like = Edits { like: vec![((12, Some(5)), (1, Some(5)))], ..Default::default() };
+        rebuild_edits(&exe, &a, vec![change(12, 5, new.clone(), Some(0x30))], &like, &mut out).unwrap();
+        std::fs::write(&p1, out).unwrap();
+        whole(&Archive::open(&exe, &p1).unwrap(), 12, &new, 0x30);
+
+        // in place, behind the zeros that are there
+        let zeros = [vec![0; 0x20], vec![6; 0x40]].concat();
+        let plan = patch_plan(&exe, &a, &[change(1, 5, zeros.clone(), Some(0x40)), change(4, 9, vec![6; 1000], None)]).unwrap();
+        let mut out = Vec::new();
+        patch(&a, &plan, &mut out).unwrap();
+        std::fs::write(&p1, out).unwrap();
+        let b = Archive::open(&exe, &p1).unwrap();
+        whole(&b, 1, &zeros, 0x40);
+        assert_eq!((read(&b, 4), &b.read_raw(&find(&b, 4)).unwrap()[..16]), (vec![6; 1000], &[0; 16][..]));
+
+        let err = |c| format!("{:#}", check(&exe, &a, vec![c]).unwrap_err());
+        // a type the archive has as a file, or not at all; and one that doesn't say where its virtual block ends
+        for (ty, virt, want) in [(7, Some(0x10), "is given as a resource"), (8, Some(0x10), "is given as a resource"), (5, None, "loose resource (RSC8")] {
+            let e = err(change(20, ty, new.clone(), virt));
+            assert!(e.contains(want), "{ty}: {e}");
+        }
+        assert!(err(change(20, 5, new.clone(), Some(0x35))).contains("multiple of 16"));
         let _ = std::fs::remove_dir_all(dir);
     }
 
