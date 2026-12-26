@@ -1298,8 +1298,7 @@ struct Done {
     /// In the order of the donor's slots.
     levels: Vec<Level>,
     fit: Fit,
-    /// How far the donor's hinges are from where the car had them, in metres.
-    hinges: Vec<(String, [f64; 3])>,
+    hinges: Vec<Hinge>,
     /// The car's doors, bonnet and boot that the donor has none of, so they are part of the body.
     shut: Vec<String>,
     /// The radius and half the width each of the donor's wheels got, None where it keeps its own. Or why the wheels are
@@ -1308,6 +1307,15 @@ struct Done {
     /// How far the donor's crash cage is from the new place of a wheel at most, in metres.
     cage: f64,
     plates: Plates,
+}
+
+/// A door, bonnet or boot of the car, or what turns on a bike.
+struct Hinge {
+    name: String,
+    /// How far the donor's hinge is from where the car had it, in metres.
+    off: [f64; 3],
+    /// How far the donor's crash cage is from its new place at most, in metres. Or why it is still where the donor has it.
+    moved: Result<f64, String>,
 }
 
 /// The game's own number plates on the car.
@@ -1343,6 +1351,37 @@ fn place_wheels(car: &yft::Body, fit: &Fit, files: Vec<(Vec<u8>, usize)>) -> (Ve
         Ok(cage) => (new, Ok(job.sizes), cage),
         Err(e) => (files, Err(format!("{e:#}")), 0.0),
     }
+}
+
+/// Puts the donor's hinges where the car has its own. `levels` are what is drawn now. A hinge that can't move stays, and the
+/// others still go.
+fn place_hinges(off: Vec<(String, [f64; 3])>, own: &HashMap<&str, [f64; 3]>, fit: &Fit, levels: &[Level], mut files: Vec<(Vec<u8>, usize)>) -> (Vec<(Vec<u8>, usize)>, Vec<Hinge>) {
+    let mut hinges = Vec::new();
+    for (name, off) in off {
+        let on = |v: &&Vertex| v.bone.as_deref().is_some_and(|b| b.strip_suffix("_mesh").unwrap_or(b) == name);
+        let (mut low, mut high) = ([f64::MAX; 3], [f64::MIN; 3]);
+        for v in levels.iter().flat_map(|l| &l.puts).flat_map(|p| &p.mesh.vertices).filter(on) {
+            for k in 0..3 {
+                (low[k], high[k]) = (low[k].min(v.position[k]), high[k].max(v.position[k]));
+            }
+        }
+        let moved = match own.get(name.as_str()) {
+            Some(at) if carwheels::OPENS.contains(&name.as_str()) && low[0] <= high[0] => {
+                let part = sub(std::array::from_fn(|k| (low[k] + high[k]) / 2.0), fit.put(*at));
+                let mut new = files.clone();
+                match carwheels::hinge(&mut new, &carwheels::Hinge { name: &name, by: off.map(|c| -c), part }) {
+                    Ok(cage) => {
+                        files = new;
+                        Ok(cage)
+                    }
+                    Err(e) => Err(format!("{e:#}")),
+                }
+            }
+            _ => Err("it is not a door, bonnet or boot".to_string()),
+        };
+        hinges.push(Hinge { name, off, moved });
+    }
+    (files, hinges)
 }
 
 /// The shader GTA V draws a number plate with.
@@ -1381,8 +1420,7 @@ fn place_plates(own: &[Triangle], body: &[Triangle], bike: Option<&[Triangle]>, 
 
 /// The doors, bonnet and boot of the car that the donor has no bone for.
 fn shut<V, W>(car: &HashMap<&str, V>, donor: &HashMap<&str, W>) -> Vec<String> {
-    let names = ["door_dside_f", "door_pside_f", "door_dside_r", "door_pside_r", "bonnet", "boot"];
-    names.into_iter().filter(|n| car.contains_key(n) && !donor.contains_key(n) && !donor.contains_key(format!("{n}_mesh").as_str())).map(str::to_string).collect()
+    carwheels::OPENS.into_iter().filter(|n| car.contains_key(n) && !donor.contains_key(n) && !donor.contains_key(format!("{n}_mesh").as_str())).map(str::to_string).collect()
 }
 
 /// Puts the car on the donor, whose three files are given as their blocks and the size of the virtual one.
@@ -1501,7 +1539,10 @@ fn convert(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, stock: Vec<(V
         let plain = name.strip_suffix("_mesh").unwrap_or(name);
         let hinge = plain.starts_with("door_") || matches!(plain, "bonnet" | "boot" | "handlebars" | "swingarm");
         if let (true, Some(a), Some(b)) = (hinge, from.get(plain), to.get(plain).or(to.get(name.as_str()))) {
-            hinges.push((plain.to_string(), sub(*b, fit.put(*a))));
+            // a car can have parts of one door on two bones
+            if !hinges.iter().any(|(n, _)| n == plain) {
+                hinges.push((plain.to_string(), sub(*b, fit.put(*a))));
+            }
         }
     }
     let sized = |files: &[(Vec<u8>, usize)]| -> Vec<Vec<u8>> { files.iter().map(|(d, virt)| carwrite::to_sized(d, *virt)).collect() };
@@ -1511,6 +1552,8 @@ fn convert(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, stock: Vec<(V
         read_back(file, &slots).with_context(|| format!("{}{} does not read back", donor.name, ENDS[f]))?;
     }
     let (files, wheels, cage) = place_wheels(car, &fit, files);
+    // before the plates, as one of them can hang on the boot
+    let (files, hinges) = place_hinges(hinges, &from, &fit, &levels, files);
     // the plates go on what is drawn from close by. A level can lack the plates that another one has
     let drawn = levels.iter().find_map(|l| l.from);
     let own = drawn.iter().chain(SOURCES[0]).filter_map(|&k| source(k)).map(|(c, l)| own_plates(c, l, &fit)).find(|p| !p.is_empty()).unwrap_or_default();
@@ -1665,8 +1708,22 @@ fn looks(donor: &Donor, done: &Done, roof: bool) -> Vec<String> {
     if !done.shut.is_empty() {
         out.push(format!("these stay shut, as the donor has none: {}", done.shut.join(", ")));
     }
-    if !done.hinges.is_empty() {
-        out.push(format!("these {} around the donor's hinges, off by: {}", if donor.bike { "turn" } else { "open" }, far(&mut done.hinges.iter().map(|h| (h.0.as_str(), h.1)))));
+    if donor.bike && !done.hinges.is_empty() {
+        out.push(format!("these turn around the donor's hinges, off by: {}", far(&mut done.hinges.iter().map(|h| (h.name.as_str(), h.off)))));
+    } else if !donor.bike {
+        let own: Vec<_> = done.hinges.iter().filter(|h| h.moved.is_ok()).map(|h| h.name.as_str()).collect();
+        if !own.is_empty() {
+            out.push(format!("these open around the original's own hinges, which has not been tried in the game yet: {}", own.join(", ")));
+        }
+        for h in &done.hinges {
+            if let Err(why) = &h.moved {
+                out.push(format!("{} opens around the donor's hinge, off by {:.1} cm. It could not be moved: {why}", h.name, cm(h.off)));
+            }
+        }
+        let jump = done.hinges.iter().filter_map(|h| h.moved.as_ref().ok()).fold(0.0f64, |a, &b| a.max(b));
+        if jump > carwheels::LOOSE {
+            out.push(format!("after a hit a door, bonnet or boot can jump by up to {:.1} cm, as the donor's crash cage ends before its hinge", 100.0 * jump));
+        }
     }
     let drawn = |l: &Level| (0..4).filter(|&j| l.written[j] > 0).flat_map(|j| l.extras[j].iter().cloned()).collect::<Vec<_>>();
     let mut extras: Vec<String> = done.levels.iter().filter(|l| l.from.is_some()).flat_map(drawn).collect();
@@ -1824,13 +1881,21 @@ pub fn print(exe: &Exe, yft: &Path, hi: Option<&Path>, donor: Option<&str>, game
             }
             out
         };
+        let hinge = |h: &Hinge| -> Value {
+            let mut out = off(&h.name, if h.moved.is_ok() { [0.0; 3] } else { h.off });
+            if let Err(why) = &h.moved {
+                out["why"] = json!(why);
+            }
+            out
+        };
         let value = json!({
             "donor": donor.name,
             "why": why,
             "scale": done.fit.scale,
             "moved": done.fit.shift,
             "wheels": (0..done.fit.wheels.len()).map(wheel).collect::<Vec<_>>(),
-            "hinges": done.hinges.iter().map(|(n, d)| off(n, *d)).collect::<Vec<_>>(),
+            // like the wheels: 0 for one that is where the car had it, and why for one that is not
+            "hinges": done.hinges.iter().map(hinge).collect::<Vec<_>>(),
             // how far each number plate went from the donor's place, null where it stayed
             "plates": done.plates.moved.iter().flatten().map(|(n, by)| json!({"name": n, "moved": by})).collect::<Vec<_>>(),
             "files": list,
@@ -2290,6 +2355,53 @@ mod tests {
         let text = said(plates);
         assert!(text.contains("the number plates are the game's own") && !text.contains("number plate is where") && !text.contains("can jump"), "{text}");
         assert!(said(Plates { moved: Ok(Vec::new()), cage: 0.05 }).contains("a number plate can jump by up to 5.0 cm"));
+    }
+
+    /// Each hinge goes where the car has its own, one that can't stays the donor's, and the text says which is which.
+    #[test]
+    fn hinges_go_to_the_cars_own() {
+        let stock = carwheels::tests::opened("door_droop_dside_f");
+        let files = || vec![stock.clone(), stock.clone()];
+        let still = Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() };
+        // the car's hinges, and the middle of what is on each. The bonnet's is at the other end
+        let (door, bonnet) = ([0.3, 0.55, 0.1], [0.75, 0.9, -0.25]);
+        let own: HashMap<&str, [f64; 3]> = [("door_dside_f", door), ("bonnet", bonnet), ("handlebars", [0.0; 3])].into();
+        let mut level = Level { from: Some(0), ..Level::default() };
+        for (name, middle) in [("door_dside_f", [0.3, 0.1, 0.1]), ("bonnet_mesh", [0.75, 0.6, -0.25]), ("chassis", [9.0; 3])] {
+            let mut mesh = super::cut(&soup(vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]), &|_| true, 1).meshes.swap_remove(0);
+            for (v, by) in mesh.vertices.iter_mut().zip([-0.1, 0.1, -0.1, 0.1]) {
+                (v.position, v.bone) = (middle.map(|c| c + by), Some(name.to_string()));
+            }
+            level.puts.push(Put { job: PAINT, at: (0, 0), mesh });
+        }
+        let off = || vec![("door_dside_f".to_string(), sub([0.25, 0.5, 0.0], door)), ("bonnet".to_string(), sub([0.75, 0.5, -0.25], bonnet)), ("handlebars".to_string(), [0.1, 0.0, 0.0])];
+        let levels = [level];
+        let (new, hinges) = place_hinges(off(), &own, &still, &levels, files());
+        assert!(new != files() && new[0] == new[1]);
+        for (d, virt) in &new {
+            let bones = bones(&R { d, virt: *virt }).unwrap();
+            let places = places(&bones);
+            assert!(long(sub(places["door_dside_f"], door)) < 1e-6 && long(sub(places["bonnet"], [0.75, 0.5, -0.25])) < 1e-6, "{places:?}");
+        }
+        assert!(hinges[0].moved.as_ref().is_ok_and(|&c| c < 1e-4));
+        assert_eq!(hinges[1].moved.as_ref().unwrap_err(), "the original has its hinge at the other end");
+        assert_eq!(hinges[2].moved.as_ref().unwrap_err(), "it is not a door, bonnet or boot");
+        // nothing of the car is on it, or one file does not take it: then none of the files has it
+        let (same, why) = place_hinges(off(), &own, &still, &[], files());
+        assert!(same == files() && why.iter().all(|h| h.moved.is_err()));
+        let bad = vec![stock.clone(), carwheels::tests::car()];
+        let (same, why) = place_hinges(off(), &own, &still, &levels, bad.clone());
+        assert!(same == bad && why.iter().all(|h| h.moved.is_err()));
+        let said = |donor: &str, hinges| looks(named(donor).unwrap(), &Done { files: Vec::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges, shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0, plates: bare() }, false).join("\n");
+        let text = said("banshee", hinges);
+        assert!(text.contains("own hinges, which has not been tried in the game yet: door_dside_f\n"), "{text}");
+        assert!(text.contains("bonnet opens around the donor's hinge, off by 40.0 cm. It could not be moved: the original has its hinge at the other end"), "{text}");
+        assert!(!text.contains("after a hit a door"), "{text}");
+        let one = |moved| vec![Hinge { name: "boot".to_string(), off: [0.0, 0.1, 0.0], moved }];
+        assert!(said("banshee", one(Ok(0.05))).contains("after a hit a door, bonnet or boot can jump by up to 5.0 cm"));
+        assert!(!said("banshee", Vec::new()).contains("hinge"));
+        let text = said("double", one(Err(String::new())));
+        assert!(text.contains("these turn around the donor's hinges, off by: boot 10.0 cm") && !text.contains("could not be moved: \n"), "{text}");
     }
 
     fn soup(uvs: Vec<[f64; 2]>) -> Soup {
@@ -2923,6 +3035,15 @@ mod tests {
                     assert!((0..3).all(|k| near(new.axes[k], old.axes[k])), "{} {:?}", d.name, new.axes);
                 }
             }
+            // every donor's doors, bonnet and boot can get another hinge, and only the bike has none
+            let hinges = carwheels::tests::hinges_on_a_stock_car(&files, [0.05, -0.08, 0.03]);
+            for (hinge, off) in &hinges {
+                println!("{}: {hinge} moved, and the crash cage is {off:.4} m from it", d.name);
+            }
+            let have: Vec<&str> = hinges.iter().map(|h| h.0).collect();
+            let wanted: Vec<&str> = carwheels::OPENS.into_iter().filter(|n| bones.iter().any(|b| b.name == *n)).collect();
+            assert_eq!(have, wanted, "{}", d.name);
+            assert_eq!(have.is_empty(), d.name == "double", "{}", d.name);
             let carriers = match d.name {
                 "banshee" | "feroci" => ["sus_dw_modern_car_lf", "sus_dw_modern_car_rf", "sus_dw_modern_car_lr", "sus_dw_modern_car_rr"],
                 "zion2" => ["sus_mp_car_lf", "sus_mp_car_rf", "sus_mp_car_lr", "sus_mp_car_rr"],

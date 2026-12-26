@@ -1,7 +1,7 @@
 //! Puts the wheels of a stock car of the game at other places, in other sizes. Each of a car's three files holds the
 //! place of a wheel in its bone, in the inverse binds, in the collision and in a point on the ground. The far file
 //! holds it once more in a table, in its crash cage and in its low wheels. All of them change together. The bones the game
-//! hangs its number plates on move the same way.
+//! hangs its number plates on move the same way, and so do the hinges of its doors, bonnet and boot.
 
 use crate::carbody::WHEELS;
 use crate::carplates::Hook;
@@ -19,6 +19,8 @@ type Span = ([f64; 3], [f64; 3]);
 
 /// How far the middle of a collision part that moves with a wheel or a number plate may be from it, in metres.
 const REACH: f64 = 0.5;
+/// The same for a door, bonnet or boot, whose hinge is at its end.
+const LONG: f64 = 1.5;
 /// The kinds of collision: a list of parts, and a wheel.
 const LIST: u8 = 6;
 const DISC: u8 = 8;
@@ -80,6 +82,33 @@ pub(crate) fn plates(files: &mut [(Vec<u8>, usize)], by: [Option<[f64; 3]>; 2]) 
         });
         ensure!(same, "the donor's files do not have their number plates at the same places");
         off = off.max(File::new(d, *virt)?.plates(by)?);
+    }
+    Ok(off)
+}
+
+/// The parts of a car that open. A door can hang on a bone of its own that lets it sag (`door_droop_dside_f`).
+pub(crate) const OPENS: [&str; 6] = ["door_dside_f", "door_pside_f", "door_dside_r", "door_pside_r", "bonnet", "boot"];
+
+/// A door, bonnet or boot that gets its hinge at another place.
+pub(crate) struct Hinge<'a> {
+    pub name: &'a str,
+    /// How far the hinge goes, in metres.
+    pub by: [f64; 3],
+    /// The middle of what the car has there, from its own hinge.
+    pub part: [f64; 3],
+}
+
+/// Moves the hinge of a door, bonnet or boot in every file of a car. All that hangs on it stays where it is, and turns around
+/// the new place when it opens. After an error the files are no good any more. Says how far the crash cage is from the new
+/// place of the hinge at most, in metres.
+pub(crate) fn hinge(files: &mut [(Vec<u8>, usize)], hinge: &Hinge) -> Result<f64> {
+    ensure!(hinge.by.iter().chain(&hinge.part).all(|c| c.is_finite()), "its new hinge is not a number");
+    let (mut first, mut off) = (None, 0.0f64);
+    for (d, virt) in files {
+        let mut file = File::new(d, *virt)?;
+        let own = place_of(&file.bones[file.bone(hinge.name)?].world);
+        ensure!(far(*first.get_or_insert(own), own) < 1e-5, "the donor's files do not have it at the same place");
+        off = off.max(file.hinge(hinge)?);
     }
     Ok(off)
 }
@@ -224,20 +253,53 @@ impl<'a> File<'a> {
                 moved.push((under, by));
             }
         }
-        let all: Vec<usize> = moved.iter().flat_map(|(on, _)| on.clone()).collect();
+        self.carry(&tops, &moved, REACH)
+    }
+
+    /// Moves the hinge of a door, bonnet or boot, and the collision that is on it. The mirror, the latch and the like stay, as
+    /// their cells of the crash cage are often too small for the move. Says how far the cage is from its new place at most.
+    fn hinge(&mut self, hinge: &Hinge) -> Result<f64> {
+        let own = self.bone(hinge.name)?;
+        let from = place_of(&self.bones[own].world);
+        // the bone it sags on goes with it. The zion2 has one 2 mm from the hinge
+        let sag = hinge.name.strip_prefix("door_").map(|end| format!("door_droop_{end}"));
+        let top = self.bones[own].parent.filter(|&p| Some(&self.bones[p].name) == sag.as_ref()).unwrap_or(own);
+        let under = self.under(top);
+        let more = |i: &usize| *i != own && (OPENS.contains(&self.bones[*i].name.as_str()) || WHEELS.contains(&self.bones[*i].name.as_str()));
+        ensure!(self.bones[top].parent.is_some() && !under.iter().any(more), "the donor's {} holds more than that", hinge.name);
+        let boxes = (0..self.on.len()).filter(|&k| self.on[k] == Some(own)).map(|k| self.part_box(k)).collect::<Result<Vec<_>>>()?;
+        ensure!(!boxes.is_empty(), "the donor's {} has no collision", hinge.name);
+        let (low, high) = span(boxes.into_iter().flat_map(|(low, high)| [low, high]));
+        let part = sub(std::array::from_fn(|k| (low[k] + high[k]) / 2.0), from);
+        // the donor says which way it turns, so with its hinge at the other end it would open into the car
+        ensure!(part.iter().zip(hinge.part).map(|(a, b)| a * b).sum::<f64>() > 0.0, "the original has its hinge at the other end");
+        self.carry(&[(top, place_of(&self.bones[top].world), hinge.by)], &[(BTreeSet::from([top, own]).into_iter().collect(), hinge.by)], LONG)
+    }
+
+    /// Moves bones. Each of `tops` is a bone, its place and how far it goes, and `moved` has that bone and those under it that
+    /// go with it. The others under it stay where they are. A vertex stays where it is drawn, whatever bone it is on. The
+    /// middle of a collision part can be `reach` from its bone. Says how far the crash cage is from the new place of a bone at
+    /// most.
+    fn carry(&mut self, tops: &[(usize, [f64; 3], [f64; 3])], moved: &[(Vec<usize>, [f64; 3])], reach: f64) -> Result<f64> {
+        let all: Vec<usize> = tops.iter().flat_map(|t| self.under(t.0)).collect();
         let before = self.gap(&all)?;
         let mut changed = BTreeSet::new();
-        for (&(top, from, by), (under, _)) in tops.iter().zip(&moved) {
+        for (&(top, from, by), (under, _)) in tops.iter().zip(moved) {
             self.shift_bone(top, under, by)?;
+            for i in (top + 1..self.bones.len()).filter(|i| !under.contains(i)) {
+                if self.bones[i].parent.is_some_and(|p| under.contains(&p)) {
+                    self.shift_bone(i, &[], by.map(|c| -c))?;
+                }
+            }
             let name = self.bones[top].name.clone();
-            self.shift_parts(under, by, (&name, from), &mut changed)?;
+            self.shift_parts(under, by, (&name, from, reach), &mut changed)?;
         }
         if !changed.is_empty() {
             self.refit(&changed)?;
         }
-        let off = self.recage(&moved)?;
+        let off = self.recage(moved)?;
         self.reread()?;
-        for (top, from, by) in tops {
+        for &(top, from, by) in tops {
             let off = far(place_of(&self.bones[top].world), add(from, by));
             ensure!(off < 1e-5, "{} is {off:.6} m from its new place", self.bones[top].name);
         }
@@ -291,7 +353,7 @@ impl<'a> File<'a> {
         Ok(worst)
     }
 
-    /// Moves the bone `top`, with `under`, which is that bone and all that are under it.
+    /// Moves the bone `top` on the one it hangs on. `under` are the bones that get another place by it.
     fn shift_bone(&mut self, top: usize, under: &[usize], by: [f64; 3]) -> Result<()> {
         let b = &self.bones[top];
         // the move on the axes of the bone it hangs on
@@ -327,20 +389,21 @@ impl<'a> File<'a> {
         let (carrier, from) = (self.carrier(wheel)?, place_of(&self.bones[self.bone(wheel)?].world));
         let under = self.under(carrier);
         self.shift_bone(carrier, &under, by)?;
-        self.shift_parts(&under, by, (wheel, from), changed)?;
+        self.shift_parts(&under, by, (wheel, from, REACH), changed)?;
         let ground = self.ground(from)?;
         self.shift(ground, by)
     }
 
-    /// Moves the collision parts of the bones `under`, which are `what`, at `from`. Adds them to `changed`.
-    fn shift_parts(&mut self, under: &[usize], by: [f64; 3], (what, from): (&str, [f64; 3]), changed: &mut BTreeSet<usize>) -> Result<()> {
+    /// Moves the collision parts of the bones `under`, which are `what`, at `from`, and get as far as `reach` from there.
+    /// Adds them to `changed`.
+    fn shift_parts(&mut self, under: &[usize], by: [f64; 3], (what, from, reach): (&str, [f64; 3], f64), changed: &mut BTreeSet<usize>) -> Result<()> {
         // the parts have two lists of matrices, which can be one and the same
         let lists = BTreeSet::from([self.at(self.parts + 0x78)?, self.at(self.parts + 0x80)?]);
         for k in 0..self.on.len() {
             if let Some(b) = self.on[k].filter(|b| under.contains(b)) {
                 let (low, high) = self.part_box(k)?;
                 let off = far(std::array::from_fn(|a| (low[a] + high[a]) / 2.0), from);
-                ensure!(off < REACH, "the collision of {} is {off:.2} m from {what}, so it does not belong to it", self.bones[b].name);
+                ensure!(off < reach, "the collision of {} is {off:.2} m from {what}, so it does not belong to it", self.bones[b].name);
                 for list in &lists {
                     self.shift(list + 64 * k + 48, by)?;
                 }
@@ -1506,6 +1569,146 @@ pub(crate) mod tests {
         for n in (0..whole.len()).step_by(61) {
             let _ = plates(&mut [(whole[..n].to_vec(), n.min(JOINTED))], [by[0]; 2]);
         }
+    }
+
+    /// A car with a door in place of its left front wheel, on the bone `sag`, and a bonnet in place of the right front one. A
+    /// handle with a bone of its own hangs on the door.
+    pub(crate) fn opened(sag: &str) -> (Vec<u8>, usize) {
+        let mut car = made(&["chassis", sag, "door_dside_f", "bonnet", "bonnet_mesh", "handle", "knob", "x", "y"]);
+        let d = &mut car.0;
+        put(d, 0x1000 + 0x50 * 5 + 0x46, &2u16.to_le_bytes());
+        for at in [0x1000 + 0x50 * 5 + 0x10, OWN + 64 * 5 + 48] {
+            words(d, at, &[-1.0, 0.0, -0.25]);
+        }
+        // the door goes back from its hinge, and the bonnet to the front
+        for (k, name, half, place) in [(1, "door_dside_f", [0.05, 0.4, 0.3], [0.25, 0.1, 0.0]), (2, "bonnet", [0.2, 0.3, 0.05], [0.75, 0.8, -0.25])] {
+            let part = BOUNDS + 0x80 * k;
+            put(d, 0x3200 + 0x70 * k + 8, &joaat(name).to_le_bytes());
+            d[part + 0x10] = 4;
+            words(d, part + 0x20, &half);
+            words(d, part + 0x30, &half.map(|c| -c));
+            words(d, MATRICES + 64 * k + 48, &place);
+        }
+        // all of them, as the car gets longer and each box is rounded once more
+        File::new(d, JOINTED).unwrap().refit(&(0..5).collect()).unwrap();
+        car
+    }
+
+    const DOOR: Hinge = Hinge { name: "door_dside_f", by: [0.05, -0.1, 0.2], part: [0.0, -0.5, 0.1] };
+    const BONNET: Hinge = Hinge { name: "bonnet", by: [-0.05, 0.12, 0.1], part: [0.0, 0.2, 0.0] };
+
+    #[test]
+    fn a_hinge_moves_alone() {
+        // the door on the bone it sags on, and right on one that is not its own; and a bonnet
+        for (sag, by, bones, part) in [("door_droop_dside_f", DOOR, &[1, 2][..], 1), ("other", DOOR, &[2], 1), ("other", BONNET, &[3], 2)] {
+            let (mut old, mut files) = (opened(sag).0, [opened(sag), opened(sag)]);
+            assert!(File::new(&mut old, JOINTED).unwrap().gap(&(0..9).collect::<Vec<_>>()).unwrap() < 1e-5);
+            assert!(hinge(&mut files, &by).unwrap() < 1e-4);
+            assert!(files[0].0 == files[1].0);
+            let new = &mut files[0].0;
+            assert!((0..2).all(|g| vertices(&old, g) == vertices(new, g)));
+            let (old, new) = (File::new(&mut old, JOINTED).unwrap(), File::new(new, JOINTED).unwrap());
+            assert!(new.gap(&(0..9).collect::<Vec<_>>()).unwrap() < 1e-5);
+            boxed(&new);
+            for k in 0..5 {
+                let at = MATRICES + 64 * k + 48;
+                close(new.floats(at).unwrap(), add(old.floats(at).unwrap(), if k == part { by.by } else { [0.0; 3] }));
+            }
+            let cage = Cage::read(&new.r(), 9).unwrap().unwrap();
+            for i in 0..9 {
+                let went = if bones.contains(&i) { by.by } else { [0.0; 3] };
+                close(place_of(&new.bones[i].world), add(place_of(&old.bones[i].world), went));
+                close(new.floats(OWN + 64 * i + 48).unwrap(), new.bones[i].translation);
+                let at = TABLE + 0x30 * i;
+                let place = new.floats(at + 0x10).unwrap();
+                close(place, add(old.floats(at + 0x10).unwrap(), went));
+                if let Some((cell, on)) = spot(&new.r(), at).unwrap() {
+                    close(cage.place(cell, on).unwrap(), place);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_hinge_that_can_not_move_says_why() {
+        let refused = |change: &dyn Fn(&mut Vec<u8>), by: Hinge| {
+            let mut files = [opened("door_droop_dside_f"), opened("door_droop_dside_f")];
+            change(&mut files[1].0);
+            format!("{:#}", hinge(&mut files, &by).unwrap_err())
+        };
+        let e = refused(&|_| (), Hinge { part: [0.0, 0.5, 0.0], ..DOOR });
+        assert_eq!(e, "the original has its hinge at the other end");
+        for by in [Hinge { by: [f64::NAN, 0.0, 0.0], ..DOOR }, Hinge { part: [f64::INFINITY; 3], ..DOOR }] {
+            assert_eq!(refused(&|_| (), by), "its new hinge is not a number");
+        }
+        assert!(refused(&|_| (), Hinge { name: "boot", ..DOOR }).contains("boot"));
+        // the second file has it at another place, holds a wheel or the boot on it, or has no collision for it
+        let e = refused(&|d| words(d, 0x1000 + 0x50 + 0x10, &[0.6]), DOOR);
+        assert_eq!(e, "the donor's files do not have it at the same place");
+        for name in ["boot", "wheel_lf"] {
+            let e = refused(&|d| put(d, 0x2800 + 0x20 * 6, format!("{name}\0").as_bytes()), DOOR);
+            assert_eq!(e, "the donor's door_dside_f holds more than that");
+        }
+        let e = refused(&|d| put(d, 0x3200 + 0x70 + 8, &joaat("chassis").to_le_bytes()), DOOR);
+        assert_eq!(e, "the donor's door_dside_f has no collision");
+        // a part that is far from the hinge is not its own
+        let e = refused(&|d| words(d, MATRICES + 64 + 48, &[0.25, -1.1, -0.25]), DOOR);
+        assert!(e.contains("the collision of door_dside_f is 1.60 m from door_droop_dside_f"), "{e}");
+        // a file that is cut short stops with an error
+        let whole = opened("door_droop_dside_f").0;
+        for n in (0..whole.len()).step_by(61) {
+            let _ = hinge(&mut [(whole[..n].to_vec(), n.min(JOINTED))], &DOOR);
+        }
+    }
+
+    /// Moves the hinge of each door, bonnet and boot of a stock car of the game by `by`, and checks every bone, matrix and
+    /// collision part of its files, and that what is drawn is the same. Says how far the crash cage is from each one.
+    pub(crate) fn hinges_on_a_stock_car(stock: &[(Vec<u8>, usize)], by: [f64; 3]) -> Vec<(&'static str, f64)> {
+        let mut out = Vec::new();
+        for name in OPENS {
+            let mut stock = stock.to_vec();
+            let part = {
+                let (d, virt) = &mut stock[0];
+                let file = File::new(d, *virt).unwrap();
+                let Ok(own) = file.bone(name) else { continue };
+                let boxes = (0..file.on.len()).filter(|&k| file.on[k] == Some(own)).map(|k| file.part_box(k).unwrap());
+                let (low, high) = span(boxes.flat_map(|(low, high)| [low, high]));
+                sub(std::array::from_fn(|k| (low[k] + high[k]) / 2.0), place_of(&file.bones[own].world))
+            };
+            let mut new = stock.clone();
+            let cage = hinge(&mut new, &Hinge { name, by, part }).unwrap_or_else(|e| panic!("{name}: {e:#}"));
+            for ((old, virt), (new, _)) in stock.iter_mut().zip(&mut new) {
+                assert!(old.len() == new.len() && old[*virt..] == new[*virt..], "{name}");
+                let (a, b) = (File::new(old, *virt).unwrap(), File::new(new, *virt).unwrap());
+                let sag = name.strip_prefix("door_").map(|end| format!("door_droop_{end}"));
+                let went = |i: usize| if a.bones[i].name == name || Some(&a.bones[i].name) == sag.as_ref() { by } else { [0.0; 3] };
+                let same = |at: usize, by: [f64; 3]| far(b.floats(at).unwrap(), add(a.floats(at).unwrap(), by)) < 1e-5;
+                let table = a.r().v(0xA0).map(|t| a.at(t + 0x20).unwrap());
+                let cells = Cage::read(&b.r(), b.bones.len()).unwrap();
+                for (i, bone) in a.bones.iter().enumerate() {
+                    let bind = |f: &File| place_of(&inverse(&matrix(&f.r(), f.inverse + 64 * i).unwrap()));
+                    let what = format!("{name}: {}", bone.name);
+                    assert!(far(place_of(&b.bones[i].world), add(place_of(&bone.world), went(i))) < 1e-5, "{what}");
+                    assert!(far(bind(&b), add(bind(&a), went(i))) < 1e-5, "{what}");
+                    assert!(same(a.own + 64 * i + 48, sub(b.bones[i].translation, bone.translation)), "{what}");
+                    let Some(at) = table.map(|t| t + 0x30 * i) else { continue };
+                    assert!(same(at + 0x10, went(i)), "{what}");
+                    let (was, is) = (spot(&a.r(), at).unwrap(), spot(&b.r(), at).unwrap());
+                    if went(i) == [0.0; 3] {
+                        assert_eq!(was, is, "{what}");
+                    } else if let (Some(cells), Some((cell, on))) = (&cells, is) {
+                        assert!(far(cells.place(cell, on).unwrap(), b.floats(at + 0x10).unwrap()) < cage + 1e-4, "{what}");
+                    }
+                }
+                for list in [0x78, 0x80].map(|p| a.at(a.parts + p).unwrap()) {
+                    for (k, bone) in a.on.iter().enumerate() {
+                        assert!(same(list + 64 * k + 48, bone.map_or([0.0; 3], went)), "{name}: part {k}");
+                    }
+                }
+            }
+            out.push((name, cage));
+        }
+        out
     }
 
     /// Moves the wheels of a stock car of the game, each one its own way and to a size of its own, and checks every bone,

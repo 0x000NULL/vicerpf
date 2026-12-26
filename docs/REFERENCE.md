@@ -1826,10 +1826,15 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   feroci's and the stanier's moved wheels have been driven in the game. The zion2's and the boxville's have not been tried
   yet.
 - A bike's wheels are not moved. When a car's can't be moved they stay where the donor has them too. It says why, and
-  how far off each one is. It always says how far off each hinge is.
+  how far off each one is.
+- The doors, the bonnet and the boot open around the car's own hinges. Each hinge is a bone. It moves with the collision
+  that is on it, and what hangs on it, such as a mirror, stays in place and turns around the new hinge. Nothing you see
+  moves until it opens. The donor says which way each one opens, so when the car has a hinge at the other end, the donor's
+  stays. The banshee's bonnet is one: its hinge is at the front. It says why for each one that stays, and how far off it
+  is. What turns on a bike stays the donor's. This has not been tried in the game yet.
 - The paint, trim, glass and lamps go into geometries of the donor that have the same job. The donor's other geometries
   are folded away. Its materials and the look of its wheels stay. So do its bones and collision, except those that move
-  with the wheels and the number plates.
+  with the wheels, the hinges and the number plates.
 - The number plates are the game's own. The game hangs them on two of the donor's bones, `plate_r` and `plate_f`, so these
   go where the car has its own plates. The small box each plate has in the collision goes with it, and so do the lamps of
   the rear one. At an end where the car has no plate, it goes straight in or out until it is on the body. On a bike that
