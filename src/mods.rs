@@ -263,7 +263,9 @@ pub fn loader(root: &Path, from: Option<&Path>, yes: bool) -> Result<()> {
 /// folder while another program still has it open, and a virus scanner opens what was just written.
 pub(crate) fn patiently<T>(mut f: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
     #[cfg(test)]
-    tests::each();
+    if tests::each() {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
     for _ in 0..30 {
         match f() {
             // 32 is Windows' sharing violation, which has no kind of its own
@@ -1229,15 +1231,18 @@ impl State {
             note(told, format!("{what} `mod live` was stopped while it replaced that file. To use yours again, run `vicerpf mod redeploy` and uninstall the mods that go into it, then give it its old name back. If you don't need it, delete it."), "warning: ");
         };
         // `CHANGES` can name the copy that is in `SCRIPT`, and the game does not start when that is not there: here and below
-        // it goes out first and comes back last
+        // it goes out first and comes back last. The cars in that copy need the other archives of that time too, so it waits
+        // for all of them.
         let last = |rel: &str| rel.eq_ignore_ascii_case(modpack::CHANGES);
+        let names_copy = self.small || packing.as_ref().is_some_and(|p| p.was_small);
+        let waits = |failed: &[String]| holds(failed, modpack::SCRIPT) || (names_copy && failed.iter().any(|f| !last(f)));
         let mut out_of_list = Vec::new();
         let mut files: Vec<_> = packing.iter().flat_map(|p| &p.files).collect();
         files.sort_by_key(|f| last(&f.0));
         for (rel, _, _, own) in files {
             let p = rpf.join(rel);
             if last(rel) && !p.exists() && modpack::aside_there(&p).is_some() {
-                if holds(&failed, modpack::SCRIPT) {
+                if waits(&failed) {
                     failed.push(rel.clone());
                     continue;
                 }
@@ -1279,17 +1284,16 @@ impl State {
                 let r = ours(self, rel).and_then(|_| patiently(|| std::fs::remove_file(&p)).with_context(|| format!("removing {}, which a mod command that did not finish made", p.display())));
                 if let Err(e) = r {
                     bad.push(e);
-                    for u in undo.iter().filter(|u| holds_copy(&u.0)) {
-                        failed.push(u.0.clone());
-                        self.undo.push(u.clone());
-                    }
-                    order.retain(|u| !holds_copy(&u.0));
+                    // while it is there, all that it goes with stays
+                    failed.extend(undo.iter().map(|u| u.0.clone()));
+                    self.undo.extend(undo.iter().cloned());
+                    order.clear();
                 }
             }
         }
         for (rel, had) in order {
             let p = rpf.join(rel);
-            if last(rel) && !p.exists() && holds(&failed, modpack::SCRIPT) {
+            if last(rel) && !p.exists() && waits(&failed) {
                 failed.push(rel.clone());
                 self.undo.push((rel.clone(), *had));
                 continue;
@@ -1390,9 +1394,9 @@ impl State {
             let mut left = still_kept(&rpf, self.moved.iter().map(|(rel, kept)| (rel.as_str(), kept.as_str(), sure(rel))));
             for rel in &failed {
                 let p = rpf.join(rel);
-                // (`CHANGES` goes with `SCRIPT`: not back beside a new one of those)
-                let waits = last(rel) && rpf.join(modpack::SCRIPT).is_file() && holds(&failed, modpack::SCRIPT);
-                if let Some(old) = modpack::aside_there(&p).filter(|_| !waits && !p.exists() && ours(self, rel).is_ok()) {
+                // (`CHANGES` goes with the others: not back beside a new one of those)
+                let not_yet = last(rel) && waits(&failed) && failed.iter().any(|f| !last(f) && rpf.join(f).is_file());
+                if let Some(old) = modpack::aside_there(&p).filter(|_| !not_yet && !p.exists() && ours(self, rel).is_ok()) {
                     left += &format!(" {rel} is still called {}: give it its old name back.", old.display());
                 }
             }
@@ -1923,7 +1927,8 @@ fn deploy_as(ctx: &Ctx, game: &Path, st: &mut State, from: Option<(&str, &Path)>
     // (without cars now, the ones that go were in the way of before)
     let only = touched.map(|t| {
         let mut o: BTreeSet<String> = t.iter().flat_map(|m| archives_of(game, m, if cars { small } else { st.small })).collect();
-        if small && o.iter().any(|a| holds_copy(a)) {
+        // (the list can say small with no car in it: `take_off` leaves the archives as they are)
+        if (small && o.iter().any(|a| holds_copy(a))) || (st.small && !small) {
             o.extend([modpack::SCRIPT, modpack::CHANGES].map(String::from));
         }
         o
@@ -1952,6 +1957,7 @@ fn deploy_as(ctx: &Ctx, game: &Path, st: &mut State, from: Option<(&str, &Path)>
         a.is_empty() || a.iter().any(|a| rebuilt(a))
     });
     let built = if files.is_empty() { Vec::new() } else { modpack::build_as(ctx, game, files, &rpf, false, modpack::Dest::Mods(&st.root), small)? };
+    let _unused = modpack::Unused::of(&built);
     let (lists, at) = if small { (modpack::SCRIPT, modpack::COPY) } else { newcar::METADATA.split_once('/').unwrap() };
     if let Some(b) = built.iter().find(|b| b.rel.eq_ignore_ascii_case(lists)) {
         // an install is refused; any other change goes on, so that a mod can still be taken out
@@ -1989,7 +1995,8 @@ fn deploy_as(ctx: &Ctx, game: &Path, st: &mut State, from: Option<(&str, &Path)>
             st.new_loose(&st.mods[i], src)?;
         }
     }
-    // the old `CHANGES` can name the copy in the old `SCRIPT`: it goes first, and while it can't, that one stays too
+    // the old `CHANGES` can name the copy in the old `SCRIPT`: it goes first, and while it can't, that one stays too, and
+    // so does all that the cars in it need (the change fails)
     let mut names_copy = None;
     if let Some(old) = gone.iter().find(|d| d.eq_ignore_ascii_case(modpack::CHANGES)).filter(|d| was.small || left.contains(d)) {
         let p = rpf.join(old);
@@ -1997,8 +2004,7 @@ fn deploy_as(ctx: &Ctx, game: &Path, st: &mut State, from: Option<(&str, &Path)>
             names_copy = patiently(|| std::fs::rename(&p, modpack::aside(&p))).err();
         }
     }
-    if let Some(e) = names_copy.take_if(|_| built.iter().any(|b| b.rel.eq_ignore_ascii_case(modpack::SCRIPT))) {
-        modpack::drop_built(&built);
+    if let Some(e) = names_copy.take_if(|_| (was.small && had_cars) || built.iter().any(|b| b.rel.eq_ignore_ascii_case(modpack::SCRIPT))) {
         return Err(e).with_context(|| format!("replacing {}", rpf.join(modpack::CHANGES).display()));
     }
     let written = modpack::commit(ctx, built)?;
@@ -2344,7 +2350,8 @@ fn take_off(game: &Path, root: &Path, name: &str) -> Result<Vec<String>> {
     let (there, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut st.deployed).into_iter().partition(|d| rpf.join(d).is_file());
     let its = archives_of(game, &m, st.small);
     let left: Vec<String> = there.iter().filter(|d| st.mods.is_empty() || its.contains(&d.to_ascii_lowercase())).map(|d| rpf.join(d).display().to_string()).collect();
-    st.deployed = there.into_iter().chain(gone.into_iter().filter(|d| still.contains(&d.to_ascii_lowercase()))).collect();
+    // (the two of the small way stay listed: when the old rpf folder is back, they are in it, and one names the other)
+    st.deployed = there.into_iter().chain(gone.into_iter().filter(|d| still.contains(&d.to_ascii_lowercase()) || (st.small && holds_copy(d)))).collect();
     let State { left: stays, deployed, .. } = &mut st;
     stays.retain(|l| holds(deployed, &l.0));
     st.save()?;
@@ -3341,13 +3348,25 @@ pub(crate) mod tests {
         static EACH: std::cell::RefCell<Option<(PathBuf, PathBuf, usize)>> = const { std::cell::RefCell::new(None) };
     }
 
-    pub(super) fn each() {
+    thread_local! {
+        /// The moves and removals in this thread that fail, by number from the first, and how many there were.
+        static REFUSED: std::cell::RefCell<Option<(Box<dyn Fn(usize) -> bool>, usize)>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// Before each move and removal: whether it fails.
+    pub(super) fn each() -> bool {
         EACH.with_borrow_mut(|e| {
             if let Some((root, to, n)) = e {
                 copy_as_it_is(root, &to.join(n.to_string()));
                 *n += 1;
             }
         });
+        REFUSED.with_borrow_mut(|r| {
+            r.as_mut().is_some_and(|(refused, n)| {
+                *n += 1;
+                refused(*n - 1)
+            })
+        })
     }
 
     /// Copies a mods folder, the files' times too, without the lock.
@@ -7592,6 +7611,95 @@ pub(crate) mod tests {
                 assert_eq!(reads_entry(&ctx, &root.join("rpf/script.rpf"), "scripts.txt").unwrap(), b"s");
                 assert_eq!(reads_entry(&ctx, &root.join("rpf/common.rpf"), "common.txt").unwrap(), b"n");
             }
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    /// The same for moves and removals that fail (another program has the file open): each one alone, all from one on, and
+    /// each two (with other mods installed, as this one takes long).
+    #[test]
+    fn a_move_that_fails_in_the_small_way_leaves_a_game_that_starts() {
+        for others in [false, true] {
+            let dir = std::env::temp_dir().join(format!("vicerpf-smallfails-{others}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let (ctx, g) = small_game(&dir, 1);
+            let root = dir.join("mods");
+            if others {
+                install(&ctx, &g, &root, &a_mod(&dir, "both", &[("script.rpf/scripts.txt", b"s"), ("common.rpf/common.txt", b"n")]), false).unwrap();
+            }
+            let cars = ["vrone", "vrtwo"].map(|n| a_car_mod(&dir, n));
+            let run = |what: &str, f: &dyn Fn(&Path) -> Result<()>| {
+                let (before, on) = (unlocked(&root), dir.join("on"));
+                let try_with = |refused: Box<dyn Fn(usize) -> bool>, at: &str| {
+                    let _ = std::fs::remove_dir_all(&on);
+                    copy_as_it_is(&root, &on);
+                    REFUSED.set(Some((refused, 0)));
+                    let r = f(&on);
+                    let n = REFUSED.take().unwrap().1;
+                    cars_seen(&ctx, &on, at);
+                    if r.is_err() {
+                        REFUSED.set(Some((Box::new(|k| k == 0), 0)));
+                        let _ = list(false, &on, None, &[]);
+                        REFUSED.take();
+                        cars_seen(&ctx, &on, &format!("{at}, then the next command's first move"));
+                    }
+                    list(false, &on, None, &[]).unwrap();
+                    cars_seen(&ctx, &on, &format!("{at}, then the next command"));
+                    // (an archive that was put back goes off the list of those written in place, see `tidy`)
+                    let files = |s: &[(String, Vec<u8>)]| s.iter().filter(|f| !f.0.ends_with(modpack::SIGNED)).cloned().collect::<Vec<_>>();
+                    if let Err(e) = r {
+                        let now = unlocked(&on);
+                        let odd: Vec<_> = files(&now).iter().filter(|f| !before.contains(f)).chain(files(&before).iter().filter(|f| !now.contains(f))).map(|f| f.0.clone()).collect();
+                        assert!(odd.is_empty() || State::load(&on).unwrap().mods != State::load(&root).unwrap().mods, "{at}: {odd:?} {e:#}");
+                    }
+                    n
+                };
+                let n = try_with(Box::new(|_| false), what);
+                assert!(n > 3, "{what}: {n} steps");
+                for i in 0..n {
+                    // (a failure adds the steps that put things back)
+                    let m = try_with(Box::new(move |k| k == i), &format!("{what}, {i} of {n} fails"));
+                    for j in (i + 1..m).filter(|_| others) {
+                        try_with(Box::new(move |k| k == i || k == j), &format!("{what}, {i} and {j} of {n} fail"));
+                    }
+                    try_with(Box::new(move |k| k >= i), &format!("{what}, all from {i} of {n} fail"));
+                }
+                f(&root).unwrap();
+            };
+            run("first car", &|r| install(&ctx, &g, r, &cars[0], false).map(drop));
+            run("second car", &|r| install(&ctx, &g, r, &cars[1], false).map(drop));
+            run("one of two out", &|r| uninstall(&ctx, &g, r, "vrtwo").map(drop));
+            run("last out", &|r| uninstall(&ctx, &g, r, "vrone").map(drop));
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    /// The last car is taken off the list while rpf is a link into the game folder, then the person's rpf folder is back:
+    /// the next install takes the cars out of it, whatever archives its mod goes into.
+    #[test]
+    fn the_cars_go_when_the_rpf_folder_is_back_after_the_last_one_was_taken_off() {
+        for (to, file) in [("game", "script.rpf/scripts.txt"), ("game", "a.rpf/hello.txt"), ("game", "common.rpf/common.txt"), ("game/sub", "script.rpf/scripts.txt"), ("game/sub", "a.rpf/hello.txt")] {
+            let dir = std::env::temp_dir().join(format!("vicerpf-smallback-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let (ctx, g) = small_game(&dir, 1);
+            std::fs::create_dir_all(g.join("sub")).unwrap();
+            assert_eq!(g, dir.join("game"));
+            let (root, at) = (dir.join("mods"), format!("{to}, {file}"));
+            install(&ctx, &g, &root, &a_car_mod(&dir, "vrone"), false).unwrap();
+            let stock = snapshot(&g);
+            std::fs::rename(root.join("rpf"), dir.join("away")).unwrap();
+            link(&dir.join(to), &root.join("rpf"));
+            uninstall(&ctx, &g, &root, "vrone").unwrap();
+            std::fs::remove_dir(root.join("rpf")).or_else(|_| std::fs::remove_file(root.join("rpf"))).unwrap();
+            std::fs::rename(dir.join("away"), root.join("rpf")).unwrap();
+            install(&ctx, &g, &root, &a_mod(&dir, "next", &[(file, b"new")]), false).unwrap();
+            assert_eq!(cars_seen(&ctx, &root, &at), (Vec::new(), false), "{at}");
+            let (archive, inner) = file.split_once('/').unwrap();
+            assert_eq!(reads_entry(&ctx, &root.join("rpf").join(archive), inner).unwrap(), b"new", "{at}");
+            for a in ["script.rpf", "common.rpf"] {
+                assert_eq!(root.join("rpf").join(a).exists(), a == archive, "{at}: {a}");
+            }
+            assert!(snapshot(&g) == stock, "{at}");
             std::fs::remove_dir_all(&dir).unwrap();
         }
     }

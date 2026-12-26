@@ -1600,9 +1600,27 @@ pub fn build_as(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Pat
 }
 
 /// Removes what `build` wrote, when it is not put in place.
-pub fn drop_built(built: &[Built]) {
+fn drop_built(built: &[Built]) {
     for b in built {
         let _ = std::fs::remove_file(&b.tmp);
+    }
+}
+
+/// Removes what `build` wrote and `commit` did not put in place, when the change ends for any reason. (The names are never
+/// used again.)
+pub struct Unused(Vec<PathBuf>);
+
+impl Unused {
+    pub fn of(built: &[Built]) -> Self {
+        Self(built.iter().map(|b| b.tmp.clone()).collect())
+    }
+}
+
+impl Drop for Unused {
+    fn drop(&mut self) {
+        for tmp in &self.0 {
+            let _ = std::fs::remove_file(tmp);
+        }
     }
 }
 
@@ -1738,6 +1756,26 @@ fn put_all_back<'a>(done: impl Iterator<Item = (&'a Path, bool)>, by: By) -> Str
     .collect()
 }
 
+/// `put_all_back` for a commit that failed. `both`: where `SCRIPT` and `CHANGES` go, when it has them. A new `CHANGES` goes
+/// first, and while it can't, all of them stay the new ones; the old one comes back last, and only when all the others did: it can
+/// name a car that is in none of the new ones.
+fn undo_commit(mut done: Vec<(&Path, bool)>, both: Option<(&Path, &Path)>, by: By) -> String {
+    let Some((script, (changes, had))) = both.and_then(|(s, c)| Some((s, done.pop_if(|d| d.0 == c)?))) else { return put_all_back(done.into_iter(), by) };
+    // (while the old one is moved aside, what is there is the new one)
+    if let Err(e) = put_back(changes, false) {
+        return format!("\n{} is new and could not be removed ({e}), so the others stay the new ones too", changes.display());
+    }
+    let (script, others): (Vec<_>, Vec<_>) = done.into_iter().partition(|d| d.0 == script);
+    let stays = put_all_back(script.into_iter(), by);
+    let left = put_all_back(others.into_iter(), by);
+    let last = match had {
+        true if stays.is_empty() && left.is_empty() => put_all_back([(changes, true)].into_iter(), by),
+        true => format!("\n{} was not put back, because it goes with the old ones of the others: the old one is {}", changes.display(), by.aside(changes).display()),
+        false => String::new(),
+    };
+    stays + &left + &last
+}
+
 /// Puts what `build` wrote in place, all or none (the mod loader never sees half an archive, nor half a
 /// change): a file it replaces is moved aside first (`aside`), and when one cannot be put in place those
 /// before it are put back. Returns their paths relative to the output folder; the files kept aside are
@@ -1753,6 +1791,8 @@ fn commit_as(ctx: &Ctx, mut built: Vec<Built>, by: By) -> Result<Vec<String>> {
     if both {
         built.sort_by_key(|b| b.rel.eq_ignore_ascii_case(CHANGES));
     }
+    let dest = |a: &str| built.iter().find(|b| both && b.rel.eq_ignore_ascii_case(a)).map(|b| b.dest.as_path());
+    let pair = dest(SCRIPT).zip(dest(CHANGES));
     let mut ahead: Option<&Path> = built.last().map(|b| b.dest.as_path()).filter(|d| both && d.is_file());
     if let Some(d) = ahead {
         if let Err(e) = crate::mods::patiently(|| std::fs::rename(d, by.aside(d))) {
@@ -1774,7 +1814,7 @@ fn commit_as(ctx: &Ctx, mut built: Vec<Built>, by: By) -> Result<Vec<String>> {
         })();
         if let Err(e) = r {
             // this one only when it was moved aside
-            let left = put_all_back(done.iter().copied().chain(moved.then_some((b.dest.as_path(), true))).chain(ahead.map(|d| (d, true))), by);
+            let left = undo_commit(done.iter().copied().chain(moved.then_some((b.dest.as_path(), true))).chain(ahead.map(|d| (d, true))).collect(), pair, by);
             drop_built(&built);
             return Err(e).with_context(|| format!("replacing {}{left}", b.dest.display()));
         }
@@ -1791,11 +1831,8 @@ fn commit_as(ctx: &Ctx, mut built: Vec<Built>, by: By) -> Result<Vec<String>> {
         let root = b.dest.ancestors().nth(b.rel.split('/').count()).unwrap_or(Path::new("."));
         let list = root.join(SIGNED);
         if let Err(e) = signed_list(root, &[], &built) {
-            if let Some(b) = built.last().filter(|_| both) {
-                let _ = crate::mods::patiently(|| std::fs::remove_file(&b.dest));
-            }
             // the folders made for them stay, and so does the list: it is written whole or not at all
-            let left = put_all_back(done.into_iter(), by);
+            let left = undo_commit(done, pair, by);
             return Err(e).with_context(|| format!("writing {}{left}", list.display()));
         }
     }
