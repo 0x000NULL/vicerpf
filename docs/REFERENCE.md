@@ -1945,9 +1945,9 @@ and walked with no stretched limbs.
   body onto it. Put the PNG in your mod in the place of the donor's colour picture. The textures come from the `.ytd` of
   the same name next to the `.ydd`, or the one given with `--ytd`. Seen in game under larp (2026-12-23) on two peds.
 - A texture that isn't in the `.ytd` is taken from inside the `.ydd` by its name, also when it is inside another model of the
-  ped than the one that uses it. If models have different textures of one name, all of them get the first one, and the command
-  says so. All of these together can take up to 1 GB. A texture that is in neither, or can't be read, is grey in the picture,
-  and the command says which.
+  ped than the one that uses it. If models have different textures of one name, all of them get the first one that can be read,
+  and the command says so. All of these together can take up to 1 GB. A texture that is in neither, or can't be read, is grey
+  in the picture, and the command says which.
 - The picture is solid. What lies on the rest, like a badge, a tattoo or the logo on a cap (`ped_decal`, `ped_alpha`), gets the colour of the clothes or skin under it where it is see-through, one colour for each
   picture. On a cap with a pattern you can see that colour around the logo. Hair (`ped_hair_spiked`,
   `ped_hair_cutout_alpha`, and a few other pieces with these shaders) is cut along the edge of its strands. It gets more triangles that way, up to 12,000 for each

@@ -424,8 +424,10 @@ pub const MOST_KEPT: usize = 1 << 30;
 /// Textures from inside the models of a ped, one of each name.
 pub struct Kept {
     pub there: Vec<Texture>,
-    /// The ones not read, with why.
+    /// The ones not read, with why: one of each name.
     pub bad: Vec<(String, String)>,
+    /// The hashes of the names in `bad`.
+    told: HashSet<u32>,
     /// The names that textures with other pixels have too. The first one of the name is in `there`.
     pub others: BTreeSet<String>,
     /// What the pixels of each one in `there` add up to, by the hash of its name.
@@ -436,7 +438,19 @@ pub struct Kept {
 impl Kept {
     /// Room for `room` bytes of textures.
     pub fn new(room: usize) -> Kept {
-        Kept { there: Vec::new(), bad: Vec::new(), others: BTreeSet::new(), sums: HashMap::new(), room }
+        Kept { there: Vec::new(), bad: Vec::new(), told: HashSet::new(), others: BTreeSet::new(), sums: HashMap::new(), room }
+    }
+
+    /// Whether the texture `name` is there.
+    pub fn has(&self, name: &str) -> bool {
+        self.sums.contains_key(&joaat(name))
+    }
+
+    /// Says why a texture `name` is not used. The first reason stays.
+    pub fn leave(&mut self, name: String, why: String) {
+        if self.told.insert(joaat(&name)) {
+            self.bad.push((name, why));
+        }
     }
 
     /// Adds the textures that `want` takes from the dictionaries at `roots` of one file, `v` and `p`. One whose name is there
@@ -447,7 +461,7 @@ impl Kept {
             if why == OTHER_PIXELS {
                 self.others.insert(name.to_ascii_lowercase());
             } else {
-                self.bad.push((name, why));
+                self.leave(name, why);
             }
         }
         for t in found {
@@ -468,7 +482,7 @@ impl Kept {
                     self.sums.insert(hash, sum);
                     self.there.push(t);
                 }
-                Err(e) => self.bad.push((name, format!("{e:#}"))),
+                Err(e) => self.leave(name, format!("{e:#}")),
             }
         }
         Ok(())

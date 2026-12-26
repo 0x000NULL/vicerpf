@@ -545,7 +545,11 @@ fn own(parts: &[&Part], ydds: &[(String, Vec<u8>)], missing: &HashSet<String>, r
         let whole: Vec<String> = kept.bad[before..].iter().filter(|b| b.0 == *path).map(|b| b.1.clone()).collect();
         if let Some(why) = whole.first() {
             let names: BTreeSet<&String> = parts.iter().filter(|p| p.inside.file == file).flat_map(|p| &p.inside.names).filter(|n| wanted(n)).collect();
-            kept.bad.extend(names.into_iter().map(|n| (n.clone(), why.clone())));
+            for n in names {
+                if !kept.has(n) {
+                    kept.leave(n.clone(), why.clone());
+                }
+            }
         }
     }
     Ok(kept)
@@ -584,6 +588,8 @@ fn joined(parts: &[&Part], ytds: &[Vec<u8>], ydds: &[(String, Vec<u8>)], all: bo
         }
         own(parts, ydds, &missing, ytd::MOST_KEPT)?
     };
+    // one that can't be read, and another model has one of its name that can
+    let instead: Vec<String> = own.bad.iter().filter(|b| own.has(&b.0)).map(|(n, why)| format!("a texture inside the models is left out, and all parts that use its name got another one: {n}: {why}")).collect();
     // the ones in the .ytd files come first: those are what the game puts on a ped
     let in_ytds = there.len();
     there.extend(own.there);
@@ -638,6 +644,7 @@ fn joined(parts: &[&Part], ytds: &[Vec<u8>], ydds: &[(String, Vec<u8>)], all: bo
     let mut wrong: Vec<String> = grey.into_iter().map(|why| format!("grey in the picture: {why}")).collect();
     wrong.extend(parts.iter().map(|part| (part, part.geometries.iter().map(pedpicture::bad).sum::<usize>())).filter(|b| b.1 > 0).map(|(part, n)| format!("{n} corners of {} have no place in the picture, and got the one of a corner next to them", part.name)));
     wrong.extend(own.others.iter().map(|n| format!("different textures inside the models have the name {n}, and all parts that use it got the first one")));
+    wrong.extend(instead);
     let mut uvs = uvs.into_iter();
     mine.iter_mut().flatten().for_each(|g| g.uvs = uvs.next());
     Ok(Joined { geometries: mine, picture, wrong, bumps, flat, shine, dull })
@@ -1168,6 +1175,21 @@ mod tests {
                 assert_eq!((j.wrong, j.flat), (if said { vec![line] } else { vec![] }, vec![]));
             }
         }
+
+        // the first of a name can't be read, or the second: the other one is used, and that is said once
+        let odd = |n: &'static str| -> ytd::tests::Made<'static> { (n, 4, 4, b"ATI2", 1, vec![0; 64]) };
+        let line = "a texture inside the models is left out, and all parts that use its name got another one: head_000_u_skin: format ATI2 is not converted yet";
+        for first in [true, false] {
+            let ydds: Vec<(String, Vec<u8>)> = (0..4).map(|i| (format!("{i}.ydd"), with_textures(&["head_000_u*"], &[(0, vec![if (i == 0) == first { odd("head_000_u_skin") } else { argb("head_000_u_skin", blue) }])]))).collect();
+            let ped = pieces(&ydds, None).unwrap();
+            let j = joined(&ped.parts.iter().collect::<Vec<_>>(), &[], &ydds, true).unwrap();
+            assert!(j.wrong == [line] && has(&j.picture, [0, 0, 160]), "{:?}", j.wrong);
+        }
+        // one reason for each name, however many there are
+        let ydds: Vec<(String, Vec<u8>)> = (0..3).map(|i| (format!("{i}.ydd"), with_textures(&["head_000_u*"], &[(0, vec![odd("head_000_u_skin"), odd("HEAD_000_u_skin")])]))).collect();
+        let ped = pieces(&ydds, None).unwrap();
+        let kept = own(&ped.parts.iter().collect::<Vec<_>>(), &ydds, &HashSet::from(["head_000_u_skin".to_string()]), ytd::MOST_KEPT).unwrap();
+        assert_eq!((kept.there.len(), kept.bad), (0, vec![("head_000_u_skin".to_string(), "format ATI2 is not converted yet".to_string())]));
 
         // the same missing name in many files is kept once, one nobody misses isn't, and there is one limit for all files
         let many: Vec<(String, Vec<u8>)> = (0..20).map(|i| (format!("{i}.ydd"), with_textures(&["head_000_u*"], &[(0, vec![argb("head_000_u_skin", blue), argb("other", red)])]))).collect();
