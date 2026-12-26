@@ -1133,6 +1133,14 @@ pub fn items(d: &[u8], virt: u64, dict: &Dict, tags: [&str; 2]) -> Result<Option
     Ok(out.seek.map(|s| s.found))
 }
 
+/// That `to_xml` reads `d`: the same walk with every check of it, but no text is made.
+fn reads(d: &[u8], virt: u64) -> Result<()> {
+    let Some(doc) = Doc::parse(d, virt)? else { return Ok(()) };
+    let Some((root, at, _)) = doc.root else { return Ok(()) };
+    let mut out = Out { xml: None, leaves: Vec::new(), cost: 0, old: false, #[cfg(test)] seen: Vec::new(), arrays: None, maps: Vec::new(), keys: Vec::new(), links: 0, texts: 0, reads: HashMap::new(), seek: None };
+    doc.walk_struct(root, at, 0, &mut out)
+}
+
 /// `d` with the values of `xml` (as `to_xml` wrote it, edited) put in, in place; also the items it adds
 /// to arrays and maps (`grown`), which make a PSO resource's virtual block or a PSIN file longer.
 pub fn apply(d: &[u8], virt: u64, xml: &str) -> Result<Vec<u8>> {
@@ -1141,7 +1149,7 @@ pub fn apply(d: &[u8], virt: u64, xml: &str) -> Result<Vec<u8>> {
     let back = |e: Vec<u8>| {
         if e != d {
             let virt = if virt > 0 { (virt + e.len() as u64).saturating_sub(d.len() as u64) } else { 0 };
-            to_xml(&e, virt, &Dict(&|_| None)).context("the changed file would not read back")?;
+            reads(&e, virt).context("the changed file would not read back")?;
         }
         Ok(e)
     };
@@ -3225,6 +3233,29 @@ pub(crate) mod tests {
         assert_eq!(plain_xml(&some(3).unwrap()).matches(&t).count(), 4);
         let e = format!("{:#}", some(300).unwrap_err());
         assert!(e.contains("would not read back") && e.contains("more values than the file holds bytes"), "{e}");
+    }
+
+    /// The check of what `apply` made, which makes no text, refuses each damaged file that `to_xml` refuses, in the same
+    /// words: every byte of files of both kinds changed, one at a time.
+    #[test]
+    fn a_file_with_one_byte_changed_reads_back_as_its_xml_does() {
+        let map = |res, kt, voff| a_map_in(res, kt, 2 * voff, voff, 2, &[(0, 0, 1, 11), (1, 1, 2, 22)]);
+        let mut refused = Vec::new();
+        for (d, virt) in [(texts(), 0), (named(), 0), (text_and_items(), 0), (records(false).0, 0), map(false, 21, 4), map(true, 79, 8)] {
+            let same = |e: &[u8]| {
+                let (a, b) = (to_xml(e, virt, &Dict(&|_| None)).map(|_| ()), reads(e, virt));
+                assert_eq!(a.as_ref().map_err(|x| format!("{x:#}")), b.as_ref().map_err(|x| format!("{x:#}")));
+                b.is_err()
+            };
+            assert!(!same(&d));
+            let n = (0..d.len()).flat_map(|i| [0x01, 0x10, 0x80, 0xFF].map(|x| (i, x))).filter(|&(i, x)| {
+                let mut e = d.clone();
+                e[i] ^= x;
+                same(&e)
+            });
+            refused.push(n.count());
+        }
+        assert!(refused.iter().all(|&n| n > 100), "{refused:?}");
     }
 
     /// An item of structs with a long text and a list of them: its copy's texts change, the item's do not.
