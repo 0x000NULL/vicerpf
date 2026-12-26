@@ -1136,6 +1136,7 @@ pub fn put_in(ctx: &Ctx, game: &Path, out: &Path, root: &Path) -> Result<()> {
 
 /// `put_in`, where the ped `leaves` of the installed mod may be gone.
 fn put_in_without(ctx: &Ctx, game: &Path, out: &Path, root: &Path, leaves: Option<&str>) -> Result<()> {
+    crate::mods::not_ps5(game)?;
     let peds = before(out, &crate::mods::game_build(game)?)?.with_context(|| format!("there are no peds in {}", out.display()))?;
     let m: serde_json::Value = serde_json::from_slice(&std::fs::read(out.join(MANIFEST))?)?;
     let name = m["name"].as_str().with_context(|| format!("{MANIFEST} has no name"))?;
@@ -1304,7 +1305,7 @@ pub fn finish(ctx: &Ctx, game: &Path, out: &Path, root: Option<&Path>) -> Result
 
 /// Says how the peds in `out` get in the game.
 fn steps(ctx: &Ctx, game: &Path, out: &Path) {
-    if crate::quiet() || ctx.json {
+    if crate::quiet() || ctx.json || crate::mods::is_ps5(game) {
         return;
     }
     println!("Put it in your mods folder with the game closed: vicerpf ped install \"{}\" \"{}\"", game.display(), out.display());

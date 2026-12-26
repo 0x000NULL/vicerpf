@@ -107,14 +107,7 @@ fn root_from(home: Option<std::ffi::OsString>, local: Option<std::ffi::OsString>
 pub fn game_build(game: &Path) -> Result<String> {
     let manifest = game.join("appxmanifest.xml");
     if !manifest.is_file() {
-        let found = std::fs::read_dir(game)
-            .with_context(|| format!("reading {}", game.display()))?
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .find(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-                let n = n.to_ascii_lowercase();
-                n.starts_with("game_") && n.ends_with("_master.exe")
-            }));
-        let Some(exe) = found else {
+        let Some(exe) = game_exe(game)? else {
             return ps5_build(game)?.with_context(|| {
                 format!("{} has none of the files that tell the game's version: appxmanifest.xml, a game_*_master.exe or the PS5's eboot.bin", game.display())
             });
@@ -128,6 +121,26 @@ pub fn game_build(game: &Path) -> Result<String> {
     let id = &x[x.find("<Identity").context("appxmanifest.xml has no Identity")?..];
     let v = &id[id.find("Version=\"").context("appxmanifest.xml Identity has no Version")? + 9..];
     Ok(v[..v.find('"').unwrap_or(0)].to_string())
+}
+
+/// The `game_*_master.exe` in `game`.
+fn game_exe(game: &Path) -> Result<Option<PathBuf>> {
+    let mut all = std::fs::read_dir(game).with_context(|| format!("reading {}", game.display()))?.filter_map(|e| e.ok().map(|e| e.path()));
+    Ok(all.find(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+        let n = n.to_ascii_lowercase();
+        n.starts_with("game_") && n.ends_with("_master.exe")
+    })))
+}
+
+/// Whether `game` is a PS5 folder: the folder `game_build` names with `ps5_build`.
+pub(crate) fn is_ps5(game: &Path) -> bool {
+    !game.join("appxmanifest.xml").is_file() && matches!(game_exe(game), Ok(None)) && game.join(vicerpf_core::platform::PS5.exe).is_file()
+}
+
+/// Refuses a PS5 folder for a change of a mods folder: archives built from it are not for the game that reads that folder.
+pub(crate) fn not_ps5(game: &Path) -> Result<()> {
+    ensure!(!is_ps5(game), "{} is a PS5 folder: vicerpf does not put mods in a mods folder from one", game.display());
+    Ok(())
 }
 
 /// The version of the PS5 game in `game`, None when its `eboot.bin` is not there: "ps5-<contentVersion>" of
@@ -1483,6 +1496,7 @@ fn change(game: &Path, root: &Path, f: impl FnOnce(&mut State) -> Result<()>) ->
 }
 
 fn change_it(game: &Path, root: &Path, f: impl FnOnce(&mut State) -> Result<()>) -> Result<Vec<String>> {
+    not_ps5(game)?;
     own_vicerpf(game, root)?;
     own_rpf(game, root)?;
     let _lock = lock(root)?;
@@ -2336,6 +2350,7 @@ fn install_folder(ctx: &Ctx, game: &Path, root: &Path, src: &Path, made: bool, z
 /// Removes an installed mod: the others are rebuilt first, and when that fails nothing has changed.
 /// Returns what it warned of, but not what was so before.
 pub fn uninstall(ctx: &Ctx, game: &Path, root: &Path, name: &str) -> Result<Vec<String>> {
+    not_ps5(game)?;
     own_vicerpf(game, root)?;
     if own_rpf(game, root).is_err() {
         return take_off(game, root, name);
@@ -2936,6 +2951,7 @@ pub(crate) fn with_peds(root: &Path) -> Result<Vec<WithPeds>> {
 /// For `mod live` into the mods folder `root`: the installed mods' files in load order, which it packs
 /// before its own, and the folder's lock, held until its archives are packed and tracked.
 pub fn installed(game: &Path, root: &Path) -> Result<(Lock, Vec<(String, PathBuf)>)> {
+    not_ps5(game)?;
     own_vicerpf(game, root)?;
     own_rpf(game, root)?;
     let lock = lock(root)?;
@@ -3677,6 +3693,39 @@ pub(crate) mod tests {
         archive(ctx, &g.join("a.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("hello.txt", None, b"hello".to_vec()), ("w.xml", None, b"<w/>".to_vec())]);
         archive(ctx, &g.join("b.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("lang", None, crate::texttable::tests::table())]);
         g
+    }
+
+    /// No command changes a mods folder from a PS5 folder: its archives are not for the game that reads that folder.
+    #[test]
+    fn a_ps5_folder_changes_no_mods_folder() {
+        let d = std::env::temp_dir().join(format!("vicerpf-ps5-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let ctx = crate::modpack::tests::ctx();
+        let (g, root) = (game(&ctx, &d), d.join("mods"));
+        let m = a_mod(&d, "m1", &[("a.rpf/hello.txt", b"changed")]);
+        install(&ctx, &g, &root, &m, false).unwrap();
+        install(&ctx, &g, &root, &a_mod(&d, "m3", &[("a.rpf/w.xml", b"<x/>")]), false).unwrap();
+        let before = snapshot(&root);
+        assert!(!before.is_empty());
+        std::fs::remove_file(g.join("appxmanifest.xml")).unwrap();
+        std::fs::write(g.join("eboot.bin"), b"\x7FELF").unwrap();
+        assert!(game_build(&g).unwrap().starts_with("ps5-"));
+        let m2 = a_mod(&d, "m2", &[("a.rpf/w.xml", b"<v/>")]);
+        for (what, r) in [
+            ("redeploy", redeploy(&ctx, &g, &root).map(drop)),
+            ("install", install(&ctx, &g, &root, &m2, true).map(drop)),
+            ("uninstall", uninstall(&ctx, &g, &root, "m1").map(drop)),
+            ("order", order(&ctx, &g, &root, "m1", 2).map(drop)),
+            ("live", installed(&g, &root).map(drop)),
+        ] {
+            let e = format!("{:#}", r.unwrap_err());
+            assert!(e.contains("is a PS5 folder"), "{what}: {e}");
+            assert!(snapshot(&root) == before, "{what} changed the mods folder");
+        }
+        // nor makes one
+        assert!(install(&ctx, &g, &d.join("other"), &m, true).is_err() && !d.join("other").exists());
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// A mod folder `name` with `files` (path, contents) and its manifest.
