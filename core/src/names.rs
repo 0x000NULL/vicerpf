@@ -574,7 +574,7 @@ impl Names {
         let end = u32::try_from(self.text.len() + name.len()).expect("a name list under 4 GB");
         let place = (end - name.len() as u32, name.len() as u32);
         match self.by_hash.entry(murmur3_lo(name.as_bytes())) {
-            Entry::Occupied(e) if at(&self.text, *e.get()) == name => return false,
+            Entry::Occupied(e) if at(&self.text, *e.get()) == name => false,
             Entry::Occupied(mut e) => {
                 e.insert(place);
                 self.text.push_str(&name);
