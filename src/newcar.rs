@@ -911,21 +911,21 @@ impl<'a> Game<'a> {
             bail!("the game has a model named {new} ({}): use another name", a.label);
         }
         let metadata = self.archive(METADATA)?;
-        let ids = [(KIT, kit_name(new)), (LAYOUT, layout_name(new)), (PART, chassis_name(new)), (ELEMENT, body_name(new))];
+        let ids = [(KIT, kit_name(new)), (LAYOUT, layout_name(new)), (PART, chassis_name(new)), (ELEMENT, body_name(new))].map(|(t, n)| (t, joaat(&n).to_le_bytes(), n));
         let taken = metadata.entries.par_iter().map(|e| -> Result<Option<String>> {
             if !e.ty.and_then(|t| self.ctx.exe.ext(t)).is_some_and(|x| x.ends_with("mt")) {
                 return Ok(None);
             }
             let d = metadata.read(&self.ctx.exe, e)?;
-            let hit: Vec<_> = ids.iter().filter(|i| d.windows(4).any(|w| w == joaat(&i.1).to_le_bytes())).collect();
+            let hit: Vec<_> = ids.iter().filter(|i| d.windows(4).any(|w| w == i.1)).collect();
             if hit.is_empty() {
                 return Ok(None);
             }
             let x = xml(&self.load(metadata, e)?)?;
             let doc = Document::parse(&x)?;
             let name = tag("name");
-            let has = |i: &&&(&str, String)| doc.descendants().any(|n| is(&n, i.0) && text(n, &name) == hash(&i.1));
-            Ok(hit.iter().find(has).map(|i| format!("{} already has an item with the hash of {}: use another name", self.ctx.name(e), i.1)))
+            let has = |i: &&&(&str, [u8; 4], String)| doc.descendants().any(|n| is(&n, i.0) && text(n, &name) == hash(&i.2));
+            Ok(hit.iter().find(has).map(|i| format!("{} already has an item with the hash of {}: use another name", self.ctx.name(e), i.2)))
         });
         if let Some(why) = taken.collect::<Result<Vec<_>>>()?.into_iter().flatten().next() {
             bail!("{why}");
