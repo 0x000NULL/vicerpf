@@ -358,6 +358,42 @@ fn home(bones: &[Bone], i: usize, donor: &HashMap<&str, usize>) -> String {
     "bodyshell".to_string()
 }
 
+/// Which lamp a vertex of the car's lamps belongs to, by its number in GTA V: 1 to 13 as there, 14 and 15 the left and the
+/// right main beam, and 0 when the number does not say. The extra lamps 14 and 15 are main beams when they are at the
+/// front. Which one is left differs from car to car, so their place says that.
+fn lamp(number: u8, p: [f32; 3]) -> u8 {
+    match number {
+        1..=13 => number,
+        14 | 15 if p[1] > 0.0 => 14 + (p[0] > 0.0) as u8,
+        _ => 0,
+    }
+}
+
+/// The donor's bone for a lamp `lamp` knows, None when it has nothing like it. Some modders keep all lamps on one bone, as
+/// GTA V only looks at the number, but this game lights a lamp by its bone.
+fn lamp_bone(lamp: u8, donor: &HashMap<&str, usize>) -> Option<&'static str> {
+    // the closest one first. Not every donor has brake lamps of their own, one in the middle, or main beams
+    let names: &[&str] = match lamp {
+        1 => &["headlight_l"],
+        2 => &["headlight_r"],
+        3 => &["taillight_l"],
+        4 => &["taillight_r", "taillight_l"],
+        5 => &["indicator_lf"],
+        6 => &["indicator_rf"],
+        7 => &["indicator_lr"],
+        8 => &["indicator_rr"],
+        9 => &["brakelight_l", "taillight_l"],
+        10 => &["brakelight_r", "taillight_r", "taillight_l"],
+        11 => &["brakelight_m", "brakelight_m1", "brakelight_l", "taillight_l"],
+        12 => &["reversinglight_l"],
+        13 => &["reversinglight_r"],
+        14 => &["headlight_hi_l", "headlight_l"],
+        15 => &["headlight_hi_r", "headlight_r"],
+        _ => &[],
+    };
+    names.iter().copied().find(|n| donor.contains_key(n))
+}
+
 /// The donor's `_glass` bone of a lamp where it has one, which its clear covers are on. Some of the game's cars have the
 /// side last: `headlight_l_glass`, but `taillight_glass_l`.
 fn lens(name: String, donor: &HashMap<&str, usize>) -> String {
@@ -424,7 +460,8 @@ fn sort(car: &yft::Body, level: &[yft::BodyPart], fit: &Fit, donor: &HashMap<&st
     let pane: Vec<bool> = car.bones.iter().map(|b| PANES.contains(&b.name.as_str())).collect();
     let number = |c: f32| if c.is_finite() { c as f64 } else { 0.0 };
     // for each job the place of each bone of the car in its `names`; the last one is for a bone the car does not have
-    let mut known: [Vec<Option<u16>>; 4] = std::array::from_fn(|_| vec![None; car.bones.len() + 1]);
+    // and for the lamps, of each bone with each lamp
+    let mut known: [Vec<Option<u16>>; 4] = std::array::from_fn(|j| vec![None; (car.bones.len() + 1) * if j == LAMPS { 16 } else { 1 }]);
     for part in level {
         let g = &part.geometry;
         let shader = car.shaders.get(g.shader).map_or("no shader", String::as_str);
@@ -452,9 +489,10 @@ fn sort(car: &yft::Body, level: &[yft::BodyPart], fit: &Fit, donor: &HashMap<&st
                 soup.positions.push(fit.put(g.positions[v].map(f64::from)));
                 soup.normals.push(g.normals.get(v).and_then(|n| unit(n.map(f64::from))).unwrap_or([0.0, 0.0, 1.0]));
                 soup.uvs.push(own.and_then(|u| u.get(v)).map_or([0.0; 2], |u| u.map(number)));
-                let place = &mut known[j][bones[v].min(homes.len())];
+                let lamp = part.lamps.as_ref().filter(|_| j == LAMPS).and_then(|l| l.get(v)).map_or(0, |&n| lamp(n, g.positions[v]));
+                let place = &mut known[j][bones[v].min(homes.len()) + lamp as usize * (homes.len() + 1)];
                 soup.bones.push(*place.get_or_insert_with(|| {
-                    let name = homes.get(bones[v]).map_or("bodyshell", String::as_str).to_string();
+                    let name = lamp_bone(lamp, donor).or(homes.get(bones[v]).map(String::as_str)).unwrap_or("bodyshell").to_string();
                     let name = if j == LAMPS && covers { lens(name, donor) } else { name };
                     let at = soup.names.iter().position(|n| *n == name).unwrap_or_else(|| {
                         soup.names.push(name);
@@ -1715,7 +1753,7 @@ mod tests {
     fn part(shader: usize, joint: u16, positions: Vec<[f32; 3]>, indices: Vec<u32>, second: Option<Vec<[f32; 2]>>) -> yft::BodyPart {
         let n = positions.len();
         let geometry = Geometry { uvs: Some(vec![[0.5; 2]; n]), more_uvs: Vec::new(), normals: vec![[0.0, 0.0, 1.0]; n], indices, shader, joints: vec![[joint, 0, 0, 0, 0, 0, 0, 0]; n], weights: vec![[255, 0, 0, 0, 0, 0, 0, 0]; n], positions };
-        yft::BodyPart { geometry, second }
+        yft::BodyPart { geometry, second, lamps: None }
     }
 
     fn bare() -> Plates {
@@ -2618,6 +2656,33 @@ mod tests {
             assert_eq!((s.jobs[LAMPS].triangles.len(), &s.jobs[LAMPS].names[..]), (1, &[name.to_string()][..]));
         }
         assert!(DONORS.iter().flat_map(|d| &d.slots).all(|s| (s.file == 2) == (s.shaders[LAMPS] == COVERS)));
+    }
+
+    /// A lamp goes on the donor's bone for its number, whatever bone the car has it on, and on that bone's when it has none.
+    #[test]
+    fn a_lamp_goes_where_its_number_says() {
+        let mut bones = chassis(1.3, -1.3, 0.8);
+        let at = bones.len() as u16;
+        bones.push(bone("boot", Some(0), [0.0; 3]));
+        let car = yft::Body { bones, shaders: vec![yft::LAMPS.to_string()], levels: Default::default(), wheels: Vec::new() };
+        let donor: HashMap<&str, usize> = ["bodyshell", "boot_mesh", "taillight_l", "taillight_r", "brakelight_m1", "indicator_lr", "headlight_l", "headlight_r", "headlight_hi_r", "taillight_glass_l"].into_iter().zip(0..).collect();
+        let fit = Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() };
+        let names = |numbers: Option<[u8; 4]>, y: f32, covers: bool| {
+            let mut one = part(0, at, SQUARE.map(|p| [p[0] - 0.5, p[1] + y, p[2]]).to_vec(), vec![0, 1, 2, 0, 2, 3], None);
+            one.lamps = numbers.map(|n| n.to_vec());
+            let s = sort(&car, &[one], &fit, &donor, covers);
+            let soup = &s.jobs[LAMPS];
+            soup.bones.iter().map(|&b| soup.names[b as usize].clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(names(None, 0.5, false), ["boot_mesh"; 4]);
+        assert_eq!(names(Some([0, 16, 255, 12]), 0.5, false), ["boot_mesh"; 4]);
+        assert_eq!(names(Some([3, 4, 7, 11]), -3.0, false), ["taillight_l", "taillight_r", "indicator_lr", "brakelight_m1"]);
+        // a donor without brake lamps has them in the tail lamps
+        assert_eq!(names(Some([9, 10, 1, 2]), -3.0, false), ["taillight_l", "taillight_r", "headlight_l", "headlight_r"]);
+        // the first corner and the last one are on the left. Behind the middle they are no main beams
+        assert_eq!(names(Some([15, 14, 15, 14]), 0.5, false), ["headlight_l", "headlight_hi_r", "headlight_hi_r", "headlight_l"]);
+        assert_eq!(names(Some([15, 14, 15, 14]), -3.0, false), ["boot_mesh"; 4]);
+        assert_eq!(names(Some([3; 4]), -3.0, true), ["taillight_glass_l"; 4]);
     }
 
     /// Needs the game (GTA6_DIR): every donor is laid out the way the table says, its number plates move, and so do the

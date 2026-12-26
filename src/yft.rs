@@ -414,7 +414,12 @@ pub(crate) struct BodyPart {
     pub geometry: Geometry,
     /// Its second set of texture coordinates.
     pub second: Option<Vec<[f32; 2]>>,
+    /// The number of the lamp each vertex belongs to, only of the car's lamps.
+    pub lamps: Option<Vec<u8>>,
 }
+
+/// The shader of the lamps whose vertices have the number of their lamp.
+pub(crate) const LAMPS: &str = "vehicle_lightsemissive";
 
 /// The body of a car, for `carbody.rs`.
 pub(crate) struct Body {
@@ -470,6 +475,7 @@ pub(crate) fn body(d: &[u8]) -> Result<Body> {
     let file = read_blocks(&r)?;
     let drawable = r.ptr(0x30)?.context("it has no model")?;
     let mut seen = Seen::default();
+    let shaders: Vec<String> = file.groups[0].shaders.iter().map(|s| known(s.name, &SHADERS, "vehicle_")).collect();
     let mut levels: [Vec<BodyPart>; 4] = Default::default();
     for (l, geometries) in file.body.into_iter().enumerate() {
         // the same order as in `level`: the geometries of each model, one model after the other
@@ -480,13 +486,15 @@ pub(crate) fn body(d: &[u8]) -> Result<Body> {
                 let model = r.ptr(models + 8 * m)?.with_context(|| format!("model {m} is missing"))?;
                 for k in 0..r.u16(model + 0x10)? as usize {
                     let list = r.ptr(model + 8)?.with_context(|| format!("model {m} has no list of geometries"))?;
-                    second.push(ydr::second_uvs(&r, r.ptr(list + 8 * k)?.context("it is missing")?, &mut seen)?);
+                    let at = r.ptr(list + 8 * k)?.context("it is missing")?;
+                    let lamp = geometries.get(second.len()).and_then(|g| shaders.get(g.shader)).is_some_and(|s| s == LAMPS);
+                    let lamps = if lamp { ydr::colour_ends(&r, at, &mut seen)? } else { None };
+                    second.push((ydr::second_uvs(&r, at, &mut seen)?, lamps));
                 }
             }
         }
-        levels[l] = geometries.into_iter().zip(second).map(|(geometry, second)| BodyPart { geometry, second }).collect();
+        levels[l] = geometries.into_iter().zip(second).map(|(geometry, (second, lamps))| BodyPart { geometry, second, lamps }).collect();
     }
-    let shaders = file.groups[0].shaders.iter().map(|s| known(s.name, &SHADERS, "vehicle_")).collect();
     // a body is still a body without them
     let wheels = wheel_sizes(&r, &file.skeleton).unwrap_or_default();
     Ok(Body { bones: file.skeleton.bones, shaders, levels, wheels })

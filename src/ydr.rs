@@ -361,6 +361,13 @@ pub(crate) fn second_uvs(r: &R, o: usize, seen: &mut Seen) -> Result<Option<Vec<
     Ok(Some(l.into_iter().map(|v| [f(v, 0), f(v, 4)]).collect()))
 }
 
+/// The last byte of the first colour of each vertex, None when they have no colour. On a car's lamps it says which lamp
+/// the vertex belongs to.
+pub(crate) fn colour_ends(r: &R, o: usize, seen: &mut Seen) -> Result<Option<Vec<u8>>> {
+    let Some((8..=10, l)) = part(r, o, 4, seen)? else { return Ok(None) };
+    Ok(Some(l.into_iter().map(|v| v[3]).collect()))
+}
+
 impl Collision {
     /// Counts `n` more bytes read. Shapes can point at the same ones, so a small file could keep us reading for days.
     fn spend(&mut self, r: &R, n: usize) -> Result<()> {
