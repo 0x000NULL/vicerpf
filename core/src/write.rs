@@ -220,15 +220,75 @@ fn zlib(piece: &[u8]) -> Result<Vec<u8>> {
     Ok(z.finish()?)
 }
 
+/// The largest chunk zopfli is given in one go. It works on one core, and cuts what it is given into 15 blocks at most,
+/// which is few for a large chunk: a texture chunk of 32 MB took 24 minutes and ended over its room, and in parts it fits
+/// after 13 seconds. The text tables, up to 5,636,096 bytes a chunk, stay whole: parts make them up to 0.5% larger, and
+/// there that can be what keeps an edit from fitting.
+const TIGHT_WHOLE: usize = 6_000_000;
+
+/// The size of the parts of a larger one.
+const TIGHT_PART: usize = 1_000_000;
+
 /// Zopfli's zlib, of `iterations` passes: slow, and a few percent smaller than zlib's best, which the
 /// game's own chunks often are. Its 15 by default did not reach the game's size for the 3.8 MB text table
 /// data.rpf/data/lang/american_final.rpf/global.zldbmt (1,347,571 bytes against 1,343,296); 60 did
 /// (1,340,185, 25 s).
 fn tight_zlib(piece: &[u8], iterations: u64) -> Result<Vec<u8>> {
-    let mut out = Vec::new();
     let o = zopfli::Options { iteration_count: std::num::NonZeroU64::new(iterations).context("no passes")?, ..Default::default() };
+    if piece.len() > TIGHT_WHOLE {
+        return tight_parts(piece, o);
+    }
+    let mut out = Vec::new();
     zopfli::compress(o, zopfli::Format::Zlib, piece, &mut out)?;
     Ok(out)
+}
+
+/// Zopfli's zlib of `piece` in parts, side by side.
+fn tight_parts(piece: &[u8], o: zopfli::Options) -> Result<Vec<u8>> {
+    let parts: Vec<&[u8]> = piece.chunks(TIGHT_PART).collect();
+    let packed = side_by_side(&parts, |k, part| tight_part(part, o, k + 1 == parts.len()))?;
+    let sum = adler32(piece).to_be_bytes();
+    Ok([&[0x78, 0xDA][..], &packed.concat(), &sum].concat())
+}
+
+/// One part of a deflate stream, packed without a look at the part before it. All but the last end on a whole byte, so that
+/// the next can follow: their last byte is a stored block of its own. An empty one would do too, but the game's own chunks
+/// have stored blocks and no empty ones.
+fn tight_part(part: &[u8], o: zopfli::Options, last: bool) -> Result<Vec<u8>> {
+    let mut e = zopfli::DeflateEncoder::new(o, zopfli::BlockType::Dynamic, Vec::new());
+    if last {
+        e.write_all(part)?;
+        return Ok(e.finish()?);
+    }
+    let (end, part) = part.split_last().context("an empty part")?;
+    e.write_all(part)?;
+    // nothing more makes an empty final block, the bits 1 1 0 and seven 0. Without its two 1 it is the head of a stored
+    // block that is not the final one.
+    let _ = e.write(&[])?;
+    let mut z = e.finish()?;
+    let at = z.iter().rposition(|b| *b != 0).context("nothing packed")? * 8;
+    let head = at + 7 - z[at / 8].leading_zeros() as usize - 1;
+    for bit in [head, head + 1] {
+        z[bit / 8] &= !(1 << (bit % 8));
+    }
+    z.resize((head + 3).div_ceil(8), 0);
+    // its length, 1, and the same with every bit turned over
+    z.extend_from_slice(&[1, 0, 0xFE, 0xFF, *end]);
+    Ok(z)
+}
+
+/// The checksum at the end of a zlib stream.
+fn adler32(b: &[u8]) -> u32 {
+    let (mut one, mut two) = (1u32, 0u32);
+    // so many bytes at most before the sums could pass 32 bits
+    for part in b.chunks(5552) {
+        for x in part {
+            one += *x as u32;
+            two += one;
+        }
+        (one, two) = (one % 65521, two % 65521);
+    }
+    two << 16 | one
 }
 
 /// The passes `tight_zlib` is asked for in turn, until a changed chunk fits where the old one was. One pass saves
@@ -289,9 +349,11 @@ fn side_by_side<T: Sync, R: Send>(items: &[T], f: impl Fn(usize, &T) -> Result<R
         // one at a time to each thread: a piece can take seconds and the next one nothing
         items.par_iter().enumerate().with_max_len(1).map(one).collect()
     };
-    let made = match rayon::ThreadPoolBuilder::new().num_threads(rayon::current_num_threads().min(4)).build() {
-        Ok(four) => four.install(work),
-        Err(_) => work(),
+    // items inside an item stay on the same four
+    let four = (rayon::current_num_threads() > 4).then(|| rayon::ThreadPoolBuilder::new().num_threads(4).build());
+    let made = match four {
+        Some(Ok(four)) => four.install(work),
+        _ => work(),
     };
     made.into_iter().map(|r| r.context("left after a piece that failed")?).collect()
 }
@@ -2145,6 +2207,41 @@ mod tests {
             other[1500] ^= 1;
             assert!(!ok(&z, &other));
         }
+    }
+
+    /// A large chunk is packed in parts, and any zlib reader gets the chunk back: what packs well, badly, not at all and
+    /// hardly at the edges of the parts.
+    #[test]
+    fn a_large_chunk_packed_in_parts_unpacks() {
+        let noise = |i: u32| (i.wrapping_mul(2654435761).wrapping_add(i >> 7) >> 13) as u8;
+        let kinds: [&dyn Fn(u32) -> u8; 4] = [&|_| 7, &|i| (i / 5 % 97) as u8, &noise, &|i| if i >> 16 & 1 == 0 { (i / 5 % 97) as u8 } else { noise(i) }];
+        let o = zopfli::Options { iteration_count: std::num::NonZeroU64::new(1).unwrap(), ..Default::default() };
+        for (k, f) in kinds.iter().enumerate() {
+            let all: Vec<u8> = (0..3 * TIGHT_PART as u32 + 1).map(f).collect();
+            for n in [TIGHT_PART, TIGHT_PART + 1, 2 * TIGHT_PART, 3 * TIGHT_PART + 1] {
+                let piece = &all[..n];
+                let z = tight_parts(piece, o).unwrap();
+                unpacks_to(flate2::read::ZlibDecoder::new(&z[..]), piece).unwrap_or_else(|e| panic!("kind {k}, {n} bytes: {e:#}"));
+                // the reader stops at the end of the stream, so nothing may be left behind it
+                let mut whole = flate2::Decompress::new(true);
+                let mut out = vec![0; n];
+                assert_eq!(whole.decompress(&z, &mut out, flate2::FlushDecompress::Finish).unwrap(), flate2::Status::StreamEnd);
+                assert_eq!((whole.total_in(), whole.total_out()), (z.len() as u64, n as u64), "kind {k}, {n} bytes");
+                let by_zlib = zlib(piece).unwrap();
+                assert_eq!(z[z.len() - 4..], by_zlib[by_zlib.len() - 4..], "the checksum");
+            }
+        }
+    }
+
+    /// Only a chunk larger than any text table's is packed in parts: one of up to that size is what zopfli makes of it.
+    #[test]
+    fn a_chunk_is_packed_whole_up_to_the_size_of_the_text_tables() {
+        let o = zopfli::Options { iteration_count: std::num::NonZeroU64::new(1).unwrap(), ..Default::default() };
+        let all: Vec<u8> = (0..TIGHT_WHOLE as u32 + 1).map(|i| (i / 5 % 97) as u8 ^ (i >> 18) as u8).collect();
+        let mut whole = Vec::new();
+        zopfli::compress(o, zopfli::Format::Zlib, &all[..TIGHT_WHOLE], &mut whole).unwrap();
+        assert!(tight_zlib(&all[..TIGHT_WHOLE], 1).unwrap() == whole);
+        assert!(tight_zlib(&all, 1).unwrap() == tight_parts(&all, o).unwrap());
     }
 
     /// Pieces made side by side come out in order, and the first one in order that fails gives the error.
