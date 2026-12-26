@@ -30,6 +30,7 @@ vicerpf doesn't come with any game files. You need your own copy.
 | [Textures in a store](textures.md) | Flat pictures only, in their own size or a size the store already has. A store stays under 4 GiB and 65,535 textures. |
 | [Data files](data-files.md) | You can change values, and add or take out items. You can't change what an item points at. Since 0.10.0, you can change a text it points at, to any length. |
 | [Models](models.md) | They come back from glTF into the model you exported |
+| The Ferris wheel | vicerpf 0.16.0 can't read it right. `convert` writes no model for two of its three files and only a small piece of the third, so don't put that `.glb` in a mod. |
 
 - In an older kind of data file you can change values, but not add items.
 - Some values show as hex, because their type isn't known. You can still change them.

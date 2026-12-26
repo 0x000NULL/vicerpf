@@ -63,11 +63,21 @@ These are only to look at. They can't go back in:
 
 What some of the values mean isn't known. They show as a hash, a number or bytes.
 
+## Convert into the same folder again
+
+Since 0.16.0, `convert` leaves a file that is there with other contents, so it can't undo your edits. It names the file, counts it as failed and writes the rest. Add `--overwrite` to write over it:
+
+```bat
+vicerpf convert "D:\Games\GTA6\data.rpf\data\vehiclehandling.zmt" -o mymod --overwrite
+```
+
+That takes the game's version again, so your changes in that file are gone.
+
 ## Options
 
 - `--dds` writes textures as DDS with all their sizes.
 - `--wav` writes sounds as WAV.
-- `--join`, `--skeleton` and `--clip` are for people and animations. [Models](models.md) and [Animations](animations.md) show how to use them.
+- `--join`, `--skeleton` and `--clip` are for people and animations. [Models](models.md) and [Animations](animations.md) show how to use them. To add a clip to a model you converted before, also add `--overwrite`.
 - `--face` adds the expressions of a head to its model, as shape keys. Only 201 heads have them, and changed expressions can't go back in. Since 0.15.0.
 
 For one texture of a store, put its name after the store:

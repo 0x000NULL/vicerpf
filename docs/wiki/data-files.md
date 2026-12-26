@@ -12,6 +12,8 @@ vicerpf convert "D:\Games\GTA6\data.rpf\data\vehiclehandling.zmt" -o mymod
 
 This writes `vehiclehandling.zmt.xml`. Files that end in `.zmt`, `.zmap` and `.ztyp` all come out as XML.
 
+Did you get a file like `ffa84d3f6db63be3.zmt.xml`? Then vicerpf has no name list yet. [Build the list](names.md#build-the-list), delete what `convert` wrote and convert the file again.
+
 Change a value, save the file and [install the folder](how-a-mod-is-laid-out.md#build-and-install-it). If you only change a few values, use [a patch](patches.md). Then other mods can change the same file too.
 
 ## Names like _0x93DB5464

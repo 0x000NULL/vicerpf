@@ -53,6 +53,8 @@ vicerpf lang import "D:\Games\GTA6" german.po -o mymod
 
 It writes only the texts you changed, and says how many: `mymod: 1 changed texts in 1 tables`. An empty `msgstr` keeps the game's text. Then [install the folder](how-a-mod-is-laid-out.md#build-and-install-it).
 
+Since 0.16.0, both commands stop when they would write over a file with other contents. To import your PO file again after more changes, add `--overwrite` to `lang import`. Don't add it to `lang export` while your translation is in that file, or it's gone.
+
 You can't add a new language. You change one the game has.
 
 ## The commands

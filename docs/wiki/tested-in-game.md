@@ -14,6 +14,7 @@ This has passed for every release since 0.5.0:
 
 | Version | Date | Mod loader |
 |---|---|---|
+| 0.16.0 | Dec 26 | v0.2.7 |
 | 0.15.0 | Dec 25 | v0.2.7 |
 | 0.14.0 | Dec 25 | v0.2.6 |
 | 0.13.0 | Dec 24 | v0.2.6 |
@@ -28,6 +29,8 @@ This has passed for every release since 0.5.0:
 | 0.7.0, 0.8.0 | Dec 19 | v0.2.2 |
 | 0.6.0 | Dec 18 | v0.2.1 |
 | 0.5.0 | Dec 18 | v0.2.0 |
+
+For 0.16.0 this was a test build of that version. The game's pause menu and three of its tabs opened too, and the game closed cleanly both times.
 
 ## Each kind of change
 

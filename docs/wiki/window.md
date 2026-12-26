@@ -8,7 +8,7 @@ Have a GTA V mod? The window can [convert and install it](gta5-window.md). Since
 
 ## Open it
 
-Double-click `vicerpf.exe`. It opens the game folder you picked last. If the program sits inside a game folder, it opens that one. [The first start](install.md#the-first-start) takes longer, because it builds the name list.
+Double-click `vicerpf.exe`. It opens the game folder you picked last. If the program sits inside a game folder, it opens that one. On [the first start](install.md#the-first-start) files show as codes for a while, because vicerpf makes its name list behind the window. You don't have to wait for it.
 
 From [a command line](install-from-a-command-line.md#open-a-command-line) you name the folder yourself:
 

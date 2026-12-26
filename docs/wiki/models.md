@@ -44,6 +44,8 @@ vicerpf fit donor\levels.rpf\levels\americas\props\roadside\am_billboards.rpf\pr
 
 It says how many triangles it placed and how many the donor could give. This billboard can give 356.
 
+Since 0.16.0, `fit` stops when the file at `-o` is there already. To try again with a changed model, add `--overwrite`.
+
 - You still bump into the donor's shape, because its collision stays.
 - From far away you see the donor's own low-detail versions.
 - A model with holes or hollows can show a folded triangle.

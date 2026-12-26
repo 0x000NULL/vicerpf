@@ -45,6 +45,7 @@ This writes 10 files to `D:\extracted\common.rpf\data\vehicles`.
 - `-p` is a pattern. `*` stands for any text and `?` for one character.
 - The pattern has to match the whole path inside the archive. `version*` finds nothing, because the file is `data/version.txt`. Use `*version*`.
 - An archive inside the archive is written as one `.rpf` file. Add `-r` to get the files in it instead.
+- Since 0.16.0, a file that is there with other contents stays as it is. Add `--overwrite` to write over it.
 
 For an archive in a subfolder, like `pack\story000\story000.rpf`, the folders start at the archive's own name. [How a mod is laid out](how-a-mod-is-laid-out.md) says what to do about that in a mod.
 
