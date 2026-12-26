@@ -87,7 +87,7 @@
     {
      "name": "--overwrite",
      "text": "Write over files that are there with other contents (without it they stay as they are, each is named, and the command ends with an error)",
-     "since": "next"
+     "since": "0.16.0"
     },
     {
      "name": "--join <PATTERN>",
@@ -193,7 +193,7 @@
     {
      "name": "--overwrite",
      "text": "Write over files that are there with other contents (without it they stay as they are, each is named, and the command ends with an error)",
-     "since": "next"
+     "since": "0.16.0"
     }
    ]
   },
@@ -232,7 +232,7 @@
     {
      "name": "--overwrite",
      "text": "x writes over files that are there with other contents (without it they stay as they are and count as failed)",
-     "since": "next"
+     "since": "0.16.0"
     }
    ]
   },
@@ -334,7 +334,7 @@
     {
      "name": "--overwrite",
      "text": "Write over a --changelog file that is there already (without it that is an error)",
-     "since": "next"
+     "since": "0.16.0"
     },
     {
      "name": "--mods [<MODS>]",
@@ -371,7 +371,7 @@
     {
      "name": "--overwrite",
      "text": "Write over an archive that is there already (without it that is an error)",
-     "since": "next"
+     "since": "0.16.0"
     }
    ]
   },
@@ -394,7 +394,7 @@
     {
      "name": "--overwrite",
      "text": "Write over an archive that is there already (without it that is an error)",
-     "since": "next"
+     "since": "0.16.0"
     }
    ]
   },
@@ -421,7 +421,7 @@
     {
      "name": "--overwrite",
      "text": "Write over an archive that is there already (without it that is an error)",
-     "since": "next"
+     "since": "0.16.0"
     }
    ]
   },
@@ -452,7 +452,7 @@
     {
      "name": "--overwrite",
      "text": "Write over an archive that is there already (without it that is an error)",
-     "since": "next"
+     "since": "0.16.0"
     },
     {
      "name": "--like <LIKE>",
@@ -489,7 +489,7 @@
     {
      "name": "--overwrite",
      "text": "Write over an archive that is there already (without it that is an error)",
-     "since": "next"
+     "since": "0.16.0"
     },
     {
      "name": "--only",
@@ -564,7 +564,7 @@
     {
      "name": "--quick-first",
      "text": "Save the quick part of the list first (the list in vicerpf, the public list, the loose files and the quick rules), then go on with the rest. The window makes its list this way",
-     "since": "next"
+     "since": "0.16.0"
     },
     {
      "name": "--with-source <FILE>",
@@ -728,7 +728,7 @@
     {
      "name": "--overwrite",
      "text": "Write over a file that is there (without it, that is an error)",
-     "since": "next"
+     "since": "0.16.0"
     }
    ]
   },
@@ -755,7 +755,7 @@
     {
      "name": "--overwrite",
      "text": "Write over tables that are there with other contents (without it, that is an error)",
-     "since": "next"
+     "since": "0.16.0"
     }
    ]
   },
@@ -1476,7 +1476,7 @@
     {
      "name": "--overwrite",
      "text": "Write over a file that is there already (without it that is an error)",
-     "since": "next"
+     "since": "0.16.0"
     }
    ]
   },
