@@ -243,7 +243,7 @@ fn tight_zlib(piece: &[u8], iterations: u64) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Zopfli's zlib of `piece` in parts, side by side.
+/// Zopfli's zlib of `piece` in parts, side by side. The bytes are the same on any number of cores.
 fn tight_parts(piece: &[u8], o: zopfli::Options) -> Result<Vec<u8>> {
     let parts: Vec<&[u8]> = piece.chunks(TIGHT_PART).collect();
     let packed = side_by_side(&parts, |k, part| tight_part(part, o, k + 1 == parts.len()))?;
@@ -304,12 +304,25 @@ const LAST_PASSES_REACH: usize = 50;
 /// The same in bytes for a small chunk, where a few bytes are a large share and 100 passes take no time.
 const LAST_PASSES_REACH_BYTES: usize = 64;
 
+/// The same for a chunk over `TIGHT_WHOLE` bytes, where 100 passes take minutes: one part in this many (1%).
+/// Measured on 25 changed chunks of the game's textures and models, 6.3 to 33.6 MB, that 15 passes in parts did not fit:
+/// 100 passes took at most 0.05% more off, and none of the 25 fit with them.
+const LAST_PASSES_REACH_LARGE: usize = 100;
+
+/// How many bytes over `room` a chunk of `len` may be after 15 passes for the 100 to be tried. A large one that is stored at
+/// 95% of its size or more was not measured, so it goes by the 2%. Ordinary files have chunks of 64 KB, never a large one.
+fn last_reach(len: usize, room: usize) -> usize {
+    let large = len > TIGHT_WHOLE && room < len / 100 * 95;
+    (room / if large { LAST_PASSES_REACH_LARGE } else { LAST_PASSES_REACH }).max(LAST_PASSES_REACH_BYTES)
+}
+
 /// `piece` packed with the fewest passes that fit `room` bytes. When none does, the smallest that was tried, which is
-/// then larger than `room`.
+/// then larger than `room`. A chunk that was packed in parts and does not fit is not tried in one go: that was
+/// larger, by up to 3.6%, for all of the 25 chunks over `TIGHT_WHOLE` that missed in parts (`LAST_PASSES_REACH_LARGE`).
 fn zlib_for(piece: &[u8], room: usize) -> Result<Vec<u8>> {
+    let reach = last_reach(piece.len(), room);
     let mut z = zlib(piece)?;
     for n in PASSES {
-        let reach = (room / LAST_PASSES_REACH).max(LAST_PASSES_REACH_BYTES);
         if z.len() <= room || n == PASSES[2] && z.len() > room + reach {
             break;
         }
@@ -2234,6 +2247,21 @@ mod tests {
         }
     }
 
+    /// However many cores there are, and inside another chunk's turn, a chunk packed in parts gets the same bytes.
+    #[test]
+    fn the_number_of_cores_does_not_change_the_bytes() {
+        let piece: Vec<u8> = (0..5 * TIGHT_PART as u32 + 9).map(|i| (i / 5 % 97) as u8 ^ (i >> 15) as u8).collect();
+        let o = zopfli::Options { iteration_count: std::num::NonZeroU64::new(1).unwrap(), ..Default::default() };
+        let one_by_one: Vec<Vec<u8>> = piece.chunks(TIGHT_PART).enumerate().map(|(k, p)| tight_part(p, o, k == 5).unwrap()).collect();
+        for cores in [1, 2, 3, 4, 16] {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(cores).build().unwrap();
+            let z = pool.install(|| tight_parts(&piece, o)).unwrap();
+            assert!(z[2..z.len() - 4] == one_by_one.concat(), "{cores} cores");
+            let two = pool.install(|| side_by_side(&[0, 1], |_, _| tight_parts(&piece, o))).unwrap();
+            assert!(two.iter().all(|t| *t == z), "{cores} cores, two at once");
+        }
+    }
+
     /// Only a chunk larger than any text table's is packed in parts: one of up to that size is what zopfli makes of it.
     #[test]
     fn a_chunk_is_packed_whole_up_to_the_size_of_the_text_tables() {
@@ -2383,6 +2411,58 @@ mod tests {
             (most.len() < more.len()).then_some((&piece[..n], most, room))
         }).unwrap();
         assert!(zlib_for(small, room).unwrap() == most);
+    }
+
+    /// A large chunk that the 1% leaves out ends as one that got the 100 passes and missed: it is not written in place,
+    /// and the archive that is built again has it.
+    #[test]
+    fn a_large_chunk_without_the_last_passes_is_built_again_like_one_that_missed() {
+        let exe = Exe::empty();
+        let dir = std::env::temp_dir().join(format!("vicerpf-large-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (p0, p1) = (dir.join("0.rpf"), dir.join("1.rpf"));
+        let len = 0x5C_0000; // whole 64 KiB, so the block is one chunk
+        assert!(len > TIGHT_WHOLE);
+        let mut x = 1u32;
+        let mut next = || { x = x.wrapping_mul(1664525).wrapping_add(1013904223); x };
+        // blocks of a texture, a few colours that repeat with noise between, in long runs of one colour
+        let new: Vec<u8> = (0..len as u32).map(|i| { let x = next(); if i % 40_000 >= 4_000 { 7 } else if x >> 29 < 3 { (x >> 24) as u8 & 0x3F } else { (i % 16 * (i / 640 % 7)) as u8 } }).collect();
+        let [more, most] = [15, 100].map(|n| tight_zlib(&new, n).unwrap().len());
+        assert!(most < more, "{more} {most}");
+        let noise: Vec<u8> = (0..more).map(|_| (next() >> 24) as u8).collect();
+        // an old chunk that packs to `room` or a little less: noise, then zeros
+        let old = |room: usize| {
+            let make = |n: usize| [&noise[..n], &vec![0; len - n]].concat();
+            let size = |n| zlib(&make(n)).unwrap().len();
+            let mut n = room / 100 * 90;
+            for step in (0..15).rev().map(|b| 1 << b) {
+                if n + step <= room && size(n + step) <= room {
+                    n += step;
+                }
+            }
+            (make(n), size(n))
+        };
+        for near in [true, false] {
+            // 0.9% or 1.1% under what 15 passes make of it
+            let (was, room) = old(more - more / 1000 * if near { 9 } else { 11 });
+            assert!(most > room && (more <= room + last_reach(len, room)) == near, "{more} {most}, room {room}");
+            let items = vec![item(5, Some(5), vec![loc(COL_LOC_RSC, 5, len as u32, 0, false)], &was, Form::Resource(2))];
+            synthetic(&p0, &[(COL_LOC, 24), (COL_NAME, 8), (COL_LOC_RSC, 20), (COL_CHUNKS, 8)], 0, items, &[], &[]);
+            let a = Archive::open(&exe, &p0).unwrap();
+            assert_eq!((a.entries[0].chunks.len(), a.entries[0].chunks[0].stored as usize), (1, room));
+            let change = || vec![Change { name: 5, hash32: None, ty: Some(5), bytes: new.clone(), raw: false, virt: None }];
+            let e = format!("{:#}", patch_plan(&exe, &a, &change()).unwrap_err());
+            let got = if near { most } else { more };
+            assert!(e.ends_with(&format!("chunk 0 compresses to {got} bytes, and it has {room}")), "{e}");
+            let mut out = Vec::new();
+            rebuild(&exe, &a, change(), &mut out).unwrap();
+            std::fs::write(&p1, &out).unwrap();
+            let b = Archive::open(&exe, &p1).unwrap();
+            assert!(b.read(&exe, &b.entries[0]).unwrap() == new);
+        }
+        // one stored at 95% or more, or not over TIGHT_WHOLE, goes by the 2%
+        assert_eq!([(len, 5_727_900), (len, 5_727_800), (TIGHT_WHOLE, 5_000_000), (len, 6_000)].map(|(l, r)| last_reach(l, r)), [114_558, 57_278, 100_000, 64]);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Why there are 100 passes at all: a changed chunk of one of the game's text tables that fits its old place with them
