@@ -1179,13 +1179,13 @@ fn apply_as(d: &[u8], virt: u64, xml: &str) -> Result<Vec<u8>> {
 /// `d` with the edit `xml` in it, and its new virtual size: the items marked delete out, then the pairs marked new in one
 /// at a time, then the new items, then the values. Nothing is padded yet (`padded`).
 fn edited(d: &[u8], virt: u64, xml: &str) -> Result<(Vec<u8>, u64)> {
-    if let Some((d, xml)) = removed(d, virt, xml)? {
+    let x = roxmltree::Document::parse(xml).context("reading the XML")?;
+    if let Some((d, xml)) = removed(d, virt, &x)? {
         return edited(&d, virt, &xml);
     }
-    if let Some((d, v, xml)) = paired(d, virt, xml)? {
+    if let Some((d, v, xml)) = paired(d, virt, &x)? {
         return edited(&d, v, &xml);
     }
-    let x = roxmltree::Document::parse(xml).context("reading the XML")?;
     let g = grown(d, virt, &x)?;
     let (d, virt) = g.as_ref().map_or((d, virt), |(g, v)| (g.as_slice(), *v));
     let out = values(d, virt, &x)?;
@@ -1296,8 +1296,8 @@ fn grown(d: &[u8], virt: u64, x: &roxmltree::Document) -> Result<Option<(Vec<u8>
 /// its shape points at, and takes the item's values after, as any item does. The slot is the first free one of the key's
 /// group (`key_hash`), or of the next group with room: so on every pair of the maps of 1.0.2.1 looked at (`the_games_hash_maps_keep_their_keys_in_place`), none of which is more than 7/8 full.
 /// A map without room for it is made larger first (`rehashed`), and the item is then still marked.
-fn paired(d: &[u8], virt: u64, xml: &str) -> Result<Option<(Vec<u8>, u64, String)>> {
-    let x = roxmltree::Document::parse(xml).context("reading the XML")?;
+fn paired(d: &[u8], virt: u64, x: &roxmltree::Document) -> Result<Option<(Vec<u8>, u64, String)>> {
+    let xml = x.input_text();
     let marked = |n: &roxmltree::Node| n.has_attribute("key") && matches!(n.attribute("new"), Some("1" | "true"));
     let Some(item) = x.descendants().find(marked) else { return Ok(None) };
     let line = x.text_pos_at(item.range().start).row;
@@ -1443,8 +1443,8 @@ fn rehashed(doc: &Doc, d: &[u8], virt: usize, m: &Pairs, xml: &str, items: &[std
 /// none. The array's later items move down in its own region and its count goes down, so nothing else
 /// moves and the virtual size stays. A value that points at items by their number (a parent index) is
 /// not renumbered.
-fn removed(d: &[u8], virt: u64, xml: &str) -> Result<Option<(Vec<u8>, String)>> {
-    let x = roxmltree::Document::parse(xml).context("reading the XML")?;
+fn removed(d: &[u8], virt: u64, x: &roxmltree::Document) -> Result<Option<(Vec<u8>, String)>> {
+    let xml = x.input_text();
     let marked = |n: &roxmltree::Node| matches!(n.attribute("delete"), Some("1" | "true"));
     if !x.descendants().any(|n| marked(&n)) {
         return Ok(None);
