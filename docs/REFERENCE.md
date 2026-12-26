@@ -1846,6 +1846,9 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   goes for `vicerpf car copy` too. This and the plate under a bike's tail have not been tried in the game yet.
 - All paint counts as one plain panel, so the car has one colour. It was even on the three cars driven in the game. The
   donor's zones for stripes and other markings don't fit another body. A second colour the car had in GTA V is lost.
+- Parts with a trim material that GTA V draws in the main colour of the body go to the paint. On the premier
+  these are the edges of the doors and the frame around them. When the paint of a level then has more triangles than
+  fit, they stay with the trim. This has not been tried in the game yet.
 - The trim, the glass and the lamps each take one spot of the donor's textures, so they have no pictures of their own.
   For glass and lamps it is the spot that covers the most of the donor's. Badges, decals and dials are left out.
   The solid middle some rear lamps have goes with the trim, so it has the trim's colour and doesn't light up.

@@ -426,6 +426,8 @@ pub(crate) struct Body {
     pub bones: Vec<Bone>,
     /// The shaders' names, or their hashes.
     pub shaders: Vec<String>,
+    /// The shaders that are drawn in the main colour of the body.
+    pub painted: Vec<bool>,
     /// high, med, low, vlow
     pub levels: [Vec<BodyPart>; 4],
     /// The bones of the wheels that have collision, each with the wheel's radius and half its width.
@@ -476,6 +478,7 @@ pub(crate) fn body(d: &[u8]) -> Result<Body> {
     let drawable = r.ptr(0x30)?.context("it has no model")?;
     let mut seen = Seen::default();
     let shaders: Vec<String> = file.groups[0].shaders.iter().map(|s| known(s.name, &SHADERS, "vehicle_")).collect();
+    let painted = file.groups[0].shaders.iter().map(|s| s.body).collect();
     let mut levels: [Vec<BodyPart>; 4] = Default::default();
     for (l, geometries) in file.body.into_iter().enumerate() {
         // the same order as in `level`: the geometries of each model, one model after the other
@@ -497,7 +500,7 @@ pub(crate) fn body(d: &[u8]) -> Result<Body> {
     }
     // a body is still a body without them
     let wheels = wheel_sizes(&r, &file.skeleton).unwrap_or_default();
-    Ok(Body { bones: file.skeleton.bones, shaders, levels, wheels })
+    Ok(Body { bones: file.skeleton.bones, shaders, painted, levels, wheels })
 }
 
 fn read_blocks(r: &R) -> Result<File> {
@@ -1199,6 +1202,33 @@ pub(crate) mod tests {
         put(&mut v, all + 0x70, &ptr(list));
         v[all + 0x10] = 4;
         assert!(body(&file(v)).unwrap().wheels.is_empty());
+    }
+
+    /// A material says 2 and the number of one of the car's colours, or a colour of its own. 1 is the main one.
+    #[test]
+    fn a_shader_in_the_bodys_colour_is_known() {
+        let mut v = made();
+        let car = u64::from_le_bytes(v[0x30..0x38].try_into().unwrap()) as usize & 0xFF_FFFF;
+        let colours: [Option<[f32; 4]>; 6] = [Some([2.0, 1.0, 1.0, 0.0]), Some([2.0, 5.0, 5.0, 0.0]), Some([1.0, 1.0, 1.0, 0.0]), Some([2.0, 2.0, 2.0, 0.0]), Some([f32::NAN; 4]), None];
+        let list: Vec<[u8; 8]> = colours.iter().map(|c| {
+            // the parameters, their values, then the names
+            let at = add(&mut v, &[0; 16 + 16 + 4]);
+            v[at] = 1;
+            let to = c.map_or(ptr(0xFF_FF00), |_| ptr(at + 16));
+            put(&mut v, at + 8, &to);
+            put(&mut v, at + 16, &floats(&c.unwrap_or([2.0, 1.0, 1.0, 0.0])));
+            put(&mut v, at + 32, &joaat("matDiffuseColor").to_le_bytes());
+            let s = add(&mut v, &[0; 0x20]);
+            put(&mut v, s, &ptr(at));
+            v[s + 0x10] = 1;
+            ptr(s)
+        }).collect();
+        let list = add(&mut v, &list.concat());
+        let group = add(&mut v, &[0; 0x20]);
+        put(&mut v, group + 0x10, &ptr(list));
+        put(&mut v, group + 0x18, &6u16.to_le_bytes());
+        put(&mut v, car + 0x10, &ptr(group));
+        assert_eq!(body(&file(v)).unwrap().painted, [true, false, false, false, false, false]);
     }
 
     fn document(glb: &[u8]) -> Value {

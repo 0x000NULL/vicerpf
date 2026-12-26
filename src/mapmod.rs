@@ -2134,7 +2134,7 @@ mod tests {
 
     #[test]
     fn what_is_see_through_is_known_by_its_shader() {
-        let of = |name: &str, bucket: u8| shows_through(&ydr::Shader { name: joaat(name), bucket, textures: Vec::new() });
+        let of = |name: &str, bucket: u8| shows_through(&ydr::Shader { name: joaat(name), bucket, textures: Vec::new(), body: false });
         assert_eq!([of("cutout_um", 3), of("trees", 3), of("default", 1)], [None; 3]);
         assert_eq!([of("decal_tnt", 2), of("glass", 0), of("cutout_fence", 3)], [Some(true); 3]);
         assert_eq!([of("default", 0), of("one_nobody_knows", 0)], [Some(false); 2]);
