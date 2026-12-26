@@ -213,7 +213,7 @@ mod tests {
         data[..4].copy_from_slice(b"9FPR");
         let a = Archive {
             path: Default::default(), src: std::sync::Arc::new(Mem(data)), base: 0, label: "t.rpf".into(), header: crate::rpf::Header { raw: [0; 0x40] },
-            entries: vec![entry(0xA, 0), entry(0xB, 0x40)], columns: Vec::new(), len: 0x80, toc_chunks: Vec::new(), platform: &crate::platform::XBOX_SERIES,
+            entries: vec![entry(0xA, 0), entry(0xB, 0x40)], columns: Vec::new(), len: 0x80, toc_chunks: Vec::new(), platform: &crate::platform::XBOX_SERIES, depth: 0,
         };
         for data in [None, Some(&(|_: &Entry, _: &[u8]| None) as &(dyn Fn(&Entry, &[u8]) -> Option<String> + Sync))] {
             let bad = archive(&Exe::empty(), &Names::default(), &a, data).0;

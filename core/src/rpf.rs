@@ -204,7 +204,13 @@ pub struct Archive {
     pub toc_chunks: Vec<(u16, Vec<u8>)>,
     /// The platform named by header byte +0x19.
     pub platform: &'static Platform,
+    /// How many archives this one is in.
+    pub(crate) depth: usize,
 }
+
+/// The most archives in one another, the one on disk included. The game's go far less deep; a damaged one could go on
+/// without end.
+const DEEPEST: usize = 16;
 
 pub fn rd16(b: &[u8], o: usize) -> u16 { u16::from_le_bytes([b[o], b[o + 1]]) }
 pub fn rd32(b: &[u8], o: usize) -> u32 { u32::from_le_bytes(b[o..o + 4].try_into().unwrap()) }
@@ -303,7 +309,7 @@ impl Archive {
         decrypt_toc(exe, &header, &mut buf).with_context(|| format!("decrypting the TOC of {label}"))?;
         let (entries, columns, _) = parse_toc(&header, &buf, false).with_context(|| format!("parsing the TOC of {label}"))?;
         let toc_chunks = toc_chunks(&header, &buf);
-        Ok(Archive { path: path.to_path_buf(), src, base, label, header, entries, columns, len, toc_chunks, platform })
+        Ok(Archive { path: path.to_path_buf(), src, base, label, header, entries, columns, len, toc_chunks, platform, depth: 0 })
     }
 
     /// The header and decrypted TOC, read again, and each entry's column values as stored (by column
@@ -428,7 +434,10 @@ impl Archive {
     /// A nested archive stored in `e`, opened in place and shown as `label/name`.
     pub fn nested(&self, exe: &Exe, e: &Entry, name: &str) -> Result<Archive> {
         ensure!(e.cipher.is_none() && e.chunks.is_empty(), "nested archive {:016x} is encrypted or compressed", e.name);
-        Archive::open_source(exe, self.src.clone(), &self.path, self.base + e.offset, e.stored, format!("{}/{name}", self.label))
+        ensure!(e.offset >= self.header.toc_size() as u64, "nested archive {:016x} starts in the table of the archive it is in", e.name);
+        ensure!(self.depth + 1 < DEEPEST, "nested archive {:016x}: more than {DEEPEST} archives in one another", e.name);
+        let inner = Archive::open_source(exe, self.src.clone(), &self.path, self.base + e.offset, e.stored, format!("{}/{name}", self.label))?;
+        Ok(Archive { depth: self.depth + 1, ..inner })
     }
 
     /// Whether `e` holds an archive (first bytes "9FPR"), without decoding it.
@@ -840,9 +849,49 @@ mod tests {
         let e = Entry { name: 1, hash32: None, ty: None, offset: 0, stored, size, cipher: None, chunk_fmt: if chunks.is_empty() { 0 } else { 3 }, chunks, digest: None, virt: 0 };
         let a = Archive {
             path: PathBuf::new(), src: Arc::new(Mem(data.to_vec())), base: 0, label: "t.rpf".into(), header: Header { raw: [0; 0x40] },
-            entries: vec![e.clone()], columns: Vec::new(), len: data.len() as u64, toc_chunks: Vec::new(), platform: &crate::platform::XBOX_SERIES,
+            entries: vec![e.clone()], columns: Vec::new(), len: data.len() as u64, toc_chunks: Vec::new(), platform: &crate::platform::XBOX_SERIES, depth: 0,
         };
         (a, e)
+    }
+
+    /// An archive of one entry, which starts `offset` bytes after the archive does.
+    fn holds(offset: u64) -> Vec<u8> {
+        let mut t = vec![0u8; 0x80];
+        t[..4].copy_from_slice(b"9FPR");
+        (t[4], t[8], t[0x19]) = (0x80, 0x80, b'z');
+        (t[0x20], t[0x24], t[0x2C], t[0x2D]) = (1, 1, 1, 1); // columns, entries, index width
+        t[0x40..0x48].copy_from_slice(&COL_LOC.to_le_bytes());
+        (t[0x48], t[0x50]) = (1, 24); // rows, stride
+        t[0x60..0x68].copy_from_slice(&(offset >> 4).to_le_bytes());
+        (t[0x68], t[0x70]) = (8, 0x80); // stored (in units of 16), size
+        t
+    }
+
+    /// How many archives in one another can be opened in `data`, and the error at the next one.
+    fn opened(data: Vec<u8>) -> (usize, Option<String>) {
+        let len = data.len() as u64;
+        let mut a = Archive::open_source(&Exe::empty(), Arc::new(Mem(data)), Path::new(""), 0, len, "t.rpf".into()).unwrap();
+        for n in 1..100 {
+            let e = a.entries[0].clone();
+            if !a.is_archive(&e) {
+                return (n, None);
+            }
+            a = match a.nested(&Exe::empty(), &e, "in.rpf") {
+                Ok(i) => i,
+                Err(err) => return (n, Some(format!("{err:#}"))),
+            };
+        }
+        panic!("no end");
+    }
+
+    /// Archives in one another have an end, also when one says that it holds itself.
+    #[test]
+    fn nested_archives_have_an_end() {
+        assert_eq!(opened(holds(0x80).repeat(DEEPEST)), (DEEPEST, None));
+        let (n, e) = opened(holds(0x80).repeat(DEEPEST + 1));
+        assert!(n == DEEPEST && e.as_ref().is_some_and(|e| e.ends_with("more than 16 archives in one another")), "{n} {e:?}");
+        let (n, e) = opened(holds(0));
+        assert!(n == 1 && e.as_ref().is_some_and(|e| e.ends_with("starts in the table of the archive it is in")), "{n} {e:?}");
     }
 
     fn deflated(b: &[u8], zlib: bool) -> Vec<u8> {
