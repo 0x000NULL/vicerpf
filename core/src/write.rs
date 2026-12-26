@@ -18,8 +18,10 @@
 use crate::exe::Exe;
 use crate::rpf::{align, array_field, array_runs, block_kinds, block_with_list, chunk_word, rd16, rd32, rd64, Archive, Chunk, Header, RawValues, BLOCK_INTERIOR, BLOCK_LEN, BLOCK_MAP, COL_BOX, COL_CHUNKS, COL_CIPHER, COL_DIGEST, COL_EA2E, COL_HASH32, COL_LOC, COL_LOC_ALT, COL_LOC_RSC, COL_NAME, COL_NAMES, COL_BLOCKS, COL_PARENT, COL_TEXTURES};
 use anyhow::{bail, ensure, Context, Result};
+use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Sets the size words of a resource location (`COL_LOC_RSC`, its first 8 bytes) for new contents of
 /// `size` bytes, and returns the virtual block's size. u32[0] & 0x7FFFFFF0 = virtual block bytes,
@@ -220,6 +222,48 @@ fn pack(piece: &[u8], compress: bool) -> Result<(u8, Vec<u8>)> {
     Ok((0, piece.to_vec()))
 }
 
+/// What `f` makes of each of `items`, in their order, up to four at a time. The first in that order that fails gives the
+/// error, as one after the other would, and those after it that have not started are left.
+fn side_by_side<T: Sync, R: Send>(items: &[T], f: impl Fn(usize, &T) -> Result<R> + Sync) -> Result<Vec<R>> {
+    if items.len() < 2 {
+        return items.iter().enumerate().map(|(k, t)| f(k, t)).collect();
+    }
+    let failed = AtomicUsize::new(usize::MAX);
+    let work = || -> Vec<Option<Result<R>>> {
+        let one = |(k, t)| {
+            if k > failed.load(Ordering::Relaxed) {
+                return None;
+            }
+            Some(f(k, t).inspect_err(|_| {
+                failed.fetch_min(k, Ordering::Relaxed);
+            }))
+        };
+        // one at a time to each thread: a piece can take seconds and the next one nothing
+        items.par_iter().enumerate().with_max_len(1).map(one).collect()
+    };
+    let made = match rayon::ThreadPoolBuilder::new().num_threads(rayon::current_num_threads().min(4)).build() {
+        Ok(four) => four.install(work),
+        Err(_) => work(),
+    };
+    made.into_iter().map(|r| r.context("left after a piece that failed")?).collect()
+}
+
+/// `pack` of each of `pieces`, given to `put` in order. At most 64 MB of them are held packed at a time (always one).
+fn pack_all(pieces: &[&[u8]], compress: bool, mut put: impl FnMut(&[u8], u8, &[u8]) -> Result<()>) -> Result<()> {
+    let mut rest = pieces;
+    while !rest.is_empty() {
+        let mut held = 0;
+        // (stored as they are there is nothing to do side by side)
+        let n = if compress { rest.iter().take_while(|p| { held += p.len(); held <= 64 << 20 }).count().max(1) } else { 1 };
+        let (now, later) = rest.split_at(n);
+        for (piece, (codec, data)) in now.iter().zip(side_by_side(now, |_, p| pack(p, compress))?) {
+            put(piece, codec, &data)?;
+        }
+        rest = later;
+    }
+    Ok(())
+}
+
 /// Appends a chunk's stored bytes (padded to 16) to `out`, whose first `lead` bytes come before the
 /// chunks, and its descriptor to `table`.
 fn push_chunk(out: &mut Vec<u8>, lead: usize, table: &mut Vec<u64>, data: &[u8], size: usize, codec: u8, fmt: u8) -> Result<()> {
@@ -238,10 +282,8 @@ fn file_chunks(bytes: &[u8], fmt: u8, compress: bool) -> Result<(Vec<u8>, Vec<u6
     // cuts a larger one there is not known; such a file is refused, not guessed at
     ensure!(fmt == 3 || bytes.len() <= CHUNK, "a file of {} bytes under a format-{fmt} chunk table: more than one chunk is not seen in the game's archives", bytes.len());
     let (mut out, mut table) = (Vec::new(), Vec::new());
-    for piece in bytes.chunks(CHUNK) {
-        let (codec, data) = pack(piece, compress)?;
-        push_chunk(&mut out, 0, &mut table, &data, piece.len(), codec, fmt)?;
-    }
+    let pieces: Vec<&[u8]> = bytes.chunks(CHUNK).collect();
+    pack_all(&pieces, compress, |piece, codec, data| push_chunk(&mut out, 0, &mut table, data, piece.len(), codec, fmt))?;
     Ok((out, table))
 }
 
@@ -262,11 +304,12 @@ fn resource_chunks(bytes: &[u8], virt: usize, fmt: u8, compress: bool) -> Result
     block_chunks(virt, cap, &mut sizes);
     block_chunks(bytes.len() - virt, cap, &mut sizes);
     let (mut out, mut table, mut at) = (vec![0u8; LEAD], Vec::new(), 0);
+    let mut pieces = Vec::new();
     for n in sizes {
-        let (codec, data) = pack(&bytes[at..at + n], compress)?;
-        push_chunk(&mut out, LEAD, &mut table, &data, n, codec, fmt)?;
+        pieces.push(&bytes[at..at + n]);
         at += n;
     }
+    pack_all(&pieces, compress, |piece, codec, data| push_chunk(&mut out, LEAD, &mut table, data, piece.len(), codec, fmt))?;
     Ok((out, table))
 }
 
@@ -793,15 +836,17 @@ fn in_place(exe: &Exe, a: &Archive, e: &crate::rpf::Entry, bytes: &[u8]) -> Resu
     } else {
         data[..lead].copy_from_slice(&old[..lead]);
         let (mut pos, mut at) = (lead, 0);
-        for (k, c) in e.chunks.iter().enumerate() {
-            let piece = &bytes[at..at + c.size as usize];
-            let span = pos..pos + (c.stored + c.pad) as usize;
+        let mut places = Vec::new();
+        for c in &e.chunks {
+            places.push((c, pos..pos + (c.stored + c.pad) as usize, at..at + c.size as usize));
+            pos += (c.stored + c.pad) as usize;
+            at += c.size as usize;
+        }
+        let packed = side_by_side(&places, |k, (c, _, at)| {
+            let piece = &bytes[at.clone()];
             // a chunk whose contents did not change keeps its stored bytes (the game's compressor packs tighter)
-            if piece == &was[at..at + c.size as usize] {
-                data[span.clone()].copy_from_slice(&old[span]);
-                pos += (c.stored + c.pad) as usize;
-                at += c.size as usize;
-                continue;
+            if piece == &was[at.clone()] {
+                return Ok(None);
             }
             let s = match c.codec {
                 0 => piece.to_vec(),
@@ -819,9 +864,13 @@ fn in_place(exe: &Exe, a: &Archive, e: &crate::rpf::Entry, bytes: &[u8]) -> Resu
                 n => bail!("chunk {k} has codec {n}, which is not written yet"),
             };
             ensure!(s.len() <= c.stored as usize, "chunk {k} compresses to {} bytes, and it has {}", s.len(), c.stored);
-            data[pos..pos + s.len()].copy_from_slice(&s);
-            pos += (c.stored + c.pad) as usize;
-            at += c.size as usize;
+            Ok(Some(s))
+        })?;
+        for ((_, span, _), s) in places.into_iter().zip(packed) {
+            match s {
+                Some(s) => data[span.start..span.start + s.len()].copy_from_slice(&s),
+                None => data[span.clone()].copy_from_slice(&old[span]),
+            }
         }
     }
     if let Some((key, ci)) = cipher {
@@ -1994,6 +2043,44 @@ mod tests {
             assert!(serialize(&toc, h, &cols, 2, &long, &[0x1000], &[], None).is_err(), "a length of 0x{past:X} in column {kind:016x}");
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Pieces made side by side come out in order, and the first one in order that fails gives the error.
+    #[test]
+    fn pieces_side_by_side_keep_their_order() {
+        let items: Vec<usize> = (0..200).collect();
+        let slow = |k: usize| std::thread::sleep(std::time::Duration::from_micros(200 * (k % 7) as u64));
+        assert_eq!(side_by_side(&items, |k, &t| { slow(k); Ok((k, t * 2)) }).unwrap(), items.iter().map(|&t| (t, t * 2)).collect::<Vec<_>>());
+        for bad in [vec![0], vec![199], vec![31, 30, 150], vec![60, 61, 62, 63]] {
+            let r = side_by_side(&items, |k, _| { slow(k); ensure!(!bad.contains(&k), "piece {k}"); Ok(k) });
+            assert_eq!(r.unwrap_err().to_string(), format!("piece {}", bad.iter().min().unwrap()));
+        }
+        assert!(side_by_side(&[] as &[u8], |_, _| Ok(1)).unwrap().is_empty());
+    }
+
+    /// A file and a resource of many chunks are stored as their pieces packed one after the other are.
+    #[test]
+    fn chunks_packed_side_by_side_are_the_same() {
+        // pieces that pack well, badly and not at all
+        let bytes: Vec<u8> = (0..0x48_0000u32).map(|i| if i >> 16 & 1 == 0 { (i / 5 % 97) as u8 } else { (i.wrapping_mul(2654435761) >> 13) as u8 }).collect();
+        for compress in [true, false] {
+            let one_by_one = |lead: usize, sizes: &[usize], fmt: u8| {
+                let (mut out, mut table, mut at) = (vec![0u8; lead], Vec::new(), 0);
+                for &n in sizes {
+                    let (codec, data) = pack(&bytes[at..at + n], compress).unwrap();
+                    push_chunk(&mut out, lead, &mut table, &data, n, codec, fmt).unwrap();
+                    at += n;
+                }
+                (out, table)
+            };
+            assert!(file_chunks(&bytes, 3, compress).unwrap() == one_by_one(0, &[CHUNK; 0x48], 3), "a file, compress {compress}");
+            let virt = 0x12_0000;
+            let mut sizes = Vec::new();
+            block_chunks(virt, 0x200_0000, &mut sizes);
+            block_chunks(bytes.len() - virt, 0x200_0000, &mut sizes);
+            assert!(sizes.len() > 1, "{sizes:?}");
+            assert!(resource_chunks(&bytes, virt, 2, compress).unwrap() == one_by_one(LEAD, &sizes, 2), "a resource, compress {compress}");
+        }
     }
 
     #[test]
