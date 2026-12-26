@@ -235,6 +235,28 @@ fn tight_zlib(piece: &[u8], iterations: u64) -> Result<Vec<u8>> {
 /// nearly as much as 15, in less than half the time.
 const PASSES: [u64; 3] = [1, 15, 100];
 
+/// How far over its room a chunk may still be after 15 passes for the 100 to be tried: one part in this many (2%).
+/// Measured on changed chunks of the game's files, 100 passes took at most 0.97% more off the text tables, where they
+/// often are what makes an edit fit, and 0.42% off textures.
+const LAST_PASSES_REACH: usize = 50;
+
+/// The same in bytes for a small chunk, where a few bytes are a large share and 100 passes take no time.
+const LAST_PASSES_REACH_BYTES: usize = 64;
+
+/// `piece` packed with the fewest passes that fit `room` bytes. When none does, the smallest that was tried, which is
+/// then larger than `room`.
+fn zlib_for(piece: &[u8], room: usize) -> Result<Vec<u8>> {
+    let mut z = zlib(piece)?;
+    for n in PASSES {
+        let reach = (room / LAST_PASSES_REACH).max(LAST_PASSES_REACH_BYTES);
+        if z.len() <= room || n == PASSES[2] && z.len() > room + reach {
+            break;
+        }
+        z = tight_zlib(piece, n)?;
+    }
+    Ok(z)
+}
+
 /// A chunk's codec and stored bytes: zlib (3) when `compress` and that is smaller, else the bytes as
 /// they are (0), which is how the game's own archives choose for files and resources alike.
 fn pack(piece: &[u8], compress: bool) -> Result<(u8, Vec<u8>)> {
@@ -887,16 +909,7 @@ fn in_place(exe: &Exe, a: &Archive, e: &crate::rpf::Entry, bytes: &[u8]) -> Resu
             let s = match c.codec {
                 0 => piece.to_vec(),
                 // tighter and slower until it fits
-                3 => {
-                    let mut z = zlib(piece)?;
-                    for n in PASSES {
-                        if z.len() <= c.stored as usize {
-                            break;
-                        }
-                        z = tight_zlib(piece, n)?;
-                    }
-                    z
-                }
+                3 => zlib_for(piece, c.stored as usize)?,
                 n => bail!("chunk {k} has codec {n}, which is not written yet"),
             };
             ensure!(s.len() <= c.stored as usize, "chunk {k} compresses to {} bytes, and it has {}", s.len(), c.stored);
@@ -2249,6 +2262,53 @@ mod tests {
             assert!(b.read(&exe, &b.entries[0]).unwrap() == new);
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The 100 passes are for a chunk that 15 leave a little over its room, and not for one that is far over it.
+    #[test]
+    fn the_last_passes_are_only_tried_near_the_room() {
+        let mut x = 1u32;
+        let piece: Vec<u8> = (0..0x8000u32).map(|i| { x = x.wrapping_mul(1664525).wrapping_add(1013904223); if x >> 29 < 3 { (x >> 24) as u8 & 0x3F } else { (i % 16 * (i / 640 % 7)) as u8 } }).collect();
+        let (more, most) = (tight_zlib(&piece, 15).unwrap(), tight_zlib(&piece, 100).unwrap());
+        assert!(most.len() < more.len(), "{} {}", most.len(), more.len());
+        // fits only with 100, and does not fit but is near: both are given the 100
+        assert!(zlib_for(&piece, most.len()).unwrap() == most);
+        assert!(zlib_for(&piece, most.len() - 1).unwrap() == most);
+        // the furthest room that still gets them, and the next one
+        let far = (1..more.len()).rev().find(|r| more.len() > r + (r / LAST_PASSES_REACH).max(LAST_PASSES_REACH_BYTES)).unwrap();
+        assert!(zlib_for(&piece, far + 1).unwrap() == most);
+        assert!(zlib_for(&piece, far).unwrap() == more);
+        // a small chunk goes by bytes: this room is more than 2% under what 15 passes give
+        let (small, most, room) = (256..3000).step_by(64).find_map(|n| {
+            let (more, most) = (tight_zlib(&piece[..n], 15).unwrap(), tight_zlib(&piece[..n], 100).unwrap());
+            let room = more.len() - more.len() / 25 - 2;
+            (most.len() < more.len()).then_some((&piece[..n], most, room))
+        }).unwrap();
+        assert!(zlib_for(small, room).unwrap() == most);
+    }
+
+    /// Why there are 100 passes at all: a changed chunk of one of the game's text tables that fits its old place with them
+    /// and not with 15. Without them the edit has the whole archive built again. `VICERPF_GAME_DIR` is the game's folder.
+    #[test]
+    #[ignore]
+    fn a_text_table_chunk_only_fits_with_the_last_passes() {
+        let Ok(dir) = std::env::var("VICERPF_GAME_DIR") else { return };
+        let dir = std::path::Path::new(&dir);
+        let exe = Exe::load(&dir.join("game_scarlett_master.exe")).unwrap();
+        let data = Archive::open(&exe, &dir.join("data.rpf")).unwrap();
+        let lang = data.entries.iter().find(|e| e.name == 0x0C8F5AD65275E37D).unwrap();
+        let lang = data.nested(&exe, lang, "language").unwrap();
+        let e = lang.entries.iter().find(|e| e.name == 0x5A40A3009664D604).unwrap();
+        let (size, room) = (e.chunks[0].size as usize, e.chunks[0].stored as usize);
+        // 3% of it copied from one place to another
+        let mut piece = lang.read(&exe, e).unwrap()[..size].to_vec();
+        let (from, to) = (size / 20 * 4, size / 8 * 4);
+        piece.copy_within(from..from + size * 3 / 400 * 4, to);
+        let more = tight_zlib(&piece, 15).unwrap().len();
+        assert!(more > room, "{more} {room}");
+        let z = zlib_for(&piece, room).unwrap();
+        assert!(z.len() <= room, "{} {room}", z.len());
+        unpacks_to(flate2::read::ZlibDecoder::new(&z[..]), &piece).unwrap();
     }
 
     /// The table of `a` in the order the game searches: the joaats never go down, and the entries without one come
