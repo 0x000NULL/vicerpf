@@ -1256,9 +1256,12 @@ fn pack_lock(out: &Path) -> Result<PackLock> {
 impl Drop for PackLock {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
-        // (only when nothing was written there)
+        // (only when nothing was written there: with `out` in use the others stay too, as `x` in `x/../out` is empty then, and
+        // without it that path leads nowhere on Linux)
         for d in self.made.iter().rev() {
-            crate::mods::remove_folder(d);
+            if !crate::mods::remove_folder(d) {
+                break;
+            }
         }
         // not by closing it alone: a program this one starts can hold the file open for a moment longer
         let _ = self.file.unlock();
