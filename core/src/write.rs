@@ -296,8 +296,9 @@ fn adler32(b: &[u8]) -> u32 {
 const PASSES: [u64; 3] = [1, 15, 100];
 
 /// How far over its room a chunk may still be after 15 passes for the 100 to be tried: one part in this many (2%).
-/// Measured on changed chunks of the game's files, 100 passes took at most 0.97% more off the text tables, where they
-/// often are what makes an edit fit, and 0.42% off textures.
+/// Measured on 204 changed chunks of the game's files that 15 passes did not fit: 100 passes took at most 1.26% more off
+/// the text tables, where all 50 then fit. None of the 40 that were further off than this would have fit. The most they
+/// took off anything else over 4 KB, in any run, is 0.42%.
 const LAST_PASSES_REACH: usize = 50;
 
 /// The same in bytes for a small chunk, where a few bytes are a large share and 100 passes take no time.
