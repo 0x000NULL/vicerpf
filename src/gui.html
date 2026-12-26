@@ -13,7 +13,12 @@
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text); height: 100vh; display: grid;
-         grid-template-columns: 360px 1fr; grid-template-rows: 44px 1fr; }
+         grid-template-columns: 360px 1fr; grid-template-rows: 44px auto 1fr; }
+  #names { grid-row: 2; grid-column: 1 / 3; display: flex; align-items: center; gap: 12px; padding: 6px 14px;
+           border-bottom: 1px solid var(--line); background: var(--sel); }
+  #names[hidden] { display: none; }
+  #tree { grid-row: 3; grid-column: 1; }
+  #view { grid-row: 3; grid-column: 2; }
   header { grid-column: 1 / 3; display: flex; align-items: center; gap: 12px; padding: 0 14px;
            border-bottom: 1px solid var(--line); background: var(--panel); }
   header b { color: var(--accent); letter-spacing: .5px; }
@@ -126,6 +131,7 @@
   <button id="changes-btn">Changes <span id="nstaged">0</span></button>
   <button id="tools-btn">Tools</button>
 </header>
+<div id="names" hidden><span></span><button hidden></button></div>
 <nav id="tree"></nav>
 <main id="view"><div id="g5"></div></main>
 <div id="changes">
@@ -158,7 +164,7 @@
     <button id="diff" title="What this game changed since another build: choose that build's game folder">Compare with another build…</button>
   </div>
   <div class="bar">
-    <button data-job="names-build" title="Collect names from the game's files (about 8 minutes); restart the window to use them">Build name list</button>
+    <button data-job="names-build" title="Collect names from the game's files in the background, which takes several minutes">Build name list</button>
     <button data-job="search-build" title="The full-text index the Text search uses">Build search index</button>
     <button data-job="refs-build" title="The index the Used by tab uses">Build reference index</button>
   </div>
@@ -287,11 +293,13 @@ function labelHash(k) {
   h = h + (h << 3) >>> 0; h = (h ^ h >>> 11) >>> 0;
   return h + (h << 15) >>> 0;
 }
+// The button of an editor with typed text that is not staged
+const unstagedText = () => document.querySelector('#tsave:not([disabled]), #xsave:not([disabled])');
 // The staged files of an entry changed: its open view is read again, but text that was typed and not staged is kept.
 // `said`: what the toast says first
 function changed(path, said = '') {
   if (selected !== path) return;
-  if (document.querySelector('#tsave:not([disabled]), #xsave:not([disabled])')) return toast(said + 'The staged file changed. Your typed text is still here, but staging it puts back the version it was made from. Choose the entry again to start from the new one.', 12000);
+  if (unstagedText()) return toast(said + 'The staged file changed. Your typed text is still here, but staging it puts back the version it was made from. Choose the entry again to start from the new one.', 12000);
   select($('.row.sel') || document.createElement('div'), path);
 }
 // An editor's Stage edits: the button is off until something is typed again, also while the server answers.
@@ -1131,6 +1139,45 @@ async function hex(path) {
   pane.innerHTML = '<pre></pre>'; pane.firstChild.textContent = lines.join('\n');
 }
 
+// ---- the name list: made in the background, while the window works ----
+let namesTimer = null;
+async function names() {
+  clearTimeout(namesTimer);
+  const s = await api('/api/names').then(r => r.json()).catch(() => null);
+  if (!s) { namesTimer = setTimeout(names, 10000); return; }
+  const box = $('#names'), [text, button] = box.children;
+  const get = ['Get the names', () => namesJob('names-build-quick')];
+  const last = s.finishing ? ' vicerpf is still finding the last few. If your game feels slow, you can close this window, and it finishes another time.' : '';
+  const [say, act] =
+    s.state === 'building' ? [`Getting the names of the game's files${s.line ? ': ' + s.line : ''}${s.secs < 60 ? '' : `, ${Math.floor(s.secs / 60)} min so far`}. This takes a few minutes. ` + (s.ready ? 'The first names are ready. ' : s.n ? '' : 'Until then files show as codes. ') + 'You can install mods now. Keep this window open.', s.ready && ['Show them', showNames]] :
+    s.ready ? [(s.n ? 'More names are ready.' : 'The names are ready to use.') + last, ['Show them', showNames]] :
+    last ? ['The names are ready to use.' + last] :
+    s.state === 'failed' ? [`The names could not be made: ${s.line || 'the job stopped'}`, ['Try again', get[1]]] :
+    s.state === 'none' ? ["The game's files show as codes, because there is no name list yet.", get] :
+    s.part ? [`Some names are missing: ${s.part}.`, ['Try again', get[1]]] : [];
+  box.hidden = !say;
+  text.textContent = say || '';
+  button.hidden = !act;
+  if (act) { button.textContent = act[0]; button.onclick = act[1]; }
+  // a job started under Tools is seen too, a little later
+  namesTimer = setTimeout(names, s.state === 'building' ? 2000 : 10000);
+}
+async function namesJob(kind) {
+  try { await api('/api/job?kind=' + kind, { method: 'POST' }); } catch (e) { toast('Not started: ' + e.message, 9000); }
+  names();
+}
+async function showNames() {
+  // the page is loaded again for them: typed text that is not staged and the answers for a mod that is not added yet would be gone
+  if (unstagedText()) return toast('Your typed text is not staged yet. Click Stage edits first, then Show them.', 9000);
+  if (['reading', 'found'].includes(g5.at)) return toast('A GTA V mod is waiting for your answer. Add it or cancel it first, then click Show them.', 9000);
+  const [text, button] = $('#names').children;
+  clearTimeout(namesTimer);
+  button.hidden = true; text.textContent = 'Reading the names…';
+  try { await api('/api/names/show', { method: 'POST' }); location.reload(); }
+  catch (e) { toast(e.message, 9000); names(); }
+}
+
+names();
 loadRoot();
 loadLauncher().then(async () => {
   loader();

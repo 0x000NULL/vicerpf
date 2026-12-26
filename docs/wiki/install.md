@@ -30,11 +30,17 @@ If Windows shows a blue warning, read [Check your download](check-your-download.
 
 ## The first start
 
-The game's archives store a number for each file, not its name. So the first start reads your game and builds a name list. A black window shows how far it is. That took about 20 minutes on a fast PC, so let it finish. It only happens once. Then vicerpf's own window opens. Leave the black window open too. vicerpf closes when you close it.
+The game's archives store a number for each file, not its name. So on the first start vicerpf reads your game and builds a name list. The window opens right away, and the list is made behind it. A line at the top shows how far it is. That took about 5 minutes on a fast PC, and it only happens once.
+
+You don't have to wait for it. You can install a mod while it runs. Until the first names are in, files show as codes. Click **Show them** when the line at the top says the names are ready.
+
+After that the line says vicerpf is still finding the last few names. If your game feels slow while it does, close the window. vicerpf finishes them another time.
+
+If you close vicerpf before the list is done, it goes on with it the next time you double-click it. There is also a black window. Leave it open. vicerpf closes when you close it.
 
 It also downloads a public name list from GitHub, from the ViceViewerVI project, so more files have a name.
 
-If it can't build the list, vicerpf still opens. Files without a name show as numbers then.
+If it can't build the list, the line at the top says why. Click **Try again**.
 
 ## Update vicerpf
 

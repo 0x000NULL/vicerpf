@@ -22,7 +22,7 @@ const PEDS: &str = "gta5_peds";
 const GENERIC: &str = "Something went wrong, and nothing was changed.";
 const LOADER: &str = "The mod loader couldn't be downloaded. Check your internet, then press Try again.";
 const CLOSE: &str = "Close the game, then press Try again.";
-const NAMES: &str = "The names of the game's files aren't ready yet. It takes about 8 minutes, once.";
+const NAMES: &str = "The names of the game's files aren't ready yet. They are made once, in the background.";
 const LEFT_IN: &str = "Something went wrong. Look at Changes to see what is installed.";
 const NOT_OUT: &str = "It was not taken out.";
 const OLD_MAP: &str = "Your old map isn't back yet.";
@@ -634,7 +634,7 @@ impl App<'_> {
         if let Source::Handling { meta, car: Some(car) } = &item.from {
             let all = safe(|| {
                 let [b] = files(&set.dir, [meta])?;
-                handling::takers(&gta5::text_of(&b, Path::new(meta))?, &game_handling(self.ctx, &self.game)?, car)
+                handling::takers(&gta5::text_of(&b, Path::new(meta))?, &game_handling(self.ctx(), &self.game)?, car)
             });
             // a game that can't be read says why when it is added
             takers = all.unwrap_or_default();
@@ -696,7 +696,7 @@ impl App<'_> {
         self.g5_loader(shown, &root, tools.fetch)?;
         let peds = wants.iter().any(|w| w.item.kind == "ped");
         let own = if peds { self.g5_names(&|note| first.on(0, note))? } else { None };
-        let ctx = own.as_ref().unwrap_or(self.ctx);
+        let ctx = own.as_ref().unwrap_or(self.ctx());
 
         // names nothing has: not an installed mod, a car in one, a ped made before or a car of the game
         let installed = mods::manifests(&root)?;
@@ -769,21 +769,25 @@ impl App<'_> {
 
     /// The game with the names of its files, when the window opened without them. The list is made if there is none.
     fn g5_names(&self, on: &dyn Fn(Option<&str>) -> Result<()>) -> Result<Option<Ctx>> {
-        if self.ctx.names.len() > 0 {
+        if self.ctx().names.len() > 0 {
             return Ok(None);
         }
         let load = || Names::load(self.names.clone().or_else(Names::default_path));
         let mut names = load()?;
         if names.len() == 0 {
             on(Some(NAMES))?;
-            let running = || held(&self.jobs).iter().find(|j| j.kind == "names-build" && j.running()).cloned();
-            let (job, mine) = match self.start_job("names-build", None, None) {
+            // the window's own start of it counts too
+            let running = || held(&self.jobs).iter().find(|j| crate::gui::names_job(&j.kind) && j.running()).cloned();
+            let (job, mine) = match self.start_job("names-build-quick", None, None) {
                 Ok(v) => (self.job(v["id"].as_u64().context("no job")? as usize)?, true),
                 Err(e) => (running().ok_or(e)?, false),
             };
-            while job.running() {
+            // the first names, saved early on, are enough: those of the game's peds are in vicerpf's own list
+            let there = || self.list_path().and_then(|p| Names::stamp(&p)).is_some_and(|s| s.0 > 0);
+            while job.running() && !there() {
                 std::thread::sleep(Duration::from_millis(400));
-                if let Err(e) = on(Some(NAMES)) {
+                let far = held(&job.log).iter().skip(1).last().map_or_else(|| NAMES.to_string(), |l| format!("{NAMES} {l}"));
+                if let Err(e) = on(Some(&far)) {
                     if mine {
                         job.stop();
                     }
@@ -793,7 +797,7 @@ impl App<'_> {
             names = load()?;
             ensure!(names.len() > 0, "the names of the game's files could not be made: {}", held(&job.log).last().map_or("", String::as_str));
         }
-        Ok(Some(Ctx { exe: vicerpf_core::exe::Exe::load(&self.exe)?, names, failed: Default::default(), json: false, plugins: Vec::new(), overwrite: Default::default() }))
+        Ok(Some(Ctx { exe: self.ctx().exe.clone(), names, failed: Default::default(), json: false, plugins: Vec::new(), overwrite: Default::default() }))
     }
 
     /// Converts, checks and installs one thing. Gives its line for the last screen and the folder with what was made.
@@ -949,7 +953,7 @@ impl App<'_> {
         let out = safe(|| {
             added.iter().try_for_each(|(root, _)| closed(root))?;
             let own = if added.iter().any(|a| matches!(a.1, Added::Ped { .. })) { self.g5_names(&|_| Ok(()))? } else { None };
-            self.g5_back(own.as_ref().unwrap_or(self.ctx), &set)
+            self.g5_back(own.as_ref().unwrap_or(self.ctx()), &set)
         });
         Ok(set.say(match out {
             Ok(()) => start(),

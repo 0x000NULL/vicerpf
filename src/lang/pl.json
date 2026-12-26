@@ -92,7 +92,7 @@
   "No audio device was found, so sound cannot play here.": "Nie znaleziono urządzenia audio, więc dźwięk nie może być tu odtwarzany.",
   "No entry mentions it, or the reference index is not built (vicerpf refs <game> build).": "Żaden wpis o tym nie wspomina albo indeks odwołań nie jest zbudowany (vicerpf refs <game> build).",
   "no name in the game's files: the name list, the executable's strings and the audio metadata's 37,475 strings were checked, and none has this hash": "brak nazwy w plikach gry: sprawdzono listę nazw, ciągi znaków pliku wykonywalnego i 37 475 ciągów metadanych audio, i żaden nie ma tego hasha",
-  "No name list yet, so entries show as hashes. Build it now (about 8 minutes, in the background)?": "Brak listy nazw, więc wpisy są pokazywane jako skróty. Zbudować ją teraz (około 8 minut, w tle)?",
+  "No name list yet, so entries show as hashes. Build it now (in the background)?": "Brak listy nazw, więc wpisy są pokazywane jako skróty. Zbudować ją teraz (w tle)?",
   "No name:": "Brak nazwy:",
   "No sound packs match.": "Brak pasujących paczek dźwiękowych.",
   "None installed.": "Brak zainstalowanych.",

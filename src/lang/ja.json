@@ -92,7 +92,7 @@
   "No audio device was found, so sound cannot play here.": "オーディオデバイスが見つからないため、ここでは音を再生できません。",
   "No entry mentions it, or the reference index is not built (vicerpf refs <game> build).": "これを参照するエントリはないか、参照インデックスが未作成です (vicerpf refs <game> build)。",
   "no name in the game's files: the name list, the executable's strings and the audio metadata's 37,475 strings were checked, and none has this hash": "ゲームのファイルに名前がありません: 名前リスト、実行ファイルの文字列、オーディオメタデータの 37,475 個の文字列を調べましたが、このハッシュを持つものはありません",
-  "No name list yet, so entries show as hashes. Build it now (about 8 minutes, in the background)?": "名前リストがまだないため、エントリはハッシュで表示されます。今すぐ作成しますか（約8分、バックグラウンド）?",
+  "No name list yet, so entries show as hashes. Build it now (in the background)?": "名前リストがまだないため、エントリはハッシュで表示されます。今すぐ作成しますか（バックグラウンド）?",
   "No name:": "名前なし:",
   "No sound packs match.": "一致するサウンドパックはありません。",
   "None installed.": "インストール済みはありません。",

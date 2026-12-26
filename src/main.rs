@@ -1197,6 +1197,10 @@ enum NamesCmd {
         /// is otherwise added as with --add
         #[arg(long)]
         offline: bool,
+        /// Save the quick part of the list first (the list in vicerpf, the public list, the loose files and the
+        /// quick rules), then go on with the rest. The window makes its list this way
+        #[arg(long, conflicts_with_all = ["with_source", "offline", "no_scan", "add"])]
+        quick_first: bool,
         /// Also write each name the build found with how it found it, `name<TAB>how` (a game file, or a rule
         /// of the names build: format, number, letter, ...; gzip when FILE ends in .gz);
         /// names/vicerpf-names.tsv.gz is this file for the package alone (--offline, from an empty list)
@@ -1463,13 +1467,6 @@ pub(crate) fn failure(e: &anyhow::Error) -> (i32, String) {
 
 fn main() {
     let desktop = desktop_folder();
-    // a first start from the desktop: without a name list every entry shows as a hash, so it is built first, once
-    if let Some(d) = desktop.as_ref().filter(|_| Names::default_path().is_some_and(|p| !p.exists())) {
-        println!("First start: building the name list, once. It takes several minutes and downloads ViceViewerVI's public name list; without it entries show as hashes.");
-        if let Err(e) = run(Cli::parse_from([std::ffi::OsString::from("vicerpf"), "names".into(), "build".into(), d.clone().into_os_string()])) {
-            eprintln!("warning: the name list was not built ({}); entries show as hashes. `vicerpf names build <game folder>` makes it later.", explain(&e));
-        }
-    }
     let cli = match &desktop {
         Some(d) => Cli::parse_from([std::ffi::OsString::from("vicerpf"), "gui".into(), d.clone().into_os_string()]),
         None => Cli::parse(),
@@ -1788,10 +1785,21 @@ fn run(cli: Cli) -> Result<()> {
                 Ok(())
             })
         }
-        Cmd::Names { cmd: NamesCmd::Build { dir, max_mb, add, no_scan, offline, with_source } } => names_build(ctx, &dir, max_mb, &add, !no_scan, !offline, with_source.as_deref()),
+        Cmd::Names { cmd: NamesCmd::Build { dir, max_mb, quick_first: true, .. } } => names_quick_first(ctx, &dir, max_mb),
+        Cmd::Names { cmd: NamesCmd::Build { dir, max_mb, add, no_scan, offline, with_source, .. } } => names_build(ctx, &dir, max_mb, &add, !no_scan, !offline, Pass::Whole, with_source.as_deref()),
         Cmd::Names { cmd: NamesCmd::Stats { dir, unnamed } } => names_stats(&ctx, &dir, unnamed),
         Cmd::Names { cmd: NamesCmd::Textures { dir } } => {
             // real names first: the ones the game builds from two words of other names go into the name list
+            let _lock = match ctx.names.path.clone() {
+                Some(p) => {
+                    let (lock, waited) = Names::lock(&p, || eprintln!("another vicerpf is making the name list: waiting for it"));
+                    if waited {
+                        ctx.names = Names::load(Some(p))?;
+                    }
+                    lock
+                }
+                None => None,
+            };
             let textures: HashSet<u64> = model::Stores::open(&dir).hashes().collect();
             let pairs = texlabels::word_pairs(ctx.names.all(), &textures);
             let added = pairs.iter().filter(|n| ctx.names.add_how(n, "texture: two words of known names")).count();
@@ -1874,7 +1882,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Mod { cmd: ModCmd::Live { game, src, out, stop_on_stdin_close } } => {
             live::live(&ctx, &game, &src, out.as_deref(), cli.exe.as_deref(), stop_on_stdin_close)
         }
-        Cmd::Gui { dir, work, mods, browser, serve, stop_on_stdin_close } => gui::run(&ctx, &dir, &exe_path, names_path, work, mods, if serve { gui::Open::No { until_stdin_closes: stop_on_stdin_close } } else if browser { gui::Open::Browser } else { gui::Open::Window }),
+        Cmd::Gui { dir, work, mods, browser, serve, stop_on_stdin_close } => gui::run(&ctx, &dir, &exe_path, names_path, std::env::args_os().len() == 1, work, mods, if serve { gui::Open::No { until_stdin_closes: stop_on_stdin_close } } else if browser { gui::Open::Browser } else { gui::Open::Window }),
         Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } | ModCmd::Loader { .. } | ModCmd::Zip { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } | Cmd::Names { cmd: NamesCmd::Export { .. } } => unreachable!(),
         Cmd::Tui { path, out, overwrite: _ } => tui::run(&ctx, &exe_path, &path, &out),
         Cmd::Grep { path, pattern, ignore_case, max_mb } => {
@@ -2722,13 +2730,122 @@ fn info(ctx: &Ctx, a: &Archive) -> Result<()> {
     Ok(())
 }
 
-fn names_build(ctx: Ctx, dir: &Path, max_mb: u64, add: &[PathBuf], scan: bool, fetch: bool, sources: Option<&Path>) -> Result<()> {
+/// The hashes that still want a name, with a bit for each in front: the rules try billions of names and nearly all
+/// of them are no entry's, which the bit alone says.
+struct Need {
+    set: HashSet<u64>,
+    bits: Vec<u64>,
+}
+
+impl Need {
+    const BITS: u64 = 1 << 25;
+
+    fn new(set: HashSet<u64>) -> Need {
+        let mut bits = vec![0; (Need::BITS / 64) as usize];
+        for h in &set {
+            let b = h % Need::BITS;
+            bits[(b / 64) as usize] |= 1 << (b % 64);
+        }
+        Need { set, bits }
+    }
+
+    fn contains(&self, h: &u64) -> bool {
+        let b = h % Need::BITS;
+        self.bits[(b / 64) as usize] >> (b % 64) & 1 == 1 && self.set.contains(h)
+    }
+
+    fn len(&self) -> usize {
+        self.set.len()
+    }
+}
+
+/// The names of vicerpf's own list, `name<TAB>how`: what `names build --offline --with-source` made of Xbox 1.0.2.1.
+fn own_names() -> Result<String> {
+    use std::io::Read;
+    let mut text = String::new();
+    flate2::read::GzDecoder::new(&include_bytes!("../names/vicerpf-names.tsv.gz")[..]).read_to_string(&mut text)?;
+    Ok(text)
+}
+
+/// What one `names_build` makes: the whole list, or for the window its quick part and then the rest.
+#[derive(Clone, Copy, PartialEq)]
+enum Pass {
+    Whole,
+    /// the archives' contents are not read
+    Quick,
+    Rest,
+}
+
+/// The threads for the part of the list that is made while the person goes on, maybe into the game: at most half of the cores, and
+/// processor, disk and memory go to every other program first.
+fn behind() -> Result<rayon::ThreadPool> {
+    let half = std::thread::available_parallelism().map_or(1, |n| n.get() / 2);
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(half.clamp(1, rayon::current_num_threads()));
+    #[cfg(windows)]
+    let pool = {
+        extern "system" {
+            fn GetCurrentProcess() -> isize;
+            fn GetCurrentThread() -> isize;
+            fn SetPriorityClass(process: isize, class: u32) -> i32;
+            fn SetThreadPriority(thread: isize, priority: i32) -> i32;
+        }
+        // IDLE_PRIORITY_CLASS
+        unsafe { SetPriorityClass(GetCurrentProcess(), 0x40) };
+        // THREAD_MODE_BACKGROUND_BEGIN, on each thread: PROCESS_MODE_BACKGROUND_BEGIN keeps the program's memory so small that the
+        // list wasn't done after 20 minutes
+        pool.start_handler(|_| {
+            unsafe { SetThreadPriority(GetCurrentThread(), 0x0001_0000) };
+        })
+    };
+    Ok(pool.build()?)
+}
+
+/// `names build --quick-first`: the list can be used after the quick part, and gets the rest behind it. A list that has its quick
+/// part goes on from there.
+fn names_quick_first(ctx: Ctx, dir: &Path, max_mb: u64) -> Result<()> {
     let path = ctx.names.path.clone().context("no place for the name list: pass --names")?;
+    let whole = |ctx: Ctx, fetch| -> Result<()> { behind()?.install(|| names_build(ctx, dir, max_mb, &[], true, fetch, Pass::Rest, None)) };
+    if ctx.names.len() > 0 && Names::part(&path).as_deref() == Some(names::PART_QUICK) {
+        return whole(ctx, false);
+    }
+    let mut names = Names::default();
+    names.path = Some(path.clone());
+    let next = Ctx { exe: ctx.exe.clone(), names, failed: Default::default(), json: ctx.json, plugins: Vec::new(), overwrite: Default::default() };
+    names_build(ctx, dir, max_mb, &[], false, true, Pass::Quick, None)?;
+    let Some(part) = Names::part(&path) else { return Ok(()) };
+    eprintln!("the list can be used. Going on with the names that are written in the archives");
+    whole(next, part == names::PART_DOWNLOAD)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn names_build(mut ctx: Ctx, dir: &Path, max_mb: u64, add: &[PathBuf], scan: bool, fetch: bool, pass: Pass, sources: Option<&Path>) -> Result<()> {
+    let path = ctx.names.path.clone().context("no place for the name list: pass --names")?;
+    let (_lock, waited) = Names::lock(&path, || eprintln!("another vicerpf is making the name list: waiting for it"));
+    if waited || pass == Pass::Rest || (ctx.names.len() == 0 && path.exists()) {
+        ctx.names = Names::load(Some(path.clone()))?;
+        // another window's build made it
+        let there = match (pass, Names::part(&path).as_deref()) {
+            (Pass::Whole, _) => false,
+            (_, None) => true,
+            (pass, Some(part)) => pass == Pass::Quick && part == names::PART_QUICK,
+        };
+        if there && ctx.names.len() > 0 {
+            eprintln!("the other vicerpf made it: {} names in {}", ctx.names.len(), path.display());
+            return Ok(());
+        }
+    }
+    let before = ctx.names.len();
+    let part = Names::part(&path);
+    // downloaded while the archives are read
+    let public = fetch.then(|| std::thread::spawn(|| public_names(&[2, 5, 15])));
+    let step = |n: u32, what: &str| eprintln!("step {n} of 5: {what}");
+    step(1, "reading the archives' tables");
     let archives = ctx.archives(dir)?;
     let mut need: HashSet<u64> = archives.iter().flat_map(|a| a.entries.iter().map(|e| e.name)).collect();
     // the texture stores key textures by the same hash of their names: those are names to find too
     let stores = model::Stores::open(dir);
     let textures = stores.hashes().filter(|h| need.insert(*h)).count();
+    let need = Need::new(need);
     eprintln!("{} archives, {} distinct names to find ({textures} of them textures of the stores), {} known", archives.len(), need.len(), ctx.names.len());
     // each name with the file it was found in; an entry as \x01<archive index>\x01<hash>, its path written at the end
     let found = std::sync::Mutex::new(HashMap::<String, String>::new());
@@ -2748,14 +2865,27 @@ fn names_build(ctx: Ctx, dir: &Path, max_mb: u64, add: &[PathBuf], scan: bool, f
         })
     };
     // name lists, then the loose files of the package (the executable among them), then every entry's contents
+    step(2, "the name lists");
     let mut local = HashMap::new();
-    if fetch {
-        match public_names() {
+    // the list written with --with-source says where this build found each name, so it starts from nothing
+    if sources.is_none() {
+        let own = own_names()?;
+        local.extend(own.lines().filter_map(|l| l.split_once('\t')).filter(|(n, _)| need.contains(&hash::name64(n))).map(|(n, w)| (n.to_string(), w.to_string())));
+        eprintln!("vicerpf's own list: {} names", local.len());
+    }
+    let mut missing = false;
+    if let Some(t) = public {
+        match t.join().unwrap_or_else(|_| Err(anyhow::anyhow!("the download stopped"))) {
             Ok(text) => {
                 check(&text, PUBLIC_NAMES, &mut local);
                 eprintln!("{PUBLIC_NAMES}: {} names", local.len());
             }
-            Err(err) => eprintln!("warning: {PUBLIC_NAMES} not read ({err:#}); going on without it"),
+            // the list there is holds all that is left to find quickly
+            Err(err) if pass == Pass::Quick && before > 0 && part.as_deref() != Some(names::PART_STOPPED) => bail!("{PUBLIC_NAMES} not read ({err:#}); the name list stays as it was"),
+            Err(err) => {
+                missing = true;
+                eprintln!("warning: {PUBLIC_NAMES} not read ({err:#}); going on without it");
+            }
         }
     }
     for f in add {
@@ -2763,6 +2893,16 @@ fn names_build(ctx: Ctx, dir: &Path, max_mb: u64, add: &[PathBuf], scan: bool, f
         check(&text, &f.display().to_string(), &mut local);
         eprintln!("{}: {} names", f.display(), local.len());
     }
+    // most names are known now: the window can show them while the rest is found
+    if before == 0 && sources.is_none() {
+        for (n, w) in &local {
+            ctx.names.add_how(n, w);
+        }
+        Names::set_part(&path, Some(names::PART_STOPPED))?;
+        ctx.names.save(&path)?;
+        eprintln!("the first {} names are in {}", ctx.names.len(), path.display());
+    }
+    step(3, if scan { "names in the game's files" } else { "names in the game's loose files" });
     let mut loose = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
@@ -2772,13 +2912,22 @@ fn names_build(ctx: Ctx, dir: &Path, max_mb: u64, add: &[PathBuf], scan: bool, f
         }
     }
     loose.sort();
-    for p in loose {
+    let read = |p: &PathBuf| -> Result<HashMap<String, String>> {
         use std::io::Read;
         // large loose files are texture databases: only their first 64 MB (where their index is) is read
-        let size = std::fs::metadata(&p)?.len();
-        let mut data = Vec::new();
-        std::fs::File::open(&p)?.take(if size <= 256 << 20 { size } else { 64 << 20 }).read_to_end(&mut data)?;
-        check(&data, &p.strip_prefix(dir).unwrap_or(&p).to_string_lossy().replace('\\', "/"), &mut local);
+        let size = std::fs::metadata(p)?.len();
+        let (mut data, mut names) = (Vec::new(), HashMap::new());
+        std::fs::File::open(p)?.take(if size <= 256 << 20 { size } else { 64 << 20 }).read_to_end(&mut data)?;
+        check(&data, &p.strip_prefix(dir).unwrap_or(p).to_string_lossy().replace('\\', "/"), &mut names);
+        Ok(names)
+    };
+    // a few at a time: some are large. In their order, so that a name is said to be from the first file with it
+    for some in loose.chunks(16) {
+        for names in some.par_iter().map(read).collect::<Result<Vec<_>>>()? {
+            for (n, s) in names {
+                local.entry(n).or_insert(s);
+            }
+        }
     }
     eprintln!("lists and loose files: {} names, {} format strings", local.len(), formats.lock().unwrap().len());
     found.lock().unwrap().extend(local);
@@ -2811,16 +2960,63 @@ fn names_build(ctx: Ctx, dir: &Path, max_mb: u64, add: &[PathBuf], scan: bool, f
             }
         });
     }
+    if missing && scan {
+        // the scan took minutes: GitHub may answer now
+        if let Ok(text) = public_names(&[]) {
+            missing = false;
+            let mut local = HashMap::new();
+            check(&text, PUBLIC_NAMES, &mut local);
+            eprintln!("{PUBLIC_NAMES}, tried again: {} names", local.len());
+            let mut f = found.lock().unwrap();
+            for (n, s) in local {
+                f.insert(n, s);
+            }
+        }
+    }
     let (found, formats) = (found.into_inner().unwrap(), formats.into_inner().unwrap());
-    finish_build(ctx, found, formats, &need, &path, dir, archives, sources)
+    step(4, "names made from the known ones");
+    finish_build(ctx, before, found, formats, &need, &path, dir, archives, sources)?;
+    // beside the list, for the window's next start; a build asked to leave the download out says nothing of it
+    if missing {
+        Names::set_part(&path, Some(names::PART_DOWNLOAD))?;
+        eprintln!("the public name list is missing in it: `vicerpf names build` tries again");
+    } else if pass == Pass::Quick {
+        // a list that was whole before stays one
+        if before == 0 || part.is_some() {
+            Names::set_part(&path, Some(names::PART_QUICK))?;
+        }
+    } else if fetch || part.as_deref() != Some(names::PART_DOWNLOAD) {
+        Names::set_part(&path, None)?;
+    }
+    Ok(())
 }
 
 /// ViceViewerVI's name list (MIT): read at run time and kept only in the user's own list, never shipped.
 const PUBLIC_NAMES: &str = "https://raw.githubusercontent.com/rpfexplorer/ViceViewerVI/main/src/names.txt.gz";
 
-fn public_names() -> Result<Vec<u8>> {
+/// The public list, asked for again after each of `waits` (seconds) while it does not come: GitHub answers 503 at times.
+fn public_names(waits: &[u64]) -> Result<Vec<u8>> {
+    let mut waits = waits.iter();
+    loop {
+        match public_names_once() {
+            Err(e) => match waits.next() {
+                Some(s) => {
+                    eprintln!("{PUBLIC_NAMES}: {e:#}; trying again in {s} seconds");
+                    std::thread::sleep(std::time::Duration::from_secs(*s));
+                }
+                None => return Err(e),
+            },
+            ok => return ok,
+        }
+    }
+}
+
+fn public_names_once() -> Result<Vec<u8>> {
     use std::io::Read;
-    let gz = ureq::get(PUBLIC_NAMES).call()?.body_mut().with_config().limit(256 << 20).read_to_vec()?;
+    let secs = |s| Some(std::time::Duration::from_secs(s));
+    // a server that says nothing must not hold the build up for good
+    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_connect(secs(15)).timeout_recv_response(secs(30)).timeout_recv_body(secs(300)).build().into();
+    let gz = agent.get(PUBLIC_NAMES).call()?.body_mut().with_config().limit(256 << 20).read_to_vec()?;
     let mut text = Vec::new();
     flate2::read::GzDecoder::new(&gz[..]).read_to_end(&mut text)?;
     Ok(text)
@@ -2872,7 +3068,7 @@ fn map_facts(ctx: &Ctx, archives: &[Archive]) -> Vec<(usize, u64, u32, u32, Vec<
 
 /// The candidates `f` makes for each of `jobs` that name an entry. Candidates must be lowercase (their
 /// hash is taken as they are).
-fn hits<T: Sync>(jobs: &[T], need: &HashSet<u64>, f: impl Fn(&T, &mut dyn FnMut(&str)) + Sync) -> HashSet<String> {
+fn hits<T: Sync>(jobs: &[T], need: &Need, f: impl Fn(&T, &mut dyn FnMut(&str)) + Sync) -> HashSet<String> {
     jobs.par_iter()
         .fold(HashSet::new, |mut acc, j| {
             f(j, &mut |c: &str| {
@@ -2885,6 +3081,24 @@ fn hits<T: Sync>(jobs: &[T], need: &HashSet<u64>, f: impl Fn(&T, &mut dyn FnMut(
         .reduce(HashSet::new, |mut a, b| { a.extend(b); a })
 }
 
+/// Texts in the order they were first seen. The rules below only ever learn more names, so what a rule has tried
+/// of a list is a count, and the next round or pass tries what came after it.
+#[derive(Default)]
+struct Seen {
+    list: Vec<String>,
+    set: HashSet<u64>,
+}
+
+impl Seen {
+    fn more<S: AsRef<str>>(&mut self, texts: impl IntoIterator<Item = S>) {
+        for t in texts {
+            if self.set.insert(hash::murmur3_lo(t.as_ref().as_bytes())) {
+                self.list.push(t.as_ref().to_string());
+            }
+        }
+    }
+}
+
 /// Adds `got` to the list as made by `rule`; how many were new.
 fn keep(names: &mut Names, got: impl IntoIterator<Item = String>, rule: &str) -> usize {
     got.into_iter().filter(|n| names.add_how(n, rule)).count()
@@ -2894,8 +3108,7 @@ fn keep(names: &mut Names, got: impl IntoIterator<Item = String>, rule: &str) ->
 /// from the known ones, every rule in turn until a pass adds under 100. With `sources`, writes there each
 /// name with how it was found.
 #[allow(clippy::too_many_arguments)]
-fn finish_build(mut ctx: Ctx, found: HashMap<String, String>, formats: HashSet<String>, need: &HashSet<u64>, path: &Path, dir: &Path, archives: Vec<Archive>, sources: Option<&Path>) -> Result<()> {
-    let before = ctx.names.len();
+fn finish_build(mut ctx: Ctx, before: usize, found: HashMap<String, String>, formats: HashSet<String>, need: &Need, path: &Path, dir: &Path, archives: Vec<Archive>, sources: Option<&Path>) -> Result<()> {
     for (n, w) in &found {
         ctx.names.add_how(n, w);
     }
@@ -2937,6 +3150,14 @@ fn finish_build(mut ctx: Ctx, found: HashMap<String, String>, formats: HashSet<S
     let mut series = HashMap::<String, usize>::new();
     let mut based = HashSet::<String>::new();
     let mut facts: Option<Vec<(usize, u64, u32, u32, Vec<u32>, u32, u32)>> = None;
+    // what the rules that go around all names have tried: each start the first ends, each wrapping the first names
+    let (mut all, mut starts, mut ends) = (Seen::default(), Seen::default(), Seen::default());
+    let mut joined = Vec::<usize>::new();
+    let mut wrapped = HashMap::<(String, String), usize>::new();
+    let mut filled = 0;
+    let (mut by_shape, mut shaped) = (HashMap::<String, Vec<String>>::new(), 0);
+    let mut affixed = HashMap::<names::Affix, usize>::new();
+    let mut siblings = vec![0; archives.len()];
     let sformats: Vec<(String, String, Vec<u64>)> = {
         let mut set = HashSet::new();
         if let Some(d) = Exe::find(dir).ok().and_then(|p| std::fs::read(p).ok()) {
@@ -2952,8 +3173,8 @@ fn finish_build(mut ctx: Ctx, found: HashMap<String, String>, formats: HashSet<S
         let at = ctx.names.len();
         // the start of a known name on its own (`csc_mlm_dlvr3` from `csc_mlm_dlvr3_po_rmndr`: text tables
         // are named after the conversations their lines belong to)
-        let (starts, _) = names::parts(ctx.names.all(), 1);
-        let new = keep(&mut ctx.names, starts.into_iter().filter(|s| need.contains(&hash::name64(s))).collect::<Vec<_>>(), "start");
+        let (alone, _) = names::parts(ctx.names.all(), 1);
+        let new = keep(&mut ctx.names, alone.into_iter().filter(|s| need.contains(&hash::name64(s))).collect::<Vec<_>>(), "start");
         eprintln!("pass {pass}: starts of names, {new} new");
         if pass == 1 {
             // map swaps: `<swap>_navmesh[x][y]` and `<swap>_coverregion[x][y]`, the swap names being the strings
@@ -2995,28 +3216,39 @@ fn finish_build(mut ctx: Ctx, found: HashMap<String, String>, formats: HashSet<S
         }
         // a known name's start joined to another's end (parts seen five times or more: ~1.6e9 tries a round)
         for round in 1..=4 {
-            let (starts, ends) = names::parts(ctx.names.all(), 5);
-            let got = hits(&starts, need, |s, out| {
+            let (s, e) = names::parts(ctx.names.all(), 5);
+            starts.more(s);
+            ends.more(e);
+            joined.resize(starts.list.len(), 0);
+            let jobs: Vec<(&str, &[String])> = starts.list.iter().zip(&joined).map(|(s, &n)| (s.as_str(), &ends.list[n..])).collect();
+            let tries: usize = jobs.iter().map(|j| j.1.len()).sum();
+            let got = hits(&jobs, need, |(s, ends), out| {
                 let mut buf = String::new();
-                for e in &ends {
+                for e in *ends {
                     buf.clear();
                     buf.push_str(s);
                     buf.push_str(e);
                     out(&buf);
                 }
             });
+            joined.fill(ends.list.len());
             let new = keep(&mut ctx.names, got, "join");
-            eprintln!("joined names, round {round}: {} starts x {} ends, {new} new", starts.len(), ends.len());
+            eprintln!("joined names, round {round}: {} starts x {} ends, {tries} not tried yet, {new} new", starts.list.len(), ends.list.len());
             if new < 1000 { break }
         }
         // a wrapping seen around known names, around every name (`clothsim_<model>_cloth001`: up to
         // 4,000 wrappings x 1.2e6 names a round)
         for round in 1..=3 {
-            let all: Vec<String> = ctx.names.all().map(str::to_string).collect();
-            let wraps = names::wraps(all.iter().map(String::as_str), 2, 4000);
-            let got = hits(&all, need, |b, out| {
+            all.more(ctx.names.all());
+            let wraps = names::wraps(all.list.iter().map(String::as_str), 2, 4000);
+            // in pieces of names, so that a few new wrappings around all names still keep every thread busy
+            let jobs: Vec<(&(String, String), &[String])> = wraps
+                .iter()
+                .flat_map(|w| all.list[wrapped.get(w).copied().unwrap_or(0)..].chunks(20_000).map(move |c| (w, c)))
+                .collect();
+            let got = hits(&jobs, need, |((p, s), names), out| {
                 let mut buf = String::new();
-                for (p, s) in &wraps {
+                for b in *names {
                     buf.clear();
                     buf.push_str(p);
                     buf.push_str(b);
@@ -3024,8 +3256,10 @@ fn finish_build(mut ctx: Ctx, found: HashMap<String, String>, formats: HashSet<S
                     out(&buf);
                 }
             });
+            let count = wraps.len();
+            wrapped.extend(wraps.into_iter().map(|w| (w, all.list.len())));
             let new = keep(&mut ctx.names, got, "wrap");
-            eprintln!("wrapped names, round {round}: {} wrappings, {new} new", wraps.len());
+            eprintln!("wrapped names, round {round}: {count} wrappings, {new} new");
             if new < 200 { break }
         }
         for round in 1..=4 {
@@ -3245,41 +3479,56 @@ fn finish_build(mut ctx: Ctx, found: HashMap<String, String>, formats: HashSet<S
         eprintln!("children of LOD levels: {new} new");
         // the executable's own format strings with a %s, around every known name
         let got = {
-            let all: Vec<String> = ctx.names.all().map(str::to_string).collect();
-            hits(&all, need, |n, out| {
+            all.more(ctx.names.all());
+            hits(&all.list[filled..], need, |n, out| {
                 for (p, s, b) in &sformats {
                     names::affix(p, n, s, b, &mut *out);
                 }
             })
         };
+        filled = all.list.len();
         let new = keep(&mut ctx.names, got, "sformat");
         eprintln!("the executable's %s formats: {} formats, {new} new", sformats.len());
         // the wrappings of names::AFFIXES around the known names of their shape (or every known name)
         let got = {
-            let mut by_shape = HashMap::<String, Vec<String>>::new();
-            for n in ctx.names.all() {
-                by_shape.entry(names::shape(n)).or_default().push(n.to_string());
+            all.more(ctx.names.all());
+            for n in &all.list[shaped..] {
+                let shape = names::shape(n);
                 // a terrain tile also written without its `_` (`minimap_n09w07_3d01_water_std0`)
-                if names::shape(n) == "n#_w#" || names::shape(n) == "n#_e#" || names::shape(n) == "s#_w#" || names::shape(n) == "s#_e#" {
+                if ["n#_w#", "n#_e#", "s#_w#", "s#_e#"].contains(&shape.as_str()) {
                     let c = n.replace('_', "");
                     by_shape.entry(names::shape(&c)).or_default().push(c);
                 }
+                by_shape.entry(shape).or_default().push(n.clone());
             }
-            let all: Vec<String> = ctx.names.all().map(str::to_string).collect();
-            let affixes = names::learn_affixes(all.iter().map(String::as_str));
+            shaped = all.list.len();
+            let affixes = names::learn_affixes(all.list.iter().map(String::as_str));
             eprintln!("wrappings learned from the known names: {}", affixes.len());
-            hits(&affixes, need, |(p, inner, s, b), out| {
-                let inners = if inner == "*" { &all } else { match by_shape.get(inner) { Some(v) => v, None => return } };
-                for n in inners {
+            let inners = |a: &names::Affix| -> &[String] { if a.1 == "*" { &all.list } else { by_shape.get(&a.1).map_or(&[], Vec::as_slice) } };
+            let jobs: Vec<(&names::Affix, &[String])> = affixes
+                .iter()
+                .flat_map(|a| inners(a)[affixed.get(a).copied().unwrap_or(0)..].chunks(20_000).map(move |c| (a, c)))
+                .collect();
+            let got = hits(&jobs, need, |((p, _, s, b), names), out| {
+                for n in *names {
                     names::affix(p, n, s, b, &mut *out);
                 }
-            })
+            });
+            let tried: Vec<usize> = affixes.iter().map(|a| inners(a).len()).collect();
+            affixed.extend(affixes.into_iter().zip(tried));
+            got
         };
         let new = keep(&mut ctx.names, got, "affix");
         eprintln!("affixed names: {new} new");
         // the starts and ends of the names of one archive joined: siblings share parts seen nowhere else
         let got = {
-            let groups: Vec<Vec<&str>> = archives.iter().map(|a| a.entries.iter().filter_map(|e| ctx.names.get(e.name)).collect()).collect();
+            let mut groups: Vec<Vec<&str>> = archives.iter().map(|a| a.entries.iter().filter_map(|e| ctx.names.get(e.name)).collect()).collect();
+            // an archive with no new name since the last pass makes nothing new
+            for (g, known) in groups.iter_mut().zip(&mut siblings) {
+                if g.len() == std::mem::replace(known, g.len()) {
+                    g.clear();
+                }
+            }
             hits(&groups, need, |g, out| {
                 let (starts, ends) = names::parts(g.iter().copied(), 1);
                 // shortcut: an archive whose parts make over 4e8 pairs is skipped (none on 1.0.2.1 named so far)
@@ -3301,6 +3550,7 @@ fn finish_build(mut ctx: Ctx, found: HashMap<String, String>, formats: HashSet<S
         eprintln!("pass {pass}: {added} new names");
         if added < 100 { break }
     }
+    eprintln!("step 5 of 5: writing the list");
     ctx.names.save(path)?;
     eprintln!("{} new names, {} in {}", ctx.names.len() - before, ctx.names.len(), path.display());
     // names by how they were found: a rule, or a file
@@ -3417,6 +3667,37 @@ mod tests {
         }
         let cli = Cli::try_parse_from(["vicerpf", "whatis", "-131971534"]).unwrap();
         assert!(matches!(cli.cmd, Cmd::Whatis { hash } if hash == "-131971534"));
+    }
+
+    /// The bit in front of the hashes that want a name only says no when the set says no.
+    #[test]
+    fn the_hashes_that_want_a_name_are_found_behind_their_bits() {
+        let need = Need::new([5, 5 + 2 * Need::BITS, 64, u64::MAX].into_iter().collect());
+        assert_eq!(need.len(), 4);
+        for h in [5, 5 + 2 * Need::BITS, 64, u64::MAX] {
+            assert!(need.contains(&h), "{h}");
+        }
+        // the same bit as 5, another bit, and nothing
+        for h in [5 + Need::BITS, 6, 0] {
+            assert!(!need.contains(&h), "{h}");
+        }
+    }
+
+    /// What a rule has tried of a list is a count, so a text never moves and never comes twice.
+    #[test]
+    fn a_text_seen_keeps_its_place() {
+        let mut seen = Seen::default();
+        seen.more(["b", "a", "b"]);
+        seen.more(["a", "c", "b"]);
+        assert_eq!(seen.list, ["b", "a", "c"]);
+    }
+
+    /// vicerpf's own list is in the program: a line that says what it is, then a name and how it was found in each.
+    #[test]
+    fn the_own_name_list_is_in_the_program() {
+        let own = own_names().unwrap();
+        assert!(own.starts_with("# ") && own.lines().count() > 700_000);
+        assert!(own.lines().skip(1).all(|l| l.split_once('\t').is_some_and(|(n, how)| !n.is_empty() && !how.is_empty())));
     }
 
     /// `repack` in a folder of its own: an archive of (name hash, type, contents) entries beside a folder of files,
@@ -4158,13 +4439,13 @@ mod tests {
     /// `names build --offline` from an empty list names more of 1.0.2.1 than the 54.8% it named before the
     /// letter, decimal, sibling, count, archive and affix rules, with no joaat column against a name; prints the coverage.
     #[test]
-    #[ignore = "reads the whole package (about 20 minutes): VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
+    #[ignore = "reads the whole package (about 9 minutes): VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
     fn an_offline_build_names_most_entries() {
         let Some((dir, mut ctx)) = game() else { return };
         let list = std::env::temp_dir().join(format!("vicerpf-offline-{}.txt", std::process::id()));
         let how = list.with_extension("tsv.gz");
         ctx.names.path = Some(list.clone());
-        names_build(ctx, &dir, 32, &[], true, false, Some(&how)).unwrap();
+        names_build(ctx, &dir, 32, &[], true, false, Pass::Whole, Some(&how)).unwrap();
         let (_, mut ctx) = game().unwrap();
         ctx.names = Names::load(Some(list.clone())).unwrap();
         let (mut all, mut named, mut bad) = (0, 0, 0);

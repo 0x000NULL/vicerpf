@@ -193,7 +193,7 @@ impl eframe::App for App {
                         ui.label(self.texts.t("The name list is being built (see Tools). Start the app again when it is done."));
                         return;
                     }
-                    ui.label(self.texts.t("No name list yet, so entries show as hashes. Build it now (about 8 minutes, in the background)?"));
+                    ui.label(self.texts.t("No name list yet, so entries show as hashes. Build it now (in the background)?"));
                     for (kind, label, tip) in [
                         ("names-build-offline", "Build it from the game's files", "Names found in the game's own files. Nothing is downloaded."),
                         ("names-build", "Build it and add ViceViewerVI's list", "Also downloads ViceViewerVI's public name list from GitHub, for more names."),

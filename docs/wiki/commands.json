@@ -562,6 +562,11 @@
      "since": "0.2.1"
     },
     {
+     "name": "--quick-first",
+     "text": "Save the quick part of the list first (the list in vicerpf, the public list, the loose files and the quick rules), then go on with the rest. The window makes its list this way",
+     "since": "next"
+    },
+    {
      "name": "--with-source <FILE>",
      "text": "Also write each name the build found with how it found it, `name<TAB>how` (a game file, or a rule of the names build: format, number, letter, ...; gzip when FILE ends in .gz); names/vicerpf-names.tsv.gz is this file for the package alone (--offline, from an empty list)",
      "since": "0.5.0"

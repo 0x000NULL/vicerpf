@@ -60,7 +60,7 @@ fn parse_log(v: &Value) -> (Vec<String>, usize) {
 const JOBS: [(&str, &str, &str); 5] = [
     ("Verify", "verify", "Signatures, layout and name hashes of every archive"),
     ("Verify deeply", "verify-deep", "Also read every entry vicerpf knows as its format (slow)"),
-    ("Build name list", "names-build", "Collect names from the game's files (about 8 minutes); restart the window to use them"),
+    ("Build name list", "names-build", "Collect names from the game's files in the background, which takes several minutes"),
     ("Build search index", "search-build", "The full-text index the Text search uses"),
     ("Build reference index", "refs-build", "The index the Used by tab uses"),
 ];

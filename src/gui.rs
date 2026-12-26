@@ -9,7 +9,8 @@
 //! the window, a model as glTF), replace (drop a file on an entry, a texture or a sound: the converted
 //! forms of `mod pack`), build the changes into a mod installed for the mod loader (`mods.rs`), order,
 //! check, redeploy and keep a mod live, and run the long commands (verify, diff, the name list and the
-//! indexes) as jobs: this program again, with arguments the server makes (`job_args`).
+//! indexes) as jobs: this program again, with arguments the server makes (`job_args`). Without a whole name list the window
+//! opens all the same, and one of those jobs makes the list behind it (`names_job`): the entries show as numbers until then.
 //!
 //! API: GET /api/ls?p= (a folder's children), /api/find?q=, /api/info?p= (what the entry is and its
 //! previews; a resource's block sizes, location words and RSC8 header), /api/raw?p= (&loose=1: a resource under its
@@ -21,6 +22,7 @@
 //! /api/job-log?id=&from=; POST /api/stage?p=&as= (body: the file), /api/unstage?f=, /api/loader (copy it from beside the program, or the file
 //! in the body), /api/build?name=&version=&author=&description=, /api/install?name=[&force=1] (body: a mod's zip;
 //! 409 with {error, want, have} for a mod of another game version, which force=1 installs), /api/uninstall?name=, /api/order?name=&to=,
+//! /api/names (GET: how far the name list is; POST /api/names/show: use the one on the disk now),
 //! /api/job?kind=[&other=], /api/job-stop?id=, /api/launcher?id=[&folder=][&ask=1] (VODKA's folder: this one, or asked for).
 //! A mod made for GTA V (gta5add.rs): POST /api/gta5/new, /api/gta5/file?set=&path= (body: a dropped file), /api/gta5/find?set=,
 //! /api/gta5/add?set=[&replace=1] (body: what to add, as JSON), /api/gta5/cancel?set=, /api/gta5/undo?set=; GET /api/gta5/state?set=.
@@ -35,6 +37,7 @@
 use crate::dav::{pct_decode, Node, Tree};
 use crate::{awc, convert, launcher::Launcher, map, mods, modpack, search, texttable, texture, ttpf, unconvert, Ctx};
 use anyhow::{bail, ensure, Context, Result};
+use vicerpf_core::names::Names;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -57,7 +60,16 @@ const STORE: usize = usize::MAX;
 #[cfg(test)]
 thread_local!(static CHECKED: std::cell::RefCell<Option<std::sync::mpsc::Sender<()>>> = const { std::cell::RefCell::new(None) });
 
+/// The game with the names of a list that was made after the window opened (`App::show_names`), and the ones shown after it.
+struct Fresh {
+    ctx: Ctx,
+    tree: Tree,
+    dict: HashMap<u32, String>,
+    next: OnceLock<Box<Fresh>>,
+}
+
 struct App<'a> {
+    /// what the window opened with. `ctx()`, `tree()` and `dict()` give what it shows now
     ctx: &'a Ctx,
     game: PathBuf,
     /// the executable and the name list this window was started with: its jobs get the same
@@ -72,6 +84,9 @@ struct App<'a> {
     /// A person is at the page, so nothing goes into a mods folder before a launcher is picked (`--serve` keeps VIctory's: its program may have nothing to ask with).
     asks: bool,
     dict: HashMap<u32, String>,
+    /// what was shown since the window opened. Nothing in it is dropped: a request may still read it
+    fresh: OnceLock<Box<Fresh>>,
+    /// by archive and entry number, which stay the same when names are shown
     cache: Mutex<Vec<((usize, usize), Arc<Vec<u8>>)>>,
     /// the texture stores of the game folder, and the one whose tables were read last
     stores: Vec<PathBuf>,
@@ -82,6 +97,8 @@ struct App<'a> {
     page: String,
     /// held while the installed mods change: two deploys at once would rebuild the same archives, and the window does not end during one
     install: Arc<Mutex<()>>,
+    /// held while the names of a new list are read (`show_names`)
+    showing: Mutex<()>,
     /// held while a staged file is written. No other lock is taken under it
     staging: Arc<Mutex<()>>,
     /// set once this program is to end: no new change of the mods starts
@@ -98,7 +115,7 @@ struct App<'a> {
 /// apostrophe dropped or as _ (good 4 u: good_4_u, Hold On, We're Going Home: hold_on_were_going_home).
 fn credits() -> HashMap<String, String> {
     let mut out = HashMap::new();
-    let Some(text) = vicerpf_core::names::Names::data_dir().and_then(|d| std::fs::read_to_string(d.join("credits.tsv")).ok()) else { return out };
+    let Some(text) = Names::data_dir().and_then(|d| std::fs::read_to_string(d.join("credits.tsv")).ok()) else { return out };
     for line in text.lines() {
         let f: Vec<&str> = line.split('\t').collect();
         let [_, artist, title] = f[..] else { continue };
@@ -127,7 +144,7 @@ const LANGS: &[(&str, &str)] = &[
 
 /// `<data folder>/lang`, where a user's `<code>.json` adds a language or takes a built-in one's place.
 fn lang_dir() -> Option<PathBuf> {
-    vicerpf_core::names::Names::data_dir().map(|d| d.join("lang"))
+    Names::data_dir().map(|d| d.join("lang"))
 }
 
 /// The languages by code: { name, machine (made by machine translation), texts (English text: its translation) },
@@ -192,8 +209,110 @@ fn query(target: &str) -> HashMap<String, String> {
 type Whole = Option<(PathBuf, u64, std::time::SystemTime)>;
 
 impl App<'_> {
+    fn last(&self) -> Option<&Fresh> {
+        std::iter::successors(self.fresh.get(), |f| f.next.get()).last().map(|f| &**f)
+    }
+
+    fn ctx(&self) -> &Ctx {
+        self.last().map_or(self.ctx, |f| &f.ctx)
+    }
+
+    fn tree(&self) -> &Tree {
+        self.last().map_or(&self.tree, |f| &f.tree)
+    }
+
+    fn dict(&self) -> &HashMap<u32, String> {
+        self.last().map_or(&self.dict, |f| &f.dict)
+    }
+
+    /// The name list this window's jobs make and read.
+    fn list_path(&self) -> Option<PathBuf> {
+        self.names.clone().or_else(Names::default_path)
+    }
+
+    /// The name list and what is to be said of it: `n` names are shown, and `state` is `building` (`line`: how far it is), `failed`
+    /// (`line`: why), `none` or `ok`. `ready`: a list is there that is not shown yet, also the first names of one that is being
+    /// made. `part`: why names are missing in it. While only the last names are missing, which that job goes on with by itself, the list
+    /// counts as made. `finishing`: that job is at them now.
+    fn names_state(&self) -> Value {
+        let n = self.ctx().names.len();
+        let path = self.list_path();
+        let now = path.as_deref().and_then(Names::stamp);
+        let shown = self.ctx().names.read;
+        let part = path.filter(|_| now.is_some()).and_then(|p| Names::part(&p));
+        let quick = part.as_deref() == Some(vicerpf_core::names::PART_QUICK);
+        let job = self.jobs.lock().unwrap().iter().rev().find(|j| names_job(&j.kind)).cloned();
+        let finishing = quick && job.as_ref().is_some_and(|j| j.kind == "names-build-quick" && j.running());
+        let job = job.filter(|j| !quick || j.kind != "names-build-quick");
+        let running = job.as_ref().is_some_and(|j| j.running());
+        let failed = job.clone().filter(|j| !running && j.ended.lock().unwrap().as_deref() != Some("done"));
+        let state = if running {
+            "building"
+        } else if failed.is_some() {
+            "failed"
+        } else if n == 0 {
+            "none"
+        } else {
+            "ok"
+        };
+        let secs = job.as_ref().filter(|_| running).map(|j| j.since.elapsed().as_secs());
+        // the step it is at, or why it failed. The first line of a job's log is its command
+        let line = job.filter(|_| running || failed.is_some()).and_then(|j| {
+            let log = j.log.lock().unwrap();
+            let mut lines = log.iter().skip(1).rev();
+            if running { lines.find(|l| l.starts_with("step ")).and_then(|l| l.split(':').next()).map(str::to_string) } else { lines.next().cloned() }
+        });
+        json!({ "n": n, "state": state, "line": line, "secs": secs, "ready": now.is_some() && now != shown, "part": part.filter(|_| !quick), "finishing": finishing })
+    }
+
+    /// Shows the names of the list as it is now, in the open window: staged files, installs and jobs go on. Everything open keeps its
+    /// archive and entry number, so a game folder that changed since the window opened is refused.
+    fn show_names(&self) -> Result<Value> {
+        let _one = self.showing.lock().unwrap_or_else(|e| e.into_inner());
+        let path = self.list_path();
+        let names = Names::load(path)?;
+        ensure!(names.len() > 0, Refused("there is no name list yet".into()));
+        let ctx = Ctx { exe: self.ctx.exe.clone(), names, failed: Default::default(), json: false, plugins: crate::plugins()?, overwrite: Default::default() };
+        let mut tree = Tree::build(&ctx, &self.game)?;
+        ensure!(same_entries(&self.tree.archives, &tree.archives), Refused("the game's files changed since the window opened. Close vicerpf and open it again".into()));
+        add_stores(&mut tree, &self.game, &self.stores)?;
+        let dict = convert::dictionary(&ctx, &self.exe);
+        let n = ctx.names.len();
+        let mut at = &self.fresh;
+        while let Some(f) = at.get() {
+            at = &f.next;
+        }
+        // not while a file is staged: it is looked up by its name and its number
+        let _held = self.staging.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = at.set(Box::new(Fresh { ctx, tree, dict, next: OnceLock::new() }));
+        Ok(json!({ "n": n }))
+    }
+
+    /// The archive a folder of the work folder stands for, by its shown path or, inside the game's own archives, by the hashes that
+    /// were shown before there were names.
+    fn archive_at(&self, dir: &str) -> Option<usize> {
+        let archives = &self.tree().archives;
+        let named = |l: &str| archives.iter().position(|a| a.label.eq_ignore_ascii_case(l));
+        if let Some(a) = named(dir) {
+            return Some(a);
+        }
+        let parts: Vec<&str> = dir.split('/').collect();
+        let (mut a, mut at) = (1..parts.len()).rev().find_map(|n| Some((named(&parts[..n].join("/"))?, n)))?;
+        while at < parts.len() {
+            // an archive's name in another can hold folders
+            (a, at) = (at + 1..=parts.len()).rev().find_map(|n| {
+                let name = parts[at..n].join("/");
+                let e = archives[a].entries.iter().find(|e| archives[a].is_archive(e) && self.ctx().names_entry(&name, e))?;
+                Some((named(&format!("{}/{}", archives[a].label, self.ctx().name(e)))?, n))
+            })?;
+        }
+        Some(a)
+    }
+
     fn file(&self, p: &str) -> Result<(usize, usize)> {
-        match self.tree.find(p).map(|n| &self.tree.nodes[n]) {
+        // one tree for the search and its number: `show_names` can put in a newer one between two calls
+        let tree = self.tree();
+        match tree.find(p).map(|n| &tree.nodes[n]) {
             Some(Node::File { archive, entry, .. }) => Ok((*archive, *entry)),
             _ => bail!("{p}: not an entry"),
         }
@@ -206,13 +325,13 @@ impl App<'_> {
             return Some(at);
         }
         let (dir, name) = f.trim_start_matches('/').rsplit_once('/')?;
-        let archives = &self.tree.archives;
-        let a = archives.iter().position(|a| a.label.eq_ignore_ascii_case(dir))?;
+        let archives = &self.tree().archives;
+        let a = self.archive_at(dir)?;
         // only the entries with a hash that the name can stand for are looked at closely: an archive can hold very many
         let lower = name.to_ascii_lowercase();
         let stems = lower.match_indices('.').map(|(i, _)| &lower[..i]).chain([lower.as_str()]);
         let hashes: Vec<u64> = stems.flat_map(|s| [Some(vicerpf_core::hash::name64(s)), u64::from_str_radix(s, 16).ok()]).flatten().collect();
-        Some((a, archives[a].entries.iter().position(|e| hashes.contains(&e.name) && self.ctx.names_entry(name, e))?))
+        Some((a, archives[a].entries.iter().position(|e| hashes.contains(&e.name) && self.ctx().names_entry(name, e))?))
     }
 
     /// The name of the work folder's file `f` with its entry as the window shows it (`x.rpf/m.xml` for `x.rpf/<hash of m>.xml`).
@@ -223,7 +342,7 @@ impl App<'_> {
             let i = f.rfind('.').filter(|i| [".xml", ".json", ".wav", ".opus"].iter().any(|x| f[*i..].eq_ignore_ascii_case(x)));
             i.and_then(|i| Some((at(&f[..i])?, &f[i..]))).or_else(|| f.rfind('/').and_then(|i| Some((at(&f[..i])?, &f[i..]))))
         })?;
-        let shown = format!("{}/{}", self.tree.archives[at.0].label, self.ctx.name(self.tree.entry(at.0, at.1).1));
+        let shown = format!("{}/{}", self.tree().archives[at.0].label, self.ctx().name(self.tree().entry(at.0, at.1).1));
         // two entries can be shown alike: the first one has the name
         (self.file(&format!("/{shown}")).ok()? == at).then(|| shown + rest)
     }
@@ -270,8 +389,8 @@ impl App<'_> {
         if let Some((_, d)) = self.cache.lock().unwrap().iter().find(|(c, _)| *c == k) {
             return Ok(d.clone());
         }
-        let (a, e) = self.tree.entry(k.0, k.1);
-        let d = Arc::new(a.read(&self.ctx.exe, e)?);
+        let (a, e) = self.tree().entry(k.0, k.1);
+        let d = Arc::new(a.read(&self.ctx().exe, e)?);
         let mut c = self.cache.lock().unwrap();
         c.push((k, d.clone()));
         if c.len() > 6 {
@@ -283,7 +402,7 @@ impl App<'_> {
     /// The plugin that takes entry `p` holding `d`, the first that does, as `convert` picks it.
     fn plugin(&self, p: &str, d: &[u8]) -> Option<&dyn vicerpf_core::plugin::Converter> {
         use vicerpf_core::plugin::Converter;
-        self.ctx.plugins.iter().find(|pl| pl.handles(p.trim_start_matches('/'), d)).map(|b| &**b as &dyn Converter)
+        self.ctx().plugins.iter().find(|pl| pl.handles(p.trim_start_matches('/'), d)).map(|b| &**b as &dyn Converter)
     }
 
     /// The plugin's output for entry `p`: an image as itself (png, jpg, gif, svg), anything else as text.
@@ -304,7 +423,7 @@ impl App<'_> {
 
     fn virt(&self, p: &str) -> Result<u64> {
         let (a, e) = self.file(p)?;
-        Ok(self.tree.entry(a, e).1.virt)
+        Ok(self.tree().entry(a, e).1.virt)
     }
 
     /// Resource `p`'s location (column 0xBA180AFB232D1B4B), or None for an entry that is not a resource.
@@ -313,8 +432,8 @@ impl App<'_> {
         if k.0 == STORE || self.virt(p)? == 0 {
             return Ok(None);
         }
-        let (a, e) = self.tree.entry(k.0, k.1);
-        a.resource_location(&self.ctx.exe, e).map(Some)
+        let (a, e) = self.tree().entry(k.0, k.1);
+        a.resource_location(&self.ctx().exe, e).map(Some)
     }
 
     /// Entry `p` as a loose streamed resource: its decoded bytes under the 16-byte RSC8 header the game
@@ -325,11 +444,12 @@ impl App<'_> {
     }
 
     fn ls(&self, p: &str) -> Result<Value> {
-        let n = self.tree.find(p).context("no such folder")?;
-        let Node::Dir(c) = &self.tree.nodes[n] else { bail!("{p} is an entry") };
+        let tree = self.tree();
+        let n = tree.find(p).context("no such folder")?;
+        let Node::Dir(c) = &tree.nodes[n] else { bail!("{p} is an entry") };
         let items: Vec<Value> = c
             .iter()
-            .map(|(k, &v)| match &self.tree.nodes[v] {
+            .map(|(k, &v)| match &tree.nodes[v] {
                 Node::Dir(c) => json!({ "name": k, "dir": true, "n": c.len() }),
                 Node::File { size, archive, .. } => json!({ "name": k, "dir": false, "size": size, "store": *archive == STORE }),
             })
@@ -338,17 +458,18 @@ impl App<'_> {
     }
 
     fn find(&self, q: &str) -> Value {
+        let tree = self.tree();
         let q = q.to_ascii_lowercase();
         let mut out = Vec::new();
         let mut stack = vec![(0usize, String::new())];
         while let Some((n, path)) = stack.pop() {
-            if let Node::Dir(c) = &self.tree.nodes[n] {
+            if let Node::Dir(c) = &tree.nodes[n] {
                 for (k, &v) in c {
                     let p = format!("{path}/{k}");
                     if k.to_ascii_lowercase().contains(&q) && out.len() < 500 {
-                        out.push(json!({ "path": p, "dir": matches!(self.tree.nodes[v], Node::Dir(_)), "store": matches!(self.tree.nodes[v], Node::File { archive: STORE, .. }) }));
+                        out.push(json!({ "path": p, "dir": matches!(tree.nodes[v], Node::Dir(_)), "store": matches!(tree.nodes[v], Node::File { archive: STORE, .. }) }));
                     }
-                    if matches!(self.tree.nodes[v], Node::Dir(_)) {
+                    if matches!(tree.nodes[v], Node::Dir(_)) {
                         stack.push((v, p));
                     }
                 }
@@ -361,12 +482,12 @@ impl App<'_> {
         if let Some(st) = self.store(p)? {
             let size = std::fs::metadata(&st.path)?.len();
             // a name from the name list, else a label of where it is used (texlabels) beside the hash
-            let name = |h: u64| match (self.ctx.names.get(h), crate::texlabels::get().get(&h)) {
+            let name = |h: u64| match (self.ctx().names.get(h), crate::texlabels::get().get(&h)) {
                 (Some(n), _) => crate::safe(n),
                 (None, Some(l)) => format!("{l} {h:016x}"),
                 (None, None) => format!("{h:016x}"),
             };
-            let file = |h: u64| crate::texlabels::stem(h, self.ctx.names.get(h));
+            let file = |h: u64| crate::texlabels::stem(h, self.ctx().names.get(h));
             let textures: Vec<Value> = st.textures.iter().enumerate().map(|(i, t)| json!({ "i": i, "name": name(t.hash), "file": file(t.hash), "w": t.width, "h": t.height, "dxgi": t.dxgi, "levels": t.mips })).collect();
             return Ok(json!({ "path": p, "size": size, "kind": "textures", "what": "texture store", "textures": textures }));
         }
@@ -383,7 +504,7 @@ impl App<'_> {
         if let Some(pl) = self.plugin(p, &d) {
             v["plugin"] = json!({ "name": pl.name(), "ext": pl.ext() });
         }
-        let pf = self.ctx.exe.platform;
+        let pf = self.ctx().exe.platform;
         // a text table is a PSO resource too: pso_resource leaves it out, is_table takes any resource
         let kind = if d.starts_with(b"PSIN") || convert::pso_resource(&d) || d.starts_with(crate::rbf::MAGIC) {
             v["what"] = (if d.starts_with(b"PSIN") { "compiled game data (PSIN)" } else if d.starts_with(crate::rbf::MAGIC) { "menu or HUD layout (RBF0)" } else { "game data (PSO resource)" }).into();
@@ -392,8 +513,8 @@ impl App<'_> {
             "table"
         } else if ["dr", "dd", "ft"].iter().any(|x| p.ends_with(&pf.ext(x))) && self.virt(p)? > 0 {
             "model"
-        } else if p.ends_with(&self.ctx.exe.platform.ext("td")) && self.virt(p)? > 0 {
-            let texs = texture::dictionary(self.ctx.exe.platform, &d, self.virt(p)? as usize)?;
+        } else if p.ends_with(&self.ctx().exe.platform.ext("td")) && self.virt(p)? > 0 {
+            let texs = texture::dictionary(self.ctx().exe.platform, &d, self.virt(p)? as usize)?;
             v["textures"] = texs.iter().enumerate().map(|(i, t)| json!({ "i": i, "name": t.name, "file": crate::safe(&t.name), "w": t.width, "h": t.height, "dxgi": t.format.dxgi, "levels": t.levels })).collect();
             "textures"
         } else if d.starts_with(b"ADAT") {
@@ -423,7 +544,7 @@ impl App<'_> {
     fn base(&self, p: &str) -> Result<(Arc<Vec<u8>>, u64)> {
         let own = self.bytes(p)?;
         let at = self.file(p)?;
-        let e = self.tree.entry(at.0, at.1).1;
+        let e = self.tree().entry(at.0, at.1).1;
         if !own.starts_with(b"PSIN") && !own.starts_with(crate::rbf::MAGIC) && !convert::pso_resource(&own) {
             return Ok((own, e.virt));
         }
@@ -447,7 +568,7 @@ impl App<'_> {
     /// Entry `p` as text. XML is that of the whole file staged for it, if there is one (`base`).
     fn text(&self, p: &str) -> Result<Reply> {
         let (d, virt) = self.base(p)?;
-        let lookup = |h: u32| self.dict.get(&h).cloned();
+        let lookup = |h: u32| self.dict().get(&h).cloned();
         let dict = crate::psin::Dict(&lookup);
         let (body, kind) = if d.starts_with(b"PSIN") {
             (convert::psin_xml(&d, &dict)?.into_bytes(), "application/xml")
@@ -469,7 +590,7 @@ impl App<'_> {
     fn tex(&self, p: &str, i: usize, staged: bool, ev: Option<f32>) -> Result<Reply> {
         if let Some(st) = self.store(p)? {
             let t = st.textures.get(i).context("no such texture")?;
-            let stem = self.ctx.names.get(t.hash).map(crate::safe).unwrap_or_else(|| format!("{:016x}", t.hash));
+            let stem = self.ctx().names.get(t.hash).map(crate::safe).unwrap_or_else(|| format!("{:016x}", t.hash));
             let png = match ev {
                 Some(ev) if !staged && texture::is_hdr(t.dxgi) => {
                     let (tex, _) = st.texture(t)?;
@@ -481,7 +602,7 @@ impl App<'_> {
             return Ok(Reply { status: "200 OK", kind: "image/png", body: png, name: Some(format!("{stem}.png")) });
         }
         let d = self.bytes(p)?;
-        let texs = texture::dictionary(self.ctx.exe.platform, &d, self.virt(p)? as usize)?;
+        let texs = texture::dictionary(self.ctx().exe.platform, &d, self.virt(p)? as usize)?;
         let t = texs.get(i).context("no such texture")?;
         let stem = crate::safe(&t.name);
         // the card shows the staged replacement (what the mod will hold); its PNG button gets the game's own
@@ -511,7 +632,7 @@ impl App<'_> {
         if let Some(st) = self.store(p)? {
             return Ok(st.texture(st.find(stem).with_context(|| format!("{p} has no texture {stem}"))?)?.0);
         }
-        let texs = texture::dictionary(self.ctx.exe.platform, &self.bytes(p)?, self.virt(p)? as usize)?;
+        let texs = texture::dictionary(self.ctx().exe.platform, &self.bytes(p)?, self.virt(p)? as usize)?;
         texs.into_iter().find(|t| crate::safe(&t.name) == stem).with_context(|| format!("{p} has no texture {stem}"))
     }
 
@@ -624,7 +745,7 @@ impl App<'_> {
         if a == STORE || !self.work.is_dir() {
             return Ok(None);
         }
-        let ent = self.tree.entry(a, e).1;
+        let ent = self.tree().entry(a, e).1;
         let (dir, _) = p.rsplit_once('/').unwrap_or(("", p));
         // `m.xml` can be an entry of its own beside `m`, also where only its hash is shown
         let other = |f: &str| self.file(f).is_ok_and(|at| at != (a, e));
@@ -635,7 +756,7 @@ impl App<'_> {
                 f.truncate(f.rfind('/').unwrap_or(0) + 1);
             }
             let Some((stem, end)) = f.split_at_checked(f.len().saturating_sub(as_.len())) else { return false };
-            let same = || stem.rsplit_once('/').is_some_and(|(d, n)| d.eq_ignore_ascii_case(dir) && self.ctx.names_entry(n, ent));
+            let same = || stem.rsplit_once('/').is_some_and(|(d, n)| d.eq_ignore_ascii_case(dir) && self.ctx().names_entry(n, ent));
             end.eq_ignore_ascii_case(as_) && (stem.eq_ignore_ascii_case(p) || same()) && !other(stem) && if as_.is_empty() { !other(&f) } else { !hidden(&f) }
         }).map(|(_, at)| at))
     }
@@ -674,7 +795,7 @@ impl App<'_> {
         // a converted form of the whole entry, or of one sound, is taken back here as `mod pack` takes it: a
         // broken XML or JSON (an added map entity it cannot copy, a value out of range) is refused now, not at Build
         if [".xml", ".json", ".opus", ".wav"].iter().any(|x| as_.ends_with(x)) {
-            let (_, ent) = self.tree.entry(a, e);
+            let (_, ent) = self.tree().entry(a, e);
             // two files may be checked at once: each gets a folder of its own, gone when this is done, however it ends
             let tmp = vicerpf_core::temp::folder("check")?;
             let file = tmp.join(format!("x.{}", as_.rsplit(['/', '.']).next().unwrap_or("x")));
@@ -682,13 +803,13 @@ impl App<'_> {
             let m = as_.strip_prefix('/').unwrap_or(as_).to_string();
             // an XML is of the whole file staged before it, if there is one, and goes back into that
             let (base, virt) = if as_ == ".xml" { self.base(p)? } else { (self.bytes(p)?, ent.virt) };
-            unconvert::entry(&self.ctx.plugins, self.ctx.exe.platform, &base, &self.ctx.name(ent), virt, &[(m, file)])?;
+            unconvert::entry(&self.ctx().plugins, self.ctx().exe.platform, &base, &self.ctx().name(ent), virt, &[(m, file)])?;
         }
         // a whole file for an entry is judged as `mod check` judges it
         if as_.is_empty() {
-            let (arch, ent) = self.tree.entry(a, e);
+            let (arch, ent) = self.tree().entry(a, e);
             let mut r = modpack::Report::default();
-            modpack::check_raw(self.ctx, arch, ent, body, p.trim_start_matches('/'), &mut r);
+            modpack::check_raw(self.ctx(), arch, ent, body, p.trim_start_matches('/'), &mut r);
             if let Some(first) = r.errors.first() {
                 let hint = if first.ends_with("the file holds none") { ": give a texture dictionary file, or drop a PNG or DDS on one texture's picture" } else { "" };
                 bail!("{first}{hint}");
@@ -730,7 +851,7 @@ impl App<'_> {
         let build = mods::game_build(&self.game)?;
         let name = mods::init(&self.work, name, version.trim(), author.trim(), description.trim(), &build)?;
         // a failed install leaves the mods folder as it was (an earlier mod of that name stays): nothing to undo
-        let done = mods::install(self.ctx, &self.game, &root, &self.work, false)?;
+        let done = mods::install(self.ctx(), &self.game, &root, &self.work, false)?;
         // the page shows these as warnings: nobody reads the console of a window they double-clicked. Building their own mod
         // again replaces it every time, so that is not one
         let notes: Vec<&String> = done.notes.iter().filter(|n| !done.same_author || Some(*n) != done.replaced.as_ref()).collect();
@@ -745,7 +866,7 @@ impl App<'_> {
         self.not_closing()?;
         self.launcher_known()?;
         let root = self.same_mods_root(shown)?;
-        match mods::install_zip(self.ctx, &self.game, &root, &zip, force) {
+        match mods::install_zip(self.ctx(), &self.game, &root, &zip, force) {
             Ok(i) => {
                 let notes: Vec<String> = i.notes.into_iter().map(crate::no_temp).collect();
                 ok_json(json!({ "installed": i.name, "mods": root, "warning": mods::loader_missing(&root), "old": old_loader(&root), "notes": notes, "leftovers": mods::leftover_paths(&root)? }))
@@ -775,7 +896,7 @@ impl App<'_> {
     fn order(&self, shown: Option<&str>, name: &str, to: usize) -> Result<Value> {
         let _held = self.install.lock().unwrap_or_else(|e| e.into_inner());
         self.not_closing()?;
-        let notes = mods::order(self.ctx, &self.game, &self.same_mods_root(shown)?, name, to)?;
+        let notes = mods::order(self.ctx(), &self.game, &self.same_mods_root(shown)?, name, to)?;
         self.mods_after(notes)
     }
 
@@ -783,10 +904,10 @@ impl App<'_> {
     fn glb(&self, p: &str) -> Result<Reply> {
         let d = self.bytes(p)?;
         let (a, e) = self.file(p)?;
-        let (_, ent) = self.tree.entry(a, e);
+        let (_, ent) = self.tree().entry(a, e);
         let dir = vicerpf_core::temp::folder("gui-glb")?;
-        let lookup = |h: u32| self.dict.get(&h).cloned();
-        let made = convert::entry_to(self.ctx, &d, &self.ctx.name(ent), ent.virt, &dir.join("m"), &crate::psin::Dict(&lookup));
+        let lookup = |h: u32| self.dict().get(&h).cloned();
+        let made = convert::entry_to(self.ctx(), &d, &self.ctx().name(ent), ent.virt, &dir.join("m"), &crate::psin::Dict(&lookup));
         let glb = made.and_then(|_| std::fs::read(dir.join("m.glb")).context("the model has no drawable vicerpf reads"));
         let name = format!("{}.glb", p.rsplit('/').next().unwrap_or("model"));
         Ok(Reply { status: "200 OK", kind: "model/gltf-binary", body: glb?, name: Some(name) })
@@ -794,7 +915,7 @@ impl App<'_> {
 
     /// The terrain tiles: the archives `map/terrain/<group>/<tile>.rpf` whose name is a tile's (src/world.rs).
     fn tiles(&self) -> Value {
-        let mut t: Vec<&str> = self.tree.archives.iter().filter(|a| a.label.contains("/map/terrain/")).filter_map(|a| a.label.rsplit('/').next()?.strip_suffix(".rpf")).filter(|n| crate::world::tile_box(n).is_some()).collect();
+        let mut t: Vec<&str> = self.tree().archives.iter().filter(|a| a.label.contains("/map/terrain/")).filter_map(|a| a.label.rsplit('/').next()?.strip_suffix(".rpf")).filter(|n| crate::world::tile_box(n).is_some()).collect();
         t.sort();
         t.dedup();
         json!(t)
@@ -803,9 +924,9 @@ impl App<'_> {
     /// The archive whose label ends with `end`, and its entry of name `stem` and type `ty`, decoded, with its virtual size.
     fn named(&self, end: &str, stem: &str, ty: u8) -> Result<Option<(Vec<u8>, usize)>> {
         let h = vicerpf_core::hash::name64(stem);
-        for a in self.tree.archives.iter().filter(|a| a.label.ends_with(end)) {
+        for a in self.tree().archives.iter().filter(|a| a.label.ends_with(end)) {
             if let Some(e) = a.entries.iter().find(|e| e.name == h && e.ty == Some(ty)) {
-                return Ok(Some((a.read(&self.ctx.exe, e)?, e.virt as usize)));
+                return Ok(Some((a.read(&self.ctx().exe, e)?, e.virt as usize)));
             }
         }
         Ok(None)
@@ -822,11 +943,11 @@ impl App<'_> {
         let mut parts = Vec::new();
         match kind {
             "collision" => {
-                let a = self.tree.archives.iter().find(|a| a.label.contains("/map/terrain/") && a.label.ends_with(&format!("/{tile}.rpf"))).with_context(|| format!("no archive of tile {tile}"))?;
+                let a = self.tree().archives.iter().find(|a| a.label.contains("/map/terrain/") && a.label.ends_with(&format!("/{tile}.rpf"))).with_context(|| format!("no archive of tile {tile}"))?;
                 // the hi@ shapes are the same ground in more detail (for vehicles): left out when the names are known
-                for e in a.entries.iter().filter(|e| e.ty == Some(6) && !self.ctx.names.get(e.name).is_some_and(|n| n.starts_with("hi@"))) {
-                    let ms = crate::bound::meshes(&a.read(&self.ctx.exe, e)?, e.virt as usize)?;
-                    let more = crate::world::collision(&self.ctx.name(e), ms, parts.len());
+                for e in a.entries.iter().filter(|e| e.ty == Some(6) && !self.ctx().names.get(e.name).is_some_and(|n| n.starts_with("hi@"))) {
+                    let ms = crate::bound::meshes(&a.read(&self.ctx().exe, e)?, e.virt as usize)?;
+                    let more = crate::world::collision(&self.ctx().name(e), ms, parts.len());
                     parts.extend(more);
                 }
             }
@@ -862,7 +983,7 @@ impl App<'_> {
             "water" => {
                 let name = crate::water::name(cx, cy);
                 let (d, virt) = self.named("/watersystemheightmap/watersystemheightmap.rpf", &name, 5)?.with_context(|| format!("the water height map has no {name}"))?;
-                let t = texture::dictionary(self.ctx.exe.platform, &d, virt)?.into_iter().next().context("an empty texture dictionary")?;
+                let t = texture::dictionary(self.ctx().exe.platform, &d, virt)?.into_iter().next().context("an empty texture dictionary")?;
                 let texels: Vec<u16> = texture::level0(&t)?.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
                 parts = crate::water::sea(&texels, b[0], b[3]);
                 ensure!(!parts.is_empty(), Refused(format!("no sea on {tile}: the ground of {name} is above 0 m everywhere")));
@@ -894,9 +1015,9 @@ impl App<'_> {
         let mut index = INDEX.lock().unwrap_or_else(|e| e.into_inner());
         if index.is_empty() {
             let mut files = Vec::new();
-            for (ai, a) in self.tree.archives.iter().enumerate() {
+            for (ai, a) in self.tree().archives.iter().enumerate() {
                 for (ei, e) in a.entries.iter().enumerate().filter(|(_, e)| e.ty == Some(73)) {
-                    let Some(n) = self.ctx.names.get(e.name).filter(|n| n.contains("_distlodlights")) else { continue };
+                    let Some(n) = self.ctx().names.get(e.name).filter(|n| n.contains("_distlodlights")) else { continue };
                     let partner = vicerpf_core::hash::name64(&n.replace("_distlodlights", "_lodlights"));
                     files.push((ai, ei, a.entries.iter().position(|p| p.name == partner && p.ty == Some(73))));
                 }
@@ -904,8 +1025,8 @@ impl App<'_> {
             *index = files
                 .into_par_iter()
                 .filter_map(|(ai, ei, lod)| {
-                    let (a, e) = self.tree.entry(ai, ei);
-                    let x = crate::lights::xml(&a.read(&self.ctx.exe, e).ok()?, e.virt).ok()?;
+                    let (a, e) = self.tree().entry(ai, ei);
+                    let x = crate::lights::xml(&a.read(&self.ctx().exe, e).ok()?, e.virt).ok()?;
                     let (lo, hi) = crate::lights::extents(&x)?;
                     Some((ai, ei, lod, [lo[0], lo[1], hi[0], hi[1]]))
                 })
@@ -916,9 +1037,9 @@ impl App<'_> {
             .par_iter()
             .filter(|f| f.3[0] <= b[2] && f.3[2] >= b[0] && f.3[1] <= b[3] && f.3[3] >= b[1])
             .map(|&(ai, ei, lod, _)| {
-                let (a, e) = self.tree.entry(ai, ei);
-                let lod = lod.map(|li| crate::lights::xml(&a.read(&self.ctx.exe, &a.entries[li])?, a.entries[li].virt)).transpose()?;
-                Ok((crate::lights::xml(&a.read(&self.ctx.exe, e)?, e.virt)?, lod))
+                let (a, e) = self.tree().entry(ai, ei);
+                let lod = lod.map(|li| crate::lights::xml(&a.read(&self.ctx().exe, &a.entries[li])?, a.entries[li].virt)).transpose()?;
+                Ok((crate::lights::xml(&a.read(&self.ctx().exe, e)?, e.virt)?, lod))
             })
             .collect()
     }
@@ -975,8 +1096,8 @@ impl App<'_> {
             ensure!(installed, Refused("live edits go into the mods folder's archives with the installed mods: build and install the mod once first".into()));
             ensure!(self.work.is_dir() && !self.staged()?.as_array().is_some_and(Vec::is_empty), Refused("nothing is staged to keep live".into()));
         }
-        if let Some(j) = jobs.iter().find(|j| j.kind == kind && j.running()) {
-            bail!(Refused(format!("a {kind} job is running already (job {})", j.id)));
+        if let Some(j) = jobs.iter().find(|j| (j.kind == kind || names_job(kind) && names_job(&j.kind)) && j.running()) {
+            bail!(Refused(format!("a {} job is running already (job {})", j.kind, j.id)));
         }
         let mut all = job_head(kind, &self.exe, self.names.as_deref());
         all.extend(args);
@@ -1062,7 +1183,7 @@ impl App<'_> {
     fn uninstall(&self, shown: Option<&str>, name: &str) -> Result<Value> {
         let _held = self.install.lock().unwrap_or_else(|e| e.into_inner());
         self.not_closing()?;
-        let notes = crate::newped::uninstall(self.ctx, &self.game, &self.same_mods_root(shown)?, name)?;
+        let notes = crate::newped::uninstall(self.ctx(), &self.game, &self.same_mods_root(shown)?, name)?;
         self.mods_after(notes)
     }
 
@@ -1137,7 +1258,7 @@ impl App<'_> {
             ("GET", "/api/refs") => {
                 // entries that mention this one (refs index; empty when there is none)
                 let mut out = Vec::new();
-                let users: Vec<String> = match crate::refs::query(self.ctx, &self.game, p.trim_start_matches('/'), false, &mut out) {
+                let users: Vec<String> = match crate::refs::query(self.ctx(), &self.game, p.trim_start_matches('/'), false, &mut out) {
                     Ok(()) => String::from_utf8_lossy(&out).lines().filter_map(|l| l.strip_prefix("used by  ")).map(|l| l.rsplit_once("  (").map_or(l, |x| x.0).to_string()).collect(),
                     Err(_) => Vec::new(),
                 };
@@ -1168,9 +1289,10 @@ impl App<'_> {
                 Some(p) => Ok(Reply { status: "200 OK", kind: "application/octet-stream", body: std::fs::read(p)?, name: None }),
                 None => bail!("no map index yet: Tools, Build map index (vicerpf map build <game>)"),
             },
-            // how many names the list holds (0: none yet, entries show as hashes)
-            ("GET", "/api/names") => ok_json(json!({ "n": self.ctx.names.len() })),
-            ("GET", "/api/joaat") => ok_json(json!(q.get("h").and_then(|h| u32::from_str_radix(h.trim_start_matches("0x"), 16).ok()).and_then(|h| self.dict.get(&h).cloned()))),
+            // how many names the list holds (0: none yet, entries show as hashes), and whether one is being made
+            ("GET", "/api/names") => ok_json(self.names_state()),
+            ("POST", "/api/names/show") => ok_json(self.show_names()?),
+            ("GET", "/api/joaat") => ok_json(json!(q.get("h").and_then(|h| u32::from_str_radix(h.trim_start_matches("0x"), 16).ok()).and_then(|h| self.dict().get(&h).cloned()))),
             ("GET", "/api/langs") => ok_json(languages(lang_dir().as_deref()).iter().map(|(c, v)| json!({ "code": c, "name": v["name"], "machine": v["machine"] })).collect()),
             ("GET", "/api/lang") => ok_json(languages(lang_dir().as_deref()).remove(q.get("l").map(String::as_str).unwrap_or("")).map_or(json!({}), |v| v["texts"].clone())),
             ("GET", "/api/job-log") => {
@@ -1347,11 +1469,45 @@ impl std::fmt::Display for Refused {
 }
 impl std::error::Error for Refused {}
 
+/// Whether a job of this kind makes the name list. Only one of them runs at a time.
+pub(crate) fn names_job(kind: &str) -> bool {
+    kind.starts_with("names-build")
+}
+
+/// Whether two readings of the game's archives gave the same archives and entries. Their labels can differ: names were found.
+fn same_entries(a: &[vicerpf_core::rpf::Archive], b: &[vicerpf_core::rpf::Archive]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.entries.len() == b.entries.len() && a.entries.iter().zip(&b.entries).all(|(x, y)| (x.name, x.ty, x.size) == (y.name, y.ty, y.size)))
+}
+
+/// The texture stores of the game folder.
+fn stores_in(game: &Path) -> Result<Vec<PathBuf>> {
+    let (mut stores, mut dirs) = (Vec::new(), vec![game.to_path_buf()]);
+    while let Some(d) = dirs.pop() {
+        for p in std::fs::read_dir(&d)?.flatten().map(|e| e.path()) {
+            if p.is_dir() {
+                dirs.push(p);
+            } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ttpf")) {
+                stores.push(p);
+            }
+        }
+    }
+    Ok(stores)
+}
+
+/// Puts the texture stores into the tree, at their paths in the game folder.
+fn add_stores(tree: &mut Tree, game: &Path, stores: &[PathBuf]) -> Result<()> {
+    for (i, p) in stores.iter().enumerate() {
+        let rel = p.strip_prefix(game).unwrap_or(p).to_string_lossy().replace('\\', "/");
+        tree.add(&rel, STORE, i, p.metadata()?.len());
+    }
+    Ok(())
+}
+
 /// The arguments every job starts with: the game's executable and the name list. A list that is not there yet is
 /// named only to the job that builds it: any other command refuses it, and shows names as hashes without one.
 fn job_head(kind: &str, exe: &Path, names: Option<&Path>) -> Vec<OsString> {
     let mut v = vec!["--exe".into(), exe.into()];
-    if let Some(n) = names.filter(|n| n.is_file() || kind.starts_with("names-build")) {
+    if let Some(n) = names.filter(|n| n.is_file() || names_job(kind)) {
         v.extend(["--names".into(), n.into()]);
     }
     v
@@ -1371,6 +1527,8 @@ fn job_args(kind: &str, game: &Path, work: &Path, mods: &Path, other: Option<&Pa
         "names-build" => vec![s("names"), s("build"), g],
         // from the game's files only: no download
         "names-build-offline" => vec![s("names"), s("build"), g, s("--offline")],
+        // the window's own: a list that can be used after its quick part, then the rest
+        "names-build-quick" => vec![s("names"), s("build"), g, s("--quick-first")],
         "search-build" => vec![s("search"), g, s("build")],
         "refs-build" => vec![s("refs"), g, s("build")],
         "map-build" => vec![s("map"), s("build"), g],
@@ -1387,6 +1545,7 @@ struct Job {
     kind: String,
     child: Mutex<std::process::Child>,
     log: Arc<Mutex<Vec<String>>>,
+    since: Instant,
     /// how it ended, once it has
     ended: Mutex<Option<String>>,
     /// Stop was asked for: a job killed reports exit 1 on Windows, and is "stopped", not "failed"
@@ -1401,7 +1560,14 @@ impl Job {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: a window double-clicked has no console to show it in
+            // CREATE_NO_WINDOW: a window double-clicked has no console to show it in. BELOW_NORMAL_PRIORITY_CLASS for the name list,
+            // which takes every core while the person works in the window
+            cmd.creation_flags(0x0800_0000 | if names_job(kind) { 0x4000 } else { 0 });
+        }
+        if names_job(kind) {
+            // and a quarter of the cores stay free: with every core taken the window answered several times slower
+            let n = rayon::current_num_threads();
+            cmd.env("RAYON_NUM_THREADS", (n - n / 4).to_string());
         }
         let mut child = cmd.spawn().context("starting vicerpf for the job")?;
         let log = Arc::new(Mutex::new(vec![format!("vicerpf {}", args.iter().map(|a| a.to_string_lossy()).collect::<Vec<_>>().join(" "))]));
@@ -1409,7 +1575,7 @@ impl Job {
             let log = log.clone();
             std::thread::spawn(move || keep_lines(out, &log));
         }
-        Ok(Job { id, kind: kind.to_string(), child: Mutex::new(child), log, ended: Mutex::new(None), stopped: Default::default() })
+        Ok(Job { id, kind: kind.to_string(), child: Mutex::new(child), log, since: Instant::now(), ended: Mutex::new(None), stopped: Default::default() })
     }
 
     fn running(&self) -> bool {
@@ -1572,8 +1738,10 @@ pub enum Open {
 /// How long a server that is to end waits for a change of the mods. Then it stops the command that makes it.
 const SERVER_WAITS: Duration = Duration::from_secs(15 * 60);
 
-pub fn run(ctx: &Ctx, game: &Path, exe: &Path, names: Option<PathBuf>, work: Option<PathBuf>, mods_root: Option<PathBuf>, open: Open) -> Result<()> {
-    let saved = vicerpf_core::names::Names::default_path().map(|p| p.with_file_name("gui-launcher.txt"));
+/// `first`: started by a double click, so a name list that is not there, or lacks the downloaded part, is made at once.
+#[allow(clippy::too_many_arguments)]
+pub fn run(ctx: &Ctx, game: &Path, exe: &Path, names: Option<PathBuf>, first: bool, work: Option<PathBuf>, mods_root: Option<PathBuf>, open: Open) -> Result<()> {
+    let saved = Names::default_path().map(|p| p.with_file_name("gui-launcher.txt"));
     let launcher = Launcher::open(mods_root, mods::layer(), saved, &|k| std::env::var_os(k))?;
     let serves = matches!(open, Open::No { .. });
     if serves && launcher.root.is_none() {
@@ -1602,20 +1770,8 @@ pub fn run(ctx: &Ctx, game: &Path, exe: &Path, names: Option<PathBuf>, work: Opt
     // a vehicle's model comes with its wheels, which convert finds in the game folder
     let _ = convert::GAME.set(game.to_path_buf());
     let mut tree = Tree::build(ctx, game)?;
-    // the texture stores, at their paths in the game folder
-    let mut stores = Vec::new();
-    let mut dirs = vec![game.to_path_buf()];
-    while let Some(d) = dirs.pop() {
-        for p in std::fs::read_dir(&d)?.flatten().map(|e| e.path()) {
-            if p.is_dir() {
-                dirs.push(p);
-            } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ttpf")) {
-                let rel = p.strip_prefix(game).unwrap_or(&p).to_string_lossy().replace('\\', "/");
-                tree.add(&rel, STORE, stores.len(), p.metadata()?.len());
-                stores.push(p);
-            }
-        }
-    }
+    let stores = stores_in(game)?;
+    add_stores(&mut tree, game, &stores)?;
     let work = match work {
         Some(w) => w,
         None => std::env::var_os("LOCALAPPDATA").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share"))).context("no data folder: give --work")?.join("vicerpf").join("gui-work"),
@@ -1624,8 +1780,14 @@ pub fn run(ctx: &Ctx, game: &Path, exe: &Path, names: Option<PathBuf>, work: Opt
     let port = listener.local_addr()?.port();
     let token = new_token();
     let page = PAGE.replace("__TOKEN__", &token);
-    let app = App { ctx, game: game.to_path_buf(), exe: exe.to_path_buf(), names, jobs: Default::default(), tree, work, launcher: std::sync::RwLock::new(launcher), asks: !serves, dict: convert::dictionary(&ctx, exe), cache: Mutex::new(Vec::new()), stores, store: Mutex::new(None), port, token, page, install: Default::default(), staging: Default::default(), closing: Default::default(), credits: credits(), gta5: Default::default() };
+    let app = App { ctx, game: game.to_path_buf(), exe: exe.to_path_buf(), names, jobs: Default::default(), tree, work, launcher: std::sync::RwLock::new(launcher), asks: !serves, dict: convert::dictionary(ctx, exe), cache: Mutex::new(Vec::new()), stores, store: Mutex::new(None), port, token, page, install: Default::default(), showing: Default::default(), fresh: OnceLock::new(), staging: Default::default(), closing: Default::default(), credits: credits(), gta5: Default::default() };
     let _ = changes.set(app.changes());
+    if first && (app.ctx.names.len() == 0 || app.list_path().is_some_and(|p| p.is_file() && Names::part(&p).is_some())) {
+        // the window works without it, and says why there are no names
+        if let Err(e) = app.start_job("names-build-quick", None, None) {
+            eprintln!("warning: the name list was not started ({e:#})");
+        }
+    }
     let url = format!("http://127.0.0.1:{port}/");
     println!("vicerpf gui at {url} (staged changes in {})", app.work.display());
     if serves {
@@ -1768,6 +1930,8 @@ fn changing(jobs: &[Arc<Job>]) -> bool {
 fn finish<'a>(c: &'a Changes, give_up: &dyn Fn() -> bool) -> (Option<std::sync::MutexGuard<'a, ()>>, std::sync::MutexGuard<'a, Vec<Arc<Job>>>) {
     use std::sync::TryLockError::{Poisoned, WouldBlock};
     c.closing.store(true, Ordering::SeqCst);
+    // it changes no mods, and leaves the old list or none: the next start makes it
+    let list_jobs = |list: &[Arc<Job>]| list.iter().filter(|j| names_job(&j.kind) && j.running()).for_each(|j| j.cut_off());
     let mut held = None;
     loop {
         if held.is_none() {
@@ -1781,11 +1945,13 @@ fn finish<'a>(c: &'a Changes, give_up: &dyn Fn() -> bool) -> (Option<std::sync::
         // not kept: a stage that comes later sees that this closes
         let staging = matches!(c.staging.try_lock(), Err(WouldBlock));
         if held.is_some() && !staging && !changing(&list) {
+            list_jobs(&list);
             return (held, list);
         }
         let busy = list.iter().filter(|j| ["redeploy", "live"].contains(&j.kind.as_str()) && j.running());
         if give_up() {
             busy.for_each(|j| j.cut_off());
+            list_jobs(&list);
             return (held, list);
         }
         if held.is_some() {
@@ -1958,7 +2124,7 @@ mod tests {
     fn every_music_pack_has_a_name_or_a_reason() {
         let Some((dir, mut ctx)) = crate::tests::game() else { return };
         // the name list as the window loads it (VICERPF_NAMES, else the data folder's)
-        ctx.names = vicerpf_core::names::Names::load(vicerpf_core::names::Names::default_path()).unwrap();
+        ctx.names = Names::load(Names::default_path()).unwrap();
         let cr = credits();
         let (mut named, mut why, mut songs, mut credited) = (0, 0, 0, 0);
         for a in ctx.archives(&dir).unwrap().iter().filter(|a| a.label.starts_with("audio.rpf")) {
@@ -2067,7 +2233,7 @@ mod tests {
         for k in jobs {
             assert_eq!(job_head(k, exe, Some(&n)), without, "{k}");
         }
-        for k in ["names-build", "names-build-offline"] {
+        for k in ["names-build", "names-build-offline", "names-build-quick"] {
             assert_eq!(job_head(k, exe, Some(&n)), with, "{k}");
         }
         assert_eq!(job_head("verify", exe, None), without);
@@ -2084,6 +2250,7 @@ mod tests {
         let a = |k: &str, o: Option<&Path>| job_args(k, g, w, m, o).map(|v| v.iter().map(|s| s.to_string_lossy().into_owned()).collect::<Vec<_>>());
         assert_eq!(a("verify-deep", None).unwrap(), ["verify", "G", "--deep"]);
         assert_eq!(a("diff", Some(Path::new("Old"))).unwrap(), ["diff", "Old", "G"]);
+        assert_eq!(a("names-build-quick", None).unwrap(), ["names", "build", "G", "--quick-first"]);
         assert_eq!(a("mod-check", None).unwrap(), ["mod", "check", "G", "W", "--mods", "M"]);
         let live = a("live", None).unwrap();
         assert_eq!(live[..4], ["mod", "live", "G", "W"]);
@@ -2140,7 +2307,7 @@ mod tests {
         let zip = std::fs::read(&z).unwrap();
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
-        let app = App { ctx: &ctx, game, exe: PathBuf::new(), names: None, jobs: Default::default(), tree: Tree::from_archives(&ctx, Vec::new()), work: dir.0.join("work"), launcher: std::sync::RwLock::new(Launcher::open(Some(root.clone()), None, None, &|_| None).unwrap()), asks: true, dict: HashMap::new(), cache: Mutex::new(Vec::new()), stores: Vec::new(), store: Mutex::new(None), port, token: "t0".into(), page: String::new(), install: Default::default(), staging: Default::default(), closing: Default::default(), credits: HashMap::new(), gta5: Default::default() };
+        let app = App { ctx: &ctx, game, exe: PathBuf::new(), names: None, jobs: Default::default(), tree: Tree::from_archives(&ctx, Vec::new()), work: dir.0.join("work"), launcher: std::sync::RwLock::new(Launcher::open(Some(root.clone()), None, None, &|_| None).unwrap()), asks: true, dict: HashMap::new(), cache: Mutex::new(Vec::new()), stores: Vec::new(), store: Mutex::new(None), port, token: "t0".into(), page: String::new(), install: Default::default(), showing: Default::default(), fresh: OnceLock::new(), staging: Default::default(), closing: Default::default(), credits: HashMap::new(), gta5: Default::default() };
         let hex = |p: &Path| p.to_str().unwrap().bytes().map(|b| format!("%{b:02X}")).collect::<String>();
         let (shown, other) = (format!("&root={}", hex(&root)), format!("&root={}", hex(&dir.0.join("other"))));
         // the answer to a request that declares the whole zip and sends `body`, and how `handle` ended. `ends`: nothing more is sent
@@ -2227,7 +2394,7 @@ mod tests {
             cmd.arg("x");
         }
         let child = cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
-        Arc::new(Job { id, kind: kind.into(), child: Mutex::new(child), log: Default::default(), ended: Mutex::new(None), stopped: Default::default() })
+        Arc::new(Job { id, kind: kind.into(), child: Mutex::new(child), log: Default::default(), since: Instant::now(), ended: Mutex::new(None), stopped: Default::default() })
     }
 
     /// Ends the commands of a test however it ends.
@@ -2254,6 +2421,40 @@ mod tests {
         job.child.lock().unwrap().wait().unwrap();
         let r = job.log_from(0);
         assert_eq!((&r["running"], &r["ended"]), (&json!(false), &json!("failed (exit 3)")));
+    }
+
+    /// The name list is made behind the window: one job of it at a time, the page gets its last line, an install does not wait for it,
+    /// and the window that closes does not either. The list is not a change to the mods.
+    #[test]
+    fn a_window_that_closes_ends_its_name_list() {
+        let ctx = no_game();
+        let dir = vicerpf_core::temp::folder("names-close").unwrap();
+        let mut app = window(&ctx, &dir, true, &|_| None);
+        app.names = Some(dir.join("names.txt"));
+        let _ends = Ends(app.jobs.clone());
+        let (list, other) = (waiting_job(0, "names-build-quick"), waiting_job(1, "search-build"));
+        list.log.lock().unwrap().extend(["vicerpf names build".into(), "step 2 of 5: the name lists".into()]);
+        app.jobs.lock().unwrap().extend([list.clone(), other.clone()]);
+        let s = get(&app, "/api/names");
+        assert_eq!((&s["state"], &s["line"], &s["finishing"]), (&json!("building"), &json!("step 2 of 5"), &json!(false)));
+        // its quick part is through: the page waits for nothing more, and says that the job is at the last names
+        std::fs::write(dir.join("names.txt"), "m\n").unwrap();
+        Names::set_part(&dir.join("names.txt"), Some(vicerpf_core::names::PART_QUICK)).unwrap();
+        let s = get(&app, "/api/names");
+        assert_eq!((&s["state"], &s["ready"], &s["part"], &s["line"], &s["finishing"]), (&json!("none"), &json!(true), &json!(null), &json!(null), &json!(true)));
+        for kind in ["names-build", "names-build-offline", "names-build-quick"] {
+            let r = post(&app, &format!("/api/job?kind={kind}"), None, b"");
+            assert!(r.0.starts_with("400") && r.1.contains("running already"), "{kind}: {} {}", r.0, r.1);
+        }
+        assert!(app.install.try_lock().is_ok());
+        let since = Instant::now();
+        drop(finish(&app.changes(), &|| false));
+        assert!(since.elapsed() < Duration::from_secs(20) && !list.running() && other.running());
+        // ended in the rest it says nothing, in the quick part it does
+        let s = get(&app, "/api/names");
+        assert_eq!((&s["state"], &s["finishing"]), (&json!("none"), &json!(false)));
+        Names::set_part(&dir.join("names.txt"), Some(vicerpf_core::names::PART_STOPPED)).unwrap();
+        assert_eq!(get(&app, "/api/names")["state"], json!("failed"));
     }
 
     /// The window closes: an install is through before Live is told to stop, a Live started while it closes is stopped too, a
@@ -2539,7 +2740,7 @@ mod tests {
     fn serve_for_a_test() {
         let Some(d) = std::env::var_os("VICERPF_TEST_SERVE").map(PathBuf::from) else { return };
         let ends = std::env::var_os("VICERPF_TEST_ENDS").is_some();
-        run(&crate::modpack::tests::ctx(), &d.join("game"), &d.join("game.exe"), None, Some(d.join("work")), Some(d.join("mods")), Open::No { until_stdin_closes: ends }).unwrap();
+        run(&crate::modpack::tests::ctx(), &d.join("game"), &d.join("game.exe"), None, false, Some(d.join("work")), Some(d.join("mods")), Open::No { until_stdin_closes: ends }).unwrap();
     }
 
     /// A real server program. The program that started it is gone, its output pipes too: a change still goes through, though it
@@ -2850,7 +3051,7 @@ mod tests {
             port: 0,
             token: String::new(),
             page: String::new(),
-            install: Default::default(),
+            install: Default::default(), showing: Default::default(), fresh: OnceLock::new(),
             staging: Default::default(),
             closing: Default::default(),
             credits: HashMap::new(),
@@ -2919,6 +3120,50 @@ mod tests {
         let mut app = window(ctx, d, false, &|_| None);
         app.tree = Tree::from_archives(ctx, vec![a]);
         (app, paths)
+    }
+
+    /// The window opens without names. Those of a list that is made later come into the open window, also twice, and what is staged
+    /// stays with its entry. A game that changed meanwhile is refused: the entries would not be the ones shown.
+    #[test]
+    fn names_come_into_an_open_window() {
+        let ctx = no_game();
+        let dir = vicerpf_core::temp::folder("names-come").unwrap();
+        let game = dir.join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        let (mut app, paths) = window_on(&ctx, &game, vec![("m", a_map(7)), ("n", a_map(8))]);
+        let list = dir.join("names.txt");
+        (app.game, app.work, app.names) = (game.clone(), dir.join("work"), Some(list.clone()));
+        let state = |n: usize, state: &str, ready: bool, part: Option<&str>| assert_eq!(get(&app, "/api/names"), json!({ "n": n, "state": state, "line": null, "secs": null, "ready": ready, "part": part, "finishing": false }));
+        let show = || post(&app, "/api/names/show?", None, b"");
+        state(0, "none", false, None);
+        let r = show();
+        assert!(r.0.starts_with("400") && r.1.contains("no name list yet"), "{} {}", r.0, r.1);
+        assert_eq!(post(&app, &format!("/api/stage?p={}&as=", paths[0]), None, &a_map(9)).0, "200 OK");
+        assert_eq!(app.staged().unwrap(), json!([paths[0][1..]]));
+        // the first names of a list that is still being made
+        std::fs::write(&list, "m\n").unwrap();
+        Names::set_part(&list, Some(vicerpf_core::names::PART_STOPPED)).unwrap();
+        state(0, "none", true, Some(vicerpf_core::names::PART_STOPPED));
+        assert_eq!(show().0, "200 OK");
+        state(1, "ok", false, Some(vicerpf_core::names::PART_STOPPED));
+        assert_eq!(app.staged().unwrap(), json!(["x.rpf/m"]));
+        assert_eq!(*app.bytes("/x.rpf/m").unwrap(), a_map(7));
+        assert_eq!(*app.bytes(&paths[1]).unwrap(), a_map(8));
+        // the whole list
+        std::fs::write(&list, "m\nn\n").unwrap();
+        Names::set_part(&list, None).unwrap();
+        state(1, "ok", true, None);
+        assert_eq!(show().0, "200 OK");
+        state(2, "ok", false, None);
+        assert_eq!(*app.bytes("/x.rpf/n").unwrap(), a_map(8));
+        let staged = post(&app, "/api/unstage?f=x.rpf/m", None, b"");
+        assert_eq!((staged.0, app.staged().unwrap()), ("200 OK", json!([])), "{}", staged.1);
+        // another game folder's archive in its place
+        window_on(&ctx, &dir, vec![("m", a_map(7))]);
+        std::fs::copy(dir.join("x.rpf"), game.join("y.rpf")).unwrap();
+        let r = show();
+        assert!(r.0.starts_with("400") && r.1.contains("open it again"), "{} {}", r.0, r.1);
+        state(2, "ok", false, None);
     }
 
     const POSITION: (u32, &str) = (0x01166164, "position");
@@ -3605,7 +3850,7 @@ mod tests {
             let before = get(&app, "/api/mods")["root"].clone();
             // sort waits for its input to end, so it runs until it is killed
             let child = std::process::Command::new("sort").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().unwrap();
-            let job = Arc::new(Job { id: 0, kind: kind.into(), child: Mutex::new(child), log: Default::default(), ended: Default::default(), stopped: Default::default() });
+            let job = Arc::new(Job { id: 0, kind: kind.into(), child: Mutex::new(child), log: Default::default(), since: Instant::now(), ended: Default::default(), stopped: Default::default() });
             app.jobs.lock().unwrap().push(job.clone());
             let (status, why) = post(&app, "/api/launcher?id=larp", None, b"");
             let after = get(&app, "/api/mods")["root"].clone();
