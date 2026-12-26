@@ -399,18 +399,35 @@ pub fn inside(v: &[u8], p: &[u8]) -> Result<(Vec<Texture>, Vec<(String, String)>
     crate::ydr::dictionary(v)?.map_or(Ok(Default::default()), |root| dictionary(v, p, root))
 }
 
+/// The most textures a dictionary inside a model of a ped can have, for `names`.
+const MOST_INSIDE: usize = 1024;
+
+/// Which of the textures `wanted` the dictionary at `root` of `v` has, by their names. None of them when it can't be read.
+pub fn has<'a>(v: &[u8], root: usize, wanted: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let there = headers(v, root).ok().filter(|h| h.len() <= MOST_INSIDE).unwrap_or_default();
+    let same = |name: usize, w: &str| v.get(name..name + w.len() + 1).is_some_and(|n| n[w.len()] == 0 && n[..w.len()].eq_ignore_ascii_case(w.as_bytes()));
+    wanted.filter(|w| !w.is_empty() && there.iter().any(|t| same(t.1, w))).map(str::to_string).collect()
+}
+
+/// The textures of the dictionaries at `roots`, each of one name once, and the ones not read with why. A dictionary that is
+/// broken is one of those, and the others are read.
+#[allow(clippy::type_complexity)]
+pub fn dictionaries(v: &[u8], p: &[u8], roots: &[(usize, Option<String>)]) -> Result<(Vec<Texture>, Vec<(String, String)>)> {
+    let (found, left) = read(v, p, roots)?;
+    if found.is_empty() {
+        return Ok((Vec::new(), left));
+    }
+    let (file, virt, _) = write(found)?;
+    Ok((texture::dictionary(&XBOX_SERIES, &file, virt)?, left))
+}
+
 /// `inside` of the dictionary at `root` of `v`.
 #[allow(clippy::type_complexity)]
 pub fn dictionary(v: &[u8], p: &[u8], root: usize) -> Result<(Vec<Texture>, Vec<(String, String)>)> {
     if u16_at(v, root + 0x38)? == 0 {
         return Ok(Default::default());
     }
-    let (found, left) = read(v, p, &[(root, None)])?;
-    if found.is_empty() {
-        return Ok((Vec::new(), left));
-    }
-    let (file, virt, _) = write(found)?;
-    Ok((texture::dictionary(&XBOX_SERIES, &file, virt)?, left))
+    dictionaries(v, p, &[(root, None)])
 }
 
 /// The most detailed level of `t` as a PNG, or why it is not one.

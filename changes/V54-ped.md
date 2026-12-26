@@ -4,3 +4,5 @@
 - `--picture face.png` puts up to 16 textures of the ped in one picture, because a part of a GTA VI ped takes only one. Seen in
   game with two ped mods under larp. The see-through part of a badge or tattoo gets the colour of the clothes or skin
   under it, one colour for each picture.
+- A GTA V ped with a picture inside its `.ydd` stopped `addon-ped` and `gta5 ped --picture`, or had grey parts. They use
+  that picture now when the `.ytd` doesn't have it. Bump and shine pictures too. Not seen in game yet.

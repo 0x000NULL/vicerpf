@@ -1944,8 +1944,8 @@ and walked with no stretched limbs.
 - `--picture face.png` puts up to 16 of the ped's textures next to each other in one PNG of 1024 x 1024, and moves the
   body onto it. Put the PNG in your mod in the place of the donor's colour picture. The textures come from the `.ytd` of
   the same name next to the `.ydd`, or the one given with `--ytd`. Seen in game under larp (2026-12-23) on two peds.
-- A texture that isn't in the `.ytd` or can't be read is grey in the picture, and the command says which. Textures
-  inside the `.ydd` aren't read. The picture is solid. What lies on the rest, like a badge, a tattoo or the logo on a cap
+- A texture that isn't in the `.ytd` is taken from inside the `.ydd`, if the model that uses it has it there. One that is in
+  neither, or can't be read, is grey in the picture, and the command says which. The picture is solid. What lies on the rest, like a badge, a tattoo or the logo on a cap
   (`ped_decal`, `ped_alpha`), gets the colour of the clothes or skin under it where it is see-through, one colour for each
   picture. On a cap with a pattern you can see that colour around the logo. Hair (`ped_hair_spiked`,
   `ped_hair_cutout_alpha`, and a few other pieces with these shaders) is cut along the edge of its strands. It gets more triangles that way, up to 12,000 for each
