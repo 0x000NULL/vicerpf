@@ -1045,12 +1045,12 @@ pub(crate) mod tests {
         u32::from_str_radix(tag.trim_start_matches("_").trim_start_matches("0x"), 16).unwrap()
     }
 
-    /// A data file whose root has the list `list` of `items` (type, bytes), each a block of its own.
     /// `info` without a number plate to give.
     fn cut_info(d: &[u8], donor: &str, new: &str, own: Option<&Own>) -> Result<Info> {
         info(d, donor, new, own, &Default::default())
     }
 
+    /// A data file whose root has the list `list` of `items` (type, bytes), each a block of its own.
     fn listed(list: &str, items: &[(&str, Vec<u8>)]) -> Vec<u8> {
         made(list, items, false)
     }

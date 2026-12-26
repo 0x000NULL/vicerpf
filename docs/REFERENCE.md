@@ -1813,7 +1813,7 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   missing. Two bikes made this way have been driven in the game. An earlier build of one stood on its nose
   the first time it was spawned, and that is not fixed yet.
 - From far away only the tail lamp of a bike is a lamp, as on the stock `double`. Its other lamps look like glass there.
-  They bring the glass there the vertices with them that the tail lamp leaves of its 1,000.
+  The lamps can have 1,000 vertices there. What the tail lamp doesn't use of them goes to the glass.
 - `--name` gives the files a new name, for a car added next to the donor. That car needs metadata of its own, and this
   command does not write it.
 - The car is sized by its wheelbase. The donor's wheels then go where the car has its own, with the radius and width of the
@@ -1840,9 +1840,10 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
 - The number plates are the game's own. The game hangs them on two of the donor's bones, `plate_r` and `plate_f`, so these
   go where the car has its own plates. The small box each plate has in the collision goes with it, and so do the lamps of
   the rear one. At an end where the car has no plate, it goes straight in or out until it is on the body. On a bike that
-  place can be inside the rear wheel, and then the plate goes under the tail and its lamp. A plate keeps the size and the lean it has on
-  the donor. It hangs on the same part as on the donor, so a rear plate on a car's boot stays behind when the boot opens. A
-  bike has a rear one only. When the plates can't be moved, it says why.
+  place can be inside the rear wheel, and then the plate goes under the tail and its lamp. A plate keeps the size and the
+  lean it has on the donor. It hangs on the same part as on the donor, so a rear plate on a car's boot stays behind when
+  the boot opens. A bike has a rear one only. When the plates can't be moved, it says why. This has not been tried in the
+  game yet.
 - A new car has one layout, the donor's first one. When that has no number plate and another layout of the donor does, the
   new car gets that one's plate and frame. 25 of the game's cars need this, the feroci and the boxville among them. It
   goes for `vicerpf car copy` too. This and the plate under a bike's tail have not been tried in the game yet.

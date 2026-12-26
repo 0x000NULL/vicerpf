@@ -1466,8 +1466,7 @@ fn spare_parts(car: &yft::Body, level: &[yft::BodyPart], fit: &Fit, hooks: &[Opt
 }
 
 /// Puts the bones of the game's number plates where the car has its own, or on its body. `bike` are the lamps of a bike,
-/// which has its plate under them. When one of the files does not
-/// take that, all of them stay as they are.
+/// which has its plate under them. When one of the files does not take that, all of them stay as they are.
 fn place_plates(own: &[Triangle], body: &[Triangle], bike: Option<&[Triangle]>, files: Vec<(Vec<u8>, usize)>) -> (Vec<(Vec<u8>, usize)>, Plates) {
     let hooks = match files.first().map(|(d, virt)| carwheels::hooks(d, *virt)) {
         Some(Ok(hooks)) => hooks,
@@ -3091,8 +3090,6 @@ mod tests {
         assert!(DONORS.iter().flat_map(|d| &d.slots).all(|s| (s.file == 2) == (s.shaders[LAMPS] == COVERS)));
     }
 
-    /// A tail lamp gets a cover in front of it on the glass bone, with everything of the donor's red one. A head lamp
-    /// gets none.
     #[test]
     fn a_lamp_knows_its_other_side() {
         for (a, b) in [("taillight_l_glass", "taillight_r_glass"), ("indicator_lr_glass", "indicator_rr_glass"), ("indicator_glass_lf", "indicator_glass_rf")] {
@@ -3135,6 +3132,8 @@ mod tests {
         assert_eq!((s.jobs[LAMPS].triangles.len(), s.jobs[GLASS].triangles.len(), s.clear), (0, 4, 3));
     }
 
+    /// A tail lamp gets a cover in front of it on the glass bone, with everything of the donor's red one. A head lamp
+    /// gets none.
     #[test]
     fn lamps_get_the_donors_coloured_covers() {
         let mut stock = donor();
