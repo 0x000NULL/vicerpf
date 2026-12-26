@@ -519,10 +519,13 @@ fn models_in_one(ctx: &Ctx, names: &HashMap<u32, String>, a: &Archive, name: &st
     let lookup = |h: u32| names.get(&h).cloned();
     let (mut ds, mut n) = (Vec::new(), 0);
     for e in a.entries.iter().filter(|e| e.virt > 0 && ctx.name(e).ends_with(&ctx.exe.platform.ext("dr"))) {
-        // a model vicerpf does not read is left out of the picture
-        if let Ok(d) = a.read(&ctx.exe, e).and_then(|d| model::drawables(&d, e.virt as usize)) {
-            n += 1;
-            ds.extend(d);
+        // a model vicerpf does not read is left out of the picture, and said
+        match a.read(&ctx.exe, e).and_then(|d| model::drawables(&d, e.virt as usize)) {
+            Ok(d) => {
+                n += 1;
+                ds.extend(d);
+            }
+            Err(err) => eprintln!("{}: left out of the picture: {err:#}", ctx.name(e)),
         }
     }
     ensure!(!ds.is_empty(), "{} has no model vicerpf reads", a.label);

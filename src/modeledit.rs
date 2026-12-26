@@ -827,7 +827,7 @@ fn update_bounds(out: &mut [u8], data: &[u8], virt: usize, places: &[(usize, Vec
         put_box(out, at, bx.0, bx.1, w);
     }
     // the drawables with an edited model: the box of all their models (every level of detail), the sphere round it.
-    // A drawable's fourth model list is also taken for the first of a drawable 0x10 bytes on (its +0x50): that one is
+    // A drawable's third model list is also taken for the first of a drawable 0x10 bytes on (its +0x50): that one is
     // not a drawable, and its +0x20 to +0x50 are the real one's fields.
     let new = R { d: &*out, virt };
     let all_boxes = |r: &R, o: usize| -> Result<(Option<Box3>, bool)> {
@@ -1775,7 +1775,7 @@ pub(crate) mod tests {
                     }
                 };
                 assert_eq!(out.len(), d.len());
-                // a drawable 0x10 bytes after another one (its fourth model list taken for a first) is not found any more once
+                // a drawable 0x10 bytes after another one (its third model list taken for a first) is not found any more once
                 // the real one's sphere is written: the drawables are matched by where they lie
                 let back = model::drawables(&out, virt).unwrap();
                 let at = |di: usize| model::locate(&out, virt).unwrap().iter().position(|p| p.0 == places[di].0);
