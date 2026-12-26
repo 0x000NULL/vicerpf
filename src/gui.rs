@@ -208,6 +208,33 @@ fn query(target: &str) -> HashMap<String, String> {
 /// A staged whole file: where it is, its length and its time (`App::whole`).
 type Whole = Option<(PathBuf, u64, std::time::SystemTime)>;
 
+/// The first 500 files and folders whose name has `q` in it, without case.
+fn hits(tree: &Tree, q: &str) -> Vec<Value> {
+    let q = q.to_ascii_lowercase();
+    let (mut out, mut lower) = (Vec::new(), String::new());
+    let mut stack = vec![(0usize, String::new())];
+    while let Some((n, path)) = stack.pop() {
+        let Node::Dir(c) = &tree.nodes[n] else { continue };
+        for (k, &v) in c {
+            lower.clear();
+            lower.push_str(k);
+            lower.make_ascii_lowercase();
+            let dir = matches!(tree.nodes[v], Node::Dir(_));
+            // a path is made only for what is shown or gone into
+            if lower.contains(&q) {
+                out.push(json!({ "path": format!("{path}/{k}"), "dir": dir, "store": matches!(tree.nodes[v], Node::File { archive: STORE, .. }) }));
+                if out.len() == 500 {
+                    return out;
+                }
+            }
+            if dir {
+                stack.push((v, format!("{path}/{k}")));
+            }
+        }
+    }
+    out
+}
+
 impl App<'_> {
     fn last(&self) -> Option<&Fresh> {
         std::iter::successors(self.fresh.get(), |f| f.next.get()).last().map(|f| &**f)
@@ -457,24 +484,7 @@ impl App<'_> {
     }
 
     fn find(&self, q: &str) -> Value {
-        let tree = self.tree();
-        let q = q.to_ascii_lowercase();
-        let mut out = Vec::new();
-        let mut stack = vec![(0usize, String::new())];
-        while let Some((n, path)) = stack.pop() {
-            if let Node::Dir(c) = &tree.nodes[n] {
-                for (k, &v) in c {
-                    let p = format!("{path}/{k}");
-                    if k.to_ascii_lowercase().contains(&q) && out.len() < 500 {
-                        out.push(json!({ "path": p, "dir": matches!(tree.nodes[v], Node::Dir(_)), "store": matches!(tree.nodes[v], Node::File { archive: STORE, .. }) }));
-                    }
-                    if matches!(tree.nodes[v], Node::Dir(_)) {
-                        stack.push((v, p));
-                    }
-                }
-            }
-        }
-        json!(out)
+        json!(hits(&self.tree(), q))
     }
 
     fn info(&self, p: &str) -> Result<Value> {
@@ -2199,6 +2209,24 @@ mod tests {
     }
 
     /// A song title's forms are the ones the radio's entries are named by.
+    #[test]
+    fn a_search_gives_the_first_500_names_with_the_word_in_them() {
+        let mut t = Tree { nodes: vec![Node::Dir(Default::default())], archives: Vec::new() };
+        for i in 0..700 {
+            t.add(&format!("a.rpf/Doors/door_{i:03}.zdr"), 0, i, 1);
+        }
+        t.add("b.rpf/x/Red_DOOR.ztd", STORE, 0, 1);
+        t.add("b.rpf/x/\u{c9}t\u{e9}", 1, 1, 1);
+        let paths = |q: &str| hits(&t, q).iter().map(|h| h["path"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(hits(&t, "red_d"), [json!({ "path": "/b.rpf/x/Red_DOOR.ztd", "dir": false, "store": true })]);
+        assert_eq!(hits(&t, "DOORS"), [json!({ "path": "/a.rpf/Doors", "dir": true, "store": false })]);
+        // the archive that comes last is gone into first, then a.rpf: its folder, then the files in their order
+        let all = paths("door");
+        assert_eq!((all.len(), &all[0][..], &all[1][..], &all[2][..], &all[499][..]), (500, "/b.rpf/x/Red_DOOR.ztd", "/a.rpf/Doors", "/a.rpf/Doors/door_000.zdr", "/a.rpf/Doors/door_497.zdr"));
+        assert_eq!(paths("t\u{e9}"), ["/b.rpf/x/\u{c9}t\u{e9}"]);
+        assert!(paths("nosuchname").is_empty());
+    }
+
     #[test]
     fn a_title_gives_the_names_of_its_entry() {
         let has = |t: &str, k: &str| title_keys(t).contains(&k.to_string());

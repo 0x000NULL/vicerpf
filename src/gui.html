@@ -220,9 +220,13 @@ async function expand(row, path, depth) {
   }
 }
 
+// what the tree shows was asked for last: an answer that comes after something newer was asked for is dropped
+let asked = 0;
 async function loadRoot() {
-  const tree = $('#tree'); tree.innerHTML = '';
+  const my = ++asked;
   const items = await (await api('/api/ls?p=/')).json();
+  if (my !== asked) return;
+  const tree = $('#tree'); tree.innerHTML = '';
   for (const it of items) {
     const p = '/' + it.name;
     const r = rowFor(it.name, p, it.dir, 0, it.dir ? '' : fmt(it.size), it.store);
@@ -235,11 +239,13 @@ async function loadRoot() {
 let qTimer;
 const runSearch = () => {
   clearTimeout(qTimer);
+  const my = ++asked;
   const q = $('#q').value.trim();
   qTimer = setTimeout(async () => {
     if (!q) return loadRoot();
-    if ($('#qmode').value === 'text') return textSearch(q);
+    if ($('#qmode').value === 'text') return textSearch(q, my);
     const hits = await (await api('/api/find?q=' + enc(q))).json();
+    if (my !== asked) return;
     const tree = $('#tree'); tree.innerHTML = '';
     for (const h of hits) {
       const r = rowFor(h.path.slice(1), h.path, h.dir, 0, '', h.store);
@@ -247,15 +253,16 @@ const runSearch = () => {
       tree.append(r);
     }
     if (!hits.length) tree.innerHTML = '<div class="row" style="color:var(--dim)">nothing found</div>';
-  }, 250);
+  }, 60);
 };
 $('#q').addEventListener('input', runSearch);
 $('#qmode').onchange = () => { $('#q').placeholder = $('#qmode').value === 'text' ? 'Search the text inside entries (words, "a phrase")…' : 'Search entries (name contains)…'; runSearch(); };
 // the full-text index (vicerpf search): each hit with the line that matched; without an index, the job that builds it
-async function textSearch(q) {
+async function textSearch(q, my) {
   const tree = $('#tree');
   tree.innerHTML = '<div class="row" style="color:var(--dim)">Searching…</div>';
   const r = await (await api('/api/search?q=' + enc(q))).json();
+  if (my !== asked) return;
   tree.innerHTML = '';
   if (!r.built) {
     tree.innerHTML = `<div style="padding:10px;color:var(--dim)">${esc(r.why)}<br><br><button id="buildsearch">Build the search index</button></div>`;
