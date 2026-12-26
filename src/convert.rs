@@ -731,6 +731,17 @@ fn apart(bases: &[PathBuf]) -> bool {
     bases.iter().all(|b| all.insert(b.as_path())) && bases.iter().all(|b| b.ancestors().enumerate().all(|(i, p)| (i == 0 || !all.contains(p)) && (p.extension().is_none() || !all.contains(p.with_extension("").as_path()))))
 }
 
+/// Goes with each thread of `in_order`: when an entry panics, no thread takes another one.
+struct Stop<'a>(&'a std::sync::atomic::AtomicUsize, usize);
+
+impl Drop for Stop<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.store(self.1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
 /// `one` for each number below `len`, on `workers` threads, and what each counted given to `done` in the order of the numbers, as
 /// soon as those before it are done. Threads of its own, not rayon's: a rayon thread that waits takes up other work meanwhile, and
 /// could then wait for a lock it holds itself (the texture stores').
@@ -743,6 +754,7 @@ fn in_order(len: usize, workers: usize, one: impl Fn(usize, &mut Count) + Sync, 
             // as much stack as the first thread of a program has at the most
             std::thread::Builder::new().stack_size(8 << 20).spawn_scoped(s, move || {
                 crate::below_normal();
+                let _stop = Stop(next, len);
                 loop {
                     let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     if k >= len {
@@ -1047,6 +1059,19 @@ mod tests {
             assert_eq!(all.said.unwrap(), ["entry 3: no 3", "entry 13: no 13", "entry 23: no 23", "entry 33: no 33"]);
         }
         in_order(0, 4, one, |_| panic!("nothing to do")).unwrap();
+    }
+
+    #[test]
+    fn a_panic_ends_the_export() {
+        let begun = std::sync::atomic::AtomicUsize::new(0);
+        let one = |k: usize, _: &mut Count| {
+            begun.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            assert!(k != 5, "this one is meant to panic");
+        };
+        let all = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| in_order(2000, 4, one, |_| ())));
+        assert!(all.is_err());
+        assert!(begun.into_inner() < 1000);
     }
 
     #[test]
