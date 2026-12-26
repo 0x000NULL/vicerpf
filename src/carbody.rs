@@ -453,8 +453,9 @@ fn heaviest(g: &Geometry, v: usize) -> usize {
 }
 
 /// With `covers` the lamps take the place of the donor's clear covers, and not that of the bulbs and reflectors. With
-/// `edges` the trim in the colour of the body goes to the paint: the edges of the doors and the frame behind them.
-fn sort(car: &yft::Body, level: &[yft::BodyPart], fit: &Fit, donor: &HashMap<&str, usize>, covers: bool, edges: bool) -> Sorted {
+/// `edges` the trim in the colour of the body goes to the paint: the edges of the doors and the frame behind them. The extra
+/// parts in `spare` are left out.
+fn sort(car: &yft::Body, level: &[yft::BodyPart], fit: &Fit, donor: &HashMap<&str, usize>, spare: &BTreeSet<String>, covers: bool, edges: bool) -> Sorted {
     let mut out = Sorted::default();
     let homes: Vec<String> = (0..car.bones.len()).map(|i| home(&car.bones, i, donor)).collect();
     // a part under a wheel's bone, like wheelmesh_lf or a bike's wheelmeshbk_lf, would go on the donor's wheel
@@ -514,6 +515,9 @@ fn sort(car: &yft::Body, level: &[yft::BodyPart], fit: &Fit, donor: &HashMap<&st
                     continue;
                 }
                 let part = extras.get(bones[t[0] as usize]).copied().flatten();
+                if part.is_some_and(|n| spare.contains(n)) {
+                    continue;
+                }
                 let t = [first + t[0], first + t[1], first + t[2]];
                 let p = t.map(|v| soup.positions[v as usize]);
                 // thousands of these in one place would keep the writer busy for hours
@@ -1309,6 +1313,8 @@ struct Done {
     /// How far the donor's crash cage is from the new place of a wheel at most, in metres.
     cage: f64,
     plates: Plates,
+    /// The extra parts that are number plates or plate holders without the game's plate on them.
+    spare: BTreeSet<String>,
 }
 
 /// A door, bonnet or boot of the car, or what turns on a bike.
@@ -1400,6 +1406,31 @@ fn own_plates(car: &yft::Body, level: &[yft::BodyPart], fit: &Fit) -> Vec<Triang
     out
 }
 
+/// The extra parts in one level of the car that are number plates or plate holders without the game's plate on them.
+fn spare_parts(car: &yft::Body, level: &[yft::BodyPart], fit: &Fit, hooks: &[Option<carplates::Hook>; 2]) -> BTreeSet<String> {
+    let (mut plates, mut parts, mut drawn) = (BTreeMap::<_, Vec<Triangle>>::new(), BTreeMap::<_, Vec<Triangle>>::new(), BTreeSet::new());
+    let extras: Vec<Option<&str>> = (0..car.bones.len()).map(|i| extra(&car.bones, i)).collect();
+    for g in level.iter().map(|p| &p.geometry) {
+        let plate = car.shaders.get(g.shader).is_some_and(|s| s.starts_with(PLATE));
+        let at = |v: u32| g.positions.get(v as usize).map(|p| fit.put(p.map(f64::from)));
+        for t in g.indices.chunks_exact(3) {
+            let (Some(a), Some(b), Some(c)) = (at(t[0]), at(t[1]), at(t[2])) else { continue };
+            let on = extras.get(heaviest(g, t[0] as usize)).copied().flatten();
+            if plate {
+                plates.entry(on).or_default().push([a, b, c]);
+            }
+            if let Some(on) = on {
+                parts.entry(on).or_default().push([a, b, c]);
+                if !plate {
+                    drawn.insert(on);
+                }
+            }
+        }
+    }
+    // the car's own plates are left out anyway
+    carplates::spare(&plates, &parts, hooks).intersection(&drawn).map(|n| n.to_string()).collect()
+}
+
 /// Puts the bones of the game's number plates where the car has its own, or on its body. `bike` are the lamps of a bike,
 /// which has its plate under them. When one of the files does not
 /// take that, all of them stay as they are.
@@ -1437,6 +1468,10 @@ fn convert(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, stock: Vec<(V
     let fit = fit(&from, &to)?;
     let source = |s: usize| if s == 4 { hi.map(|h| (h, &h.levels[0])) } else { Some((car, &car.levels[s])) };
     ensure!((0..5).filter_map(source).any(|(c, l)| l.iter().any(|p| c.shaders.get(p.geometry.shader).and_then(|s| job(s)) == Some(PAINT))), "none of its triangles have a paint shader");
+    // the levels have the same extra parts, so the first one with plates says it for all of them
+    let hooks = carwheels::hooks(&files[0].0, files[0].1).unwrap_or_default();
+    let plated = SOURCES[0].iter().filter_map(|&k| source(k)).find(|(c, l)| !own_plates(c, l, &fit).is_empty());
+    let spare = plated.map(|(c, l)| spare_parts(c, l, &fit, &hooks)).unwrap_or_default();
     let mut levels = Vec::new();
     let mut used = BTreeSet::new();
     for (s, slot) in donor.slots.iter().enumerate() {
@@ -1464,7 +1499,7 @@ fn convert(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, stock: Vec<(V
         let mut order: VecDeque<(usize, bool)> = SOURCES[s].iter().map(|&k| (k, false)).collect();
         while let Some((k, less)) = order.pop_front() {
             let Some((body, parts)) = source(k).filter(|s| !s.1.is_empty()) else { continue };
-            let by_job = |edges| sort(body, parts, &fit, &names, slot.shaders[LAMPS] == COVERS, edges);
+            let by_job = |edges| sort(body, parts, &fit, &names, &spare, slot.shaders[LAMPS] == COVERS, edges);
             let mut sorted = by_job(true);
             let mut paint = cut(&sorted.jobs[PAINT], &small, most(PAINT));
             // what the far file has room for depends on its trim too
@@ -1569,7 +1604,7 @@ fn convert(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, stock: Vec<(V
     let own = drawn.iter().chain(SOURCES[0]).filter_map(|&k| source(k)).map(|(c, l)| own_plates(c, l, &fit)).find(|p| !p.is_empty()).unwrap_or_default();
     let (mut body, mut lamps) = (Vec::new(), Vec::new());
     if let Some((c, l)) = drawn.and_then(source) {
-        for (j, soup) in sort(c, l, &fit, &numbers(&all[0]), false, true).jobs.iter().enumerate() {
+        for (j, soup) in sort(c, l, &fit, &numbers(&all[0]), &spare, false, true).jobs.iter().enumerate() {
             let from = body.len();
             body.extend(soup.triangles.iter().map(|t| t.map(|v| soup.positions[v as usize])));
             if j == LAMPS {
@@ -1578,7 +1613,7 @@ fn convert(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, stock: Vec<(V
         }
     }
     let (files, plates) = place_plates(&own, &body, donor.bike.then_some(&lamps), files);
-    Ok(Done { files: sized(&files), levels, fit, hinges, shut, wheels, cage, plates })
+    Ok(Done { files: sized(&files), levels, fit, hinges, shut, wheels, cage, plates, spare })
 }
 
 /// A car on this donor looks wrong for now. It still works when it is asked for, but no list offers it.
@@ -1784,6 +1819,11 @@ fn left(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, done: &Done) -> 
                 out.push((format!("flat triangles ({})", level.flat), "they have no area".to_string()));
             }
         }
+    }
+    if !done.spare.is_empty() {
+        let mut names: Vec<_> = done.spare.iter().map(String::as_str).collect();
+        names.sort_by(|a, b| a.len().cmp(&b.len()).then(a.cmp(b)));
+        out.push((format!("the extra parts {}", names.join(", ")), "they are for number plates, and the game's are not on them".to_string()));
     }
     if car.bones.iter().any(|b| b.name.starts_with("wheel_lm") || b.name.starts_with("wheel_rm")) {
         out.push(("the car's middle wheels".to_string(), "the donor has four wheels".to_string()));
@@ -2161,7 +2201,7 @@ mod tests {
         let car = yft::Body { bones, shaders, painted: Vec::new(), levels: Default::default(), wheels: Vec::new() };
         let donor: HashMap<&str, usize> = [("bodyshell", 0), ("door_dside_f", 1)].into();
         let still = Fit { scale: 2.0, shift: [1.0, 0.0, 0.0], wheels: Vec::new() };
-        let s = sort(&car, &level, &still, &donor, false, true);
+        let s = sort(&car, &level, &still, &donor, &BTreeSet::new(), false, true);
         assert_eq!(s.jobs.iter().map(|j| j.triangles.len()).collect::<Vec<_>>(), [2, 1, 0, 0]);
         assert_eq!((s.wheels, s.flat), (1, 2));
         assert_eq!(s.others.into_iter().collect::<Vec<_>>(), [("no shader".to_string(), 1), ("vehicle_badges".to_string(), 2)]);
@@ -2181,7 +2221,7 @@ mod tests {
         ];
         let car = yft::Body { bones: chassis(1.3, -1.3, 0.8), shaders, painted: Vec::new(), levels: Default::default(), wheels: Vec::new() };
         let donor: HashMap<&str, usize> = [("bodyshell", 0)].into();
-        let s = sort(&car, &level, &Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, &donor, false, true);
+        let s = sort(&car, &level, &Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, &donor, &BTreeSet::new(), false, true);
         assert_eq!(s.jobs.iter().map(|j| j.triangles.len()).collect::<Vec<_>>(), [0, 2, 0, 1]);
         assert_eq!(s.others.into_iter().collect::<Vec<_>>(), [("vehicle_dash_emissive".to_string(), 1)]);
     }
@@ -2199,7 +2239,7 @@ mod tests {
         let level = vec![mixed, part(0, at, SQUARE.to_vec(), vec![0, 1, 2], None)];
         let car = yft::Body { bones, shaders, painted: Vec::new(), levels: Default::default(), wheels: Vec::new() };
         let donor: HashMap<&str, usize> = [("bodyshell", 0), ("windscreen", 1)].into();
-        let s = sort(&car, &level, &Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, &donor, false, true);
+        let s = sort(&car, &level, &Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, &donor, &BTreeSet::new(), false, true);
         assert_eq!(s.jobs.iter().map(|j| j.triangles.len()).collect::<Vec<_>>(), [1, 1, 2, 0]);
         let on = |j: usize| s.jobs[j].triangles.iter().flatten().map(|&v| s.jobs[j].names[s.jobs[j].bones[v as usize] as usize].as_str()).collect::<Vec<_>>();
         assert!(on(GLASS).iter().all(|n| *n == "windscreen") && on(TRIM).iter().all(|n| *n == "bodyshell"));
@@ -2224,7 +2264,7 @@ mod tests {
         let mut car = yft::Body { bones, shaders, painted: vec![false, true, false, true], levels: Default::default(), wheels: Vec::new() };
         let donor: HashMap<&str, usize> = [("bodyshell", 0), ("windscreen", 1)].into();
         let jobs = |car: &yft::Body| {
-            let s = sort(car, &level, &Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, &donor, false, true);
+            let s = sort(car, &level, &Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, &donor, &BTreeSet::new(), false, true);
             s.jobs.iter().map(|j| j.triangles.len()).collect::<Vec<_>>()
         };
         assert_eq!(jobs(&car), [3, 2, 2, 0]);
@@ -2242,13 +2282,13 @@ mod tests {
         let level = [one(0, 5), one(0, 6), one(0, 0), one(0, 8), one(1, 9), one(1, 10)];
         let car = yft::Body { bones, shaders, painted: Vec::new(), levels: Default::default(), wheels: Vec::new() };
         let donor: HashMap<&str, usize> = [("bodyshell", 0), ("wheel_lf", 1)].into();
-        let s = sort(&car, &level, &Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, &donor, false, true);
+        let s = sort(&car, &level, &Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, &donor, &BTreeSet::new(), false, true);
         assert_eq!((s.wheels, s.jobs[PAINT].triangles.len(), s.jobs[TRIM].triangles.len()), (2, 2, 2));
         assert!(s.extras[PAINT].iter().eq(["extra_2"]) && s.extras[TRIM].iter().eq(["extra_10"]));
         // only the jobs that were written are drawn
         let line = |written| {
             let levels = vec![Level { from: Some(0), written, extras: s.extras.clone(), ..Level::default() }];
-            let done = Done { files: Vec::new(), levels, fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new(), shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0, plates: bare() };
+            let done = Done { files: Vec::new(), spare: BTreeSet::new(), levels, fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new(), shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0, plates: bare() };
             looks(&DONORS[1], &done, true).into_iter().find(|l| l.contains("extra parts"))
         };
         let mut both = [0; 4];
@@ -2259,18 +2299,18 @@ mod tests {
         assert!(line([0; 4]).is_none());
         // a car on the stanier says first that it looks wrong
         let first = |d| {
-            let done = Done { files: Vec::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new(), shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0, plates: bare() };
+            let done = Done { files: Vec::new(), spare: BTreeSet::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new(), shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0, plates: bare() };
             looks(d, &done, false).swap_remove(0)
         };
         assert!(first(named("stanier").unwrap()).starts_with("cars on the stanier are not right yet"));
         assert!(!first(&DONORS[0]).contains("stanier"));
         // doors the donor has none of are named, whoever picked it
         let shut = shut(&["door_dside_f", "door_dside_r", "bonnet", "boot"].map(|n| (n, 0)).into(), &["door_dside_f", "boot_mesh", "bonnet"].map(|n| (n, 0)).into());
-        let done = Done { files: Vec::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new(), shut, wheels: Ok([None; 4]), cage: 0.0, plates: bare() };
+        let done = Done { files: Vec::new(), spare: BTreeSet::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new(), shut, wheels: Ok([None; 4]), cage: 0.0, plates: bare() };
         assert!(looks(&DONORS[0], &done, false).iter().any(|l| l == "these stay shut, as the donor has none: door_dside_r"));
         // a car made much smaller or larger says so
         let sized = |scale| {
-            let done = Done { files: Vec::new(), levels: Vec::new(), fit: Fit { scale, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new(), shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0, plates: bare() };
+            let done = Done { files: Vec::new(), spare: BTreeSet::new(), levels: Vec::new(), fit: Fit { scale, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new(), shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0, plates: bare() };
             looks(&DONORS[0], &done, false).into_iter().find(|l| l.contains("its own size"))
         };
         assert!(sized(0.774).unwrap().starts_with("the car is 77% of its own size") && sized(1.04).is_none());
@@ -2281,7 +2321,7 @@ mod tests {
     fn a_level_without_glass_is_named() {
         let level = |from, glass, left: &[&str]| Level { from: Some(from), written: [9, 9, glass, 9], left: left.iter().map(|n| (n.to_string(), String::new())).collect(), ..Level::default() };
         let levels = vec![level(4, 5, &[]), level(1, 5, &[]), level(2, 0, &[]), level(2, 0, &["glass (5 triangles)"])];
-        let done = Done { files: Vec::new(), levels, fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new(), shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0, plates: bare() };
+        let done = Done { files: Vec::new(), spare: BTreeSet::new(), levels, fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new(), shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0, plates: bare() };
         let gone: Vec<String> = looks(named("double").unwrap(), &done, true).into_iter().filter(|l| l.starts_with("level ") && l.contains("has no")).collect();
         assert_eq!(gone, ["level 1 of double_mid has no glass: low of the original has none"]);
     }
@@ -2321,7 +2361,7 @@ mod tests {
         let (new, why, _) = place_wheels(&car, &fit, bad.clone());
         assert!(new == bad);
         assert!(why.as_ref().unwrap_err().contains("no bone over wheel_lf that is only that wheel's"));
-        let said = |wheels, cage| looks(&DONORS[1], &Done { files: Vec::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: WHEELS.map(|w| (w, [0.05, 0.0, 0.0])).to_vec() }, hinges: Vec::new(), shut: Vec::new(), wheels, cage, plates: bare() }, true).join("\n");
+        let said = |wheels, cage| looks(&DONORS[1], &Done { files: Vec::new(), spare: BTreeSet::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: WHEELS.map(|w| (w, [0.05, 0.0, 0.0])).to_vec() }, hinges: Vec::new(), shut: Vec::new(), wheels, cage, plates: bare() }, true).join("\n");
         let text = said(why, 0.0);
         assert!(text.contains("wheel_lf 5.0 cm") && text.contains("could not be moved: the donor has no bone over wheel_lf"), "{text}");
         let text = said(got, 0.0);
@@ -2339,7 +2379,7 @@ mod tests {
         let stock = vec![carwheels::tests::car()];
         let (files, wheels, cage) = place_wheels(&bike, &two(), stock.clone());
         assert!(files == stock && wheels.is_err());
-        let text = looks(named("double").unwrap(), &Done { files: Vec::new(), levels: Vec::new(), fit: two(), hinges: Vec::new(), shut: Vec::new(), wheels, cage, plates: bare() }, true).join("\n");
+        let text = looks(named("double").unwrap(), &Done { files: Vec::new(), spare: BTreeSet::new(), levels: Vec::new(), fit: two(), hinges: Vec::new(), shut: Vec::new(), wheels, cage, plates: bare() }, true).join("\n");
         assert!(text.contains("off from where the bike had them: wheel_lf 2.0 cm, wheel_lr 2.0 cm. They could not be moved") && text.contains("two bikes differ"), "{text}");
     }
 
@@ -2383,7 +2423,7 @@ mod tests {
         let bad = vec![stock.clone(), carwheels::tests::car()];
         let (same, why) = place_plates(&own, &[], None, bad.clone());
         assert!(same == bad && why.moved.is_err());
-        let said = |plates| looks(&DONORS[0], &Done { files: Vec::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new(), shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0, plates }, false).join("\n");
+        let said = |plates| looks(&DONORS[0], &Done { files: Vec::new(), spare: BTreeSet::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new(), shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0, plates }, false).join("\n");
         let text = said(why);
         assert!(text.contains("the number plates are where the banshee has them") && text.contains("could not be moved: the donor's files"), "{text}");
         let text = said(none);
@@ -2392,6 +2432,41 @@ mod tests {
         let text = said(plates);
         assert!(text.contains("the number plates are the game's own") && !text.contains("number plate is where") && !text.contains("can jump"), "{text}");
         assert!(said(Plates { moved: Ok(Vec::new()), cage: 0.05 }).contains("a number plate can jump by up to 5.0 cm"));
+    }
+
+    #[test]
+    fn a_plate_holder_without_a_plate_is_left_out() {
+        let mut stock = carwheels::tests::plated(false);
+        carwheels::tests::straight(&mut stock.0);
+        let hooks = carwheels::hooks(&stock.0, stock.1).unwrap();
+        let [x, y, z] = hooks[1].unwrap().at;
+        let mut bones = chassis(1.3, -1.3, 0.8);
+        let first = bones.len() as u16;
+        bones.extend(["extra_1", "extra_2", "extra_3", "extra_10"].map(|n| bone(n, Some(0), [0.0; 3])));
+        let shaders = ["vehicle_paint1", "vehicle_mesh", "vehicle_licenseplate"].map(str::to_string).to_vec();
+        let car = yft::Body { bones, shaders, painted: Vec::new(), levels: Default::default(), wheels: Vec::new() };
+        let still = Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() };
+        // two plates at the front, each with its holder, a holder without a plate and a part of the roof
+        let sheet = |shader, on: u16, out: f64, up: f64, half: f64| {
+            let at = [[-half, -0.07], [half, -0.07], [half, 0.07], [-half, 0.07]].map(|[a, b]| [(x + a) as f32, (y + out) as f32, (z + up + b) as f32]);
+            part(shader, first + on, at.to_vec(), vec![0, 1, 2, 0, 2, 3], None)
+        };
+        let level = [
+            sheet(2, 0, 0.02, 0.0, 0.15), sheet(1, 0, 0.01, 0.0, 0.17), sheet(2, 1, 0.05, 0.0, 0.15), sheet(1, 1, 0.04, 0.0, 0.17),
+            sheet(1, 3, 0.03, 0.0, 0.26), sheet(1, 2, -1.0, 1.0, 0.15), part(0, 0, SQUARE.to_vec(), vec![0, 1, 2], None),
+        ];
+        let spare = spare_parts(&car, &level, &still, &hooks);
+        assert!(spare.iter().eq(["extra_1", "extra_10"]), "{spare:?}");
+        let sorted = |spare: &BTreeSet<String>| sort(&car, &level, &still, &[("bodyshell", 0)].into(), spare, false, true);
+        let (all, some) = (sorted(&BTreeSet::new()), sorted(&spare));
+        assert_eq!((all.jobs[TRIM].triangles.len(), some.jobs[TRIM].triangles.len(), some.jobs[PAINT].triangles.len()), (8, 4, 1));
+        assert!(some.extras[TRIM].iter().eq(["extra_2", "extra_3"]));
+        let said = |spare| {
+            let done = Done { files: Vec::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new(), shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0, plates: bare(), spare };
+            left(&car, None, &DONORS[0], &done).into_iter().map(|l| l.0).find(|n| n.contains("extra"))
+        };
+        assert_eq!(said(spare).as_deref(), Some("the extra parts extra_1, extra_10"));
+        assert_eq!(said(BTreeSet::new()), None);
     }
 
     /// Each hinge goes where the car has its own, one that can't stays the donor's, and the text says which is which.
@@ -2429,7 +2504,7 @@ mod tests {
         let bad = vec![stock.clone(), carwheels::tests::car()];
         let (same, why) = place_hinges(off(), &own, &still, &levels, bad.clone());
         assert!(same == bad && why.iter().all(|h| h.moved.is_err()));
-        let said = |donor: &str, hinges| looks(named(donor).unwrap(), &Done { files: Vec::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges, shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0, plates: bare() }, false).join("\n");
+        let said = |donor: &str, hinges| looks(named(donor).unwrap(), &Done { files: Vec::new(), spare: BTreeSet::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges, shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0, plates: bare() }, false).join("\n");
         let text = said("banshee", hinges);
         assert!(text.contains("own hinges, which has not been tried in the game yet: door_dside_f\n"), "{text}");
         assert!(text.contains("bonnet opens around the donor's hinge, off by 40.0 cm. It could not be moved: the original has its hinge at the other end"), "{text}");
@@ -2956,7 +3031,7 @@ mod tests {
         let level = [part(0, at, SQUARE.to_vec(), vec![0, 1, 2], None)];
         let donor: HashMap<&str, usize> = [("bodyshell", 0), ("headlight_l", 1), ("headlight_l_glass", 2)].into();
         for (covers, name) in [(false, "headlight_l"), (true, "headlight_l_glass")] {
-            let s = sort(&car, &level, &Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, &donor, covers, true);
+            let s = sort(&car, &level, &Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, &donor, &BTreeSet::new(), covers, true);
             assert_eq!((s.jobs[LAMPS].triangles.len(), &s.jobs[LAMPS].names[..]), (1, &[name.to_string()][..]));
         }
         assert!(DONORS.iter().flat_map(|d| &d.slots).all(|s| (s.file == 2) == (s.shaders[LAMPS] == COVERS)));
@@ -3034,7 +3109,7 @@ mod tests {
         let names = |numbers: Option<[u8; 4]>, y: f32, covers: bool| {
             let mut one = part(0, at, SQUARE.map(|p| [p[0] - 0.5, p[1] + y, p[2]]).to_vec(), vec![0, 1, 2, 0, 2, 3], None);
             one.lamps = numbers.map(|n| n.to_vec());
-            let s = sort(&car, &[one], &fit, &donor, covers, true);
+            let s = sort(&car, &[one], &fit, &donor, &BTreeSet::new(), covers, true);
             let soup = &s.jobs[LAMPS];
             soup.bones.iter().map(|&b| soup.names[b as usize].clone()).collect::<Vec<_>>()
         };

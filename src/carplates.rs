@@ -3,7 +3,7 @@
 //! has to go. `carwheels.rs` moves it.
 
 use crate::carbody::{cross, dot, long, sub, unit};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub(crate) type Triangle = [[f64; 3]; 3];
 
@@ -35,6 +35,12 @@ const STRIP: [f64; 2] = [0.1, 0.005];
 const TIP: f64 = 0.04;
 /// How far in from the tail's end and how far under it a lamp is still a tail lamp, which the plate must not cover.
 const LAMP: [f64; 2] = [0.25, 0.15];
+
+/// A part no larger than this that has a plate's place in it is a plate or a plate holder. As it lies in the car: its width,
+/// how far it reaches along the car, and its height, in metres.
+const HOLDER: [f64; 3] = [0.65, 0.4, 0.4];
+/// How far outside such a part the middle of the plate can be, in metres.
+const BESIDE: f64 = 0.05;
 
 /// A bone the game hangs a plate on: its place, and its axes along the plate, out of it and up.
 #[derive(Clone, Copy, Debug)]
@@ -206,6 +212,25 @@ pub(crate) fn steps(plates: &[Triangle], body: &[Triangle], hooks: &[Option<Hook
     std::array::from_fn(|i| step(&plates, body, WAYS[i], hooks[i].as_ref()?, bike))
 }
 
+/// The extra parts that are number plates or plate holders, without the ones the game's plates go on. GTA V only shows one of
+/// them at each end. `plates` are the car's own plates by the extra part they are on, and `parts` is all of each extra part.
+pub(crate) fn spare<'a>(plates: &BTreeMap<Option<&'a str>, Vec<Triangle>>, parts: &BTreeMap<&'a str, Vec<Triangle>>, hooks: &[Option<Hook>; 2]) -> BTreeSet<&'a str> {
+    let all: Vec<(Option<&str>, Vec<Triangle>)> = plates.iter().flat_map(|(&on, p)| pieces(p).into_iter().map(move |p| (on, p))).collect();
+    let taken = [0, 1].map(|i| {
+        let ends = all.iter().filter_map(|(on, p)| Some((*on, middle(p, WAYS[i], hooks[i].as_ref()?)?[1] * WAYS[i])));
+        ends.max_by(|a, b| a.1.total_cmp(&b.1)).and_then(|e| e.0)
+    });
+    let around = |t: &[Triangle]| -> [(f64, f64); 3] {
+        std::array::from_fn(|k| t.iter().flatten().fold((f64::MAX, f64::MIN), |(low, high), p| (low.min(p[k]), high.max(p[k]))))
+    };
+    let places: Vec<[f64; 3]> = all.iter().filter(|p| p.0.is_some()).map(|p| around(&p.1).map(|(low, high)| (low + high) / 2.0)).collect();
+    let holds = |t: &[Triangle]| {
+        let size = around(t);
+        (0..3).all(|k| size[k].1 - size[k].0 <= HOLDER[k]) && places.iter().any(|p| (0..3).all(|k| (size[k].0 - BESIDE..=size[k].1 + BESIDE).contains(&p[k])))
+    };
+    parts.iter().filter(|(name, t)| !taken.contains(&Some(**name)) && holds(t)).map(|(name, _)| *name).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -248,6 +273,31 @@ mod tests {
         // of two plates at one end the outer one counts
         plates.extend(sheet([-0.16, 0.16], [-2.3, 0.2], [-2.3, 0.36]));
         close(steps(&plates, &[], &hooks)[0], [0.0, 0.1 - GAP, 0.18]);
+    }
+
+    #[test]
+    fn only_the_holder_with_the_plate_on_it_stays() {
+        let hooks = [Some(hook(-2.4, 0.1, 0.0)), Some(hook(2.25, -0.1, 0.0))];
+        let flat = |x: [f64; 2], y: f64, z: [f64; 2]| sheet(x, [y, z[0]], [y, z[1]]).to_vec();
+        // two at the back, the outer one counts. At the front one is on the side and looks away too far for the game's plate
+        let (inner, outer) = (flat([-0.15, 0.15], -2.2, [0.0, 0.15]), flat([-0.15, 0.15], -2.25, [0.05, 0.2]));
+        let turned: Vec<Triangle> = flat([-0.76, -0.47], 0.0, [0.03, 0.19]).iter().map(|t| t.map(|[x, _, z]| [x, 2.4 + 0.48 * x, z])).collect();
+        let plates: BTreeMap<_, _> = [(Some("extra_1"), inner.clone()), (Some("extra_2"), outer.clone()), (Some("extra_3"), turned.clone())].into();
+        let mut held = turned.clone();
+        held.extend(flat([-0.77, -0.45], 2.02, [0.01, 0.21]));
+        let parts: BTreeMap<_, _> = [
+            ("extra_1", inner), ("extra_2", outer.clone()), ("extra_3", held),
+            // a wider holder without a plate for each of them
+            ("extra_4", flat([-0.84, -0.36], 2.1, [0.04, 0.18])), ("extra_5", flat([-0.26, 0.26], -2.22, [0.06, 0.17])),
+            // a badge, and a bumper
+            ("extra_6", flat([-0.49, -0.3], -2.16, [0.28, 0.33])), ("extra_7", flat([-0.9, 0.9], -2.2, [-0.2, 0.3])),
+        ].into();
+        assert!(spare(&plates, &parts, &hooks).into_iter().eq(["extra_1", "extra_3", "extra_4", "extra_5"]));
+        // a stock car without a place for plates has the game's on none of them
+        assert!(spare(&plates, &parts, &[None; 2]).contains("extra_2"));
+        // the car's plate is not on an extra part, so nothing says what these are
+        assert!(spare(&[(None, outer)].into(), &parts, &hooks).is_empty());
+        assert!(spare(&BTreeMap::new(), &[("extra_1", Vec::new())].into(), &hooks).is_empty());
     }
 
     #[test]

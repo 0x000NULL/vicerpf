@@ -1860,6 +1860,8 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
 - Some cars draw their windows with a trim material in the lower levels. Those panes go to the glass too.
 - Parts under a wheel's bone, like a brake caliper, are left out too. It counts them as wheels.
 - GTA V picks which extra parts (`extra_1` and so on) a car has. Here all of them are always there, and it names them.
+  Only number plates and plate holders among them that don't get the game's plate are left out, and it names those too.
+  This has not been tried in the game yet.
 - A level whose paint is missing or can't be written, for example with more than 65,000 triangles or vertices, is left
   out, and the next one is used. It says which. When the paint of no level fits, the most detailed one is made with fewer
   triangles.
