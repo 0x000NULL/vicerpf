@@ -1143,7 +1143,8 @@ Each model is one file of the `--glb` folder: a `/` in its name, or a character 
 `_`. When that is the file of a model already written, `catalog` stops with the error `<file> is already the file of
 <other name>: their names come out as one file name, so <name> is not written`.
 
-Pictures: `--glb <folder>` also writes each named weapon's base model (its `_hi` entry) there as `<id>.glb`, and
+Pictures: `--glb <folder>` also writes each named weapon's base model (its `_hi` entry) there as `<id>.glb`. A
+`.glb` of the same name in the folder is replaced, also for peds, props and interiors.
 `tools/render_glb.py` renders every `.glb` of a folder to a PNG beside it with Blender (any recent version, no
 add-ons): `blender -b --factory-startup -P tools/render_glb.py -- <folder> 384`. It looks along the model's
 thinnest axis (a weapon side-on) and crops the picture to what is drawn. The 64 weapons with a model render; most
@@ -2389,7 +2390,7 @@ earlier place. `mod uninstall` won't remove a mod another one requires, and `mod
 the wrong side of one it names.
 
 `vicerpf mod zip <mod folder>` writes the folder as one zip, `<name>-<version>.zip`, with the manifest at its
-top, to share it. `mod install` takes that zip.
+top, to share it. `mod install` takes that zip. A zip of that name that is there is replaced.
 
 Next to ragetools' or_loader.dll: both loaders can sit in one mods folder, and both take the game's file
 opens. or_loader serves the mods in the game's own `mods` folder through the game's file functions, so where

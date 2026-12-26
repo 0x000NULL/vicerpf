@@ -389,7 +389,7 @@ fn is_partial(name: &str) -> bool {
 /// A new file at `p`. One that is there is deleted first, not emptied: it may be another file's second name.
 pub(crate) fn new_file(p: &Path) -> std::io::Result<std::fs::File> {
     match std::fs::remove_file(p) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
         _ => std::fs::File::create_new(p),
     }
 }
@@ -2370,7 +2370,10 @@ pub fn zip(dir: &Path, out: Option<&Path>) -> Result<PathBuf> {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
-    std::fs::rename(&tmp, &out).with_context(|| format!("writing {}", out.display()))?;
+    if let Err(e) = patiently(|| std::fs::rename(&tmp, &out)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e).with_context(|| format!("writing {}", out.display()));
+    }
     println!("{name}: {} files -> {}", m["files"].as_array().unwrap().len(), out.display());
     Ok(out)
 }
@@ -4334,7 +4337,8 @@ pub(crate) mod tests {
             }
             let saved = dir.join("list");
             // lets the list be written again
-            let free: std::rc::Rc<std::cell::RefCell<Option<Box<dyn FnOnce()>>>> = Default::default();
+            type Free = Option<Box<dyn FnOnce()>>;
+            let free: std::rc::Rc<std::cell::RefCell<Free>> = Default::default();
             let (l, s, f) = (list.clone(), saved.clone(), free.clone());
             AT.set(Some(Box::new(move |s_| match what {
                 _ if s_ != "moved a.rpf" => {}

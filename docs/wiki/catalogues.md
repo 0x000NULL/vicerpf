@@ -75,6 +75,8 @@ To write the models of a whole list, use `--glb` with `weapons`, `peds`, `props`
 vicerpf catalog weapons "D:\Games\GTA6" --glb "D:\weapons"
 ```
 
+If the folder already has a `.glb` with the same name, it is replaced.
+
 ## Limits
 
 - 116 of the 131 weapons have a model it can write.

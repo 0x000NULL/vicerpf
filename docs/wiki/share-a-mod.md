@@ -25,7 +25,7 @@ Type the commands on this page in the vicerpf folder. [Open a command line](inst
    vicerpf mod zip mymod
    ```
 
-You get `Brief icon-1.0.zip` beside the folder. `-o` writes it somewhere else. Run `mod init` again before each new version, with `--version 1.1`.
+You get `Brief icon-1.0.zip` beside the folder. `-o` writes it somewhere else. A zip with the same name is replaced. Run `mod init` again before each new version, with `--version 1.1`.
 
 The zip has your edited files in it and not the game's archives, so it's small. vicerpf builds the archives on the other person's PC.
 
