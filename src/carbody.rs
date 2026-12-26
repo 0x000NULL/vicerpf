@@ -64,6 +64,8 @@ struct Slot {
     level: usize,
     /// The geometries that can take each job, the best one first.
     jobs: [&'static [At]; 4],
+    /// The covers over the lamps, only in the near files. In the far one they are the lamps.
+    covers: &'static [At],
     /// The shader each job's geometries have.
     shaders: [u32; 4],
 }
@@ -94,7 +96,7 @@ const FAR: [u32; 4] = [0x476A_C73A, 0x476A_C73A, 0xFA9C_C069, COVERS];
 
 /// The far file has its paint, trim and wheels in one geometry.
 const fn far(glass: &'static [At], lamps: &'static [At]) -> Slot {
-    Slot { file: 2, level: 0, jobs: [&[(0, 0)], &[], glass, lamps], shaders: FAR }
+    Slot { file: 2, level: 0, jobs: [&[(0, 0)], &[], glass, lamps], covers: &[], shaders: FAR }
 }
 
 static DONORS: [Donor; 6] = [
@@ -106,9 +108,9 @@ static DONORS: [Donor; 6] = [
         wheelbase: 2.633,
         tinted: &[],
         slots: [
-            Slot { file: 0, level: 0, jobs: [&[(1, 0)], &[(0, 1), (1, 1), (2, 0), (0, 2)], &[(0, 13)], &[(0, 5)]], shaders: NEAR },
-            Slot { file: 1, level: 0, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 0), (0, 2)], &[(0, 13)], &[(0, 5)]], shaders: NEAR },
-            Slot { file: 1, level: 1, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 0), (0, 2)], &[(0, 12)], &[(0, 5)]], shaders: LOW },
+            Slot { file: 0, level: 0, jobs: [&[(1, 0)], &[(0, 1), (1, 1), (2, 0), (0, 2)], &[(0, 13)], &[(0, 5)]], covers: &[(0, 11), (0, 10), (0, 12)], shaders: NEAR },
+            Slot { file: 1, level: 0, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 0), (0, 2)], &[(0, 13)], &[(0, 5)]], covers: &[(0, 11), (0, 10), (0, 12)], shaders: NEAR },
+            Slot { file: 1, level: 1, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 0), (0, 2)], &[(0, 12)], &[(0, 5)]], covers: &[(0, 10), (0, 9), (0, 11)], shaders: LOW },
             far(&[(0, 3)], &[(0, 2)]),
         ],
     },
@@ -120,9 +122,9 @@ static DONORS: [Donor; 6] = [
         wheelbase: 2.768,
         tinted: &[],
         slots: [
-            Slot { file: 0, level: 0, jobs: [&[(1, 0)], &[(0, 1), (2, 1), (2, 4), (0, 3), (2, 6)], &[(0, 13)], &[(0, 2)]], shaders: NEAR },
-            Slot { file: 1, level: 0, jobs: [&[(1, 0)], &[(0, 1), (2, 4), (0, 2), (2, 6)], &[(0, 11)], &[(0, 3)]], shaders: NEAR },
-            Slot { file: 1, level: 1, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 3), (0, 2)], &[(0, 10)], &[(0, 3)]], shaders: LOW },
+            Slot { file: 0, level: 0, jobs: [&[(1, 0)], &[(0, 1), (2, 1), (2, 4), (0, 3), (2, 6)], &[(0, 13)], &[(0, 2)]], covers: &[(0, 10), (0, 11), (0, 12)], shaders: NEAR },
+            Slot { file: 1, level: 0, jobs: [&[(1, 0)], &[(0, 1), (2, 4), (0, 2), (2, 6)], &[(0, 11)], &[(0, 3)]], covers: &[(0, 8), (0, 9), (0, 10)], shaders: NEAR },
+            Slot { file: 1, level: 1, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 3), (0, 2)], &[(0, 10)], &[(0, 3)]], covers: &[(0, 7), (0, 8), (0, 9)], shaders: LOW },
             far(&[(0, 3)], &[(0, 2)]),
         ],
     },
@@ -134,9 +136,9 @@ static DONORS: [Donor; 6] = [
         wheelbase: 2.819,
         tinted: &[],
         slots: [
-            Slot { file: 0, level: 0, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 1)], &[(0, 12)], &[(0, 2)]], shaders: NEAR },
-            Slot { file: 1, level: 0, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 1)], &[(0, 9)], &[(0, 2)]], shaders: NEAR },
-            Slot { file: 1, level: 1, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 0)], &[(0, 9)], &[(0, 2)]], shaders: LOW },
+            Slot { file: 0, level: 0, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 1)], &[(0, 12)], &[(0, 2)]], covers: &[(0, 10), (0, 11)], shaders: NEAR },
+            Slot { file: 1, level: 0, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 1)], &[(0, 9)], &[(0, 2)]], covers: &[(0, 7), (0, 8)], shaders: NEAR },
+            Slot { file: 1, level: 1, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 0)], &[(0, 9)], &[(0, 2)]], covers: &[(0, 7), (0, 8)], shaders: LOW },
             far(&[(0, 3)], &[(0, 2)]),
         ],
     },
@@ -148,9 +150,9 @@ static DONORS: [Donor; 6] = [
         wheelbase: 2.880,
         tinted: &[],
         slots: [
-            Slot { file: 0, level: 0, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 1), (0, 0)], &[(0, 10)], &[(0, 2)]], shaders: NEAR },
-            Slot { file: 1, level: 0, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 1), (0, 0)], &[(0, 9)], &[(0, 2)]], shaders: NEAR },
-            Slot { file: 1, level: 1, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 1), (0, 0)], &[(0, 8)], &[(0, 2)]], shaders: LOW },
+            Slot { file: 0, level: 0, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 1), (0, 0)], &[(0, 10)], &[(0, 2)]], covers: &[(0, 8), (0, 7), (0, 9), (0, 6)], shaders: NEAR },
+            Slot { file: 1, level: 0, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 1), (0, 0)], &[(0, 9)], &[(0, 2)]], covers: &[(0, 7), (0, 6), (0, 8), (0, 5)], shaders: NEAR },
+            Slot { file: 1, level: 1, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 1), (0, 0)], &[(0, 8)], &[(0, 2)]], covers: &[(0, 7), (0, 6), (0, 5)], shaders: LOW },
             far(&[(0, 3)], &[(0, 2)]),
         ],
     },
@@ -162,9 +164,9 @@ static DONORS: [Donor; 6] = [
         wheelbase: 3.571,
         tinted: &[],
         slots: [
-            Slot { file: 0, level: 0, jobs: [&[(0, 0)], &[(0, 1), (2, 1), (1, 1)], &[(0, 12)], &[(0, 3)]], shaders: NEAR },
-            Slot { file: 1, level: 0, jobs: [&[(0, 0)], &[(0, 1), (2, 1), (1, 1)], &[(0, 11)], &[(0, 2)]], shaders: NEAR },
-            Slot { file: 1, level: 1, jobs: [&[(0, 0)], &[(0, 1), (1, 1)], &[(0, 11)], &[(0, 2)]], shaders: LOW },
+            Slot { file: 0, level: 0, jobs: [&[(0, 0)], &[(0, 1), (2, 1), (1, 1)], &[(0, 12)], &[(0, 3)]], covers: &[(0, 10), (0, 11)], shaders: NEAR },
+            Slot { file: 1, level: 0, jobs: [&[(0, 0)], &[(0, 1), (2, 1), (1, 1)], &[(0, 11)], &[(0, 2)]], covers: &[(0, 9), (0, 10)], shaders: NEAR },
+            Slot { file: 1, level: 1, jobs: [&[(0, 0)], &[(0, 1), (1, 1)], &[(0, 11)], &[(0, 2)]], covers: &[(0, 9), (0, 10)], shaders: LOW },
             far(&[(0, 6)], &[(0, 4)]),
         ],
     },
@@ -178,10 +180,10 @@ static DONORS: [Donor; 6] = [
         wheelbase: 1.399,
         tinted: DOUBLE_TINTED,
         slots: [
-            Slot { file: 0, level: 0, jobs: [&[(0, 0)], &[(0, 1), (0, 2), (0, 3), (0, 6)], &[(0, 14)], &[(0, 5)]], shaders: NEAR },
-            Slot { file: 1, level: 0, jobs: [&[(0, 0)], &[(0, 1), (0, 2), (0, 5)], &[(0, 12)], &[(0, 4)]], shaders: NEAR },
-            Slot { file: 1, level: 1, jobs: [&[(0, 0)], &[(0, 1), (0, 2), (0, 5)], &[(0, 12)], &[(0, 4)]], shaders: LOW },
-            Slot { file: 2, level: 0, jobs: [&[(0, 0)], &[], &[(0, 2)], &[(0, 1)]], shaders: FAR },
+            Slot { file: 0, level: 0, jobs: [&[(0, 0)], &[(0, 1), (0, 2), (0, 3), (0, 6)], &[(0, 14)], &[(0, 5)]], covers: &[(0, 12), (0, 13)], shaders: NEAR },
+            Slot { file: 1, level: 0, jobs: [&[(0, 0)], &[(0, 1), (0, 2), (0, 5)], &[(0, 12)], &[(0, 4)]], covers: &[(0, 10), (0, 11)], shaders: NEAR },
+            Slot { file: 1, level: 1, jobs: [&[(0, 0)], &[(0, 1), (0, 2), (0, 5)], &[(0, 12)], &[(0, 4)]], covers: &[(0, 10), (0, 11)], shaders: LOW },
+            Slot { file: 2, level: 0, jobs: [&[(0, 0)], &[], &[(0, 2)], &[(0, 1)]], covers: &[], shaders: FAR },
         ],
     },
 ];
@@ -614,7 +616,7 @@ fn cut(soup: &Soup, small: &dyn Fn(&str) -> bool, most: usize) -> Cut {
                     normal: soup.normals[v],
                     tangent: [0.0, 0.0, 0.0, -sign],
                     uv: [None, Some(uv[c]), None, None],
-                    colours: [None; 2],
+                    colours: [None; 2], like: None,
                     bone: Some(soup.names[soup.bones[v] as usize].clone()),
                 });
                 sums.push([0.0; 3]);
@@ -646,7 +648,7 @@ fn lighter(soup: &Soup, small: &dyn Fn(&str) -> bool, most: usize, room: [usize;
     if most == 0 || room.contains(&0) || soup.triangles.len() > MANY {
         return None;
     }
-    let vertex = |v: usize| Vertex { position: soup.positions[v], normal: soup.normals[v], tangent: [0.0; 4], uv: [Some(soup.uvs[v]), None, None, None], colours: [None; 2], bone: None };
+    let vertex = |v: usize| Vertex { position: soup.positions[v], normal: soup.normals[v], tangent: [0.0; 4], uv: [Some(soup.uvs[v]), None, None, None], colours: [None; 2], like: None, bone: None };
     let mut mesh = pedwrite::Mesh {
         shape: Mesh { vertices: (0..soup.positions.len()).map(vertex).collect(), triangles: soup.triangles.clone() },
         bones: soup.bones.iter().map(|&b| vec![(b as u32, 1.0)]).collect(),
@@ -735,10 +737,10 @@ fn shader(r: &R, level: usize, at: At) -> Result<u32> {
 /// Checks that a file of the donor is laid out the way the table says.
 fn suits(r: &R, donor: &Donor, file: usize) -> Result<()> {
     for slot in donor.slots.iter().filter(|s| s.file == file) {
-        for j in 0..4 {
-            for &at in slot.jobs[j] {
+        for (list, expected) in slot.jobs.into_iter().zip(slot.shaders).chain([(slot.covers, COVERS)]) {
+            for &at in list {
                 let is = shader(r, slot.level, at)?;
-                ensure!(is == slot.shaders[j], "geometry {}-{}-{} of {}{} has shader {is:08X}, and {:08X} was expected: this game has another version of the car", slot.level, at.0, at.1, donor.name, ENDS[file], slot.shaders[j]);
+                ensure!(is == expected, "geometry {}-{}-{} of {}{} has shader {is:08X}, and {:08X} was expected: this game has another version of the car", slot.level, at.0, at.1, donor.name, ENDS[file], expected);
             }
         }
     }
@@ -936,7 +938,7 @@ fn wheels(r: &R, g: usize, bones: &[Bone]) -> Result<Mesh> {
                 let v = v as usize;
                 let normal = unit(sums[v]).unwrap_or([1.0, 0.0, 0.0]);
                 let t = across(normal);
-                out.vertices.push(Vertex { position: g.positions[v].map(f64::from), normal, tangent: [t[0], t[1], t[2], 1.0], uv: [None; 4], colours: [None; 2], bone: on[v].map(str::to_string) });
+                out.vertices.push(Vertex { position: g.positions[v].map(f64::from), normal, tangent: [t[0], t[1], t[2], 1.0], uv: [None; 4], colours: [None; 2], like: None, bone: on[v].map(str::to_string) });
                 out.vertices.len() as u32 - 1
             })
         });
@@ -981,6 +983,111 @@ struct Level {
     wheels: usize,
     flat: usize,
     extras: [BTreeSet<String>; 4],
+}
+
+/// How far in front of the car's lamps the covers go, in metres.
+const COVER_GAP: f64 = 0.003;
+
+/// What the donor's covers have for a lamp: the kind of lamp in the first colour, and the glass in the second. None for a
+/// lamp that gets no cover. Head lamps light without one.
+fn glass_of(lamp: &str) -> Option<(&'static [u8], &'static [u8])> {
+    let is = |of: &[&str]| of.iter().any(|s| lamp.starts_with(s));
+    if is(&["taillight", "brakelight"]) {
+        Some((&[5], &[14]))
+    } else if is(&["indicator"]) {
+        Some((&[6, 7], &[10, 18]))
+    } else {
+        is(&["reversinglight"]).then_some((&[5], &[2]))
+    }
+}
+
+/// The same lamp on the other side of the car, or the name itself for one in the middle.
+fn other_side(bone: &str) -> String {
+    let swap = |part: &str| match part {
+        "l" => "r".to_string(),
+        "r" => "l".to_string(),
+        "lf" | "lr" => part.replacen('l', "r", 1),
+        "rf" | "rr" => format!("l{}", &part[1..]),
+        _ => part.to_string(),
+    };
+    bone.split('_').map(swap).collect::<Vec<_>>().join("_")
+}
+
+/// The vertex of the donor's covers that a new cover on `bone` takes everything from. That is one with the right kind of
+/// lamp and glass when there is one, and the one with the largest triangles around it among those. A colour of glass that
+/// only one side of the donor has doesn't count: one stock car has a few amber points among the clear ones on its right.
+fn cover_vertex(r: &R, slot: &Slot, bones: &[Bone], bone: &str, (kinds, glass): (&[u8], &[u8])) -> Result<Option<(At, usize)>> {
+    let sides = [bone.to_string(), other_side(bone)];
+    let mut found: [Vec<(bool, u8, f64, (At, usize))>; 2] = Default::default();
+    for &at in slot.covers {
+        let g = geometry(r, slot.level, at)?;
+        let (Some(first), Some(second)) = (colours(r, g, 24), colours(r, g, 25)) else { continue };
+        let read = model::geometry(r, g, 0)?;
+        let mut area = vec![0.0; read.positions.len()];
+        for t in read.indices.chunks_exact(3) {
+            let [a, b, c] = [t[0], t[1], t[2]].map(|v| read.positions[v as usize].map(f64::from));
+            t.iter().for_each(|&v| area[v as usize] += long(cross(sub(b, a), sub(c, a))));
+        }
+        for v in (0..read.positions.len().min(first.len()).min(second.len())).filter(|&v| area[v] > 0.0) {
+            let Some(b) = bones.get(heaviest(&read, v)) else { continue };
+            for side in (0..2).filter(|&k| sides[k] == b.name) {
+                found[side].push((kinds.contains(&first[v][2]), second[v][0], area[v], (at, v)));
+            }
+        }
+    }
+    let both = |c: u8| glass.contains(&c) && found.iter().all(|side| side.is_empty() || side.iter().any(|f| f.0 && f.1 == c));
+    let mut best: Option<((bool, bool, f64), (At, usize))> = None;
+    for &(kind, colour, area, at) in &found[0] {
+        let rank = (kind, both(colour), area);
+        if best.is_none_or(|(b, _)| rank > b) {
+            best = Some((rank, at));
+        }
+    }
+    Ok(best.map(|b| b.1))
+}
+
+/// The coloured covers of the car's lamps, by the donor's geometry they go in. A lamp of GTA V is one surface, and here it
+/// is two: a reflector, and in front of it a cover that has the colour. So the lamps get a copy of themselves as covers.
+fn covers(r: &R, slot: &Slot, lamps: &[&Mesh]) -> Result<Vec<(At, Mesh)>> {
+    if slot.covers.is_empty() {
+        return Ok(Vec::new());
+    }
+    let bones = bones(r)?;
+    let donor = numbers(&bones);
+    let mut known: HashMap<&str, Option<(String, At, usize)>> = HashMap::new();
+    let mut out: BTreeMap<At, Mesh> = BTreeMap::new();
+    for mesh in lamps {
+        for bone in mesh.vertices.iter().filter_map(|v| v.bone.as_deref()) {
+            if !known.contains_key(bone) {
+                let glass = Some(lens(bone.to_string(), &donor)).filter(|g| g != bone);
+                let found = match glass.zip(glass_of(bone)) {
+                    Some((glass, of)) => cover_vertex(r, slot, &bones, &glass, of)?.map(|(at, v)| (glass, at, v)),
+                    None => None,
+                };
+                known.insert(bone, found);
+            }
+        }
+        let mut new: HashMap<(At, u32), u32> = HashMap::new();
+        for t in &mesh.triangles {
+            let on = t.map(|v| mesh.vertices[v as usize].bone.as_deref().and_then(|b| known[b].as_ref()));
+            let [Some(a), Some(b), Some(c)] = on else { continue };
+            if a.1 != b.1 || b.1 != c.1 {
+                continue;
+            }
+            let to = out.entry(a.1).or_default();
+            let corners = [0, 1, 2].map(|k| {
+                *new.entry((a.1, t[k])).or_insert_with(|| {
+                    let (v, (glass, _, like)) = (&mesh.vertices[t[k] as usize], on[k].unwrap());
+                    let ahead = unit(v.normal).unwrap_or_default();
+                    let position = std::array::from_fn(|i| v.position[i] + COVER_GAP * ahead[i]);
+                    to.vertices.push(Vertex { position, uv: [None; 4], colours: [None; 2], like: Some(*like), bone: Some(glass.clone()), ..v.clone() });
+                    to.vertices.len() as u32 - 1
+                })
+            });
+            to.triangles.push(corners);
+        }
+    }
+    Ok(out.into_iter().collect())
 }
 
 /// Writes one level: every job into the first of its geometries that takes it, and the rest of the level folded away.
@@ -1096,6 +1203,20 @@ fn fill(blocks: &mut Vec<u8>, virt: usize, slot: &Slot, tinted: &[u8], jobs: &[C
         out.written = [0; 4];
         out.from = None;
         return Ok(());
+    }
+    let glass = {
+        let lamps: Vec<&Mesh> = out.puts.iter().filter(|p| p.job == LAMPS).map(|p| &p.mesh).collect();
+        covers(&R { d: blocks, virt }, slot, &lamps)?
+    };
+    for (at, mesh) in glass {
+        match carwrite::write(&new, virt, place(at), &mesh, false) {
+            Ok(b) => {
+                new = b;
+                out.puts.push(Put { job: LAMPS, at, mesh });
+            }
+            // the lamps are there, only without the colour
+            Err(e) => out.left.push((format!("the coloured covers of the lamps ({} triangles)", mesh.triangles.len()), format!("{e:#}"))),
+        }
     }
     let keep: Vec<At> = out.puts.iter().map(|p| p.at).collect();
     fold(&mut new, virt, slot.level, &keep)?;
@@ -1736,7 +1857,7 @@ pub fn print(exe: &Exe, yft: &Path, hi: Option<&Path>, donor: Option<&str>, game
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::carwrite::tests::{cuboid, jointed, DRAWABLE, JOINTED};
+    use crate::carwrite::tests::{cuboid, jointed, DRAWABLE, JOINTED, VIRT};
     use crate::farthin;
 
     fn bone(name: &str, parent: Option<usize>, translation: [f32; 3]) -> Bone {
@@ -2295,7 +2416,7 @@ mod tests {
     }
 
     /// A donor with one model of two geometries, whose second one takes the paint.
-    const ONE: Slot = Slot { file: 0, level: 0, jobs: [&[(0, 1)], &[], &[], &[]], shaders: [7, 0, 0, 0] };
+    const ONE: Slot = Slot { file: 0, level: 0, jobs: [&[(0, 1)], &[], &[], &[]], covers: &[], shaders: [7, 0, 0, 0] };
 
     /// The writer's small file, with a group of two shaders in a place nothing uses.
     fn donor() -> Vec<u8> {
@@ -2419,7 +2540,7 @@ mod tests {
     /// The trim of a near file is compared with the donor's paint, not with that of the car. A tinted number is left out.
     #[test]
     fn the_trim_that_is_written_has_one_panel_number() {
-        let slot = Slot { file: 0, level: 0, jobs: [&[], &[(0, 1)], &[], &[]], shaders: [0, 7, 0, 0] };
+        let slot = Slot { file: 0, level: 0, jobs: [&[], &[(0, 1)], &[], &[]], covers: &[], shaders: [0, 7, 0, 0] };
         let mesh = on(cuboid([0.0; 3], [1.0, 1.0, 0.1]), "door_a");
         let (mut blocks, mut level) = (panels([0, 9, 3, 3]), Level { from: Some(0), ..Level::default() });
         fill(&mut blocks, JOINTED, &slot, &[3], &[Cut::default(), Cut { meshes: vec![mesh], rest: 0 }, Cut::default(), Cut::default()], &mut level).unwrap();
@@ -2506,7 +2627,7 @@ mod tests {
     /// The reason is that of the triangles left out, not of a geometry that was passed over on the way.
     #[test]
     fn the_reason_belongs_to_what_was_left_out() {
-        let two = Slot { file: 0, level: 0, jobs: [&[(0, 0), (0, 1)], &[], &[], &[]], shaders: [5, 0, 0, 0] };
+        let two = Slot { file: 0, level: 0, jobs: [&[(0, 0), (0, 1)], &[], &[], &[]], covers: &[], shaders: [5, 0, 0, 0] };
         let mesh = on(cuboid([-0.5; 3], [0.5; 3]), "door_a");
         let mut level = Level { from: Some(0), ..Level::default() };
         fill(&mut donor(), JOINTED, &two, &[], &[Cut { meshes: vec![mesh], rest: 5 }, Cut::default(), Cut::default(), Cut::default()], &mut level).unwrap();
@@ -2523,7 +2644,7 @@ mod tests {
     /// A mesh too large for any geometry is tried once.
     #[test]
     fn a_mesh_too_large_is_not_tried_again() {
-        let two = Slot { file: 0, level: 0, jobs: [&[(0, 1), (0, 0)], &[], &[], &[]], shaders: [7, 0, 0, 0] };
+        let two = Slot { file: 0, level: 0, jobs: [&[(0, 1), (0, 0)], &[], &[], &[]], covers: &[], shaders: [7, 0, 0, 0] };
         let mut mesh = on(cuboid([-0.5; 3], [0.5; 3]), "door_a");
         mesh.triangles = mesh.triangles.iter().copied().cycle().take(65_536).collect();
         let e = carwrite::write(&donor(), JOINTED, Place { level: 0, model: 0, geometry: 1 }, &mesh, false).unwrap_err();
@@ -2658,6 +2779,66 @@ mod tests {
         assert!(DONORS.iter().flat_map(|d| &d.slots).all(|s| (s.file == 2) == (s.shaders[LAMPS] == COVERS)));
     }
 
+    /// A tail lamp gets a cover in front of it on the glass bone, with everything of the donor's red one. A head lamp
+    /// gets none.
+    #[test]
+    fn a_lamp_knows_its_other_side() {
+        for (a, b) in [("taillight_l_glass", "taillight_r_glass"), ("indicator_lr_glass", "indicator_rr_glass"), ("indicator_glass_lf", "indicator_glass_rf")] {
+            assert_eq!((other_side(a), other_side(b)), (b.to_string(), a.to_string()));
+        }
+        assert_eq!(other_side("brakelight_glass_m"), "brakelight_glass_m");
+    }
+
+    #[test]
+    fn lamps_get_the_donors_coloured_covers() {
+        let mut stock = donor();
+        for (i, name) in ["taillight_l", "taillight_l_glass", "headlight_l"].iter().enumerate() {
+            let at = 0x6E00 + 0x20 * i;
+            stock[at..at + 0x20].fill(0);
+            stock[at..at + name.len()].copy_from_slice(name.as_bytes());
+            let bone = VIRT + 0x50 * i + 0x30;
+            stock[bone..bone + 8].copy_from_slice(&(0x5000_0000 + at as u64).to_le_bytes());
+        }
+        // the first geometry follows bone 0 as a whole
+        let flags = {
+            let r = R { d: &stock, virt: JOINTED };
+            let g = geometry(&r, 0, (0, 0)).unwrap();
+            r.v(g + 0x40).and_then(|o| r.v(o)).and_then(|o| r.p(o + 0x18)).unwrap() + 2
+        };
+        stock[flags..flags + 2].copy_from_slice(&0xE000u16.to_le_bytes());
+        // the kind of lamp and the glass of the three vertices on the glass bone: the second one is the red tail lamp
+        for (stream, byte, values) in [(24, 2, [255, 5, 5, 5]), (25, 0, [14, 14, 2, 14])] {
+            let decl = 0x900;
+            let from = u32::from_le_bytes(stock[decl + 4 * stream..][..4].try_into().unwrap()) as usize;
+            (0..4).for_each(|v| stock[JOINTED + 0x200 + from + 4 * v + byte] = values[v]);
+        }
+        const SLOT: Slot = Slot { file: 0, level: 0, jobs: [&[], &[], &[], &[(0, 0)]], covers: &[(0, 1)], shaders: [0, 0, 0, 5] };
+        let run = |bone: &str| {
+            let mesh = on(cuboid([-0.5; 3], [0.5; 3]), bone);
+            covers(&R { d: &stock, virt: JOINTED }, &SLOT, &[&mesh]).unwrap()
+        };
+        assert!(run("headlight_l").is_empty());
+        let made = run("taillight_l");
+        assert_eq!((made.len(), made[0].0), (1, (0, 1)));
+        assert!(made[0].1.vertices.iter().all(|v| v.like == Some(1) && v.bone.as_deref() == Some("taillight_l_glass")));
+
+        let (mut blocks, mut level) = (stock.clone(), Level { from: Some(0), ..Level::default() });
+        let mesh = on(cuboid([-0.5; 3], [0.5; 3]), "taillight_l");
+        let n = mesh.triangles.len();
+        fill(&mut blocks, JOINTED, &SLOT, &[], &[Cut::default(), Cut::default(), Cut::default(), Cut { meshes: vec![mesh], rest: 0 }], &mut level).unwrap();
+        // a cover is no more of the car, so it does not count
+        assert!(level.left.is_empty(), "{:?}", level.left);
+        assert_eq!((level.written, level.puts.len(), level.left.len(), level.lost), ([0, 0, 0, n], 2, 0, 0));
+        for (a, b) in level.puts[0].mesh.vertices.iter().zip(&level.puts[1].mesh.vertices) {
+            assert!((long(sub(b.position, a.position)) - COVER_GAP).abs() < 1e-9 && dot(sub(b.position, a.position), a.normal) > 0.0);
+        }
+        let file = carwrite::to_sized(&blocks, JOINTED);
+        read_back(&file, &[(&SLOT, &level)]).unwrap();
+        let r = R { d: &blocks, virt: JOINTED };
+        let g = geometry(&r, 0, (0, 1)).unwrap();
+        assert!(colours(&r, g, 24).unwrap().iter().all(|c| c[2] == 5) && colours(&r, g, 25).unwrap().iter().all(|c| c[0] == 14));
+    }
+
     /// A lamp goes on the donor's bone for its number, whatever bone the car has it on, and on that bone's when it has none.
     #[test]
     fn a_lamp_goes_where_its_number_says() {
@@ -2700,6 +2881,20 @@ mod tests {
                 for &at in slot.jobs[PAINT] {
                     let decl = r.v(r.v(geometry(&r, slot.level, at).unwrap() + 8).unwrap() + 0x40).unwrap();
                     assert!([24, 25].iter().all(|s| (r.d[decl + 0xD0 + s], r.d[decl + 0x104 + s]) == (4, 0x1C)), "{} {} {at:?}", d.name, slot.file);
+                }
+            }
+            // every lamp with a glass bone has a cover to take the new one from. The lower near level of the zion2 has none
+            // for its rear signals and reversing lights
+            for slot in &d.slots[..3] {
+                let r = R { d: &files[slot.file].0, virt: files[slot.file].1 };
+                let bones = bones(&r).unwrap();
+                let donor = numbers(&bones);
+                let lamps: BTreeSet<&str> = (1..14).filter_map(|n| lamp_bone(n, &donor)).filter(|b| glass_of(b).is_some()).collect();
+                for bone in lamps {
+                    let glass = lens(bone.to_string(), &donor);
+                    let found = (glass != bone).then(|| cover_vertex(&r, slot, &bones, &glass, glass_of(bone).unwrap()).unwrap());
+                    println!("{} {}-{}: {bone} has {glass}, {found:?}", d.name, slot.file, slot.level);
+                    assert!(found != Some(None) || d.name == "zion2" && slot.level == 1, "{} {}-{}: {glass}", d.name, slot.file, slot.level);
                 }
             }
             let bones = bones(&R { d: &files[0].0, virt: files[0].1 }).unwrap();
