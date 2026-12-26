@@ -661,7 +661,9 @@ fn edits_or_errors(st: &Store, files: &[(String, PathBuf)], stored: bool) -> (Ve
             } else {
                 let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
                 z.write_all(piece)?;
-                z.finish()?
+                let z = z.finish()?;
+                vicerpf_core::write::unpacks_to(flate2::read::ZlibDecoder::new(&z[..]), piece)?;
+                z
             });
         }
         let new = new.then(|| {

@@ -195,7 +195,7 @@ pub fn cut_part(virt: usize, phys: usize, parts: impl IntoIterator<Item = (usize
 
 /// Refuses packed bytes that do not unpack (`from`) to `piece`, what went in: asked of all that is packed, before any of
 /// it is written.
-fn unpacks_to(mut from: impl std::io::Read, piece: &[u8]) -> Result<()> {
+pub fn unpacks_to(mut from: impl std::io::Read, piece: &[u8]) -> Result<()> {
     /// what is still to come
     struct Left<'a>(&'a [u8]);
     impl Write for Left<'_> {
@@ -1111,6 +1111,7 @@ fn new_item(mut raw: RawValues, c: Change, form: Form, has: &dyn Fn(u64) -> bool
             let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
             z.write_all(&c.bytes)?;
             let mut z = z.finish()?;
+            unpacks_to(flate2::read::DeflateDecoder::new(&z[..]), &c.bytes)?;
             // the game goes by the location's deflate flag, kept from the entry replaced; vicerpf's
             // reader by the size exceeding the stored bytes (rpf.rs)
             ensure!(align(z.len(), 16) < c.bytes.len(), "contents that deflate does not shrink cannot replace a deflate-stored entry");
