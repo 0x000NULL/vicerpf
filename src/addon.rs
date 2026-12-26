@@ -692,7 +692,7 @@ mod tests {
         assert!(v.left.is_empty(), "{:?}", v.left);
         // in the new car's file each field has its value, and the donor's record is still the donor's
         let own = Own { record: v.record.clone(), ..Own::default() };
-        let new = newcar::info(&donor.info, "fast", "vrcar", Some(&own)).unwrap();
+        let new = newcar::info(&donor.info, "fast", "vrcar", Some(&own), &Default::default()).unwrap();
         assert_eq!(new.class, 6);
         let got = fields_of(&new.bytes, "vrcar");
         for (f, t) in &v.record {

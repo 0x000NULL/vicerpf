@@ -1359,15 +1359,16 @@ fn own_plates(car: &yft::Body, level: &[yft::BodyPart], fit: &Fit) -> Vec<Triang
     out
 }
 
-/// Puts the bones of the game's number plates where the car has its own, or on its body. When one of the files does not
+/// Puts the bones of the game's number plates where the car has its own, or on its body. `bike` are the lamps of a bike,
+/// which has its plate under them. When one of the files does not
 /// take that, all of them stay as they are.
-fn place_plates(own: &[Triangle], body: &[Triangle], files: Vec<(Vec<u8>, usize)>) -> (Vec<(Vec<u8>, usize)>, Plates) {
+fn place_plates(own: &[Triangle], body: &[Triangle], bike: Option<&[Triangle]>, files: Vec<(Vec<u8>, usize)>) -> (Vec<(Vec<u8>, usize)>, Plates) {
     let hooks = match files.first().map(|(d, virt)| carwheels::hooks(d, *virt)) {
         Some(Ok(hooks)) => hooks,
         Some(Err(e)) => return (files, Plates { moved: Err(format!("{e:#}")), cage: 0.0 }),
         None => [None; 2],
     };
-    let by = carplates::steps(own, body, &hooks);
+    let by = carplates::steps(own, body, &hooks, bike);
     let mut new = files.clone();
     match carwheels::plates(&mut new, by) {
         Ok(cage) => {
@@ -1513,13 +1514,17 @@ fn convert(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, stock: Vec<(V
     // the plates go on what is drawn from close by. A level can lack the plates that another one has
     let drawn = levels.iter().find_map(|l| l.from);
     let own = drawn.iter().chain(SOURCES[0]).filter_map(|&k| source(k)).map(|(c, l)| own_plates(c, l, &fit)).find(|p| !p.is_empty()).unwrap_or_default();
-    let mut body = Vec::new();
+    let (mut body, mut lamps) = (Vec::new(), Vec::new());
     if let Some((c, l)) = drawn.and_then(source) {
-        for soup in &sort(c, l, &fit, &numbers(&all[0]), false).jobs {
+        for (j, soup) in sort(c, l, &fit, &numbers(&all[0]), false).jobs.iter().enumerate() {
+            let from = body.len();
             body.extend(soup.triangles.iter().map(|t| t.map(|v| soup.positions[v as usize])));
+            if j == LAMPS {
+                lamps.extend_from_slice(&body[from..]);
+            }
         }
     }
-    let (files, plates) = place_plates(&own, &body, files);
+    let (files, plates) = place_plates(&own, &body, donor.bike.then_some(&lamps), files);
     Ok(Done { files: sized(&files), levels, fit, hinges, shut, wheels, cage, plates })
 }
 
@@ -1646,7 +1651,8 @@ fn looks(donor: &Donor, done: &Done, roof: bool) -> Vec<String> {
     match &done.plates.moved {
         Ok(ends) if ends.is_empty() => out.push(format!("it has no number plates, as the {} has no place for one", donor.name)),
         Ok(ends) => {
-            out.push("the number plates are the game's own, where the original has its plates. Where it has none they are on its body".to_string());
+            let on = if donor.bike { "Where it has none the plate is on its body or under its tail" } else { "Where it has none they are on its body" };
+            out.push(format!("the number plates are the game's own, where the original has its plates. {on}"));
             for (end, _) in ends.iter().filter(|e| e.1.is_none()) {
                 out.push(format!("the {end} number plate is where the {} has it, as nothing of the body is behind it", donor.name));
             }
@@ -2258,7 +2264,7 @@ mod tests {
         level.push(part(1, 0, SQUARE.to_vec(), vec![0, 1, 9], None));
         let own = own_plates(&car, &level, &still);
         assert_eq!(own.len(), 4);
-        let (new, plates) = place_plates(&own, &[], files());
+        let (new, plates) = place_plates(&own, &[], None, files());
         let by = plates.moved.as_ref().unwrap();
         assert!(by.len() == 2 && by[0].0 == "rear" && by[1].0 == "front");
         for (i, (_, by)) in by.iter().enumerate() {
@@ -2269,11 +2275,11 @@ mod tests {
             }
         }
         // without a plate and without a body they stay
-        let (same, none) = place_plates(&[], &[], files());
+        let (same, none) = place_plates(&[], &[], None, files());
         assert!(same == files() && none.moved.as_ref().unwrap().iter().all(|e| e.1.is_none()));
         // when one file does not take it, the others don't get it either
         let bad = vec![stock.clone(), carwheels::tests::car()];
-        let (same, why) = place_plates(&own, &[], bad.clone());
+        let (same, why) = place_plates(&own, &[], None, bad.clone());
         assert!(same == bad && why.moved.is_err());
         let said = |plates| looks(&DONORS[0], &Done { files: Vec::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new(), shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0, plates }, false).join("\n");
         let text = said(why);

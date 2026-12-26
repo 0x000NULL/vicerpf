@@ -1832,10 +1832,13 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   with the wheels and the number plates.
 - The number plates are the game's own. The game hangs them on two of the donor's bones, `plate_r` and `plate_f`, so these
   go where the car has its own plates. The small box each plate has in the collision goes with it, and so do the lamps of
-  the rear one. At an end where the car has no plate, it goes straight in or out until it is on the body. A plate keeps
-  the size and the lean it has on the donor. It hangs on the same part as on the donor, so a rear plate on a car's boot
-  stays behind when the boot opens. A bike has a rear one only. When the plates can't be moved, it says why. This has not
-  been tried in the game yet.
+  the rear one. At an end where the car has no plate, it goes straight in or out until it is on the body. On a bike that
+  place can be inside the rear wheel, and then the plate goes under the tail and its lamp. A plate keeps the size and the lean it has on
+  the donor. It hangs on the same part as on the donor, so a rear plate on a car's boot stays behind when the boot opens. A
+  bike has a rear one only. When the plates can't be moved, it says why.
+- A new car has one layout, the donor's first one. When that has no number plate and another layout of the donor does, the
+  new car gets that one's plate and frame. 25 of the game's cars need this, the feroci and the boxville among them. It
+  goes for `vicerpf car copy` too. This and the plate under a bike's tail have not been tried in the game yet.
 - All paint counts as one plain panel, so the car has one colour. It was even on the three cars driven in the game. The
   donor's zones for stripes and other markings don't fit another body. A second colour the car had in GTA V is lost.
 - The trim, the glass and the lamps each take one spot of the donor's textures, so they have no pictures of their own.
