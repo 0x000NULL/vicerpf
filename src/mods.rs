@@ -103,18 +103,22 @@ fn root_from(home: Option<std::ffi::OsString>, local: Option<std::ffi::OsString>
 }
 
 /// The game's version (appxmanifest.xml, Identity Version). A game folder with no appxmanifest.xml (a PC
-/// build) is named by its executable's PE timestamp instead: "pe-<timestamp>".
+/// build) is named by its executable's PE timestamp instead: "pe-<timestamp>", and a PS5 folder by `ps5_build`.
 pub fn game_build(game: &Path) -> Result<String> {
     let manifest = game.join("appxmanifest.xml");
     if !manifest.is_file() {
-        let exe = std::fs::read_dir(game)
+        let found = std::fs::read_dir(game)
             .with_context(|| format!("reading {}", game.display()))?
             .filter_map(|e| e.ok().map(|e| e.path()))
             .find(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
                 let n = n.to_ascii_lowercase();
                 n.starts_with("game_") && n.ends_with("_master.exe")
-            }))
-            .with_context(|| format!("{} has no appxmanifest.xml and no game_*_master.exe", game.display()))?;
+            }));
+        let Some(exe) = found else {
+            return ps5_build(game)?.with_context(|| {
+                format!("{} has none of the files that tell the game's version: appxmanifest.xml, a game_*_master.exe or the PS5's eboot.bin", game.display())
+            });
+        };
         let b = std::fs::read(&exe).with_context(|| format!("reading {}", exe.display()))?;
         let pe = b.get(0x3C..0x40).map(|x| u32::from_le_bytes(x.try_into().unwrap()) as usize).unwrap_or(usize::MAX);
         let stamp = b.get(pe..pe + 12).filter(|h| &h[..4] == b"PE\0\0").context("the game executable is not a PE file")?;
@@ -124,6 +128,28 @@ pub fn game_build(game: &Path) -> Result<String> {
     let id = &x[x.find("<Identity").context("appxmanifest.xml has no Identity")?..];
     let v = &id[id.find("Version=\"").context("appxmanifest.xml Identity has no Version")? + 9..];
     Ok(v[..v.find('"').unwrap_or(0)].to_string())
+}
+
+/// The version of the PS5 game in `game`, None when its `eboot.bin` is not there: "ps5-<contentVersion>" of
+/// sce_sys/param.json, or, without one that says it, "ps5-eboot-<hash>" of the start and the length of `eboot.bin`.
+fn ps5_build(game: &Path) -> Result<Option<String>> {
+    use std::io::Read;
+    let exe = game.join(vicerpf_core::platform::PS5.exe);
+    if !exe.is_file() {
+        return Ok(None);
+    }
+    let param = std::fs::read_to_string(game.join("sce_sys/param.json")).ok();
+    let param: Option<Value> = param.and_then(|t| serde_json::from_str(t.trim_start_matches('\u{feff}')).ok());
+    if let Some(v) = param.as_ref().and_then(|p| p["contentVersion"].as_str()).filter(|v| {
+        !v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '.')
+    }) {
+        return Ok(Some(format!("ps5-{v}")));
+    }
+    let reading = || format!("reading {}", exe.display());
+    let f = std::fs::File::open(&exe).with_context(reading)?;
+    let mut b = f.metadata().with_context(reading)?.len().to_le_bytes().to_vec();
+    f.take(0x10000).read_to_end(&mut b).with_context(reading)?;
+    Ok(Some(format!("ps5-eboot-{}", &sha256(&b)[..16])))
 }
 
 /// A warning when the mod loader is not in `root`: it is what points the game at the archives in `mods`, so without it
@@ -3417,6 +3443,24 @@ pub(crate) mod tests {
         assert_eq!(game_build(&d).unwrap(), "pe-1794606036");
         std::fs::write(d.join("appxmanifest.xml"), r#"<Package><Identity Name="x" Version="1.0.2.1" /></Package>"#).unwrap();
         assert_eq!(game_build(&d).unwrap(), "1.0.2.1");
+        std::fs::remove_dir_all(&d).unwrap();
+
+        // a PS5 folder: its param.json, or its eboot.bin when that does not say the version
+        std::fs::create_dir_all(d.join("sce_sys")).unwrap();
+        let e = format!("{:#}", game_build(&d).unwrap_err());
+        assert!(e.contains("appxmanifest.xml") && e.contains("eboot.bin"), "{e}");
+        std::fs::write(d.join("eboot.bin"), b"\x7FELF one").unwrap();
+        let one = game_build(&d).unwrap();
+        assert!(one.starts_with("ps5-eboot-") && one.len() == 26, "{one}");
+        assert_eq!(game_build(&d).unwrap(), one);
+        std::fs::write(d.join("sce_sys/param.json"), r#"{"titleId":"x"}"#).unwrap();
+        assert_eq!(game_build(&d).unwrap(), one);
+        std::fs::write(d.join("eboot.bin"), b"\x7FELF two").unwrap();
+        assert_ne!(game_build(&d).unwrap(), one);
+        std::fs::write(d.join("sce_sys/param.json"), "\u{feff}{\"contentVersion\":\"01.002.001\"}").unwrap();
+        assert_eq!(game_build(&d).unwrap(), "ps5-01.002.001");
+        std::fs::write(d.join("game_win64_master.exe"), &exe).unwrap();
+        assert_eq!(game_build(&d).unwrap(), "pe-1794606036");
         std::fs::remove_dir_all(&d).unwrap();
         let e = format!("{:#}", game_build(&std::env::temp_dir().join("vicerpf-no-such-game")).err().unwrap());
         assert!(e.contains("reading"), "{e}");
