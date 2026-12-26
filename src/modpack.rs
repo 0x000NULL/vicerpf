@@ -1457,7 +1457,7 @@ impl std::error::Error for InGame {}
 pub const SCRIPT: &str = "script.rpf";
 pub const CHANGES: &str = "common.rpf";
 pub const COPY: &str = "vicerpf/addon/vehicle_metadata.rpf";
-const CHANGE_SET: &str = "changesets/ccs_core_vehicle.meta";
+pub const CHANGE_SET: &str = "changesets/ccs_core_vehicle.meta";
 
 /// The car lists can't go into a copy: the change set does not name them exactly once, or something the copy needs is not
 /// as in the game. They go into `packs.rpf` then.

@@ -2210,7 +2210,7 @@ motorbike. It also stops when a motorbike is given a car to build on, or a car t
 `vicerpf car copy` writes a mod that adds one of the game's cars again under a new name. Every stock car stays as it is.
 The new car needs mod loader v0.2.6 or newer. Copies of a car, a bike, a truck, a boat and a helicopter have been driven in
 the game without a crash. The copies of the `banshee` and the `double` took yellow paint like the stock ones. Only yellow
-has been tested. `mod install` rebuilds `packs.rpf` and `data.rpf` for it, which needs about 6 GB of free disk.
+has been tested. `mod install` rebuilds `data.rpf`, `script.rpf` and `common.rpf` for it. Have 2 GB of disk free.
 
 ```
 vicerpf car copy banshee vrcar1 --game <game folder> -o mycar --shown "My Car"
@@ -2236,7 +2236,15 @@ vicerpf mod install <game folder> mycar
 - It also stops for a stock car it can't copy, such as one with no kit. The message says why. Pick another one then.
 - Game version 1.0.2.1 has room for 350 cars, which is 23 more than it has. `mod install` counts them in the list it would write,
   whichever way the mods change it, and refuses the mod that goes past 350.
-- `mod install` rebuilds `packs.rpf` (4.8 GB) and `data.rpf` (481 MB). It doesn't rebuild `levels.rpf`.
+- `mod install` rebuilds `data.rpf` (481 MB) for the car's text and handling. The game's lists of cars are one small archive
+  in `packs.rpf`. `mod install` puts a copy of it, with your cars added, in `script.rpf` as `vicerpf/addon/vehicle_metadata.rpf`.
+  Then it changes the one line of `common.rpf`'s `changesets/ccs_core_vehicle.meta` that names the game's own. `packs.rpf`
+  (4.8 GB) stays as it is, and so does `levels.rpf`.
+- That can't be done when a mod or a game update has changed that line. `mod install` then says so and rebuilds the whole
+  `packs.rpf`, as it did up to 0.15.0. That needs about 6 GB of free disk. `mod pack`, and `mod live` into a folder without
+  installed mods, always do it that way.
+- Cars that 0.15.0 or older installed move to the small way at the next `mod install`, `mod uninstall` or `mod redeploy`.
+  vicerpf's own `packs.rpf` is removed from the mods folder then, unless another mod changes it.
 - The handling is a copy of the record the stock car uses. That record can have another name: `blazer4` and 19 other
   stock cars don't use one with their own name.
 - A handling record only has the values that differ from its parent's, the record named in `_0x49A01A86`. The game takes

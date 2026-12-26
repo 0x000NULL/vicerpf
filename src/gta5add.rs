@@ -291,9 +291,8 @@ fn no_room(on: &str, need: u64, have: Option<u64>) -> Option<String> {
 
 fn room_for(root: &Path, wants: &[Want]) -> Result<()> {
     let need = wants.iter().map(|w| match w.item.from {
-        Source::Vehicle { .. } => 6,
         Source::Ped { .. } => 3,
-        Source::Handling { .. } => 2,
+        Source::Vehicle { .. } | Source::Handling { .. } => 2,
         Source::Map { .. } => 1,
     });
     let (mods, temp) = (drive(root), std::env::temp_dir());

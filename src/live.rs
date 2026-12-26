@@ -299,14 +299,20 @@ fn wait_for_lock(root: &Path) {
     }
 }
 
-/// The archives that only the installed copy of the live mod changes (`copy`: its files), and none of `files`.
-fn only_the_copys(game: &Path, copy: &[(String, PathBuf)], files: &[(String, PathBuf)]) -> Vec<String> {
-    let of = |files: &[(String, PathBuf)]| -> BTreeMap<String, String> {
+/// The archives that only the installed copy of the live mod changes (`copy`: its files), and none of `files`. The car lists
+/// can go in the small way: `was_small` in the copy's archives, `small` in the ones for `files`.
+fn only_the_copys(game: &Path, copy: &[(String, PathBuf)], was_small: bool, files: &[(String, PathBuf)], small: bool) -> Vec<String> {
+    let of = |files: &[(String, PathBuf)], small: bool| -> BTreeMap<String, String> {
         let archive = |rel: &str| modpack::archive_parts(game, rel).map(|n| rel.split('/').take(n).collect::<Vec<_>>().join("/"));
-        files.iter().filter_map(|f| archive(&f.0)).map(|a| (a.to_ascii_lowercase(), a)).collect()
+        let of_one = |rel: &str| -> Vec<(String, String)> {
+            let all = mods::archives_for(game, rel, small);
+            // (as the file spells it)
+            all.iter().map(|a| (a.clone(), archive(rel).filter(|s| s.eq_ignore_ascii_case(a)).unwrap_or(a.clone()))).collect()
+        };
+        files.iter().flat_map(|f| of_one(&f.0)).collect()
     };
-    let built = of(files);
-    of(copy).into_iter().filter(|(a, _)| !built.contains_key(a)).map(|(_, a)| a).collect()
+    let built = of(files, small);
+    of(copy, was_small).into_iter().filter(|(a, _)| !built.contains_key(a)).map(|(_, a)| a).collect()
 }
 
 /// Removes the archive `a` under `out`, the rpf folder of the mods folder `root`. An error when it is the game's: the
@@ -321,13 +327,21 @@ fn take_out(game: &Path, root: &Path, out: &Path, a: &str) -> Result<()> {
 /// builds them again. (The person's own among them have another name by now, `mods::pack_live`.)
 fn without_copys_archives(game: &Path, root: &Path, out: &Path, only: &[String]) -> Result<()> {
     let mut gone: Vec<String> = Vec::new();
+    // (`CHANGES` comes before `SCRIPT` in the list, and can name the copy that is in that: while it stays, both do)
+    let mut stays = false;
     for a in only.iter().filter(|a| out.join(a).is_file()) {
+        if stays && a.eq_ignore_ascii_case(modpack::SCRIPT) {
+            continue;
+        }
         match take_out(game, root, out, a) {
             Ok(()) => {
                 println!("{a}: only the installed copy changes it, so it is taken out until mod live stops");
                 gone.push(a.clone());
             }
-            Err(e) => eprintln!("warning: {a} keeps the installed copy's edits until mod live stops: it could not be taken out ({e:#})"),
+            Err(e) => {
+                stays |= a.eq_ignore_ascii_case(modpack::CHANGES);
+                eprintln!("warning: {a} keeps the installed copy's edits until mod live stops: it could not be taken out ({e:#})");
+            }
         }
     }
     if gone.is_empty() { Ok(()) } else { modpack::signed_list(out, &gone, &[]) }
@@ -471,7 +485,7 @@ pub(crate) fn managed(out: &Path) -> Option<PathBuf> {
 }
 
 /// `live` until `stop` is set.
-fn run_as(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, exe: Option<&Path>, stop: &AtomicBool) -> Result<()> {
+pub(crate) fn run_as(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, exe: Option<&Path>, stop: &AtomicBool) -> Result<()> {
     // absolute: the folder of a bare `rpf` is the current one, and its parent as given is an empty path
     let given = out.map(std::path::absolute).transpose()?;
     let (out, root) = match given.as_deref() {
@@ -505,13 +519,29 @@ fn run_as(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, exe: Option<&P
     }
     let mut installed = Installed { files: files.clone(), list: None, known: BTreeMap::new() };
     files.extend(list);
+    let mut small = root.is_some() && mods::goes_small(&files);
     let mut own = Vec::new();
     let mut taken = Ok(());
     if let (Some(r), Some(l)) = (&root, &lock) {
-        let only = only_the_copys(game, copy.as_ref().map_or(&[], |c| &c.1), &files);
-        // (before anything is changed; `take_out` asks again)
-        only.iter().filter(|a| out.join(a).is_file()).try_for_each(|a| modpack::not_the_games(&out.join(a), game, a, Some(r))).map_err(|e| way_out(e, game, &out))?;
-        (_, own) = mods::pack_live(l, ctx, game, r, src, files, &out, &only).map_err(|e| way_out(e, game, &out))?;
+        let was_small = mods::is_small(r)?;
+        let only = loop {
+            let mut there: Vec<_> = copy.as_ref().map_or(Vec::new(), |c| c.1.clone());
+            if small != was_small {
+                // the installed mods' cars go another way now, so the archives they were in go too
+                there.extend(installed.files.iter().cloned());
+            }
+            let only = only_the_copys(game, &there, was_small, &files, small);
+            // (before anything is changed; `take_out` asks again)
+            only.iter().filter(|a| out.join(a).is_file()).try_for_each(|a| modpack::not_the_games(&out.join(a), game, a, Some(r))).map_err(|e| way_out(e, game, &out))?;
+            match mods::pack_live_as(l, ctx, game, r, src, files.clone(), &out, &only, small) {
+                // (nothing is changed then)
+                Err(e) if small && e.is::<modpack::NoLine>() => small = false,
+                r => {
+                    (_, own) = r.map_err(|e| way_out(e, game, &out))?;
+                    break only;
+                }
+            }
+        };
         // (from here on an error stops it below, where the installed mods get their archives back)
         taken = without_copys_archives(game, r, &out, &only);
         let list = r.join("vicerpf").join("mods.json");
@@ -521,7 +551,7 @@ fn run_as(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, exe: Option<&P
     }
     // watching runs unlocked: an install meanwhile changes mods.json and the archives, and watch stops on that
     drop(lock);
-    let r = taken.and_then(|_| watch(ctx, game, src, &out, &mut installed, seen, stop));
+    let r = taken.and_then(|_| watch(ctx, game, src, &out, &mut installed, seen, small, stop));
     if let Some(root) = &root {
         // the command that made watch stop may still be at work
         wait_for_lock(root);
@@ -557,11 +587,14 @@ fn file_of(out: &Path, target: &str) -> Option<PathBuf> {
 }
 
 /// Writes the edits of `src`, on top of the `installed` mods', into the archives under `out` until `stop`
-/// (Ctrl+C), or until the installed mods have changed or an archive is found rebuilt by something else.
-fn watch(ctx: &Ctx, game: &Path, src: &Path, out: &Path, installed: &mut Installed, mut seen: Seen, stop: &AtomicBool) -> Result<()> {
+/// (Ctrl+C), or until the installed mods have changed or an archive is found rebuilt by something else. `small`: the car lists
+/// are in the copy of the small way.
+#[allow(clippy::too_many_arguments)]
+fn watch(ctx: &Ctx, game: &Path, src: &Path, out: &Path, installed: &mut Installed, mut seen: Seen, small: bool, stop: &AtomicBool) -> Result<()> {
+    let at = |t: &str| mods::place_of(t, small).unwrap_or_else(|| t.to_string());
     let first = groups(ctx, game, src, &mut seen.known)?;
-    let packed: BTreeMap<String, (u64, u64)> = first.keys().filter(|t| !t.to_ascii_lowercase().ends_with(".ttpf")).filter_map(|t| Some((t.clone(), place(ctx, out, t).ok()?))).collect();
-    let files: BTreeMap<String, Option<PathBuf>> = first.keys().map(|t| (t.clone(), file_of(out, t))).collect();
+    let packed: BTreeMap<String, (u64, u64)> = first.keys().filter(|t| !t.to_ascii_lowercase().ends_with(".ttpf")).filter_map(|t| Some((t.clone(), place(ctx, out, &at(t)).ok()?))).collect();
+    let files: BTreeMap<String, Option<PathBuf>> = first.keys().map(|t| (t.clone(), file_of(out, &at(t)))).collect();
     // the saves that are tried again, and the errors printed for each: another reason is printed too, each one once
     let mut said: BTreeMap<String, (Stamp, BTreeSet<String>)> = BTreeMap::new();
     say(false, &format!("watching {} (Ctrl+C stops); same-size edits go into the running game's archives", src.display()));
@@ -576,9 +609,11 @@ fn watch(ctx: &Ctx, game: &Path, src: &Path, out: &Path, installed: &mut Install
             }
             // making the contents reads the installed mods' files and can take seconds, so whether those
             // are still installed is looked at again right before each write
-            let now_in = file_of(out, t);
+            let now_in = file_of(out, &at(t));
             let done = if now_in.is_none() || files.get(t) != Some(&now_in) {
                 Err(anyhow::anyhow!("not in the file mod live packed it in: run mod live again"))
+            } else if mods::place_of(t, small).is_none() {
+                Err(anyhow::anyhow!("vicerpf changes this file too, for the added cars: run mod live again"))
             } else if t.to_ascii_lowercase().ends_with(".ttpf") {
                 let store = out.join(t);
                 let new = readable(g).and_then(|()| crate::ttpf::in_place(&store, g));
@@ -591,7 +626,7 @@ fn watch(ctx: &Ctx, game: &Path, src: &Path, out: &Path, installed: &mut Install
                 });
                 let new = all.and_then(|all| contents(ctx, game, t, &all));
                 installed.unchanged()?;
-                new.and_then(|(b, virt)| write_in_place(ctx, out, t, &b, virt, packed.get(t).copied()))
+                new.and_then(|(b, virt)| write_in_place(ctx, out, &at(t), &b, virt, packed.get(t).copied()))
             };
             match done {
                 Ok(()) => say(false, &format!("updated {t}")),
@@ -2095,7 +2130,7 @@ pub(crate) mod tests {
                     a_while();
                     stop.store(true, Ordering::SeqCst);
                 });
-                watch(&ctx, &game, &src, &out, &mut installed, seen, &stop)
+                watch(&ctx, &game, &src, &out, &mut installed, seen, false, &stop)
             })
         };
         // the first look is before the chunks are made, the second after
