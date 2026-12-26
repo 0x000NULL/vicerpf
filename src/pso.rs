@@ -165,6 +165,24 @@ struct Out<'a> {
     /// for each reference of type 66: how many bytes its text takes to read, and `usize::MAX` for one shown as hex.
     /// So each text is read once to find out, however many values point at it
     reads: HashMap<u64, usize>,
+    /// without `xml`: the few values that `items` is after
+    seek: Option<Seek<'a>>,
+}
+
+/// What `items` finds on its walk: the elements it is after (each one's name hash and its name in the XML), and for each
+/// struct of a list the text of the first of each.
+struct Seek<'a> {
+    dict: &'a Dict<'a>,
+    tags: Vec<(u32, &'a str)>,
+    found: Vec<[Option<String>; 2]>,
+}
+
+impl Seek<'_> {
+    /// The place for the text of `tag`: None when it is not looked for, stands before the first item, or has one already.
+    fn place(&mut self, tag: &str) -> Option<&mut Option<String>> {
+        let i = self.tags.iter().take(2).position(|t| !tag.is_empty() && t.1 == tag)?;
+        Some(&mut self.found.last_mut()?[i]).filter(|p| p.is_none())
+    }
 }
 
 /// An array (82 or 92) or a map (113) as `apply` grows it: where its count and reference are, its type, count,
@@ -499,7 +517,7 @@ impl<'a> Doc<'a> {
     #[cfg(test)]
     fn walk(&self, old: bool) -> Result<Out<'static>> {
         let (t, at) = if old { self.first() } else { self.root.map(|r| (r.0, r.1)) }.context("this PSIN file is not of the kind whose data converts")?;
-        let mut out = Out { xml: None, leaves: Vec::new(), cost: 0, old, #[cfg(test)] seen: Vec::new(), arrays: None, maps: Vec::new(), keys: Vec::new(), links: 0, texts: 0, reads: HashMap::new() };
+        let mut out = Out { xml: None, leaves: Vec::new(), cost: 0, old, #[cfg(test)] seen: Vec::new(), arrays: None, maps: Vec::new(), keys: Vec::new(), links: 0, texts: 0, reads: HashMap::new(), seek: None };
         self.walk_struct(t, at, 0, &mut out)?;
         Ok(out)
     }
@@ -671,7 +689,11 @@ impl<'a> Doc<'a> {
         for m in mems.iter().filter(|m| m.name != 0x100) {
             // a value's room: up to the next member, or the struct's end
             let room = real.iter().copied().filter(|&o| o > m.off).min().unwrap_or(*sz).saturating_sub(m.off);
-            let tag = match &out.xml { Some((_, dict)) => xml_name(dict, m.name), None => String::new() };
+            let tag = match (&out.xml, &out.seek) {
+                (Some((_, dict)), _) => xml_name(dict, m.name),
+                (None, Some(s)) => s.tags.iter().find(|t| t.0 == m.name).map_or_else(String::new, |t| t.1.to_string()),
+                (None, None) => String::new(),
+            };
             self.walk_value(m, mems, at + m.off as usize, room as usize, &tag, depth, out)?;
         }
         Ok(())
@@ -680,6 +702,14 @@ impl<'a> Doc<'a> {
     fn open(&self, out: &mut Out, depth: usize, tag: &str, attrs: &str) {
         if let Some((x, _)) = &mut out.xml {
             let _ = writeln!(x, "{}<{tag}{attrs}>", "  ".repeat(depth));
+        }
+        if let Some(s) = &mut out.seek {
+            if tag == "Item" && attrs.starts_with(" type=") {
+                s.found.push([None, None]);
+            } else if attrs.is_empty() {
+                // a hash map: no text of its own
+                s.place(tag).map(|p| p.insert(String::new()));
+            }
         }
     }
     fn close(&self, out: &mut Out, depth: usize, tag: &str) {
@@ -733,6 +763,13 @@ impl<'a> Doc<'a> {
             let text = if ty == 66 && hex { self.d[at..at + len].iter().map(|b| format!("{b:02x}")).collect() } else { self.show(at, ty, len, extra, Some(dict)) };
             let hex = if hex { " hex=\"1\"" } else { "" };
             let _ = writeln!(x, "{}<{tag}{hex}>{}</{tag}>", "  ".repeat(depth), esc(&text));
+        }
+        if let Some(s) = &mut out.seek {
+            let dict = s.dict;
+            if let Some(p) = s.place(tag).filter(|_| !hex) {
+                *p = Some(self.show(at, ty, len, extra, Some(dict)));
+            }
+            return Ok(());
         }
         out.leaves.push(Leaf { at, ty, len, extra });
         Ok(())
@@ -1067,7 +1104,7 @@ pub fn to_xml_before(d: &[u8], virt: u64, level: u8) -> Result<Option<String>> {
 pub fn to_xml(d: &[u8], virt: u64, dict: &Dict) -> Result<Option<String>> {
     let Some(doc) = Doc::parse(d, virt)? else { return Ok(None) };
     let Some((root, at, block)) = doc.root else { return Ok(None) };
-    let mut out = Out { xml: Some((String::new(), dict)), leaves: Vec::new(), cost: 0, old: false, #[cfg(test)] seen: Vec::new(), arrays: None, maps: Vec::new(), keys: Vec::new(), links: 0, texts: 0, reads: HashMap::new() };
+    let mut out = Out { xml: Some((String::new(), dict)), leaves: Vec::new(), cost: 0, old: false, #[cfg(test)] seen: Vec::new(), arrays: None, maps: Vec::new(), keys: Vec::new(), links: 0, texts: 0, reads: HashMap::new(), seek: None };
     let t = xml_name(dict, root);
     if let Some((x, _)) = &mut out.xml {
         let kind = if d.starts_with(b"PSIN") { "PSIN" } else { "PSO resource" };
@@ -1079,6 +1116,21 @@ pub fn to_xml(d: &[u8], virt: u64, dict: &Dict) -> Result<Option<String>> {
     let (mut x, _) = out.xml.unwrap();
     let _ = writeln!(x, "</{t}>");
     Ok(Some(x))
+}
+
+/// For each struct in a list (`<Item type=`), in the order of `to_xml`: the text it would show under each of `tags`, the first
+/// from that item up to the next. None for one that is not there or is shown as hex. The file is walked and checked as `to_xml`
+/// does it, but nothing else becomes text, so it takes a small part of the time.
+pub fn items(d: &[u8], virt: u64, dict: &Dict, tags: [&str; 2]) -> Result<Option<Vec<[Option<String>; 2]>>> {
+    let Some(doc) = Doc::parse(d, virt)? else { return Ok(None) };
+    let Some((root, at, _)) = doc.root else { return Ok(None) };
+    // a name's hash, or the one it is written as; left out when the file shows that hash under another name
+    let hash = |t: &str| t.strip_prefix("_0x").and_then(|h| u32::from_str_radix(h, 16).ok()).unwrap_or_else(|| joaat(t));
+    let tags = [tags[0], tags[1], "Item"].map(|t| (hash(t), if xml_name(dict, hash(t)) == t { t } else { "" })).to_vec();
+    let seek = Some(Seek { dict, tags, found: Vec::new() });
+    let mut out = Out { xml: None, leaves: Vec::new(), cost: 0, old: false, #[cfg(test)] seen: Vec::new(), arrays: None, maps: Vec::new(), keys: Vec::new(), links: 0, texts: 0, reads: HashMap::new(), seek };
+    doc.walk_struct(root, at, 0, &mut out)?;
+    Ok(out.seek.map(|s| s.found))
 }
 
 /// `d` with the values of `xml` (as `to_xml` wrote it, edited) put in, in place; also the items it adds
@@ -1145,7 +1197,7 @@ fn own_all(doc: &Doc) -> Result<(String, Vec<Option<Arr>>, Vec<Pairs>)> {
     let dict = Dict(&none);
     let (t, at, _) = doc.root.context("this PSIN file is not of the kind whose data converts")?;
     let tn = xml_name(&dict, t);
-    let mut out = Out { xml: Some((format!("<{tn} type=\"{tn}\">\n"), &dict)), leaves: Vec::new(), cost: 0, old: false, #[cfg(test)] seen: Vec::new(), arrays: Some(Vec::new()), maps: Vec::new(), keys: Vec::new(), links: 0, texts: 0, reads: HashMap::new() };
+    let mut out = Out { xml: Some((format!("<{tn} type=\"{tn}\">\n"), &dict)), leaves: Vec::new(), cost: 0, old: false, #[cfg(test)] seen: Vec::new(), arrays: Some(Vec::new()), maps: Vec::new(), keys: Vec::new(), links: 0, texts: 0, reads: HashMap::new(), seek: None };
     doc.walk_struct(t, at, 0, &mut out)?;
     let (mut own, _) = out.xml.unwrap();
     own.push_str(&format!("</{tn}>\n"));
@@ -1879,7 +1931,7 @@ fn values(d: &[u8], virt: u64, x: &roxmltree::Document) -> Result<Vec<u8>> {
     let dict = Dict(&none);
     let (t, at) = if block.is_none() { doc.first() } else { doc.root.map(|r| (r.0, r.1)) }.context("this PSIN file is not of the kind whose data converts")?;
     let tn = xml_name(&dict, t);
-    let mut out = Out { xml: Some((format!("<{tn} type=\"{tn}\">\n"), &dict)), leaves: Vec::new(), cost: 0, old: block.is_none(), #[cfg(test)] seen: Vec::new(), arrays: None, maps: Vec::new(), keys: Vec::new(), links: 0, texts: 0, reads: HashMap::new() };
+    let mut out = Out { xml: Some((format!("<{tn} type=\"{tn}\">\n"), &dict)), leaves: Vec::new(), cost: 0, old: block.is_none(), #[cfg(test)] seen: Vec::new(), arrays: None, maps: Vec::new(), keys: Vec::new(), links: 0, texts: 0, reads: HashMap::new(), seek: None };
     doc.walk_struct(t, at, 0, &mut out)?;
     let (mut own, _) = out.xml.unwrap();
     own.push_str(&format!("</{tn}>\n"));
@@ -2223,6 +2275,54 @@ pub(crate) mod tests {
         // a `block` that is not the root's is refused
         let e = apply(&d, 0, &x.replace(" block=\"3\"", " block=\"1\"")).unwrap_err().to_string();
         assert!(e.contains("says block 1, the entry's root is block 3"), "{e}");
+    }
+
+    /// `items` has what a search of the XML finds: the first of each value from an item up to the next one, also where that
+    /// next item is inside the first.
+    #[test]
+    fn items_are_the_ones_in_the_xml() {
+        let f = |v: &[f32]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+        // an entity: a position, a list of two items (with a position of their own), its archetype after the list
+        let entity = |p: [f32; 3], at: u64, n: u16, a: u32| {
+            let mut b = f(&p);
+            b.extend([0; 4]);
+            b.extend(if n > 0 { 2u64 | at << 20 } else { 0 }.to_le_bytes());
+            b.extend(n.to_le_bytes());
+            b.extend(n.to_le_bytes());
+            b.extend([0; 4]);
+            b.extend(a.to_le_bytes());
+            b.resize(0x30, 0);
+            b
+        };
+        let list = [entity([1.5, -2.0, 3.25], 0, 2, 0xAA), entity([4.0, 5.0, 6.0], 0, 0, 0xBB), entity([7.0, 8.0, f32::NAN], 0x10, 1, 0xCC)].concat();
+        let inner = [f(&[9.0, 9.5, 10.0, 0.0]), f(&[11.0, 12.0, 13.0, 0.0])].concat();
+        let mut root = 1u64.to_le_bytes().to_vec();
+        root.extend([3, 0, 3, 0, 0, 0, 0, 0]);
+        let (pos, arch) = (joaat("position"), 0xA023_A02C);
+        let ent: &[_] = &[(pos, 0, 50, 0, 0), (0x100, 0, 5, 0, 0x201), (0x61, 0x10, 82, 1, 0), (arch, 0x20, 74, 0, 0)];
+        let ext: &[_] = &[(pos, 0, 50, 0, 0)];
+        let top: &[_] = &[(0x100, 0, 5, 0, 0x200), (0x62, 0, 82, 0, 0)];
+        let d = psin(&[(0x200, list), (0x201, inner), (0xC0, root)], &[(0x200, 0x30, ent), (0x201, 0x10, ext), (0xC0, 0x10, top)], 3);
+        let known = |h: u32| (h == joaat("position")).then(|| "position".to_string());
+        let both = [known as fn(u32) -> Option<String>, |_| None];
+        for (i, names) in both.iter().enumerate() {
+            let dict = Dict(names);
+            let x = to_xml(&d, 0, &dict).unwrap().unwrap();
+            let tag = |s: &str, t: &str| s.split_once(&format!("<{t}>")).map(|(_, r)| r[..r.find("</").unwrap()].to_string());
+            let want: Vec<_> = x.split("<Item type=").skip(1).map(|s| [tag(s, "position"), tag(s, "_0xA023A02C")]).collect();
+            assert_eq!(want.len(), 6, "{x}");
+            assert_eq!(items(&d, 0, &dict, ["position", "_0xA023A02C"]).unwrap().unwrap(), want);
+            // the first entity's archetype comes after its own list, so the list's last item has it
+            let some = |t: &str| Some(t.to_string());
+            let p = |t: &str| some(t).filter(|_| i == 0);
+            assert_eq!(want[..3], [[p("1.5, -2, 3.25"), None], [p("9, 9.5, 10"), None], [p("11, 12, 13"), some("0x000000AA")]]);
+        }
+        // a file that to_xml refuses is refused in the same words
+        let mut bad = d.clone();
+        bad[0x40] = 9; // the first block's first bytes: a position, still fine
+        assert!(items(&bad, 0, &Dict(&known), ["position", "x"]).is_ok());
+        let cut = &d[..0x80];
+        assert_eq!(items(cut, 0, &Dict(&known), ["position", "x"]).map_err(|e| format!("{e:#}")).map(|_| ()), to_xml(cut, 0, &Dict(&known)).map_err(|e| format!("{e:#}")).map(|_| ()));
     }
 
     /// A hash map (117) shows each pair's key and the struct its value points at, in the groups' order;
