@@ -25,7 +25,8 @@ use crate::yft::YFT;
 use crate::ymap::MAP;
 use crate::zbn::YBN;
 use anyhow::{bail, ensure, Context, Result};
-use std::collections::{HashMap, HashSet};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use vicerpf_core::hash::joaat;
@@ -58,6 +59,9 @@ const MOST_SHARED: usize = 64 << 20;
 /// The most pixels of a texture that is written as a PNG: 8192 x 8192. As RGBA that is 256 MB, and the format allows 16
 /// GB.
 pub(crate) const MOST_PIXELS: u32 = 1 << 26;
+
+/// Why a texture is left out when the first of its name isn't the same picture.
+const OTHER_PIXELS: &str = "another texture inside has its name and other pixels, and a .ztd has one of each name";
 
 /// The longest texture name that is read. No name of the game's comes near it.
 const LONGEST_NAME: usize = 255;
@@ -149,9 +153,10 @@ fn headers(v: &[u8], root: usize) -> Result<Vec<(usize, usize)>> {
 
 /// The textures of the dictionaries at `roots` of the virtual block `v`, their pixels in the physical block `p`, and the ones
 /// not read with why. A picture that is in more than one of them is read once. A dictionary with a name is listed when it is
-/// broken or goes over a limit, and the others are read; for one without a name that is an error.
+/// broken or goes over a limit, and the others are read; for one without a name that is an error. A texture whose name `want`
+/// doesn't take is not looked at.
 #[allow(clippy::type_complexity)]
-fn read<'a>(v: &[u8], p: &'a [u8], roots: &[(usize, Option<String>)]) -> Result<(Vec<Source<'a>>, Vec<(String, String)>)> {
+fn read<'a>(v: &[u8], p: &'a [u8], roots: &[(usize, Option<String>)], want: impl Fn(&str) -> bool) -> Result<(Vec<Source<'a>>, Vec<(String, String)>)> {
     let (mut out, mut left) = (Vec::<Source>::new(), Vec::new());
     // by name: the dictionary it was in, and its place in `out`
     let mut taken = HashMap::new();
@@ -179,6 +184,9 @@ fn read<'a>(v: &[u8], p: &'a [u8], roots: &[(usize, Option<String>)]) -> Result<
         let end = n.iter().position(|&b| b == 0);
         let raw = &n[..end.unwrap_or(LONGEST_NAME.min(n.len()))];
         let name = String::from_utf8_lossy(raw).into_owned();
+        if !want(&name) {
+            continue;
+        }
         let read = if name.is_empty() {
             Err(anyhow::anyhow!("it has no name"))
         } else if end.is_none() {
@@ -210,7 +218,7 @@ fn read<'a>(v: &[u8], p: &'a [u8], roots: &[(usize, Option<String>)]) -> Result<
                 used = need;
                 match other {
                     Some(o) if s.alike(o) && s.levels == o.levels => {}
-                    Some(_) => left.push((name, "another texture inside has its name and other pixels, and a .ztd has one of each name".to_string())),
+                    Some(_) => left.push((name, OTHER_PIXELS.to_string())),
                     None => {
                         taken.insert(joaat(&s.name), (root, out.len()));
                         out.push(s);
@@ -374,7 +382,7 @@ fn convert_some(d: &[u8], want: impl Fn(&str) -> bool) -> Result<Converted> {
         }
         _ => vec![(0, None)],
     };
-    let (all, unread) = read(&v, &p, &roots)?;
+    let (all, unread) = read(&v, &p, &roots, |_| true)?;
     let mut left = broken;
     left.extend(unread);
     let (textures, others): (Vec<_>, Vec<_>) = all.into_iter().partition(|t| want(&t.name));
@@ -409,16 +417,72 @@ pub fn has<'a>(v: &[u8], root: usize, wanted: impl Iterator<Item = &'a str>) -> 
     wanted.filter(|w| !w.is_empty() && there.iter().any(|t| same(t.1, w))).map(str::to_string).collect()
 }
 
-/// The textures of the dictionaries at `roots`, each of one name once, and the ones not read with why. A dictionary that is
-/// broken is one of those, and the others are read.
-#[allow(clippy::type_complexity)]
-pub fn dictionaries(v: &[u8], p: &[u8], roots: &[(usize, Option<String>)]) -> Result<(Vec<Texture>, Vec<(String, String)>)> {
-    let (found, left) = read(v, p, roots)?;
-    if found.is_empty() {
-        return Ok((Vec::new(), left));
+/// What the textures from inside the models of one ped may take together: 48 of 4096 x 4096 in BC7, for 16 pictures with
+/// their bumps and their shine, are about that.
+pub const MOST_KEPT: usize = 1 << 30;
+
+/// Textures from inside the models of a ped, one of each name.
+pub struct Kept {
+    pub there: Vec<Texture>,
+    /// The ones not read, with why.
+    pub bad: Vec<(String, String)>,
+    /// The names that textures with other pixels have too. The first one of the name is in `there`.
+    pub others: BTreeSet<String>,
+    /// What the pixels of each one in `there` add up to, by the hash of its name.
+    sums: HashMap<u32, [u8; 32]>,
+    room: usize,
+}
+
+impl Kept {
+    /// Room for `room` bytes of textures.
+    pub fn new(room: usize) -> Kept {
+        Kept { there: Vec::new(), bad: Vec::new(), others: BTreeSet::new(), sums: HashMap::new(), room }
     }
-    let (file, virt, _) = write(found)?;
-    Ok((texture::dictionary(&XBOX_SERIES, &file, virt)?, left))
+
+    /// Adds the textures that `want` takes from the dictionaries at `roots` of one file, `v` and `p`. One whose name is there
+    /// already is compared and not kept.
+    pub fn add(&mut self, v: &[u8], p: &[u8], roots: &[(usize, Option<String>)], want: impl Fn(&str) -> bool) -> Result<()> {
+        let (found, left) = read(v, p, roots, want)?;
+        for (name, why) in left {
+            if why == OTHER_PIXELS {
+                self.others.insert(name.to_ascii_lowercase());
+            } else {
+                self.bad.push((name, why));
+            }
+        }
+        for t in found {
+            let (name, hash) = (t.name.clone(), joaat(&t.name));
+            let mut sum = Sha256::new();
+            sum.update([t.width.to_le_bytes(), t.height.to_le_bytes(), [t.dxgi, t.levels.len() as u8]].concat());
+            t.levels.iter().for_each(|l| sum.update(l));
+            let sum: [u8; 32] = sum.finalize().into();
+            if let Some(first) = self.sums.get(&hash) {
+                if *first != sum {
+                    self.others.insert(name.to_ascii_lowercase());
+                }
+                continue;
+            }
+            match self.one(t) {
+                Ok(t) => {
+                    self.room -= t.data.len();
+                    self.sums.insert(hash, sum);
+                    self.there.push(t);
+                }
+                Err(e) => self.bad.push((name, format!("{e:#}"))),
+            }
+        }
+        Ok(())
+    }
+
+    /// `t` as a texture of GTA VI, if there is room for it.
+    fn one(&self, t: Source) -> Result<Texture> {
+        const FULL: &str = "the textures inside the models of the ped are too large together";
+        ensure!(t.levels.iter().map(|l| l.len()).sum::<usize>() <= self.room, FULL);
+        let (file, virt, _) = write(vec![t])?;
+        let t = texture::dictionary(&XBOX_SERIES, &file, virt)?.pop().context("it is not there once written")?;
+        ensure!(t.data.len() <= self.room, FULL);
+        Ok(t)
+    }
 }
 
 /// `inside` of the dictionary at `root` of `v`.
@@ -427,7 +491,12 @@ pub fn dictionary(v: &[u8], p: &[u8], root: usize) -> Result<(Vec<Texture>, Vec<
     if u16_at(v, root + 0x38)? == 0 {
         return Ok(Default::default());
     }
-    dictionaries(v, p, &[(root, None)])
+    let (found, left) = read(v, p, &[(root, None)], |_| true)?;
+    if found.is_empty() {
+        return Ok((Vec::new(), left));
+    }
+    let (file, virt, _) = write(found)?;
+    Ok((texture::dictionary(&XBOX_SERIES, &file, virt)?, left))
 }
 
 /// The most detailed level of `t` as a PNG, or why it is not one.
