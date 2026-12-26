@@ -115,21 +115,35 @@ impl R<'_> {
     fn geometry_like(&self, g: usize) -> bool {
         (|| Some(self.p(self.v(g + 8)? + 0x18)? > 0 && self.v(self.v(g + 8)? + 0x40).is_some() && self.p(self.v(self.v(g + 0x40)?)? + 0x18).is_some()))().unwrap_or(false)
     }
-    /// The models of the model list at `l`, when it is one.
+    /// The models of the model list at `l`, when it is one. The longest of the game's own holds 89, the Ferris wheel's
+    /// (`prefab_am_ferris_wheel_hd`), and only its three files have more than 64. 256 leaves room for a mod's.
     pub(crate) fn models(&self, l: usize) -> Option<Vec<usize>> {
         let (a, n) = (self.v(l)?, self.u16(l + 8).ok()? as usize);
-        if n == 0 || n > 64 {
+        if n == 0 || n > 256 {
             return None;
         }
         let ms: Option<Vec<usize>> = (0..n).map(|i| self.v(a + 8 * i)).collect();
-        let ms = ms?;
-        for &m in &ms {
-            let (ga, gn) = (self.v(m + 8)?, self.u16(m + 0x36).ok()? as usize);
-            if gn == 0 || gn > 1024 || !(0..gn).all(|i| self.v(ga + 8 * i).is_some_and(|g| self.geometry_like(g))) {
-                return None;
-            }
+        ms.filter(|ms| ms.iter().all(|&m| self.model_like(m)))
+    }
+    fn model_like(&self, m: usize) -> bool {
+        let (Some(ga), Ok(gn)) = (self.v(m + 8), self.u16(m + 0x36)) else { return false };
+        (1..=1024).contains(&gn) && (0..gn as usize).all(|i| self.v(ga + 8 * i).is_some_and(|g| self.geometry_like(g)))
+    }
+    /// The models of the nearest level of a drawable at `o`; none when no drawable is there. An error for a list whose first
+    /// model reads but not the whole list. The third level of a drawable also looks like the nearest of one 0x10 bytes on: an
+    /// error when the real nearest one doesn't read, so that a far level never stands in for it.
+    pub(crate) fn nearest(&self, o: usize) -> Result<Option<Vec<usize>>> {
+        let Some(l) = self.v(o + 0x50) else { return Ok(None) };
+        let list = self.models(l);
+        if list.is_none() {
+            // only the first: other data with a number at +8 that is no count often leads to a model further on
+            let (first, n) = (self.v(l).and_then(|a| self.v(a)), self.u16(l + 8).unwrap_or(0));
+            ensure!(n == 0 || !first.is_some_and(|m| self.model_like(m)), "the model list at 0x{l:x} does not read ({n} models, at most 256)");
+        } else if (0x5000_0000..0x6000_0000).contains(&self.u64(o + 0x40)?) {
+            let near = self.v(o + 0x40).and_then(|l| self.models(l));
+            ensure!(near.is_some(), "the model list of the nearest level (named at 0x{:x}) does not read", o + 0x40);
         }
-        Some(ms)
+        Ok(list)
     }
 }
 
@@ -140,7 +154,7 @@ pub fn drawables(d: &[u8], virt: usize) -> Result<Vec<Drawable>> {
     let mut out = Vec::new();
     let mut first_shaders: Option<(Vec<Option<u64>>, Vec<Option<u64>>)> = None;
     for o in (0..virt.saturating_sub(0x60)).step_by(16) {
-        let Some(models) = r.v(o + 0x50).and_then(|l| r.models(l)) else { continue };
+        let Some(models) = r.nearest(o)? else { continue };
         let sg = r.u64(o + 0x10)?;
         let (diffuse, bump) = match r.v(o + 0x10) {
             Some(sg) => (shaders(&r, sg, DIFFUSE)?, shaders(&r, sg, BUMP)?.into_iter().map(|h| h.filter(|&h| h != NO_TEXTURE)).collect()),
@@ -190,7 +204,7 @@ pub(crate) fn locate(d: &[u8], virt: usize) -> Result<Vec<(usize, Vec<(usize, us
     let r = R { d, virt };
     let mut out = Vec::new();
     for o in (0..virt.saturating_sub(0x60)).step_by(16) {
-        let Some(models) = r.v(o + 0x50).and_then(|l| r.models(l)) else { continue };
+        let Some(models) = r.nearest(o)? else { continue };
         if r.v(o + 0x10).is_none() && r.u64(o + 0x10)? != 0 {
             continue;
         }
@@ -347,7 +361,7 @@ pub fn shader_names(d: &[u8], virt: usize) -> Result<Vec<Vec<u32>>> {
     let r = R { d, virt };
     let mut out: Vec<Vec<u32>> = Vec::new();
     for o in (0..virt.saturating_sub(0x60)).step_by(16) {
-        if r.v(o + 0x50).and_then(|l| r.models(l)).is_none() {
+        if r.nearest(o)?.is_none() {
             continue;
         }
         let names = match r.v(o + 0x10) {
@@ -424,7 +438,7 @@ pub fn maps(d: &[u8], virt: usize) -> Result<Vec<(u64, Vec<u32>)>> {
     let r = R { d, virt };
     let mut out: Vec<(u64, Vec<u32>)> = Vec::new();
     for o in (0..virt.saturating_sub(0x60)).step_by(16) {
-        let (Some(_), Some(sg)) = (r.v(o + 0x50).and_then(|l| r.models(l)), r.v(o + 0x10)) else { continue };
+        let (Some(_), Some(sg)) = (r.nearest(o)?, r.v(o + 0x10)) else { continue };
         for (p, t) in shader_maps(&r, sg) {
             match out.iter_mut().find(|m| m.0 == t) {
                 Some(m) if !m.1.contains(&p) => m.1.push(p),
@@ -1146,6 +1160,62 @@ pub(crate) mod tests {
         assert_eq!((m.len(), m[0].geometries.len(), m[0].geometries[0].positions.len(), &m[0].geometries[0].indices[..]), (1, 1, 3, &[0, 1, 2][..]));
         assert_eq!(listed_textures(&d, virt).unwrap(), [0xABCD]);
         assert_eq!(data_parts(&d, virt, false).unwrap(), [("vertices", virt, 36), ("meshlets", virt + 0x80, 40)]);
+    }
+
+    /// A level of detail with more than 64 models, as three of the game's own files have, reads whole. One with more than
+    /// `models` takes, or with a pointer that leads nowhere, is an error, also with a far level that reads: that one never
+    /// stands in for it.
+    #[test]
+    fn a_long_model_list_reads() {
+        let (d, virt) = textured_model(0xABCD, 0x100, 0);
+        // the pointers of the list go behind the virtual block, all to the one model
+        let list = |n: usize| {
+            let mut d = [&d[..virt], &0x5000_0120u64.to_le_bytes().repeat(n), &d[virt..]].concat();
+            put(&mut d, 0x100, &(0x5000_0000 + virt as u64).to_le_bytes());
+            put(&mut d, 0x108, &(n as u16).to_le_bytes());
+            (d, virt + 8 * n)
+        };
+        for n in [1, 64, 65, 89, 256] {
+            let (d, virt) = list(n);
+            let m = drawables(&d, virt).unwrap();
+            assert_eq!((m.len(), m[0].geometries.len()), (1, n));
+            assert_eq!(data_parts(&d, virt, false).unwrap(), [("vertices", virt, 36), ("meshlets", virt + 0x80, 40)], "{n}");
+        }
+        // every reader of a file's drawables says so, and none gives the far level (its list of one goes in at 0x6F0)
+        let refused = |mut d: Vec<u8>, virt: usize, what: &str| {
+            for far in [false, true] {
+                if far {
+                    for (at, to) in [(0x60, 0x6F0), (0x6F0, 0x110)] {
+                        put(&mut d, at, &(0x5000_0000u64 + to).to_le_bytes());
+                    }
+                    put(&mut d, 0x6F8, &1u16.to_le_bytes());
+                    assert!(R { d: &d, virt }.models(0x6F0).is_some());
+                }
+                for e in [drawables(&d, virt).err(), locate(&d, virt).err(), shader_names(&d, virt).err(), maps(&d, virt).err(), data_parts(&d, virt, false).err()] {
+                    let e = format!("{:#}", e.unwrap_or_else(|| panic!("{what}, far {far}: read")));
+                    assert!(e.contains("the model list"), "{what}: {e}");
+                }
+            }
+        };
+        let (d, virt) = list(257);
+        refused(d, virt, "257 models");
+        // the last of 89, or the count: the pointer after them is the vertices' first bytes
+        let (mut d, virt) = list(89);
+        put(&mut d, 0x108, &90u16.to_le_bytes());
+        refused(d.clone(), virt, "a count of 90");
+        put(&mut d, 0x108, &89u16.to_le_bytes());
+        put(&mut d, virt - 8, &(0x5000_0000 + virt as u64).to_le_bytes());
+        refused(d, virt, "a bad last pointer");
+        // a list without one model that reads is only known by the far level behind it
+        for to in [0x5000_0700u64, 0x5FFF_FFF0] {
+            let (mut d, virt) = textured_model(0xABCD, 0x100, 0);
+            for (at, to) in [(0x50, to), (0x60, 0x5000_06F0), (0x6F0, 0x5000_0110)] {
+                put(&mut d, at, &to.to_le_bytes());
+            }
+            put(&mut d, 0x6F8, &1u16.to_le_bytes());
+            assert!(R { d: &d, virt }.models(0x6F0).is_some());
+            assert!(format!("{:#}", drawables(&d, virt).err().unwrap()).contains("the nearest level"));
+        }
     }
 
     /// The parts of a lower level of detail are listed too, once when two levels share them.

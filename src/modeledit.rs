@@ -832,8 +832,8 @@ fn update_bounds(out: &mut [u8], data: &[u8], virt: usize, places: &[(usize, Vec
     let new = R { d: &*out, virt };
     let all_boxes = |r: &R, o: usize| -> Result<(Option<Box3>, bool)> {
         let (mut all, mut hit): (Option<Box3>, bool) = (None, false);
-        for list in [0x50, 0x58, 0x60, 0x68] {
-            for m in r.v(o + list).and_then(|l| r.models(l)).into_iter().flatten() {
+        for level in 0..4 {
+            for m in crate::carwrite::model_list(r, o, level)?.into_iter().flatten() {
                 hit |= touched.contains(&m);
                 let Some(b) = r.v(m + 0x18) else { continue };
                 let bx = ([r.f32(b)?, r.f32(b + 4)?, r.f32(b + 8)?], [r.f32(b + 16)?, r.f32(b + 20)?, r.f32(b + 24)?]);
