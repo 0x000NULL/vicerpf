@@ -273,10 +273,9 @@ impl App<'_> {
         let names = Names::load(path)?;
         ensure!(names.len() > 0, Refused("there is no name list yet".into()));
         let ctx = Ctx { exe: self.ctx.exe.clone(), names, failed: Default::default(), json: false, plugins: crate::plugins()?, overwrite: Default::default() };
-        let mut tree = Tree::build(&ctx, &self.game)?;
+        let (mut tree, dict) = tree_and_names(&ctx, &self.game, &self.exe)?;
         ensure!(same_entries(&self.tree.archives, &tree.archives), Refused("the game's files changed since the window opened. Close vicerpf and open it again".into()));
         add_stores(&mut tree, &self.game, &self.stores)?;
-        let dict = convert::dictionary(&ctx, &self.exe);
         let n = ctx.names.len();
         let mut at = &self.fresh;
         while let Some(f) = at.get() {
@@ -1479,6 +1478,13 @@ fn same_entries(a: &[vicerpf_core::rpf::Archive], b: &[vicerpf_core::rpf::Archiv
     a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.entries.len() == b.entries.len() && a.entries.iter().zip(&b.entries).all(|(x, y)| (x.name, x.ty, x.size) == (y.name, y.ty, y.size)))
 }
 
+/// The tree of the game's files and the names for reading them, made beside each other: both only read, and neither needs the
+/// other. A tree that can't be made is the error, once the names are done too; the names can't fail.
+fn tree_and_names(ctx: &Ctx, game: &Path, exe: &Path) -> Result<(Tree, HashMap<u32, String>)> {
+    let (tree, dict) = rayon::join(|| Tree::build(ctx, game), || convert::dictionary(ctx, exe));
+    Ok((tree?, dict))
+}
+
 /// The texture stores of the game folder.
 fn stores_in(game: &Path) -> Result<Vec<PathBuf>> {
     let (mut stores, mut dirs) = (Vec::new(), vec![game.to_path_buf()]);
@@ -1769,7 +1775,7 @@ pub fn run(ctx: &Ctx, game: &Path, exe: &Path, names: Option<PathBuf>, first: bo
     }
     // a vehicle's model comes with its wheels, which convert finds in the game folder
     let _ = convert::GAME.set(game.to_path_buf());
-    let mut tree = Tree::build(ctx, game)?;
+    let (mut tree, dict) = tree_and_names(ctx, game, exe)?;
     let stores = stores_in(game)?;
     add_stores(&mut tree, game, &stores)?;
     let work = match work {
@@ -1780,7 +1786,7 @@ pub fn run(ctx: &Ctx, game: &Path, exe: &Path, names: Option<PathBuf>, first: bo
     let port = listener.local_addr()?.port();
     let token = new_token();
     let page = PAGE.replace("__TOKEN__", &token);
-    let app = App { ctx, game: game.to_path_buf(), exe: exe.to_path_buf(), names, jobs: Default::default(), tree, work, launcher: std::sync::RwLock::new(launcher), asks: !serves, dict: convert::dictionary(ctx, exe), cache: Mutex::new(Vec::new()), stores, store: Mutex::new(None), port, token, page, install: Default::default(), showing: Default::default(), fresh: OnceLock::new(), staging: Default::default(), closing: Default::default(), credits: credits(), gta5: Default::default() };
+    let app = App { ctx, game: game.to_path_buf(), exe: exe.to_path_buf(), names, jobs: Default::default(), tree, work, launcher: std::sync::RwLock::new(launcher), asks: !serves, dict, cache: Mutex::new(Vec::new()), stores, store: Mutex::new(None), port, token, page, install: Default::default(), showing: Default::default(), fresh: OnceLock::new(), staging: Default::default(), closing: Default::default(), credits: credits(), gta5: Default::default() };
     let _ = changes.set(app.changes());
     if first && (app.ctx.names.len() == 0 || app.list_path().is_some_and(|p| p.is_file() && Names::part(&p).is_some())) {
         // the window works without it, and says why there are no names

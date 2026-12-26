@@ -2518,14 +2518,20 @@ impl Ctx {
                 }
             })
             .collect();
-        let mut all = Vec::new();
-        for a in tops {
-            self.nested_all(a, &mut all);
-        }
-        Ok(all)
+        Ok(self.with_nested(tops))
     }
 
     fn nested_all(&self, a: Archive, all: &mut Vec<Archive>) {
+        all.extend(self.with_nested(vec![a]));
+    }
+
+    /// Each of `archives` followed by the archives in it, at any depth, in their order.
+    fn with_nested(&self, archives: Vec<Archive>) -> Vec<Archive> {
+        let each: Vec<Vec<Archive>> = archives.into_par_iter().map(|a| self.and_nested(a)).collect();
+        each.into_iter().flatten().collect()
+    }
+
+    fn and_nested(&self, a: Archive) -> Vec<Archive> {
         let inner: Vec<Archive> = a
             .entries
             .par_iter()
@@ -2536,10 +2542,9 @@ impl Ctx {
                     .ok()
             })
             .collect();
-        all.push(a);
-        for i in inner {
-            self.nested_all(i, all);
-        }
+        let mut all = vec![a];
+        all.extend(self.with_nested(inner));
+        all
     }
 
     /// Calls `f` with every entry under `dir` and its shown name.

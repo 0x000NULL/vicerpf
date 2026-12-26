@@ -23,9 +23,11 @@
 use crate::psin::{Dict, PsinContainer};
 use crate::{awc, face, model, texttable, texture, Ctx};
 use anyhow::{ensure, Context, Result};
+use rayon::prelude::*;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use vicerpf_core::{hash, names, rpf::Archive};
 
 /// joaat -> string, for every string of the executable that could be a name.
@@ -800,24 +802,33 @@ fn name_like(t: &str) -> bool {
 /// the same one in every run. For what people read (convert's XML, the viewer, the decompiler); code that looks for a
 /// member by its hash keeps `joaat_names`.
 pub fn dictionary(ctx: &Ctx, exe: &Path) -> HashMap<u32, String> {
-    let mut joaat = joaat_names(exe).unwrap_or_default();
-    let mut listed: HashMap<u32, &str> = HashMap::new();
-    for n in ctx.names.all() {
-        for part in n.split('/') {
-            for t in [part, part.split('.').next().unwrap_or(part)] {
-                if name_like(t) {
-                    let has = listed.entry(hash::joaat(t)).or_insert(t);
-                    if (t.contains('.'), t) < (has.contains('.'), *has) {
-                        *has = t;
-                    }
-                }
-            }
-        }
-    }
-    for (h, t) in listed {
+    let (joaat, listed) = rayon::join(|| joaat_names(exe), || listed_names(&ctx.names));
+    let mut joaat = joaat.unwrap_or_default();
+    joaat.reserve(listed.iter().map(HashMap::len).sum());
+    for (h, t) in listed.into_iter().flatten() {
         joaat.entry(h).or_insert_with(|| t.to_string());
     }
     joaat
+}
+
+/// joaat -> name for every part and stem of the list's names, in 64 tables by the hash's low bits. The rule which of two names
+/// stays has no use for their order, so the names go in from all cores.
+fn listed_names(names: &names::Names) -> Vec<HashMap<u32, &str>> {
+    let tables: Vec<Mutex<HashMap<u32, &str>>> = (0..64).map(|_| Mutex::default()).collect();
+    let all: Vec<&str> = names.all().collect();
+    all.par_iter().with_min_len(1024).for_each(|n| {
+        for part in n.split('/') {
+            for t in [Some(part), part.split_once('.').map(|(stem, _)| stem)].into_iter().flatten().filter(|t| name_like(t)) {
+                let h = hash::joaat(t);
+                let mut table = tables[h as usize % 64].lock().unwrap();
+                let has = table.entry(h).or_insert(t);
+                if (t.contains('.'), t) < (has.contains('.'), *has) {
+                    *has = t;
+                }
+            }
+        }
+    });
+    tables.into_iter().map(|t| t.into_inner().unwrap()).collect()
 }
 
 /// Names for the decompiler's constants (src/decompile.rs): `dictionary`'s names that read as names, and the English
@@ -922,6 +933,34 @@ mod tests {
             }
             assert_eq!(dictionary(&ctx, Path::new("")).get(&h).map(String::as_str), Some("cold_door_29"));
         }
+    }
+
+    /// The names for reading are the ones that going through the executable's strings and then the list one by one gives.
+    #[test]
+    fn the_names_for_reading_are_those_of_one_pass() {
+        let dir = vicerpf_core::temp::folder("dictionary").unwrap();
+        let exe = dir.join("exe");
+        std::fs::write(&exe, b"\x01red_door_590\x01of_the_exe\x01two words\x01").unwrap();
+        let mut ctx = crate::modpack::tests::ctx();
+        for i in 0..5000 {
+            ctx.names.add(&format!("dir_{}/sub.part/name_{i}.x{}.y", i % 7, i % 3));
+        }
+        for n in ["x/cold_door_29", "of_the_exe", "a/.dot", "q", "x/\u{e9}t\u{e9}", "levels/123", "Upper/Case.Name"] {
+            ctx.names.add(n);
+        }
+        let mut want: HashMap<u32, String> = ["red_door_590", "of_the_exe"].map(|t| (hash::joaat(t), t.to_string())).into();
+        let mut listed: HashMap<u32, &str> = HashMap::new();
+        for t in ctx.names.all().flat_map(|n| n.split('/')).flat_map(|p| [p, p.split('.').next().unwrap()]).filter(|t| name_like(t)) {
+            let has = listed.entry(hash::joaat(t)).or_insert(t);
+            *has = std::cmp::min_by_key(t, *has, |t| (t.contains('.'), t.to_string()));
+        }
+        for (h, t) in listed {
+            want.entry(h).or_insert(t.to_string());
+        }
+        assert!(want.len() > 10_000);
+        assert_eq!(dictionary(&ctx, &exe), want);
+        // no executable: the list's names alone
+        assert_eq!(dictionary(&ctx, Path::new("")).get(&hash::joaat("cold_door_29")).map(String::as_str), Some("cold_door_29"));
     }
 
     /// A model's file is one file of the output folder, named as the model is when the name is a plain one, and a
