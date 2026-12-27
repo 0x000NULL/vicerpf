@@ -2269,8 +2269,8 @@ vicerpf mod install <game folder> mycar
 - The new car always has the stock car's first layout. The game picks one of a stock car's layouts each time, so the two
   can spawn with a different colour or wrap.
 - The mod folder has the new car's data files (up to six), its lines in three lists of `vehiclecontent.zmt`, its handling
-  records and its label. If the stock car is on the list of light files or the priority list, the new car goes on it
-  too. Its three models go in `stream/`.
+  records and its shown name under two labels, `<name>_name` for its kit and `<name>` for its record.
+  If the stock car is on the list of light files or the priority list, the new car goes on it too. Its three models go in `stream/`.
 - The command stops when the game or an installed mod already has the name, or when the folder of `-o` holds
   something. `--mods <folder>` says which mods folder to look in.
 - It also stops for a stock car it can't copy, such as one with no kit. The message says why. Pick another one then.

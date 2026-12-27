@@ -101,9 +101,14 @@ fn own_name(new: &str, old: &str) -> Option<u32> {
     Some(joaat(&format!("{new}_{old:08x}")))
 }
 
-/// The text label of the new car's shown name.
+/// The text label of the new car's shown name, in its kit.
 pub fn label(new: &str) -> String {
     format!("{new}_name")
+}
+
+/// Every text label the new car names: its kit's, and its own name, which its record's game name is.
+fn labels(new: &str) -> [String; 2] {
+    [new.to_string(), label(new)]
 }
 
 pub fn check_name(new: &str) -> Result<()> {
@@ -742,7 +747,7 @@ pub fn package(donor: &Donor, new: &str, shown: &str, own: Option<&Own>) -> Resu
         p.extend(own.handling.iter().cloned());
     }
     files.insert(format!("{HANDLING}{}", crate::patch::SUFFIX), pretty(&handling)?);
-    files.insert(format!("{TEXTS}/global.json"), pretty(&json!({ label(new): shown }))?);
+    files.insert(format!("{TEXTS}/global.json"), pretty(&json!(labels(new).map(|l| (l, shown)).into_iter().collect::<BTreeMap<_, _>>()))?);
     for (rest, bytes) in &donor.models {
         files.insert(format!("stream/{new}{rest}"), bytes.clone());
     }
@@ -930,10 +935,11 @@ impl<'a> Game<'a> {
         if let Some(why) = taken.collect::<Result<Vec<_>>>()?.into_iter().flatten().next() {
             bail!("{why}");
         }
-        let own = joaat(&label(new));
         let texts = lang::tables(self.ctx, self.root, "american")?;
-        if let Some((table, _)) = texts.iter().find(|(_, t)| t.iter().any(|(k, _)| *k == own)) {
-            bail!("the game's text table {table} already has the label {}: use another name", label(new));
+        for own in labels(new) {
+            if let Some((table, _)) = texts.iter().find(|(_, t)| t.iter().any(|(k, _)| *k == joaat(&own))) {
+                bail!("the game's text table {table} already has the label {own}: use another name");
+            }
         }
         Ok(())
     }
@@ -1621,7 +1627,7 @@ pub(crate) mod tests {
         want.extend(["data.rpf/data/vehiclehandling.zmt.patch.json", "data.rpf/data/lang/american_final.rpf/global.json", "stream/vrcar1.zft", "stream/vrcar1_mid.zft", "stream/vrcar1_hi.zft"].map(String::from));
         want.sort();
         assert_eq!(p.files.keys().cloned().collect::<Vec<_>>(), want);
-        assert_eq!(p.files["data.rpf/data/lang/american_final.rpf/global.json"], b"{\n  \"vrcar1_name\": \"The \\\"Fast\\\" One\"\n}\n");
+        assert_eq!(p.files["data.rpf/data/lang/american_final.rpf/global.json"], b"{\n  \"vrcar1\": \"The \\\"Fast\\\" One\",\n  \"vrcar1_name\": \"The \\\"Fast\\\" One\"\n}\n");
         assert_eq!(cars_added(&p.files[&content_file()]), ["vrcar1"]);
         let count = || std::fs::read_dir(&dir).unwrap().count();
         // a new folder and an empty one
@@ -1733,12 +1739,14 @@ pub(crate) mod tests {
             assert_eq!((&h[..3], h.len()), (&shown(&handling(), HANDLINGS)[..], 3 + 2 * on.len()));
             let texts = crate::texttable::entries(&read(TEXTS, "global").unwrap()).unwrap().unwrap();
             let own = crate::texttable::entries(&crate::texttable::tests::table()).unwrap().unwrap();
-            assert!(texts.len() == own.len() + on.len() && own.iter().all(|t| texts.contains(t)));
+            assert!(texts.len() == own.len() + 2 * on.len() && own.iter().all(|t| texts.contains(t)));
             for n in cars {
                 let p = package(&donor(), n, "x", None).unwrap();
                 let is_on = on.contains(&n);
                 assert_eq!(h[3..].iter().filter(|i| i.1[0] == hash(n)).count(), 2 * is_on as usize);
-                assert_eq!(texts.iter().any(|t| *t == (joaat(&label(n)), format!("Shown {n}"))), is_on);
+                for l in labels(n) {
+                    assert_eq!(texts.iter().any(|t| *t == (joaat(&l), format!("Shown {n}"))), is_on, "{l}");
+                }
                 for f in ["vehicleinfo", "vehicleclass"] {
                     assert_eq!(read(METADATA, &format!("{n}/{f}")), is_on.then(|| p.files[&format!("{METADATA}/{n}/{f}.zmt")].clone()), "{n}/{f}");
                 }
