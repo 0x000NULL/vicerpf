@@ -1445,7 +1445,8 @@ sizes, and with the texture's own image every chunk equal to the game's chunk in
 New props can go in a pack of your own, so no big archive of the game has to be built again. Two such packs drew their
 prop in the game (LARP, with a test build of the mod loader). It needs mod loader v0.2.6 or newer. Older ones can't add an archive, so the pack isn't
 mounted: the last row of the table says what happens then. The two ways below differ in when the pack is mounted and
-in how the game is told to load the `.ztyp`.
+in how the game is told to load the `.ztyp`. For the first way, with every command and file written out, see
+[Add a new prop](wiki/new-prop.md).
 
 1. Make the two inner archives with `repack --only --like`: one from a stock archive of props with your `.zdr`, one from
    a stock `_metadata.rpf` with your `.ztyp`. `--only` leaves the stock entries out. Give each file its real name.

@@ -39,6 +39,8 @@ vicerpf cat --loose "D:\Games\GTA6\textures.rpf\textures\ui\ui_pausemenu.rpf\pau
 
 A file in `stream\` with a name the game doesn't have is added under that name. A new car needs mod loader 0.2.6 or newer. With an older one the game leaves the car out.
 
+For a prop, the game also needs a line in a list that describes it. [Add a new prop](new-prop.md) has all the steps.
+
 ## While the game runs
 
 The loader watches the `loose` folder. If you change a file, it reads it again about a second later. The game sees the change the next time it opens that file. For this, the `loose` folder has to be there when the game starts, even if it's empty.

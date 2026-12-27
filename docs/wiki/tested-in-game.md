@@ -56,6 +56,7 @@ For 0.16.0 this was a test build of that version. The game's pause menu and thre
 | [A model](models.md) from glTF | Drawn 1.5 times as big | larp, VIctory | Dec 17 and 18 |
 | [A map object](map-edits.md) taken out | Gone, with its far-away versions | larp, VIctory | Dec 18 |
 | [A map object](map-edits.md) moved | Drawn 8 m higher | VIctory | Dec 18 |
+| [A new prop](new-prop.md) in a pack of its own | A cube, spawned from ViceHook's console by the number of its name, and drawn. We used a test build of the mod loader. | larp | Dec 22 |
 | [Loose files](loose-files.md) | A bigger sign and a new prop | larp | Dec 18 |
 | [One loose file on Coroq](launchers.md#coroq) | The game's water with one height changed | Coroq | Dec 25 |
 | [Text tables](text-and-languages.md) added and taken out | The game used the added one. With one of its own taken out, those labels were empty. | VIctory, larp | Dec 17 |

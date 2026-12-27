@@ -1,0 +1,1 @@
+- The wiki has a new page, [Add a new prop](https://github.com/0x000NULL/vicerpf/wiki/Add-a-new-prop): every step from your own model to a prop in your mods folder, with each command and file written out.

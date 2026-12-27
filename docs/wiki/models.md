@@ -46,9 +46,12 @@ It says how many triangles it placed and how many the donor could give. This bil
 
 Since 0.16.0, `fit` stops when the file at `-o` is there already. To try again with a changed model, add `--overwrite`.
 
+- An `.obj` is read with Y pointing up, the way Blender writes it.
 - You still bump into the donor's shape, because its collision stays.
 - From far away you see the donor's own low-detail versions.
 - A model with holes or hollows can show a folded triangle.
+
+To keep the game's prop and add yours next to it under a new name, see [Add a new prop](new-prop.md).
 
 ## A whole ped
 
