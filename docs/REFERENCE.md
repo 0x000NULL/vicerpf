@@ -108,7 +108,8 @@ WebAssembly build of vicerpf-core decodes them; nothing is uploaded. See web/REA
 
 `vicerpf gui <game folder>` opens a window (the system WebView: WebView2 on Windows, WKWebView on macOS;
 the web browser on Linux, or with `--browser`; `--work <folder>` says where staged changes are kept) for the whole package: archives as folders, the
-texture stores beside them (`data/ttdb/**/*.ttpf`) at their places in the game folder, search by name or
+texture stores beside them (`data/ttdb/**/*.ttpf`) at their places in the game folder, search by name, by a
+texture's hash (8 or more of its hex digits, `0x` or not: the store it is in opens with that texture shown) or
 (**Text**, with the full-text index of `vicerpf search`) by the text inside entries, each hit with the line
 that matched, and a preview of each entry: texture dictionaries and stores as a grid of images (BC6H and the
 float formats at an exposure an **Exposure** slider sets, -8 to +8 stops, tone mapped x / (1 + x)), sounds with

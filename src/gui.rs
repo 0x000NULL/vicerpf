@@ -91,6 +91,8 @@ struct App<'a> {
     /// the texture stores of the game folder, and the one whose tables were read last
     stores: Vec<PathBuf>,
     store: Mutex<Option<(usize, Arc<ttpf::Store>)>>,
+    /// every texture hash of the stores, with its store: read by the first search for one
+    hashes: OnceLock<Vec<(u64, usize)>>,
     /// the port served on, the token of this run, and the page with the token in it
     port: u16,
     token: String,
@@ -457,10 +459,26 @@ impl App<'_> {
         Ok(json!(items))
     }
 
+    /// The textures of the stores whose hash has the hex digits `q` in it (8 or more, with or without `0x`), each with its store.
+    fn textures_by_hash(&self, q: &str) -> Vec<(String, usize)> {
+        let q = q.strip_prefix("0x").unwrap_or(q);
+        if q.len() < 8 || !q.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Vec::new();
+        }
+        // a store that does not read is left out here: it says why when it is opened
+        let all = self.hashes.get_or_init(|| self.stores.iter().enumerate().filter_map(|(i, p)| Some((i, ttpf::Store::open(p).ok()?))).flat_map(|(i, st)| st.textures.iter().map(|t| (t.hash, i)).collect::<Vec<_>>()).collect());
+        all.iter().map(|&(h, i)| (format!("{h:016x}"), i)).filter(|(h, _)| h.contains(q)).take(500).collect()
+    }
+
+    /// The entries with `q` in their name; before them the stores of the textures with `q` in their hash, each with that hash.
     fn find(&self, q: &str) -> Value {
         let tree = self.tree();
         let q = q.to_ascii_lowercase();
-        let mut out = Vec::new();
+        let mut out: Vec<Value> = self
+            .textures_by_hash(&q)
+            .into_iter()
+            .map(|(h, i)| json!({ "path": format!("/{}", store_path(&self.game, &self.stores[i])), "dir": false, "store": true, "texture": h }))
+            .collect();
         let mut stack = vec![(0usize, String::new())];
         while let Some((n, path)) = stack.pop() {
             if let Node::Dir(c) = &tree.nodes[n] {
@@ -488,7 +506,7 @@ impl App<'_> {
                 (None, None) => format!("{h:016x}"),
             };
             let file = |h: u64| crate::texlabels::stem(h, self.ctx().names.get(h));
-            let textures: Vec<Value> = st.textures.iter().enumerate().map(|(i, t)| json!({ "i": i, "name": name(t.hash), "file": file(t.hash), "w": t.width, "h": t.height, "dxgi": t.dxgi, "levels": t.mips })).collect();
+            let textures: Vec<Value> = st.textures.iter().enumerate().map(|(i, t)| json!({ "i": i, "name": name(t.hash), "file": file(t.hash), "hash": format!("{:016x}", t.hash), "w": t.width, "h": t.height, "dxgi": t.dxgi, "levels": t.mips })).collect();
             return Ok(json!({ "path": p, "size": size, "kind": "textures", "what": "texture store", "textures": textures }));
         }
         let d = self.bytes(p)?;
@@ -1494,11 +1512,15 @@ fn stores_in(game: &Path) -> Result<Vec<PathBuf>> {
     Ok(stores)
 }
 
+/// A texture store's path in the tree.
+fn store_path(game: &Path, store: &Path) -> String {
+    store.strip_prefix(game).unwrap_or(store).to_string_lossy().replace('\\', "/")
+}
+
 /// Puts the texture stores into the tree, at their paths in the game folder.
 fn add_stores(tree: &mut Tree, game: &Path, stores: &[PathBuf]) -> Result<()> {
     for (i, p) in stores.iter().enumerate() {
-        let rel = p.strip_prefix(game).unwrap_or(p).to_string_lossy().replace('\\', "/");
-        tree.add(&rel, STORE, i, p.metadata()?.len());
+        tree.add(&store_path(game, p), STORE, i, p.metadata()?.len());
     }
     Ok(())
 }
@@ -1780,7 +1802,7 @@ pub fn run(ctx: &Ctx, game: &Path, exe: &Path, names: Option<PathBuf>, first: bo
     let port = listener.local_addr()?.port();
     let token = new_token();
     let page = PAGE.replace("__TOKEN__", &token);
-    let app = App { ctx, game: game.to_path_buf(), exe: exe.to_path_buf(), names, jobs: Default::default(), tree, work, launcher: std::sync::RwLock::new(launcher), asks: !serves, dict: convert::dictionary(ctx, exe), cache: Mutex::new(Vec::new()), stores, store: Mutex::new(None), port, token, page, install: Default::default(), showing: Default::default(), fresh: OnceLock::new(), staging: Default::default(), closing: Default::default(), credits: credits(), gta5: Default::default() };
+    let app = App { ctx, game: game.to_path_buf(), exe: exe.to_path_buf(), names, jobs: Default::default(), tree, work, launcher: std::sync::RwLock::new(launcher), asks: !serves, dict: convert::dictionary(ctx, exe), cache: Mutex::new(Vec::new()), stores, store: Mutex::new(None), hashes: OnceLock::new(), port, token, page, install: Default::default(), showing: Default::default(), fresh: OnceLock::new(), staging: Default::default(), closing: Default::default(), credits: credits(), gta5: Default::default() };
     let _ = changes.set(app.changes());
     if first && (app.ctx.names.len() == 0 || app.list_path().is_some_and(|p| p.is_file() && Names::part(&p).is_some())) {
         // the window works without it, and says why there are no names
@@ -2307,7 +2329,7 @@ mod tests {
         let zip = std::fs::read(&z).unwrap();
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
-        let app = App { ctx: &ctx, game, exe: PathBuf::new(), names: None, jobs: Default::default(), tree: Tree::from_archives(&ctx, Vec::new()), work: dir.0.join("work"), launcher: std::sync::RwLock::new(Launcher::open(Some(root.clone()), None, None, &|_| None).unwrap()), asks: true, dict: HashMap::new(), cache: Mutex::new(Vec::new()), stores: Vec::new(), store: Mutex::new(None), port, token: "t0".into(), page: String::new(), install: Default::default(), showing: Default::default(), fresh: OnceLock::new(), staging: Default::default(), closing: Default::default(), credits: HashMap::new(), gta5: Default::default() };
+        let app = App { ctx: &ctx, game, exe: PathBuf::new(), names: None, jobs: Default::default(), tree: Tree::from_archives(&ctx, Vec::new()), work: dir.0.join("work"), launcher: std::sync::RwLock::new(Launcher::open(Some(root.clone()), None, None, &|_| None).unwrap()), asks: true, dict: HashMap::new(), cache: Mutex::new(Vec::new()), stores: Vec::new(), store: Mutex::new(None), hashes: OnceLock::new(), port, token: "t0".into(), page: String::new(), install: Default::default(), showing: Default::default(), fresh: OnceLock::new(), staging: Default::default(), closing: Default::default(), credits: HashMap::new(), gta5: Default::default() };
         let hex = |p: &Path| p.to_str().unwrap().bytes().map(|b| format!("%{b:02X}")).collect::<String>();
         let (shown, other) = (format!("&root={}", hex(&root)), format!("&root={}", hex(&dir.0.join("other"))));
         // the answer to a request that declares the whole zip and sends `body`, and how `handle` ended. `ends`: nothing more is sent
@@ -2734,6 +2756,35 @@ mod tests {
         }
     }
 
+    /// A hash, or 8 and more of its digits, finds the store its texture is in, before the entries with it in their name;
+    /// fewer digits, and what is no hash, look at names only.
+    #[test]
+    fn a_texture_hash_finds_its_store() {
+        let ctx = no_game();
+        let dir = vicerpf_core::temp::folder("texture-hash").unwrap();
+        let (mut app, _) = window_on(&ctx, &dir, vec![]);
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        ttpf::tests::store(&dir.join("data/s.ttpf"));
+        std::fs::write(dir.join("broken.ttpf"), b"no store").unwrap();
+        app.game = dir.to_path_buf();
+        app.stores = vec![dir.join("broken.ttpf"), dir.join("data/s.ttpf")];
+        let (game, stores) = (app.game.clone(), app.stores.clone());
+        add_stores(&mut app.tree, &game, &stores).unwrap();
+        let hashes: Vec<String> = ttpf::Store::open(&stores[1]).unwrap().textures.iter().map(|t| format!("{:016x}", t.hash)).collect();
+        assert_eq!(hashes.len(), 2);
+        for h in &hashes {
+            let want = json!([{ "path": "/data/s.ttpf", "dir": false, "store": true, "texture": h }]);
+            for q in [h.clone(), format!("0x{h}"), format!("0X{}", h.to_uppercase()), h[6..].to_string()] {
+                assert_eq!(app.find(&q), want, "{q}");
+            }
+        }
+        for q in ["0000001", "0x0000001", "ffffffffffffffff", "00000000000000001", "0000000g"] {
+            assert_eq!(app.find(q), json!([]), "{q}");
+        }
+        assert_eq!(app.find("s.ttpf"), json!([{ "path": "/data/s.ttpf", "dir": false, "store": true }]));
+        assert_eq!(app.info("/data/s.ttpf").unwrap()["textures"][0]["hash"], json!(hashes[0]));
+    }
+
     /// Not a test of its own: the server that the next one starts as a program, in the folder VICERPF_TEST_SERVE.
     #[test]
     #[ignore = "started by a_server_outlives_the_program_that_started_it"]
@@ -3048,6 +3099,7 @@ mod tests {
             cache: Default::default(),
             stores: Vec::new(),
             store: Default::default(),
+            hashes: OnceLock::new(),
             port: 0,
             token: String::new(),
             page: String::new(),

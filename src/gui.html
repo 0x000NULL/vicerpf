@@ -126,7 +126,7 @@
 <header>
   <b>vicerpf</b>
   <select id="qmode" title="Search entry names, or the text inside entries (the full-text index)"><option value="names">Names</option><option value="text">Text</option></select>
-  <input id="q" placeholder="Search entries (name contains)…" autocomplete="off">
+  <input id="q" placeholder="Search entries (name contains), or a texture's hash…" autocomplete="off">
   <button id="g5-btn" class="primary">Add a GTA V mod</button>
   <button id="changes-btn">Changes <span id="nstaged">0</span></button>
   <button id="tools-btn">Tools</button>
@@ -240,8 +240,17 @@ const runSearch = () => {
     if (!q) return loadRoot();
     if ($('#qmode').value === 'text') return textSearch(q);
     const hits = await (await api('/api/find?q=' + enc(q))).json();
+    if ($('#q').value.trim() !== q) return;   // more was typed while this one was looked for
     const tree = $('#tree'); tree.innerHTML = '';
     for (const h of hits) {
+      if (h.texture) {   // a texture of a store: the store opens with only that one shown
+        const d = document.createElement('div');
+        d.className = 'row hit'; d.style.display = 'block';
+        d.innerHTML = `<div>${esc(h.path.slice(1))}</div><div class="ln">texture ${h.texture}</div>`;
+        d.onclick = () => select(d, h.path, h.texture);
+        tree.append(d);
+        continue;
+      }
       const r = rowFor(h.path.slice(1), h.path, h.dir, 0, '', h.store);
       r.onclick = () => h.dir ? expand(r, h.path, 0) : select(r, h.path);
       tree.append(r);
@@ -250,7 +259,7 @@ const runSearch = () => {
   }, 250);
 };
 $('#q').addEventListener('input', runSearch);
-$('#qmode').onchange = () => { $('#q').placeholder = $('#qmode').value === 'text' ? 'Search the text inside entries (words, "a phrase")…' : 'Search entries (name contains)…'; runSearch(); };
+$('#qmode').onchange = () => { $('#q').placeholder = $('#qmode').value === 'text' ? 'Search the text inside entries (words, "a phrase")…' : 'Search entries (name contains), or a texture\'s hash…'; runSearch(); };
 // the full-text index (vicerpf search): each hit with the line that matched; without an index, the job that builds it
 async function textSearch(q) {
   const tree = $('#tree');
@@ -829,7 +838,8 @@ $('#diff').onclick = () => {
 };
 
 // ---- entry view ----
-async function select(row, path) {
+// `only`: what the filter of its textures starts with
+async function select(row, path, only = '') {
   document.querySelectorAll('.row.sel').forEach(r => r.classList.remove('sel'));
   row.classList.add('sel'); selected = path;
   history.replaceState(null, '', '#' + path);
@@ -842,6 +852,7 @@ async function select(row, path) {
     return;
   }
   if (selected !== path) return;
+  info.only = only;
   const name = path.split('/').pop();
   const store = info.what === 'texture store';   // its bytes are not served and it is not replaced whole: no Extract, Hex, Replace or drop zone
   const kinds = { xml: 'game data', table: 'text table', textures: 'texture dictionary', audio: 'audio (AWC)', model: 'model', text: 'text', binary: 'binary' };
@@ -887,11 +898,11 @@ async function showPreview(path, info, pane) {
     const hdr = t => [95, 96, 10, 34, 41, 54].includes(t.dxgi) && !rep(t);
     const src = (t, ev) => u('/api/tex?p=' + enc(path) + '&i=' + t.i + (rep(t) ? '&staged=' + Date.now() : '') + (hdr(t) ? '&ev=' + ev : ''));
     const anyHdr = info.textures.some(hdr);
-    pane.innerHTML = `${anyHdr ? '<div class="meta">Exposure <input id="ev" type="range" min="-8" max="8" step="0.5" value="0"> <span id="evn">0</span> stops (HDR textures)</div>' : ''}<div class="grid">${info.textures.map(t => `
+    pane.innerHTML = `${info.textures.length > 1 ? `<div class="bar"><input id="xf" placeholder="Filter ${info.textures.length} textures by name${info.textures[0].hash ? ' or hash' : ''}…" style="flex:1"></div><div class="meta" id="xfn" hidden></div>` : ''}${anyHdr ? '<div class="meta">Exposure <input id="ev" type="range" min="-8" max="8" step="0.5" value="0"> <span id="evn">0</span> stops (HDR textures)</div>' : ''}<div class="grid">${info.textures.map(t => `
       <div class="card" data-i="${t.i}">
         <img loading="lazy" src="${src(t, 0)}" alt="">
         <div class="n">${esc(t.name)}</div>
-        <div class="d">${t.w}×${t.h} · DXGI ${t.dxgi} · ${t.levels} mip${t.levels > 1 ? 's' : ''}${rep(t) ? ' · <span class="staged">replaced</span>' : ''}</div>
+        <div class="d">${t.w}×${t.h} · DXGI ${t.dxgi} · ${t.levels} mip${t.levels > 1 ? 's' : ''}${t.hash && !t.name.includes(t.hash) ? ' · ' + t.hash : ''}${rep(t) ? ' · <span class="staged">replaced</span>' : ''}</div>
         <div class="acts"><a href="${u('/api/tex?p=' + enc(path) + '&i=' + t.i)}" download="${esc(t.file)}.png"><button>PNG</button></a><button class="rep">Replace…</button></div>
       </div>`).join('')}</div>`;
     pane.querySelectorAll('.card').forEach(c => {
@@ -901,6 +912,21 @@ async function showPreview(path, info, pane) {
       c.querySelector('.rep').onclick = () => pick('.png,.dds,image/png', go);
       dropTarget(c, go);
     });
+    const xf = pane.querySelector('#xf');
+    if (xf) {
+      const show = () => {
+        info.only = xf.value;   // a replaced texture draws the pane again: it keeps the filter
+        const q = xf.value.trim().toLowerCase(), h = q.replace(/^0x/, '');
+        let n = 0;
+        pane.querySelectorAll('.card').forEach(c => {
+          const t = info.textures[c.dataset.i], on = !h || t.name.toLowerCase().includes(q) || t.file.toLowerCase().includes(q) || (t.hash ?? t.name.toLowerCase()).includes(h);
+          c.style.display = on ? '' : 'none'; n += on;
+        });
+        const said = pane.querySelector('#xfn');
+        said.hidden = !h; said.textContent = n ? `${n} of ${info.textures.length} textures` : `No texture here has that in its name${info.textures[0].hash ? ' or hash' : ''}.`;
+      };
+      xf.value = info.only ?? ''; xf.oninput = show; show();
+    }
     if (anyHdr) pane.querySelector('#ev').onchange = e => {
       pane.querySelector('#evn').textContent = e.target.value;
       pane.querySelectorAll('.card').forEach(c => { const t = info.textures[c.dataset.i]; if (hdr(t)) c.querySelector('img').src = src(t, e.target.value); });
