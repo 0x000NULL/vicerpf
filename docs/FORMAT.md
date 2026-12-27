@@ -540,6 +540,10 @@ the GROUP_DEFAULT change set runs all the same. Seen in the game: a pack of our 
 archive of its own named in its change set, and a prop from it. Adding an archive inside one of the game's top archives and
 naming it in a change set there (a `.patch.json` that adds an `<Item>`) has not been seen to draw.
 
+**Careful with a pack of your own in the second set:** one person's game stopped when the session started, on VODKA 0.9.2
+on Linux with vicerpf 0.16.0. We don't know the cause yet ([#19](https://github.com/0x000NULL/vicerpf/issues/19)). To undo
+it, take your `appdata0.rpf/install.dat` change out of the mods folder.
+
 ## Weapons (found in the game's files)
 
 packs.rpf's `packs/base/data/weapons/weapon_metadata.rpf` holds a folder for each of 112 weapons (and `_common`),
