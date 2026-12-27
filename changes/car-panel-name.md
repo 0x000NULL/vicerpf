@@ -1,1 +1,0 @@
-An add-on car's shown name is now also under the label its own record names. Before, that label had no text, and the panel over the map showed only the car's maker. Copy or convert the car again to get it.
