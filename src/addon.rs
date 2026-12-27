@@ -560,6 +560,7 @@ pub fn run(ctx: &Ctx, root: &Path, ask: &Ask) -> Result<Option<carbody::Came>> {
     let game = newcar::start(ctx, root, new, ask.installed, ask.out)?;
     let mut donor = game.donor(ask.to)?;
     let (mut looks, mut unmade, mut from) = (Vec::new(), Vec::new(), Vec::new());
+    let mut folded = (0, 0);
     if let Some(dir) = ask.body {
         (donor.models, from) = body(dir, &[new, &s.model, &donor.name], &donor.models)?;
         for ((_, d), p) in donor.models.iter().zip(&from) {
@@ -575,7 +576,7 @@ pub fn run(ctx: &Ctx, root: &Path, ask: &Ask) -> Result<Option<carbody::Came>> {
         let made = carbody::make(&ctx.exe, &yft, hi.as_deref(), &donor.name, root)
             .map_err(|e| anyhow::anyhow!("the car's body could not be converted: {e:#}. With --body you can give models you converted yourself"))?;
         donor.models = bodies(made.files, &donor.models)?;
-        (looks, unmade, came) = (made.looks, made.left, Some(made.came));
+        (looks, unmade, folded, came) = (made.looks, made.left, made.folded, Some(made.came));
         from = std::iter::once(yft).chain(hi).collect();
     }
     let p = newcar::package(&donor, new, ask.shown.unwrap_or(new), Some(&own))?;
@@ -585,7 +586,7 @@ pub fn run(ctx: &Ctx, root: &Path, ask: &Ask) -> Result<Option<carbody::Came>> {
     if ctx.json {
         let set = |l: &[(String, String)]| l.iter().map(|(f, v)| json!({ "field": f, "value": v })).collect::<Vec<_>>();
         let mut j = p.json(ask.out, &donor.name);
-        j["gta5"] = json!({ "car": s.model, "only_body": s.vehicles.is_none(), "set": set(&v.done), "handling": set(handled), "left_out": left().map(|(f, w)| json!({ "field": f, "why": w })).collect::<Vec<_>>(), "donor_or_none": rest(&donor.name, v.bike), "unread": s.unread, "body": from, "will_look_wrong": looks });
+        j["gta5"] = json!({ "car": s.model, "only_body": s.vehicles.is_none(), "set": set(&v.done), "handling": set(handled), "left_out": left().map(|(f, w)| json!({ "field": f, "why": w })).collect::<Vec<_>>(), "donor_or_none": rest(&donor.name, v.bike), "unread": s.unread, "body": from, "will_look_wrong": looks, "only_folded": { "parts": folded.0, "vertices": folded.1 } });
         println!("{j}");
         return Ok(came);
     }
@@ -602,6 +603,9 @@ pub fn run(ctx: &Ctx, root: &Path, ask: &Ask) -> Result<Option<carbody::Came>> {
     println!("body: {}", from.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", "));
     for l in &looks {
         println!("will look wrong: {l}");
+    }
+    if let Some(l) = carbody::kept(folded) {
+        println!("{l}");
     }
     for f in &s.unread {
         println!("not readable, so skipped: {f}");

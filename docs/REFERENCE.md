@@ -1839,8 +1839,10 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   the closest lamp on its side: a brake or reverse light on a tail lamp, a front turn signal on a head lamp. One in the
   middle stays where the donor has it, and it names those. This has not been tried in the game yet.
 - The paint, trim, glass and lamps go into geometries of the donor that have the same job. The donor's other geometries
-  are folded away. Its materials and the look of its wheels stay. So do its bones and collision, except those that move
-  with the wheels, the hinges, the lamps and the number plates.
+  don't draw. Each keeps one flat triangle. One that can't be written that way keeps all its vertices, folded flat. The
+  line `only folded flat` says how many did. This has not been tried in the game yet. The donor's materials and the look
+  of its wheels stay. So do its bones and collision, except those that move with the wheels, the hinges, the lamps and
+  the number plates.
 - The number plates are the game's own. The game hangs them on two of the donor's bones, `plate_r` and `plate_f`, so these
   go where the car has its own plates. The small box each plate has in the collision goes with it, and so do the lamps of
   the rear one. At an end where the car has no plate, it goes straight in or out until it is on the body. On a bike that
@@ -1884,7 +1886,8 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   glass and the lamps. The 160 largest far files of stock cars have up to 14,828. What is over that is made with fewer
   triangles, so small parts look rough from far away. The command says how many are left. A part that fits is not
   changed, and neither are models you give `gta5 addon` with `--body`. Two cars looked right in the game from 80 m, but they are small in those pictures.
-- `--json` gives the same: the fit, every geometry written, what is left out and what will look wrong.
+- `--json` gives the same: the fit, every geometry written, what is left out, what will look wrong and what is only
+  folded flat.
 
 `vicerpf gta5 prop bridge.ydr --game <game folder> --into levels.rpf/<path>/<prop>.zdr -o <mod folder>` puts the shape
 of a static GTA V model in the place of a GTA VI prop. Every copy of that prop on the map gets the new shape. Tried in

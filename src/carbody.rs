@@ -2,8 +2,8 @@
 //!
 //! `yft.rs` reads the car and `carwrite.rs` writes the meshes. This file decides what goes where: the size and place of
 //! the car, the donor's bone for each of its bones, and the donor's geometry for its paint, trim, glass and lamps. The
-//! donor keeps its materials, its other bones and the collision of its body. Its geometries that got nothing are folded
-//! away in place. `carwheels.rs` puts its wheels where the car has them, in the car's sizes.
+//! donor keeps its materials, its other bones and the collision of its body. Its geometries that got nothing keep
+//! one flat triangle. `carwheels.rs` puts its wheels where the car has them, in the car's sizes.
 
 use crate::carplates::{self, joined, Triangle};
 use crate::carwrite::{self, Mesh, Nearest, Place, Vertex};
@@ -1071,6 +1071,8 @@ struct Level {
     extras: [BTreeSet<String>; 4],
     /// Triangles of lamps that are with the glass.
     clear: usize,
+    /// Geometries that don't draw and still have all their vertices, and how many those have.
+    full: (usize, usize),
 }
 
 /// How far in front of the car's lamps the covers go, in metres.
@@ -1307,9 +1309,63 @@ fn fill(blocks: &mut Vec<u8>, virt: usize, slot: &Slot, tinted: &[u8], jobs: &[C
         }
     }
     let keep: Vec<At> = out.puts.iter().map(|p| p.at).collect();
+    out.full = empty(&mut new, virt, slot.level, &keep)?;
     fold(&mut new, virt, slot.level, &keep)?;
     *blocks = new;
     Ok(())
+}
+
+/// Leaves one triangle of the geometries that are not in `keep`. The game may still go through the vertices and meshlets of
+/// one that is only folded. One that can't be written stays as it is. Gives how many did, and their vertices.
+fn empty(blocks: &mut Vec<u8>, virt: usize, level: usize, keep: &[At]) -> Result<(usize, usize)> {
+    let mut full = (0, 0);
+    let counts: Vec<usize> = {
+        let r = R { d: blocks, virt };
+        models(&r, level)?.into_iter().map(|m| Ok(r.u16(m + 0x36)? as usize)).collect::<Result<_>>()?
+    };
+    for at in counts.iter().enumerate().flat_map(|(m, &n)| (0..n).map(move |g| (m, g))).filter(|at| !keep.contains(at)) {
+        let (mesh, vertices) = {
+            let r = R { d: blocks, virt };
+            let g = geometry(&r, level, at)?;
+            let decl = r.v(g + 8).and_then(|vb| r.v(vb + 0x40)).with_context(|| format!("geometry {level}-{}-{} of the donor has no vertices", at.0, at.1))?;
+            let vertices = (r.u32(decl + 0x138)? >> 10) as usize;
+            if vertices <= 3 {
+                continue;
+            }
+            (one_triangle(&r, g, &bones(&r)?), vertices)
+        };
+        let written = mesh.and_then(|m| carwrite::write(blocks, virt, Place { level, model: at.0, geometry: at.1 }, &m, false).ok());
+        match written {
+            Some(b) => *blocks = b,
+            None => full = (full.0 + 1, full.1 + vertices),
+        }
+    }
+    Ok(full)
+}
+
+/// The first triangle of the geometry at `g` that has an area, on one bone. None when it has none.
+fn one_triangle(r: &R, g: usize, bones: &[Bone]) -> Option<Mesh> {
+    let own = model::geometry(r, g, 0).ok()?;
+    let place = |v: u32| own.positions.get(v as usize).map(|p| p.map(f64::from));
+    let t = own.indices.chunks_exact(3).find(|t| {
+        let [Some(a), Some(b), Some(c)] = [place(t[0]), place(t[1]), place(t[2])] else { return false };
+        long(cross(sub(b, a), sub(c, a))) > 1e-9
+    })?;
+    // the name is only needed where each vertex has its own bone
+    let bone = match own.joints.is_empty() || carwrite::whole_bone(r, g).is_some() {
+        true => None,
+        false => Some(bones.get(heaviest(&own, t[0] as usize))?.name.clone()),
+    };
+    let vertices = t.iter().map(|&v| Some(Vertex {
+        position: place(v)?,
+        normal: own.normals.get(v as usize)?.map(f64::from),
+        tangent: [1.0, 0.0, 0.0, 1.0],
+        uv: [None; 4],
+        colours: [None; 2],
+        like: Some(v as usize),
+        bone: bone.clone(),
+    })).collect::<Option<_>>()?;
+    Some(Mesh { vertices, triangles: vec![[0, 1, 2]] })
 }
 
 /// Folds every triangle of the geometries that are not in `keep` onto one corner, so that they don't draw.
@@ -2096,6 +2152,8 @@ pub struct Made {
     pub files: Vec<(&'static str, Vec<u8>)>,
     pub looks: Vec<String>,
     pub left: Vec<(String, String)>,
+    /// the donor's parts that don't draw and keep their vertices, and how many those have
+    pub folded: (usize, usize),
     pub came: Came,
 }
 
@@ -2106,6 +2164,17 @@ pub struct Came {
     pub size: f64,
     /// the part of its triangles there was no room for, seen from close up: 0.0 for none
     pub lost: f64,
+}
+
+/// The donor's parts in all levels that don't draw and keep their vertices, and how many those have.
+fn folded(levels: &[Level]) -> (usize, usize) {
+    levels.iter().fold((0, 0), |n, l| (n.0 + l.full.0, n.1 + l.full.1))
+}
+
+/// The line about them, None when there are none.
+pub fn kept((parts, vertices): (usize, usize)) -> Option<String> {
+    let s = if parts == 1 { "" } else { "s" };
+    (parts > 0).then(|| format!("only folded flat: {parts} part{s} of the donor that you don't see, with {vertices} vertices"))
 }
 
 /// The part of the closest level's triangles there was no room for.
@@ -2120,7 +2189,7 @@ pub fn make(exe: &Exe, yft: &Path, hi: Option<&Path>, donor: &str, game: &Path) 
     let done = convert(&car, more.as_ref(), donor, stock(exe, game, donor)?).with_context(|| yft.display().to_string())?;
     let (looks, left) = (looks(donor, &done, false), left(&car, more.as_ref(), donor, &done));
     let came = Came { size: done.fit.scale, lost: lost(&done.levels) };
-    Ok(Made { came, files: ENDS.into_iter().zip(done.files).collect(), looks, left })
+    Ok(Made { came, folded: folded(&done.levels), files: ENDS.into_iter().zip(done.files).collect(), looks, left })
 }
 
 /// `vicerpf gta5 body`: writes the three files, and says how well the car fits and what was left out.
@@ -2185,6 +2254,7 @@ pub fn print(exe: &Exe, yft: &Path, hi: Option<&Path>, donor: Option<&str>, game
             "plates": done.plates.moved.iter().flatten().map(|(n, by)| json!({"name": n, "moved": by})).collect::<Vec<_>>(),
             "files": list,
             "will_look_wrong": looks,
+            "only_folded": { "parts": folded(&done.levels).0, "vertices": folded(&done.levels).1 },
             "left_out": left.iter().map(|(n, w)| json!({"name": n, "why": w})).collect::<Vec<_>>(),
             "needs_metadata": name != donor.name,
         });
@@ -2204,6 +2274,7 @@ pub fn print(exe: &Exe, yft: &Path, hi: Option<&Path>, donor: Option<&str>, game
     }
     looks.iter().for_each(|l| println!("will look wrong: {l}"));
     left.iter().for_each(|(n, w)| println!("left out: {n}: {w}"));
+    kept(folded(&done.levels)).iter().for_each(|l| println!("{l}"));
     if name != donor.name {
         println!("the files have a new name, so the game needs metadata for {name}: vicerpf did not write any");
     }
@@ -2559,6 +2630,15 @@ mod tests {
         let done = Done { files: Vec::new(), spare: BTreeSet::new(), levels, fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new(), shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0, plates: bare(), lamps: dark() };
         let gone: Vec<String> = looks(named("double").unwrap(), &done, true).into_iter().filter(|l| l.starts_with("level ") && l.contains("has no")).collect();
         assert_eq!(gone, ["level 1 of double_mid has no glass: low of the original has none"]);
+    }
+
+    #[test]
+    fn parts_that_keep_their_vertices_are_counted() {
+        let levels = [(0, 0), (1, 224), (2, 300)].map(|full| Level { from: Some(0), full, ..Level::default() });
+        assert_eq!((folded(&levels), folded(&levels[..1])), ((3, 524), (0, 0)));
+        assert_eq!(kept((0, 0)), None);
+        assert_eq!(kept((1, 224)).unwrap(), "only folded flat: 1 part of the donor that you don't see, with 224 vertices");
+        assert_eq!(kept((3, 524)).unwrap(), "only folded flat: 3 parts of the donor that you don't see, with 524 vertices");
     }
 
     #[test]
@@ -3019,6 +3099,32 @@ mod tests {
         assert_eq!((level.written, level.puts.len(), level.left.len()), ([n, 0, 0, 0], 1, 0));
         let file = carwrite::to_sized(&blocks, JOINTED);
         read_back(&file, &[(&ONE, &level)]).unwrap();
+        // the donor's other geometry holds one flat triangle now, in one meshlet
+        let left = |d: &[u8]| {
+            let r = R { d, virt: JOINTED };
+            let g = geometry(&r, 0, (0, 0)).unwrap();
+            let (vb, mo) = (r.v(g + 8).unwrap(), r.v(g + 0x40).unwrap());
+            let vertices = r.u32(r.v(vb + 0x40).unwrap() + 0x138).unwrap() >> 10;
+            (vertices, r.u16(mo + 8).unwrap(), model::geometry(&r, g, 0).unwrap().indices)
+        };
+        let (vertices, _, indices) = left(&stock);
+        assert_eq!((vertices, indices.len()), (4, 6));
+        let (vertices, meshlets, indices) = left(&blocks);
+        assert_eq!((vertices, meshlets, indices.len()), (3, 1, 3));
+        assert!(indices.iter().all(|&i| i == indices[0]));
+        assert_eq!(level.full, (0, 0));
+        // one with a vertex stream the writer doesn't know is only folded, and that is counted
+        let mut odd = stock.clone();
+        let decl = {
+            let r = R { d: &odd, virt: JOINTED };
+            r.v(r.v(geometry(&r, 0, (0, 0)).unwrap() + 8).unwrap() + 0x40).unwrap()
+        };
+        odd[decl + 0xD0 + 2] = 4;
+        let mut kept = Level { from: Some(0), ..Level::default() };
+        fill(&mut odd, JOINTED, &ONE, &[], &[cut(vec![mesh.clone()], 0), Cut::default(), Cut::default(), Cut::default()], &mut kept).unwrap();
+        let (vertices, _, indices) = left(&odd);
+        assert_eq!((vertices, indices.len(), kept.full, kept.written), (4, 6, (1, 4), [n, 0, 0, 0]));
+        assert!(indices.iter().all(|&i| i == indices[0]));
         // nor is it with a vertex in another place, on another bone or with another normal, or a triangle turned over
         let changes: [(fn(&mut Mesh), &str); 4] = [
             (|m| m.vertices[3].position[0] += 0.01, "not where it was put"),
