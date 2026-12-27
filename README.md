@@ -205,8 +205,8 @@ one-run VIctory mod that dumped the decrypted tables I used to confirm it.
 Ask in the [Discord server](https://discord.gg/JMUHz5CDF3). If you're pretty sure it's a bug, open an
 [issue](https://github.com/0x000NULL/vicerpf/issues). For the mod loader, attach `mods\vicerpf_mods.log`.
 
-I use an AI coding agent for a lot of this project. Pull requests made with one are fine. Say
-so in the PR, and test it in the game first.
+Want to change something? [CONTRIBUTING.md](CONTRIBUTING.md) has the steps. You don't need the game. I use an AI coding
+agent for a lot of this project. Pull requests made with one are fine, just say so in the PR.
 
 ## How it's built
 
