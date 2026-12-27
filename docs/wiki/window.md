@@ -32,7 +32,7 @@ The box at the top searches the whole game. The drop-down next to it says what i
 
 | Pick | It finds |
 |---|---|
-| **Names** | Files with your word in the name |
+| **Names** | Files with your word in the name. A texture's hash, or 8 or more digits of it, finds the texture store it's in. |
 | **Text** | Files with your words inside, each with the line that matched. Put a phrase in quotes. |
 
 **Text** needs an index of the game. When it's missing, the window offers **Build the search index**. You do that once.
@@ -47,7 +47,7 @@ Click a file. The right side shows what it is and how big it is. The **Preview**
 
 | File | What you see |
 |---|---|
-| Texture dictionary or store | Every texture as a picture, with its name, size and format |
+| Texture dictionary or store | Every texture as a picture, with its name, size and format. A filter box finds one by name, and in a store by hash too. |
 | Sounds | One card for each sound, with a player when its format can play |
 | Text table | Every text with its label, and a filter box |
 | Data and menu files | XML |
