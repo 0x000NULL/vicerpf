@@ -1556,10 +1556,10 @@ fn lamp_places(lamps: &Soup) -> BTreeMap<&str, Vec<[f64; 3]>> {
         }
     }
     let middles = |triangles: Vec<Triangle>| {
-        // the triangles that have a corner in each cell
-        let mut cells: BTreeMap<[i64; 3], Vec<usize>> = BTreeMap::new();
+        // the corners in each cell, with their triangle
+        let mut cells: BTreeMap<[i64; 3], Vec<(usize, [f64; 3])>> = BTreeMap::new();
         for (i, t) in triangles.iter().enumerate() {
-            t.iter().for_each(|p| cells.entry(p.map(|c| (c / ONE_LAMP).floor() as i64)).or_default().push(i));
+            t.iter().for_each(|&p| cells.entry(p.map(|c| (c / ONE_LAMP).floor() as i64)).or_default().push((i, p)));
         }
         let (mut seen, mut pieces) = (vec![false; triangles.len()], Vec::new());
         for start in 0..triangles.len() {
@@ -1576,12 +1576,15 @@ fn lamp_places(lamps: &Soup) -> BTreeMap<&str, Vec<[f64; 3]>> {
                     let at = p.map(|c| (c / ONE_LAMP).floor() as i64);
                     for n in 0..27 {
                         let next = [at[0] + n % 3 - 1, at[1] + n / 3 % 3 - 1, at[2] + n / 9 - 1];
-                        // a cell is done once, as all of its triangles are seen after it
-                        for i in cells.remove(&next).unwrap_or_default() {
-                            if !std::mem::replace(&mut seen[i], true) {
+                        let Some(corners) = cells.get_mut(&next) else { continue };
+                        // going by the cells alone would join more on one side of the car than on the other
+                        corners.retain(|&(i, q)| {
+                            let close = long(sub(p, q)) <= ONE_LAMP;
+                            if close && !std::mem::replace(&mut seen[i], true) {
                                 open.push(i);
                             }
-                        }
+                            !close
+                        });
                     }
                 }
             }
@@ -2857,6 +2860,12 @@ mod tests {
         // two pieces that touch are one lamp
         let joined = lamps(&[("taillight_l", [0.5, 0.0, 0.0], 0.05), ("taillight_l", [0.6, 0.0, 0.0], 0.05)]);
         assert!(long(sub(lamp_places(&joined)["taillight_l"][0], [0.55, 0.0, 0.0])) < 1e-9);
+        // wherever they are on the car, 1.5 cm apart is one lamp and 3.6 cm is two
+        for step in -20..20 {
+            let at = step as f64 * 0.001 + 0.0005;
+            let pieces = |gap: f64| lamp_places(&lamps(&[("taillight_l", [at, 0.0, 0.0], 0.05), ("taillight_l", [at + 0.1 + gap, 0.0, 0.0], 0.05)]))["taillight_l"].len();
+            assert_eq!((pieces(0.015), pieces(0.036)), (1, 2), "{at}");
+        }
 
         let bones: HashMap<String, [f64; 3]> = [
             ("taillight_l", [-0.5, -2.3, 0.0]),
