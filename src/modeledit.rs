@@ -926,6 +926,7 @@ fn read_model(b: &[u8]) -> Result<Vec<[Corner; 3]>> {
         return Ok(out);
     }
     let text = std::str::from_utf8(b).context("neither a glTF binary nor an OBJ text file")?;
+    let text = text.trim_start_matches('\u{feff}'); // some Windows programs write this mark first, and the line after it would not be read
     let (mut v, mut vt, mut vn, mut out) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let nums = |w: &mut std::str::SplitWhitespace, n: usize, line: usize| -> Result<Vec<f32>> {
         let x: Vec<f32> = w.take(n).map(str::parse).collect::<std::result::Result<_, _>>().with_context(|| format!("OBJ line {line}: a number does not read"))?;
@@ -1353,6 +1354,14 @@ pub(crate) mod tests {
                           {"bufferView": 3, "componentType": 5125, "count": n, "type": "SCALAR"}]
         });
         Gltf { doc, bin }.to_glb().unwrap()
+    }
+
+    #[test]
+    fn an_obj_with_a_byte_order_mark_keeps_its_first_corner() {
+        let at = |b: &[u8]| -> Vec<[[f32; 3]; 3]> { model_triangles(b).unwrap().iter().map(|t| t.map(|c| c.pos)).collect() };
+        let plain = at(CUBE_OBJ.as_bytes());
+        assert_eq!(plain.len(), 12);
+        assert_eq!(at(format!("\u{feff}{CUBE_OBJ}").as_bytes()), plain);
     }
 
     /// The cube's 12 triangles land on the donor's first 12, corner for corner; every other vertex sits at the
