@@ -7671,6 +7671,25 @@ pub(crate) mod tests {
         }
     }
 
+    /// What an install of cars writes, byte for byte: a change of how other files go in leaves it as it is.
+    #[test]
+    fn a_car_install_writes_the_same_archives_as_before() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-samecars-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (ctx, g) = small_game(&dir, 1);
+        let root = dir.join("mods");
+        for c in ["one", "two"] {
+            install(&ctx, &g, &root, &a_car_mod(&dir, c), false).unwrap();
+        }
+        let of = |rel: &str| sha256(&std::fs::read(root.join("rpf").join(rel)).unwrap());
+        assert_eq!([modpack::CHANGES, modpack::SCRIPT, "data.rpf"].map(of), [
+            "aacf06b67a8db1d3aadac127d9446c25cc5ddff7720a674538800667443acf35",
+            "bc23bed1a285bc9b957329f2f63496be385474c743d3b12ae712e96187475fc7",
+            "ce1c8c3a778a08384d9c971bc439f82e262badedbc02c695933da1401422514e",
+        ]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Added cars go into a copy of the car lists in `script.rpf`, and the game's `packs.rpf` is left alone. A stop at any
     /// step of an install, a second car, an upgrade, an uninstall leaves a game that starts, and without the cars the
     /// folder is as it was.
