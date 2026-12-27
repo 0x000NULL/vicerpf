@@ -1,7 +1,7 @@
 //! Puts the wheels of a stock car of the game at other places, in other sizes. Each of a car's three files holds the
 //! place of a wheel in its bone, in the inverse binds, in the collision and in a point on the ground. The far file
 //! holds it once more in a table, in its crash cage and in its low wheels. All of them change together. The bones the game
-//! hangs its number plates on move the same way, and so do the hinges of its doors, bonnet and boot.
+//! hangs its number plates on move the same way, and so do the hinges of its doors, bonnet and boot, and its lamps.
 
 use crate::carbody::WHEELS;
 use crate::carplates::Hook;
@@ -109,6 +109,22 @@ pub(crate) fn hinge(files: &mut [(Vec<u8>, usize)], hinge: &Hinge) -> Result<f64
         let own = place_of(&file.bones[file.bone(hinge.name)?].world);
         ensure!(far(*first.get_or_insert(own), own) < 1e-5, "the donor's files do not have it at the same place");
         off = off.max(file.hinge(hinge)?);
+    }
+    Ok(off)
+}
+
+/// Moves the bones of lamps to other places in every file of a car, as the game has the light of a lamp at its bone. The
+/// `_glass` bone of a lamp goes with it, and all else that hangs on it stays. A file without one of the bones is left as it is
+/// there. After an error the files are no good any more. Says how far the crash cage is from the new place of a bone at most,
+/// in metres.
+pub(crate) fn lamps(files: &mut [(Vec<u8>, usize)], to: &[(String, [f64; 3])]) -> Result<f64> {
+    ensure!(to.iter().flat_map(|t| t.1).all(f64::is_finite), "a lamp's new place is not a number");
+    let mut off = 0.0f64;
+    for (d, virt) in files {
+        let mut file = File::new(d, *virt)?;
+        for (name, to) in to {
+            off = off.max(file.lamp(name, *to)?);
+        }
     }
     Ok(off)
 }
@@ -274,6 +290,21 @@ impl<'a> File<'a> {
         // the donor says which way it turns, so with its hinge at the other end it would open into the car
         ensure!(part.iter().zip(hinge.part).map(|(a, b)| a * b).sum::<f64>() > 0.0, "the original has its hinge at the other end");
         self.carry(&[(top, place_of(&self.bones[top].world), hinge.by)], &[(BTreeSet::from([top, own]).into_iter().collect(), hinge.by)], LONG)
+    }
+
+    /// Moves the bone of a lamp to `to`. On one of the game's cars a turn signal hangs on its glass, and not the other way round.
+    fn lamp(&mut self, name: &str, to: [f64; 3]) -> Result<f64> {
+        let Some(own) = self.bones.iter().position(|b| b.name == name) else { return Ok(0.0) };
+        let glass = |i: usize| self.bones[i].name.contains("glass");
+        let top = self.bones[own].parent.filter(|&p| glass(p)).unwrap_or(own);
+        ensure!(self.bones[top].parent.is_some(), "the donor's {name} is the whole car");
+        let by = sub(to, place_of(&self.bones[own].world));
+        if far(by, [0.0; 3]) < 1e-5 {
+            return Ok(0.0);
+        }
+        let with = |i: usize| i == top || i == own || glass(i) && self.bones[i].parent.is_some_and(|p| p == top || p == own);
+        let moved: Vec<usize> = (top..self.bones.len()).filter(|&i| with(i)).collect();
+        self.carry(&[(top, place_of(&self.bones[top].world), by)], &[(moved, by)], REACH)
     }
 
     /// Moves bones. Each of `tops` is a bone, its place and how far it goes, and `moved` has that bone and those under it that
@@ -1569,6 +1600,43 @@ pub(crate) mod tests {
         for n in (0..whole.len()).step_by(61) {
             let _ = plates(&mut [(whole[..n].to_vec(), n.min(JOINTED))], [by[0]; 2]);
         }
+    }
+
+    /// A car with lamps in place of its wheels. The turn signal hangs on its glass, and a plate on the brake lamp.
+    pub(crate) fn lit() -> (Vec<u8>, usize) {
+        made(&["chassis", "taillight_l", "taillight_l_glass", "indicator_rf_glass", "indicator_rf", "brakelight_l", "plate_r", "x", "y"])
+    }
+
+    #[test]
+    fn a_lamp_moves_with_its_glass_alone() {
+        let place = |d: &mut Vec<u8>, name: &str| {
+            let file = File::new(d, JOINTED).unwrap();
+            place_of(&file.bones[file.bone(name).unwrap()].world)
+        };
+        for (name, with) in [("taillight_l", &[1, 2][..]), ("indicator_rf", &[3, 4]), ("brakelight_l", &[5])] {
+            let (mut old, mut files) = (lit().0, [lit(), lit()]);
+            let by = [0.05, -0.1, 0.2];
+            let to = add(place(&mut old, name), by);
+            assert!(lamps(&mut files, &[(name.to_string(), to), ("no such lamp".to_string(), to)]).unwrap() < 1e-4);
+            assert!(files[0].0 == files[1].0);
+            let new = &mut files[0].0;
+            close(place(new, name), to);
+            assert!((0..2).all(|g| vertices(&old, g) == vertices(new, g)));
+            let (old, new) = (File::new(&mut old, JOINTED).unwrap(), File::new(new, JOINTED).unwrap());
+            assert!(new.gap(&(0..9).collect::<Vec<_>>()).unwrap() < 1e-5);
+            for i in 0..9 {
+                let went = if with.contains(&i) { by } else { [0.0; 3] };
+                close(place_of(&new.bones[i].world), add(place_of(&old.bones[i].world), went));
+                close(new.floats(TABLE + 0x30 * i + 0x10).unwrap(), add(old.floats(TABLE + 0x30 * i + 0x10).unwrap(), went));
+            }
+        }
+        // one that is there already changes nothing
+        let mut files = [lit()];
+        let own = place(&mut files[0].0, "taillight_l");
+        assert_eq!(lamps(&mut files, &[("taillight_l".to_string(), own)]).unwrap(), 0.0);
+        assert!(files[0].0 == lit().0);
+        assert!(format!("{:#}", lamps(&mut files, &[("taillight_l".to_string(), [f64::NAN; 3])]).unwrap_err()).contains("not a number"));
+        assert!(format!("{:#}", lamps(&mut files, &[("chassis".to_string(), [1.0; 3])]).unwrap_err()).contains("the whole car"));
     }
 
     /// A car with a door in place of its left front wheel, on the bone `sag`, and a bonnet in place of the right front one. A

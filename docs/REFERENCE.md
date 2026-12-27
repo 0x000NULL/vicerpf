@@ -1834,9 +1834,13 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   moves until it opens. The donor says which way each one opens, so when the car has a hinge at the other end, the donor's
   stays. The banshee's bonnet is one: its hinge is at the front. It says why for each one that stays, and how far off it
   is. What turns on a bike stays the donor's. This has not been tried in the game yet.
+- The game has the light of a lamp at the lamp's bone, so these bones go to the middle of the car's own lamps. When a lamp
+  has two pieces that don't touch, the bone goes on the larger one. A lamp of the donor that the car has none for goes on
+  the closest lamp on its side: a brake or reverse light on a tail lamp, a front turn signal on a head lamp. One in the
+  middle stays where the donor has it, and it names those. This has not been tried in the game yet.
 - The paint, trim, glass and lamps go into geometries of the donor that have the same job. The donor's other geometries
   are folded away. Its materials and the look of its wheels stay. So do its bones and collision, except those that move
-  with the wheels, the hinges and the number plates.
+  with the wheels, the hinges, the lamps and the number plates.
 - The number plates are the game's own. The game hangs them on two of the donor's bones, `plate_r` and `plate_f`, so these
   go where the car has its own plates. The small box each plate has in the collision goes with it, and so do the lamps of
   the rear one. At an end where the car has no plate, it goes straight in or out until it is on the body. On a bike that
@@ -1854,6 +1858,8 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   fit, they stay with the trim. This has not been tried in the game yet.
 - The trim, the glass and the lamps each take one spot of the donor's textures, so they have no pictures of their own.
   For glass and lamps it is the spot that covers the most of the donor's. Badges, decals and dials are left out.
+  In the second texture set, each lamp takes the spot of the donor's lamp on the same bone. Before this the tail lamps of
+  some cars were dim in the game. The new spot has not been tried there yet.
   The solid middle some rear lamps have goes with the trim, so it has the trim's colour and doesn't light up.
 - Each piece of trim that hangs together gets one panel number of the donor's trim, and never one the donor's paint
   uses more. With mixed numbers, seats and plate holders got patches in the colour of the body. The far file only
@@ -1870,6 +1876,9 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   triangles.
 - Trim, glass and lamps that don't fit are made with fewer triangles too. It says from how many to how many. That part
   gets a little rougher. What still doesn't fit is left out, and it says how much.
+- On a car, the paint, trim, glass and lamps of one level get at most 206,000 triangles together. What is over that comes
+  off the trim first and then the paint, and neither loses more than half this way. One car with about 290,000 had doors
+  that came apart in the game. We don't know yet if that was the reason, and the smaller one has not been tried.
 - A car with only one level uses it in every file where it fits.
 - The far file gets at most about 14,000 vertices: 12,000 for the paint, the trim and the wheels, and 1,000 each for the
   glass and the lamps. The 160 largest far files of stock cars have up to 14,828. What is over that is made with fewer
