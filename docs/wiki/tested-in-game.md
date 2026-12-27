@@ -4,7 +4,7 @@ What was tried in GTA VI itself, on Xbox build 1.0.2.1. If something isn't liste
 
 ## Every release
 
-Before a release goes out, the finished program does this twice under larp:
+Before a release goes out, the finished program does this under larp. Up to 0.16.0 it did it twice, for 0.17.0 once:
 
 1. `mod loader` puts the newest mod loader in an empty mods folder.
 2. `mod install` installs a mod with three changed billboard models from a `.zip`.
@@ -14,6 +14,7 @@ This has passed for every release since 0.5.0:
 
 | Version | Date | Mod loader |
 |---|---|---|
+| 0.17.0 | Dec 28 | v0.2.8 |
 | 0.16.0 | Dec 26 | v0.2.7 |
 | 0.15.0 | Dec 25 | v0.2.7 |
 | 0.14.0 | Dec 25 | v0.2.6 |
@@ -29,6 +30,8 @@ This has passed for every release since 0.5.0:
 | 0.7.0, 0.8.0 | Dec 19 | v0.2.2 |
 | 0.6.0 | Dec 18 | v0.2.1 |
 | 0.5.0 | Dec 18 | v0.2.0 |
+
+For 0.17.0 this was our own build of the released code. The game also started twice with an add-on car: once with a car that 0.16.0 had installed and 0.17.0 moved over to its new way, and once with the same car installed fresh with 0.17.0. Both times the car's name, texts and handling were right, and it drove. A damaged package was refused.
 
 For 0.16.0 this was a test build of that version. The game's pause menu and three of its tabs opened too, and the game closed cleanly both times.
 
@@ -74,6 +77,8 @@ For 0.16.0 this was a test build of that version. The game's pause menu and thre
 - A mod under darner, by us. One person told us their replaced speech plays there.
 - Mods on a PS5.
 - Whether a sound you add plays. Replaced ones do.
+- The edits that are new in 0.17.0: audio settings, navmeshes, motion matchers and the two `.zdatb` files.
+- A ped with a picture inside its `.ydd`.
 - The zion2 as the base for a car from GTA V.
 - `--gta5` for a map from GTA V.
 - The new parts for peds from GTA V, one by one: cut hair, clothes that go together, the mod's own bumps and shine, hands with the skin of the head, the cap's color behind its logo, and fewer triangles further away.
