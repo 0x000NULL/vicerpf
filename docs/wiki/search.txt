@@ -48,7 +48,7 @@ search.md | find grep index full text references who uses native calls
 compare-builds.md | update patch difference changelog new build
 scripts.md | decompile decompiler zscript asm ysc source code
 catalogues.md | weapon id vehicle spawn name ped clothing prop interior csv json spreadsheet
-convert.md | export png xml json ogg wav glb dds
+convert.md | export png xml json ogg wav glb dds navmesh navigation motion matching audio settings
 write-archives.md | replace add delete rename repack import new archive
 ai-agents.md | mcp server agent json
 verify-and-speed.md | corrupt damaged integrity check time slow fast
