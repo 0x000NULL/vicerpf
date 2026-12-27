@@ -2282,11 +2282,11 @@ vicerpf mod install <game folder> mycar
   Then it changes the one line of `common.rpf`'s `changesets/ccs_core_vehicle.meta` that names the game's own. `packs.rpf`
   (4.8 GB) stays as it is, and so does `levels.rpf`.
 - That can't be done when a mod or a game update has changed that line. `mod install` then says so and rebuilds the whole
-  `packs.rpf`, as it did up to 0.15.0. That needs about 6 GB of free disk. `mod pack`, and `mod live` into a folder without
+  `packs.rpf`, as it did up to 0.16.0. That needs about 6 GB of free disk. `mod pack`, and `mod live` into a folder without
   installed mods, always do it that way.
-- Cars that 0.15.0 or older installed move to the small way at the next `mod install`, `mod uninstall` or `mod redeploy`.
+- Cars that 0.16.0 or older installed move to the small way at the next `mod install`, `mod uninstall` or `mod redeploy`.
   vicerpf's own `packs.rpf` is removed from the mods folder then, unless another mod changes it.
-- Don't use an older vicerpf on that mods folder afterwards. `mod live` in 0.15.0 doesn't know the small way and can leave a
+- Don't use an older vicerpf on that mods folder afterwards. `mod live` in 0.16.0 and older doesn't know the small way and can leave a
   game that doesn't start. `mod redeploy` with this version puts it right.
 - `mod uninstall` of the last car stops with an error when another program has the mods folder's `common.rpf` open. The car
   stays installed. Close that program and try again.
