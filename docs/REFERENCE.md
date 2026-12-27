@@ -2578,8 +2578,9 @@ load order, on top of what the mods before did:
   its joaat), 64-bit hashes by the number their 16 digits make, lowest byte first. A key the map has already is refused, but
   where the map's own keys repeat, the new item goes after the equal ones. A map whose keys are not in order takes the item
   last. So does a map that the same patch file put in, and one whose items can not move one place on; `note:` with the file and the
-  keys says so for the second. After an `add`, pick items by key (`Item[Key='...']`), not by `[2]` or `[last()]`: they may be
-  one place on.
+  keys says so for the second. After an `add`, in this patch or a later mod's, pick items by key (`Item[Key='...']`), not by
+  `[2]` or `[last()]`: they may be one place on, and the change would go to another item. A `set` with
+  `expect` is refused when that item's value is another.
 - The XPath is a subset: `/a/b`, `//b`, `*`, and on a step `[2]`, `[last()]`, `[@k]`, `[@k='v']`, `[k]` (has
   that child), `[k='v']` (that child's text) and `[text()='v']`. A name or value can be written as `convert`
   shows it with names, or with the hash it has without them (`_0x1234ABCD`).
