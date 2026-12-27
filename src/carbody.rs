@@ -41,7 +41,7 @@ const MOST_VERTICES: usize = 65_000;
 const MOST_TRIANGLES: usize = 65_000;
 /// A job with more triangles than this is not made lighter, as that takes too long. What doesn't fit is left out.
 const MANY: usize = 1_000_000;
-/// The most triangles the jobs of one level get together, for a car and outside the far file. A car with about 290,000 of
+/// The most triangles the jobs of one level get together, for a car and outside the far file. A car with about 277,000 of
 /// them had doors that came apart in the game, and one with 205,195 was right. That this number is why is not proven.
 const MOST_LEVEL: usize = 206_000;
 /// The most vertices the far file gets: for the paint, the trim and the wheels together, and for the glass and the lamps

@@ -1877,7 +1877,7 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
 - Trim, glass and lamps that don't fit are made with fewer triangles too. It says from how many to how many. That part
   gets a little rougher. What still doesn't fit is left out, and it says how much.
 - On a car, the paint, trim, glass and lamps of one level get at most 206,000 triangles together. What is over that comes
-  off the trim first and then the paint, and neither loses more than half this way. One car with about 290,000 had doors
+  off the trim first and then the paint, and neither loses more than half this way. One car with about 277,000 had doors
   that came apart in the game. We don't know yet if that was the reason, and the smaller one has not been tried.
 - A car with only one level uses it in every file where it fits.
 - The far file gets at most about 14,000 vertices: 12,000 for the paint, the trim and the wheels, and 1,000 each for the
