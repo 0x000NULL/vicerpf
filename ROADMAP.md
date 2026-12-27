@@ -1,8 +1,8 @@
 # Roadmap
 
-This is where vicerpf is going, in rough order. There are no dates. A release ships when its parts pass the
-tests, and anything that changes the game's files has to load in the game first. The release notes say what each
-release has and what was checked in the game.
+This is where vicerpf is going, in rough order. There are no dates. A release ships when its tests
+pass and a test build has run in the game. The release notes say what each release has and what was checked in the
+game. The docs say what hasn't been tried there yet.
 
 ## Now
 
