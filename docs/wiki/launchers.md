@@ -44,7 +44,7 @@ If yours isn't in the table, look on its page for where its mods folder is. Then
 vicerpf gui "D:\Games\GTA6" --mods "D:\my-launcher\mods"
 ```
 
-The launcher has to load `.dll` or `.asi` mods from that folder, because [the mod loader](mod-loader.md) is one. The loader has been run in the game under larp, VODKA and VIctory. Under Coroq only a loose file has been tried.
+The launcher has to load `.dll` or `.asi` mods from that folder, because [the mod loader](mod-loader.md) is one. The loader has been run in the game under larp, VODKA and VIctory. Under Coroq only one loose file and one rebuilt archive have been tried.
 
 ## Coroq
 
@@ -62,7 +62,11 @@ The steps in the **Mods** tab come from Coroq's own guide. We haven't tried them
 
 We tried the loader itself with Coroq 1.5.1 on December 25, 2026. We changed one height in the game's water file. The game opened the loose file and had the new height, with the loader alone and together with ViceHook. That was our own build of the same code, not the released file.
 
-We started Coroq directly and named the loader in its `COROQ_MODS` setting, so its own launcher hasn't been tried either. Rebuilt archives, archives a mod adds and mods made from GTA V files haven't been tried on Coroq.
+We started Coroq directly and named the loader in its `COROQ_MODS` setting, so its own launcher hasn't been tried either.
+
+On December 26 the game also read a rebuilt `data.rpf` on Coroq 1.5.1, with four changed texts. The new texts were in the game's memory, but nobody looked at them on the screen. That was a test build made on the way to 0.2.8. We haven't tried a rebuilt archive there with a released loader.
+
+Archives a mod adds and mods made from GTA V files haven't been tried on Coroq.
 
 ## You make a launcher
 

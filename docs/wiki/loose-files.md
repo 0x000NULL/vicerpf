@@ -28,6 +28,7 @@ You can also put files there yourself.
 | `story000\` and other pack names | Files of that pack. |
 | `stream\` | Models, textures, collision and map files, by file name only. |
 | `g\` | A whole file of the game folder, at its own path. |
+| `patch\` | A few new bytes for a file of the game folder. [How to make one](#change-a-few-bytes-in-a-very-large-file). |
 
 A model or texture in `stream\` needs the header the game expects. `vicerpf mod pack --loose` writes it. To take one out of the game with the header on, use `cat`:
 
@@ -39,11 +40,41 @@ vicerpf cat --loose "D:\Games\GTA6\textures.rpf\textures\ui\ui_pausemenu.rpf\pau
 
 A file in `stream\` with a name the game doesn't have is added under that name. A new car needs mod loader 0.2.6 or newer. With an older one the game leaves the car out.
 
+## Change a few bytes in a very large file
+
+`levels.rpf` is about 76 GB, so you don't want a second copy of it. Mod loader 0.2.8 and newer can put new bytes over a small part of a file like that while the game reads it. Nothing on disk changes. vicerpf 0.17.0 and newer get that loader.
+
+This is for people who already know which bytes to change. For any other mod, use `mod pack`.
+
+1. Get [makepatch.py](https://github.com/0x000NULL/vicerpf-modloader/blob/v0.2.8/tools/makepatch.py) from the mod loader's repo. It needs Python 3.
+2. Make the patch. This one puts the bytes of `new.bin` at byte 1000 of `levels.rpf`:
+
+   ```bat
+   python makepatch.py range "D:\Games\GTA6\levels.rpf" 1000 new.bin "%LOCALAPPDATA%\larp\mods\loose\mymod\patch\levels.rpf\mychange.bin"
+   ```
+
+3. Check that it fits your game file:
+
+   ```bat
+   python makepatch.py check "D:\Games\GTA6\levels.rpf" "%LOCALAPPDATA%\larp\mods\loose\mymod\patch\levels.rpf\mychange.bin"
+   ```
+
+4. Start the game and look in `vicerpf_mods.log`. It says `ready` for a patch the loader took, and `used` when the game read it.
+
+- The new bytes replace the old ones one for one. If they're part of a compressed file, the new block has to be exactly as long as the old one. [Patched ranges](https://github.com/0x000NULL/vicerpf-modloader#patched-ranges) says how to do that.
+- One patch can be 64 MB at most.
+- A patch made for other bytes, for example from before a game update, is left out. The log says why.
+- If two patches overlap, the mod whose folder name comes first wins.
+- A rebuilt file in `rpf\` or a whole one in `g\` replaces the game's file, so patches for that file do nothing.
+- Patches are read once, when the game starts.
+
+We changed the height of one water this way in the game, under larp. `makepatch.py` was changed after that, and the patches it makes now are only checked outside the game.
+
 ## While the game runs
 
 The loader watches the `loose` folder. If you change a file, it reads it again about a second later. The game sees the change the next time it opens that file. For this, the `loose` folder has to be there when the game starts, even if it's empty.
 
-Files in `stream\` are only read when the game starts.
+Files in `stream\` and `patch\` are only read when the game starts.
 
 ## Two mods with the same file
 

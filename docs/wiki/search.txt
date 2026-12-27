@@ -30,6 +30,7 @@ models.md#use-a-new-shape | fit donor custom own model replace
 animations.md | zcd clip blender anim ycd
 map-edits.md | ymap zmap entity placement coordinates move delete object world map
 loose-files.md | loose folder stream no rebuild disk space
+loose-files.md#change-a-few-bytes-in-a-very-large-file | patch bytes makepatch large big file levels.rpf
 live-edits.md | reload restart hot reload while running
 share-a-mod.md | upload zip publish release nexus
 from-gta5.md | gta v gta 5 convert converter port porting oiv lua asi compatible weapon script
