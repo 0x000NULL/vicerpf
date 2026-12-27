@@ -2571,10 +2571,15 @@ load order, on top of what the mods before did:
 
 - `xpath` works on the XML `convert` writes for PSIN files, PSO resources and RBF0 files, and on the game's
   own XML files. `add` puts the XML in each element found, last; in a PSO map whose keys are in order
-  (the colour table's, by joaat) each item goes at its key's place, so two mods can each add keys, and a
-  key the map has already is refused. A map whose keys are not in order takes the item last. `replace` puts it in their place, `remove`
-  takes them out, and `set` changes their text or, for a path that ends in `/@name`, an attribute. A PSO
+  (the colour table's, by joaat) each item goes at its key's place, so two mods can each add keys. `replace` puts it in their
+  place, `remove` takes them out, and `set` changes their text or, for a path that ends in `/@name`, an attribute. A PSO
   array's `n` follows the items in it.
+- The order of a map's keys is that of their type: numbers and enums by value, 32-bit hashes by the hash (a name counts as
+  its joaat), 64-bit hashes by the number their 16 digits make, lowest byte first. A key the map has already is refused, but
+  where the map's own keys repeat, the new item goes after the equal ones. A map whose keys are not in order takes the item
+  last. So does a map that the same patch file put in, and one whose items can not move one place on; `note:` with the file and the
+  keys says so for the second. After an `add`, pick items by key (`Item[Key='...']`), not by `[2]` or `[last()]`: they may be
+  one place on.
 - The XPath is a subset: `/a/b`, `//b`, `*`, and on a step `[2]`, `[last()]`, `[@k]`, `[@k='v']`, `[k]` (has
   that child), `[k='v']` (that child's text) and `[text()='v']`. A name or value can be written as `convert`
   shows it with names, or with the hash it has without them (`_0x1234ABCD`).

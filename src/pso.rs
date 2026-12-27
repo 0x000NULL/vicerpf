@@ -43,6 +43,7 @@ use crate::psin::Dict;
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
+use std::rc::Rc;
 use vicerpf_core::hash::joaat;
 
 #[derive(Clone, Copy)]
@@ -167,10 +168,74 @@ struct Out<'a> {
     reads: HashMap<u64, usize>,
 }
 
-/// For each element of `d`'s XML that has `n` (an array or a map), in the XML's order: whether it is a map.
-pub fn maps(d: &[u8], virt: u64) -> Result<Vec<bool>> {
-    let Some(doc) = Doc::parse(d, virt)? else { return Ok(Vec::new()) };
-    Ok(own_arrays(&doc)?.1.iter().map(|a| a.as_ref().is_some_and(|a| a.ty == 113)).collect())
+/// For each element of `d`'s XML that has `n` (an array or a map), in the XML's order: how its keys are read, for a map
+/// with items. `n` is how many the XML has: earlier builds showed some as hex. None at all when no build shows that many.
+pub fn maps(d: &[u8], virt: u64, n: usize) -> Vec<Option<Rc<MapKey>>> {
+    let read = || -> Result<Vec<Option<Rc<MapKey>>>> {
+        let doc = Doc::parse(d, virt)?.context("not of the kind whose data converts")?;
+        let mut keys: HashMap<u32, Option<Rc<MapKey>>> = HashMap::new();
+        Ok(own_arrays(&doc)?.1.iter().map(|a| {
+            let a = a.as_ref().filter(|a| a.ty == 113 && a.count > 0)?;
+            keys.entry(a.el.extra).or_insert_with(|| doc.map_key(a.el.extra).map(|k| Rc::new(k.0))).clone()
+        }).collect())
+    };
+    (0..=3).find_map(|before| {
+        BEFORE.set(before);
+        let got = read();
+        BEFORE.set(0);
+        got.ok().filter(|m| m.len() == n)
+    }).unwrap_or_default()
+}
+
+/// How the keys of a sorted map (113) are read and ordered: their type, whether the file is of the older form, and an
+/// enum's values.
+#[derive(Debug)]
+pub struct MapKey {
+    ty: u8,
+    be: bool,
+    values: Vec<(i64, u32)>,
+}
+
+impl MapKey {
+    /// The key `text` stands for, read as `Doc::parse_value` does. None for what is no key, and for the types no map of
+    /// the game (1.0.2.1) has as its key: a float, a bool, a text.
+    pub fn read(&self, text: &str) -> Option<i128> {
+        let t = text.trim();
+        match self.ty {
+            16..=23 => t.parse().ok(),
+            74 | 75 | 77 => match t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+                Some(h) => ((1..=8).contains(&h.len()) && h.bytes().all(|b| b.is_ascii_hexdigit())).then(|| i128::from_str_radix(h, 16).ok())?,
+                None => Some(joaat(t) as i128),
+            },
+            // a 64-bit hash, shown as its bytes
+            79 if t.len() == 16 && t.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                let v = u64::from_str_radix(t, 16).ok()?;
+                Some(if self.be { v } else { v.swap_bytes() } as i128)
+            }
+            96..=98 => t.parse().ok().or_else(|| {
+                let h = joaat(t);
+                self.values.iter().find(|x| x.1 == h).map(|x| x.0 as i128)
+            }),
+            _ => None,
+        }
+    }
+
+    /// Where `k` goes among `keys`: before the first larger one. None when they are in no order. An enum's keys are
+    /// shown signed, but some maps have them as unsigned numbers in order (the enums whose values are hashes). When the
+    /// keys fit both ways, one far below zero is taken for a hash.
+    pub fn place(&self, keys: &[i128], k: i128) -> Option<usize> {
+        let by = |up: i128| {
+            let of = |x: i128| if x < 0 { x + up } else { x };
+            keys.windows(2).all(|w| of(w[0]) <= of(w[1])).then(|| keys.iter().position(|&x| of(x) > of(k)).unwrap_or(keys.len()))
+        };
+        let signed = by(0);
+        if !matches!(self.ty, 96..=98) {
+            return signed;
+        }
+        let unsigned = by(1 << (8 << (self.ty - 96)));
+        let hash = keys.iter().chain([&k]).any(|&x| x < -0x1_0000);
+        if hash { unsigned.or(signed) } else { signed.or(unsigned) }
+    }
 }
 
 /// An array (82 or 92) or a map (113) as `apply` grows it: where its count and reference are, its type, count,
@@ -499,6 +564,13 @@ impl<'a> Doc<'a> {
     /// The first block, where XML without `block` starts.
     fn first(&self) -> Option<(u32, usize)> {
         self.blocks.first().filter(|b| self.structs.contains_key(&b.0)).map(|b| (b.0, b.1))
+    }
+
+    /// The key of a map whose pairs are structs of type `t`: how it is read, and its member.
+    fn map_key(&self, t: u32) -> Option<(MapKey, Member)> {
+        let m = *self.structs.get(&t)?.1.iter().find(|m| m.name != 0x100)?;
+        let values = if matches!(m.ty, 96..=98) { self.enums.get(&m.extra).cloned().unwrap_or_default() } else { Vec::new() };
+        Some((MapKey { ty: m.ty, be: self.be, values }, m))
     }
 
     /// The values from the root, or (`old`) as XML without `block` has them (`apply` walks them with its XML).
@@ -2714,6 +2786,178 @@ pub(crate) mod tests {
         let e = format!("{:#}", add(&d, "c.patch.json", &[0x71]).unwrap_err());
         assert!(e.contains("has the key 0x00000071 already"), "{e}");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A file with one sorted map: its keys are of type `ty`, `len` bytes each, and each item's value is its number
+    /// (from 0xA0) as a hash.
+    fn sorted_map(ty: u8, len: u32, keys: &[u64]) -> Vec<u8> {
+        let pairs: Vec<u8> = keys.iter().zip(0xA0u32..).flat_map(|(k, i)| [&k.to_le_bytes()[..len as usize], &i.to_le_bytes(), &[0; 4][..len as usize % 8]].concat()).collect();
+        let size = (pairs.len() / keys.len()) as u32;
+        let mut root = [0u8; 8].to_vec();
+        root.extend(1u64.to_le_bytes());
+        root.extend([keys.len() as u8, 0, keys.len() as u8, 0, 0, 0, 0, 0]);
+        let top: &[_] = &[(0x62, 0, 113, 0, 0x20001), (0x100, 0, 74, 0, 0), (0x100, 0, 74, 0, 0)];
+        psin(&[(0x101, pairs), (0xC1, root)], &[(0xC1, 0x18, top), (0x101, size, &[(0x31, 0, ty, 0, 0), (0x32, len, 74, 0, 0)])], 2)
+    }
+
+    /// `d` with the patch `ops` on it, and its XML on one line.
+    fn patched(name: &str, d: &[u8], ops: serde_json::Value) -> Result<String> {
+        let f = std::env::temp_dir().join(format!("vicerpf-{name}-{}.json", std::process::id()));
+        std::fs::write(&f, serde_json::json!({ "patches": ops }).to_string()).unwrap();
+        let got = crate::patch::apply(&f, d, d.to_vec(), 0, "m.zmt");
+        let _ = std::fs::remove_file(&f);
+        Ok(to_xml(&got?.0, 0, &Dict(&|_| None))?.unwrap().lines().map(str::trim).collect())
+    }
+
+    /// An added key goes to its place whatever its type is: 64-bit hashes shown as bytes, enums in signed or unsigned
+    /// order, a name of digits. After the equal ones where a key repeats already, and refused where none does.
+    #[test]
+    fn a_patch_adds_to_maps_with_other_keys() {
+        let add = |ty: u8, len: u32, had: &[u64], new: &str| -> Result<Vec<String>> {
+            let item = format!("<Item type=\"_0x00000101\"><_0x00000031>{new}</_0x00000031><_0x00000032>0x000000FF</_0x00000032></Item>");
+            let x = patched(&format!("keys{ty}"), &sorted_map(ty, len, had), serde_json::json!([{"xpath": "/*/_0x00000062", "add": item}]))?;
+            Ok(x.split("<_0x00000031").skip(1).map(|s| {
+                let (k, rest) = s[s.find('>').unwrap() + 1..].split_once('<').unwrap();
+                format!("{k}{}", if rest.contains(">0x000000FF<") { " new" } else { "" })
+            }).collect())
+        };
+        let digits = joaat("100");
+        for (what, ty, len, had, new, want) in [
+            ("bytes of a 64-bit hash", 79, 8, vec![1, 0x200], "1000000000000000", vec!["0100000000000000", "1000000000000000 new", "0002000000000000"]),
+            ("an enum of hashes", 98, 4, vec![0x1000_0000, 0x9000_0000], "1342177280", vec!["268435456", "1342177280 new", "-1879048192"]),
+            ("an enum of hashes, past them", 98, 4, vec![0x1000_0000, 0x9000_0000], "-1342177280", vec!["268435456", "-1879048192", "-1342177280 new"]),
+            ("a signed enum", 98, 4, vec![0xFFFF_FFFB, 3], "-1", vec!["-5", "-1 new", "3"]),
+            ("an enum that fits both ways, a small number", 98, 4, vec![5], "-1", vec!["-1 new", "5"]),
+            ("an enum that fits both ways, a hash", 98, 4, vec![5], "-1879048192", vec!["5", "-1879048192 new"]),
+            ("signed numbers", 20, 4, vec![0xFFFF_FFFB, 3], "-1", vec!["-5", "-1 new", "3"]),
+            ("a repeated key", 23, 8, vec![4, 4, 9], "4", vec!["4", "4", "4 new", "9"]),
+            ("among repeated keys", 23, 8, vec![4, 4, 9], "7", vec!["4", "4", "7 new", "9"]),
+            ("no order", 21, 4, vec![9, 4], "7", vec!["9", "4", "7 new"]),
+        ] {
+            assert_eq!(add(ty, len, &had, new).unwrap(), want, "{what}");
+        }
+        // a hash with no 0x is a name, digits too
+        let (low, high) = (digits as u64 - 1, digits as u64 + 1);
+        assert_eq!(add(74, 4, &[low, high], "100").unwrap(), [format!("0x{low:08X}"), format!("0x{digits:08X} new"), format!("0x{high:08X}")]);
+        for (ty, had, new) in [(21, 4, "4"), (74, digits as u64, "100")] {
+            let e = format!("{:#}", add(ty, 4, &[had, had + 9], new).unwrap_err());
+            assert!(e.contains(&format!("has the key {new} already")), "{e}");
+        }
+        let names = MapKey { ty: 98, be: false, values: vec![(-7, joaat("seven"))] };
+        assert_eq!((names.read("seven"), names.read("-7"), names.read("eight")), (Some(-7), Some(-7), None));
+        assert_eq!(MapKey { ty: 79, be: true, values: Vec::new() }.read("0000000000000010"), Some(16));
+    }
+
+    /// A sorted map whose items hold arrays of their own, of different lengths: an item added in the middle brings its
+    /// own array and the others keep theirs, also when the same patch takes items out or changes them.
+    #[test]
+    fn a_patch_adds_to_a_sorted_map_of_arrays() {
+        let rec: &[_] = &[(0x31, 0, 74, 0, 0), (0x32, 8, 82, 2, 0), (0x100, 0, 74, 0, 0)];
+        let top: &[_] = &[(0x62, 0, 113, 0, 0x20001), (0x100, 0, 74, 0, 0), (0x100, 0, 74, 0, 0)];
+        let make = |items: &[(u32, u64, u8)]| {
+            let mut recs = Vec::new();
+            for &(k, off, n) in items {
+                recs.extend(u32s(&[k, 0]));
+                recs.extend((2u64 | off << 20).to_le_bytes());
+                recs.extend([n, 0, n, 0, 0, 0, 0, 0]);
+            }
+            let mut root = [0u8; 8].to_vec();
+            root.extend(1u64.to_le_bytes());
+            root.extend([items.len() as u8, 0, items.len() as u8, 0, 0, 0, 0, 0]);
+            psin(&[(0xA1, recs), (0x4A, u32s(&[1, 2, 3, 4])), (0xC1, root)], &[(0xA1, 0x18, rec), (0xC1, 0x18, top)], 3)
+        };
+        let item = |k: u32, v: &[u32]| format!("<Item type=\"_0x000000A1\"><_0x00000031>0x{k:08X}</_0x00000031><_0x00000032 n=\"{}\">{}</_0x00000032></Item>", v.len(), v.iter().map(|v| format!("<Item>0x{v:08X}</Item>")).collect::<String>());
+        let two = make(&[(0x21, 0, 1), (0x71, 4, 2)]); // 21[1], 71[2 3]
+        let three = make(&[(0x21, 0, 1), (0x71, 4, 3)]); // 21[1], 71[2 3 4]
+        let short = make(&[(0x21, 0, 1), (0x71, 4, 1)]); // 21[1], 71[2]
+        let map = "/*/_0x00000062";
+        let (first, second) = (format!("{map}/Item[1]"), format!("{map}/Item[2]"));
+        let inner = format!("{second}/_0x00000032");
+        let add = |k: u32, v: &[u32]| serde_json::json!({"xpath": map, "add": item(k, v)});
+        let remove = |p: &str| serde_json::json!({"xpath": p, "remove": true});
+        let delete = |p: &str| serde_json::json!({"xpath": format!("{p}/@delete"), "set": "1"});
+        type Items<'a> = &'a [(u32, &'a [u32])];
+        let cases: Vec<(&str, &Vec<u8>, serde_json::Value, Items)> = vec![
+            ("middle, short", &two, serde_json::json!([add(0x51, &[9])]), &[(0x21, &[1]), (0x51, &[9]), (0x71, &[2, 3])]),
+            ("middle, long", &two, serde_json::json!([add(0x51, &[8, 9])]), &[(0x21, &[1]), (0x51, &[8, 9]), (0x71, &[2, 3])]),
+            ("last and first", &two, serde_json::json!([add(0x81, &[9]), add(0x11, &[7])]), &[(0x11, &[7]), (0x21, &[1]), (0x71, &[2, 3]), (0x81, &[9])]),
+            ("an added item replaced", &two, serde_json::json!([add(0x51, &[9]), {"xpath": second, "replace": item(0x52, &[6, 7])}]), &[(0x21, &[1]), (0x52, &[6, 7]), (0x71, &[2, 3])]),
+            ("replace, then add", &two, serde_json::json!([{"xpath": first, "replace": item(0x31, &[6])}, add(0x51, &[9])]), &[(0x31, &[6]), (0x51, &[9]), (0x71, &[2, 3])]),
+            ("remove, then add one", &two, serde_json::json!([remove(&first), add(0x51, &[9])]), &[(0x51, &[9]), (0x71, &[2, 3])]),
+            ("remove, then add two", &two, serde_json::json!([remove(&first), add(0x51, &[9]), add(0x81, &[8, 7])]), &[(0x51, &[9]), (0x71, &[2, 3]), (0x81, &[8, 7])]),
+            ("remove, add inside another, add", &short, serde_json::json!([{"xpath": inner, "add": "<Item>0x00000009</Item>"}, remove(&first), add(0x81, &[5])]), &[(0x71, &[2, 9]), (0x81, &[5])]),
+            ("remove, replace with a shorter one, add", &three, serde_json::json!([{"xpath": second, "replace": item(0x71, &[5, 6])}, remove(&first), add(0x81, &[7, 8, 9])]), &[(0x71, &[5, 6]), (0x81, &[7, 8, 9])]),
+            ("remove, take out inside another, add", &three, serde_json::json!([remove(&format!("{inner}/Item[1]")), remove(&first), add(0x81, &[7, 8, 9])]), &[(0x71, &[3, 4]), (0x81, &[7, 8, 9])]),
+            ("delete, then add", &two, serde_json::json!([delete(&first), add(0x51, &[8, 9])]), &[(0x51, &[8, 9]), (0x71, &[2, 3])]),
+            ("a deleted item's key is free", &two, serde_json::json!([delete(&second), add(0x71, &[9])]), &[(0x21, &[1]), (0x71, &[9])]),
+            // 21[1] can not go where 71[2 3] was, so the new one goes last, as in builds before
+            ("only last fits", &two, serde_json::json!([remove(&second), add(0x11, &[7, 8])]), &[(0x21, &[1]), (0x11, &[7, 8])]),
+        ];
+        let mut wrong = Vec::new();
+        for (what, d, ops, want) in cases {
+            let want: String = want.iter().map(|(k, v)| item(*k, v)).collect();
+            match patched("arraymap", d, ops) {
+                Ok(x) if x.contains(&format!(">{want}</_0x00000062>")) => {}
+                Ok(x) => wrong.push(format!("{what}: {x}")),
+                Err(e) => wrong.push(format!("{what}: refused: {e:#}")),
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// In the game's sorted maps (VICERPF_GAME_DIR, all of them) every key's place among the others is the one it has.
+    #[test]
+    #[ignore]
+    fn the_games_map_keys_go_to_their_own_places() {
+        use rayon::prelude::*;
+        let Some((dir, ctx)) = crate::tests::game() else { return };
+        // maps with items, those in no order, keys looked at, keys whose place is another one, keys with no place
+        let mut n = [0usize; 5];
+        let mut odd = Vec::new();
+        for a in ctx.archives(&dir).unwrap() {
+            let got: Vec<([usize; 5], Vec<String>)> = a.entries.par_iter().filter(|e| !a.is_archive(e) && e.size < 64 << 20).filter_map(|e| {
+                let b = a.read(&ctx.exe, e).ok()?;
+                let doc = Doc::parse(&b, e.virt).ok()??;
+                let (mut n, mut odd) = ([0; 5], Vec::new());
+                for m in own_arrays(&doc).ok()?.1.iter().flatten().filter(|m| m.ty == 113 && m.count > 0) {
+                    let (key, mem) = doc.map_key(m.el.extra).unwrap();
+                    let (_, base, _) = doc.reference(m.refr).unwrap().unwrap();
+                    let len = size(mem.ty).unwrap_or(8);
+                    let keys: Vec<i128> = (0..m.count).map(|i| {
+                        let t = doc.show(base + i * m.stride + mem.off as usize, mem.ty, len, mem.extra, None);
+                        key.read(&t).unwrap_or_else(|| panic!("a key of type {}: {t}", mem.ty))
+                    }).collect();
+                    n[0] += 1;
+                    if key.place(&keys, keys[0]).is_none() {
+                        n[1] += 1;
+                        continue;
+                    }
+                    // up to 64 keys of a map
+                    for i in (0..m.count).step_by(m.count.div_ceil(64)) {
+                        let mut rest = keys.clone();
+                        let k = rest.remove(i);
+                        n[2] += 1;
+                        match key.place(&rest, k) {
+                            // equal ones: after the last
+                            Some(p) if p == i + keys[i + 1..].iter().take_while(|&&x| x == k).count() => {}
+                            Some(_) => {
+                                n[3] += 1;
+                                odd.push(format!("{}/{:016x} type {}: {k} among {:?}", a.label, e.name, mem.ty, &rest[..rest.len().min(6)]));
+                            }
+                            None => n[4] += 1,
+                        }
+                    }
+                }
+                Some((n, odd))
+            }).collect();
+            for (g, o) in got {
+                (0..5).for_each(|i| n[i] += g[i]);
+                odd.extend(o);
+            }
+        }
+        println!("maps: {n:?}");
+        odd.iter().take(40).for_each(|o| println!("{o}"));
+        assert!(n[0] > 1000 && n[3] == 0 && n[4] == 0, "{n:?}");
     }
 
     /// A PSIN array of references (82) gets an item at its end while an array of numbers (92) gets one
