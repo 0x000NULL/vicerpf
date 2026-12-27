@@ -233,6 +233,8 @@ async function loadRoot() {
 }
 
 let qTimer;
+// an answer that came after something else was typed or picked
+const stale = (q, mode) => $('#q').value.trim() !== q || $('#qmode').value !== mode;
 const runSearch = () => {
   clearTimeout(qTimer);
   const q = $('#q').value.trim();
@@ -240,7 +242,7 @@ const runSearch = () => {
     if (!q) return loadRoot();
     if ($('#qmode').value === 'text') return textSearch(q);
     const hits = await (await api('/api/find?q=' + enc(q))).json();
-    if ($('#q').value.trim() !== q) return;   // more was typed while this one was looked for
+    if (stale(q, 'names')) return;
     const tree = $('#tree'); tree.innerHTML = '';
     for (const h of hits) {
       if (h.texture) {   // a texture of a store: the store opens with only that one shown
@@ -265,6 +267,7 @@ async function textSearch(q) {
   const tree = $('#tree');
   tree.innerHTML = '<div class="row" style="color:var(--dim)">Searching…</div>';
   const r = await (await api('/api/search?q=' + enc(q))).json();
+  if (stale(q, 'text')) return;
   tree.innerHTML = '';
   if (!r.built) {
     tree.innerHTML = `<div style="padding:10px;color:var(--dim)">${esc(r.why)}<br><br><button id="buildsearch">Build the search index</button></div>`;
