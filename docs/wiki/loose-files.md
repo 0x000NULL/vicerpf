@@ -62,6 +62,7 @@ This is for people who already know which bytes to change. For any other mod, us
 4. Start the game and look in `vicerpf_mods.log`. It says `ready` for a patch the loader took, and `used` when the game read it.
 
 - The new bytes replace the old ones one for one. If they're part of a compressed file, the new block has to be exactly as long as the old one. [Patched ranges](https://github.com/0x000NULL/vicerpf-modloader#patched-ranges) says how to do that.
+- `check` and the loader can't check a patch that starts in the middle of a compressed block. The log then says `no compressed block checked`, and the patch is used anyway. If its bytes are wrong, the game can stop when it reads them. Take the patch out of the folder and it starts again.
 - One patch can be 64 MB at most.
 - A patch made for other bytes, for example from before a game update, is left out. The log says why.
 - If two patches overlap, the mod whose folder name comes first wins.
