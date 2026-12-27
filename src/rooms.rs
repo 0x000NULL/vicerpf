@@ -45,6 +45,8 @@ fn up(c: Cell, by: i32) -> Cell {
 pub struct Shape {
     /// of all it shows
     around: Box3,
+    /// it is only a part of the map, and what the mod shows past `around` does not count
+    part: bool,
     /// what holds you, with its highest point in the cell
     held: CellMap<Cell, f32>,
     /// The ground that did not go in.
@@ -62,7 +64,12 @@ pub struct Shape {
 
 impl Shape {
     pub fn new(around: Box3) -> Self {
-        Shape { around, held: CellMap::default(), cut: Cells::default(), over: CellMap::default(), floors: Cells::default(), flat: Cells::default(), drawn: Cells::default(), walls: Cells::default(), budget: Budget::new(MOST) }
+        Shape { around, part: false, held: CellMap::default(), cut: Cells::default(), over: CellMap::default(), floors: Cells::default(), flat: Cells::default(), drawn: Cells::default(), walls: Cells::default(), budget: Budget::new(MOST) }
+    }
+
+    /// For the part of a map in `around`.
+    pub fn part(around: Box3) -> Self {
+        Shape { part: true, ..Shape::new(around) }
     }
 
     /// Adds some collision.
@@ -103,8 +110,12 @@ impl Shape {
         if size == 0.0 {
             return Ok(());
         }
-        let Shape { over, floors, flat, drawn, walls, budget, .. } = self;
-        look(f, COLUMN / 2.0, budget, |_| false, |p, _| {
+        let Shape { around: (low, high), part, over, floors, flat, drawn, walls, budget, .. } = self;
+        let out = |b: &Box3| *part && (0..3).any(|k| b.1[k] < low[k] - PAST || b.0[k] > high[k] + PAST);
+        look(f, COLUMN / 2.0, budget, |f| out(&box_of(f)), |p, _| {
+            if out(&(p, p)) {
+                return;
+            }
             let c = slot(p);
             if n > STEEP && !clear {
                 drawn.insert(c);

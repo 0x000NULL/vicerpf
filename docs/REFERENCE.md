@@ -1948,9 +1948,10 @@ vicerpf gta5 addon-map "C:\Mods\my place" --game "C:\Games\GTA6" --name my_place
   more than 50 m past its models.
 - The last lines have a spot to go to, in whole metres: open floor of the map near its largest room, with nothing of
   the map above it. Without such floor it is on the mod's ground, which can be plain grey. When only a roof is open,
-  it is on the roof. There is no line when the command finds no such spot. With `--json` it is `go`, three numbers or
+  it is on the roof. There is no line when the command finds no such spot. On a map too large to look for its
+  rooms, only the four parts of 100 m by 100 m that show the most are looked at. With `--json` it is `go`, three numbers or
   null, and `lamps_in_rooms` says how many of the `lamps` are not at a light of the mod. The spot was tried in the
-  game with two houses. Both times the player stood outside, by the house.
+  game with two houses, not on a map that large. Both times the player stood outside, by the house.
 - With `--json`, `refuse` lists each reason the window would not add the map. Every one has a `why` and the `text`:
   `unreadable` and `not_near` have the `file` that is left out, `too_far` has the `file` and how many metres it is
   `past` the models, `bare_floor` has the `models`, each with its `name`, `all` its square metres of floor and how
