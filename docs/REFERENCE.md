@@ -60,9 +60,9 @@ own words; the build checks each one again by hash. To make it again:
 vicerpf names build <game> --offline --names new.txt --with-source vicerpf-names.tsv.gz
 ```
 
-Start from a list that does not exist yet (`new.txt` here), so every name gets its way. It takes
-about 16 minutes and about 1 GB of memory, and names 1,002,997 of the 1,255,039 entries (79.9%, 0 joaat
-mismatches).
+Start from a list that does not exist yet (`new.txt` here), so every name gets its way. It took
+about 16 minutes with 0.6.0. Building a list got faster in 0.16.0, and this form is not timed again since. It uses
+about 1 GB of memory, and names 1,002,997 of the 1,255,039 entries (79.9%, 0 joaat mismatches).
 
 **OpenVI-CE's database.** The fullest list of GTA VI file names is OpenVI-CE's GTA6-StringsDatabase
 (https://github.com/OpenVI-CE-Team/GTA6-StringsDatabase, (c) OpenVI-CE, all rights reserved: read its
