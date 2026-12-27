@@ -2601,11 +2601,15 @@ free disk. It happens for:
 The other archives of the same mods still get their small copies.
 
 `mod pack` always writes the whole `levels.rpf`, and so does `mod live` into a folder without installed mods. Mods that an
-older vicerpf installed move to the small way at the next `mod install`, `mod uninstall` or `mod redeploy`. The 76 GB copy is removed from the mods folder then, unless a mod still needs it. Don't use an older vicerpf on
-that mods folder afterwards. If you did, run `mod redeploy` with this version.
+older vicerpf installed move to the small way at the next `mod install`, `mod uninstall` or `mod redeploy`. The 76 GB copy
+is removed from the mods folder then, unless a mod still needs it. Don't use an older vicerpf on that mods folder
+afterwards. If you did, run `mod redeploy` with this version.
 
 `mod live` can write a saved file into a copy while the game runs. If you save the list in `common.rpf` that names the
 copy, it asks you to start `mod live` again.
+
+Tried in the game with larp: one prop, one building and one car. Not tried with VODKA. Those were edited models. Added files
+and edited map data in a copy were not tried.
 
 Windows does not let vicerpf delete an archive that the game has open. The archive then stays, and the game still reads
 it. The command warns you and names the file, and `mod list` names it until it is gone. Close the game and run
