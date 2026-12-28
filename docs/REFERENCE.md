@@ -499,9 +499,11 @@ What it writes depends on what the entry holds:
   names and its bytes as `data`. An item of the Sounds and Speech files that plays from a sound pack has it in `banks`: the `bank`
   `core.resident/hud` is `hud.awc` in `core.resident.rpf`, and in Sounds the `sound` is the 8 digits in the name of that sound's
   file. So a search for both finds what plays a sound. A bank whose name isn't in the name list shows as a hash, and
-  `unnamed` says which `file` of the game it is, as far as the sounds that are played from it tell. That list is for reading only. The numbers and texts of the audio config have a `value` too. The two `.nametable` files go to a list of the
-  names of the audio config's items, in their order. What most bytes of the other items mean is not known. `mod pack`
-  takes an edited one back.
+  `unnamed` says which `file` of the game it most likely is, going by the sounds that are played from it. That list is for
+  reading only. The numbers and texts of the audio config have a `value` too. The two `.nametable` files go to a list of
+  the names of the audio config's items, in their order. What most bytes of the other items mean is not known. `mod pack`
+  takes an edited one back. When one mod changes an item's `sound` and another changes the same bytes in `data`, the
+  `sound` is what goes in.
 - Small tables go to `<entry>.json`: which textures stand for which (`globalduplicates.ztdup`), the shader presets
   (`.spsdb`), how much of its picture a far away plant fills (`imposterextents.dat`), and the two `.zdatb` files. One of those
   has the names of car parts. The other has the 4,456 rows the story keeps of its shops, activities, events and secrets, each with
