@@ -8,7 +8,7 @@
 
 use crate::{texttable, ttpf, unconvert, Ctx};
 use anyhow::{anyhow, bail, ensure, Context, Result};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use vicerpf_core::{platform::Platform, rpf::{self, Archive}, write};
 
@@ -535,6 +535,41 @@ fn refusals(ctx: &Ctx, a: &Archive, changes: &[write::Change], edits: &write::Ed
     }
 }
 
+/// What the game's files of one model have after its name, the most detailed one first.
+const LEVEL_FILES: [&str; 4] = ["_hi", "_mid", "", "_batchlod"];
+
+/// A line for each model in `a` that a mod changes in some of its files and not in the others (`LEVEL_FILES`): seen from
+/// another distance it still has the game's shape. `models`: the entries that get another shape, with the name each has.
+/// `given`: whether the mod has a file for an entry, or takes it out.
+fn other_level_files(ctx: &Ctx, a: &Archive, models: &[(usize, String)], given: impl Fn(usize) -> bool) -> Vec<String> {
+    let exts = ["ft", "dr"].map(|x| ctx.exe.platform.ext(x));
+    let mut by_model: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (i, name) in models {
+        let Some((stem, _)) = name.rsplit_once('.').filter(|(_, x)| exts.iter().any(|e| e.trim_start_matches('.').eq_ignore_ascii_case(x))) else { continue };
+        let model = LEVEL_FILES.iter().filter(|s| !s.is_empty()).find_map(|s| stem.strip_suffix(s)).unwrap_or(stem);
+        // the hash of an entry with no known name says nothing about its other files
+        if !model.is_empty() && a.entries.get(*i).is_some() {
+            by_model.entry(model).or_default().push(name);
+        }
+    }
+    let mut out = Vec::new();
+    for (model, names) in by_model {
+        let rest: Vec<String> = LEVEL_FILES
+            .iter()
+            .flat_map(|s| exts.iter().map(move |x| format!("{model}{s}.{}", x.trim_start_matches('.'))))
+            .filter(|n| {
+                let (name, ty, _) = write::naming(&ctx.exe, n);
+                a.entries.iter().position(|e| (e.name, e.ty) == (name, ty)).is_some_and(|i| !given(i))
+            })
+            .collect();
+        if !rest.is_empty() {
+            let (it, them) = if rest.len() == 1 { ("another file", "it has the game's own shape. Change that one") } else { ("other files", "they have the game's own shape. Change those") };
+            out.push(format!("{}/{}: the game has {it} of this model for other distances, and the mod doesn't change {}: there {them} too", a.label, names.join(", "), rest.join(", ")));
+        }
+    }
+    out
+}
+
 /// The key and 32-bit hash of an entry added as `rel`. `<16 hex digits>[.<type>]` (an unnamed entry as vicerpf
 /// shows it) is that hash, as names_entry reads it; its 32-bit hash is not known, so it has none.
 fn added_name(ctx: &Ctx, rel: &str) -> (u64, Option<u8>, Option<u32>) {
@@ -692,6 +727,9 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
             }
         }
     }
+    // the entries the mod has something for, and the ones among them that are a model with another shape
+    let given: BTreeSet<usize> = converted.keys().chain(raws.keys()).copied().chain((0..a.entries.len()).filter(|&i| edits.delete.iter().any(|d| d.0 == a.entries[i].name && d.1.is_none_or(|t| Some(t) == a.entries[i].ty)))).collect();
+    let mut models: Vec<(usize, String)> = raws.iter().map(|(&i, (path, ..))| (i, path.rsplit('/').next().unwrap_or_default().to_string())).collect();
     for (i, files) in converted {
         let e = &a.entries[i];
         let name = ctx.name(e);
@@ -717,6 +755,11 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
         match unconvert::entry_sized(&ctx.plugins, ctx.exe.platform, &base, &name, virt, &files, keep) {
             // what is written must read as what it is (verify --deep's reading)
             Ok(bytes) => {
+                if let Some((_, f)) = files.iter().find(|f| f.0.eq_ignore_ascii_case(".glb")).filter(|_| bytes != base && models.iter().all(|m| m.0 != i)) {
+                    // without a name list the entry is its hash, and the mod's file has the name
+                    let own = f.file_stem().map(|s| s.to_string_lossy().into_owned()).filter(|_| ctx.names.get(e.name).is_none());
+                    models.push((i, own.unwrap_or_else(|| name.clone())));
+                }
                 // a sound added to a pack, as an added texture: a misspelt name adds one too
                 if base.starts_with(b"ADAT") {
                     for (m, _) in files.iter().filter(|f| f.0.starts_with("new_")) {
@@ -744,6 +787,7 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
         }
         changes.push((path, write::Change { virt: given, name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: e.ty == Some(0) || r.stored }));
     }
+    r.warnings.extend(other_level_files(ctx, a, &models, |i| given.contains(&i)));
     if point {
         point_at_copy(ctx, a, &mut changes, &edits, r.stored)?;
     }
@@ -2634,6 +2678,34 @@ pub(crate) mod tests {
             }
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    /// A mod that changes one of a model's files hears which others the game has.
+    #[test]
+    fn the_other_files_of_a_model_are_named() {
+        let mut exts = vec![""; 12];
+        (exts[9], exts[10], exts[11]) = ("ztd", "zft", "zdr");
+        let ctx = Ctx { exe: Exe::with_exts(&exts), ..ctx() };
+        let dir = std::env::temp_dir().join(format!("vicerpf-levelfiles-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        write::resource_archive(&dir.join("p.rpf"), &RESOURCES, 1, 11, 96, &[0; 96]);
+        let mut a = Archive::open(&ctx.exe, &dir.join("p.rpf")).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let names = ["car.zft", "car_mid.zft", "car_hi.zft", "car.ztd", "chair.zft", "chair_batchlod.zdr", "box.zdr", "high_hi.zdr"];
+        let one = a.entries[0].clone();
+        a.entries = names.map(|n| { let mut e = one.clone(); (e.name, e.ty, e.hash32) = write::naming(&ctx.exe, n); e }).to_vec();
+        a.label = "p.rpf".into();
+        let say = |changed: &[usize], given: &[usize]| other_level_files(&ctx, &a, &changed.iter().map(|&i| (i, names[i].to_string())).collect::<Vec<_>>(), |i| changed.contains(&i) || given.contains(&i));
+        assert_eq!(say(&[2], &[]), ["p.rpf/car_hi.zft: the game has other files of this model for other distances, and the mod doesn't change car_mid.zft, car.zft: there they have the game's own shape. Change those too"]);
+        assert_eq!(say(&[2, 0], &[]), ["p.rpf/car_hi.zft, car.zft: the game has another file of this model for other distances, and the mod doesn't change car_mid.zft: there it has the game's own shape. Change that one too"]);
+        assert_eq!(say(&[4], &[]), ["p.rpf/chair.zft: the game has another file of this model for other distances, and the mod doesn't change chair_batchlod.zdr: there it has the game's own shape. Change that one too"]);
+        // all of them, one the mod has a file for, a texture dictionary, a model of one file, and a name that only ends the same
+        for (changed, given) in [(&[0, 1, 2][..], &[][..]), (&[4], &[5]), (&[3], &[]), (&[6], &[]), (&[7], &[])] {
+            assert!(say(changed, given).is_empty(), "{changed:?}");
+        }
+        // a name with no list, as its hash
+        assert!(other_level_files(&ctx, &a, &[(2, "00000000000000ab.zft".into())], |i| i == 2).is_empty());
     }
 
     /// A model's vertices and a dictionary's texture across two blocks of the physical part are named; ending on the

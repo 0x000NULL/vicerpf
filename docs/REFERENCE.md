@@ -871,6 +871,7 @@ UTF-8. A refusal names the file and says what to give instead.
   follow your edit by themselves, each vertex with the closest spot of the nearest level. A level that would come
   out as another shape stays the game's own, and a note says which one. This was not tried in the game yet.
   Other entries of the same thing (`_hi`, `_mid`, `_batchlod`) don't follow: edit each one.
+  `mod check` and `mod pack` name the ones in the same archive that your mod leaves out.
   A skinned mesh (one that follows bones) takes its vertices, not its object's matrix, as glTF says. A meshlet's radius grows by what its vertices moved; its centre and cone are not known,
   so a part pulled far out may be culled early at the screen's edge. Textures stay: use `<entry>.ztd/<texture>.png`.
   A vehicle's wheels in the same glb are other entries and are skipped.
