@@ -145,6 +145,19 @@ pub struct Api {
     token: String,
 }
 
+/// What became of a mod's zip.
+pub enum Sent {
+    /// it is installed: the server's reply
+    Installed(serde_json::Value),
+    /// it is for another game version, in the server's words: installed only when it is sent again with `force=1`
+    OtherVersion(String),
+}
+
+/// Calls go straight to the server on this PC, never through a proxy that the environment names.
+fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder().proxy(None).http_status_as_error(false).build().into()
+}
+
 impl Api {
     fn url(&self, path: &str) -> String {
         let sep = if path.contains('?') { '&' } else { '?' };
@@ -152,13 +165,24 @@ impl Api {
     }
 
     pub fn get(&self, path: &str) -> Result<Vec<u8>, String> {
-        let r = ureq::get(&self.url(path)).config().http_status_as_error(false).build().call().map_err(|e| e.to_string())?;
+        let r = agent().get(self.url(path)).call().map_err(|e| e.to_string())?;
         reply(r)
     }
 
     pub fn post(&self, path: &str, body: &[u8]) -> Result<serde_json::Value, String> {
-        let r = ureq::post(&self.url(path)).config().http_status_as_error(false).build().send(body).map_err(|e| e.to_string())?;
+        let r = agent().post(self.url(path)).send(body).map_err(|e| e.to_string())?;
         serde_json::from_slice(&reply(r)?).map_err(|e| e.to_string())
+    }
+
+    /// POST a mod's zip to `path` as it is read, however large it is. The error is None when it could not be sent.
+    pub fn install(&self, path: &str, zip: &std::fs::File) -> Result<Sent, Option<String>> {
+        let r = agent().post(self.url(path)).send(zip).map_err(|_| None)?;
+        let other = r.status() == ureq::http::StatusCode::CONFLICT;
+        match reply(r) {
+            Ok(body) => serde_json::from_slice(&body).map(Sent::Installed).map_err(|e| Some(e.to_string())),
+            Err(why) if other => Ok(Sent::OtherVersion(serde_json::from_str::<serde_json::Value>(&why).ok().and_then(|v| Some(v["error"].as_str()?.to_string())).unwrap_or(why))),
+            Err(why) => Err(Some(why)),
+        }
     }
 
     pub fn json(&self, path: &str) -> Result<serde_json::Value, String> {
@@ -207,6 +231,18 @@ mod tests {
         }
         assert_eq!((url.as_deref(), token.as_deref()), (Some("http://127.0.0.1:5123"), Some("00ff")));
         assert_eq!(enc("/a b/ü"), "/a%20b/%C3%BC");
+    }
+
+    /// The token goes to this PC's server only, whatever HTTP_PROXY says.
+    #[test]
+    fn no_proxy_is_used() {
+        if std::env::var_os("HTTP_PROXY").is_some_and(|p| p == "http://127.0.0.1:9") {
+            assert!(agent().config().proxy().is_none());
+            return;
+        }
+        // this test again, in a program of its own that has a proxy set
+        let own = Command::new(std::env::current_exe().unwrap()).args(["--exact", "backend::tests::no_proxy_is_used"]).env("HTTP_PROXY", "http://127.0.0.1:9").output().unwrap();
+        assert!(own.status.success() && String::from_utf8_lossy(&own.stdout).contains("1 passed"), "{}", String::from_utf8_lossy(&own.stdout));
     }
 
     /// Closing the app closes the server's stdin and lets it finish: a short change before the app is gone, a long one after.

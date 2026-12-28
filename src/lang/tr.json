@@ -190,6 +190,7 @@
   "{label} is in this table already: filter for it and edit its text.": "{label} bu tabloda zaten var: filtreleyin ve metnini düzenleyin.",
   "{name} is waiting.": "{name} bekliyor.",
   "{name} was not installed.": "{name} yüklenmedi.",
+  "{name} was not installed: {why}": "{name} yüklenmedi: {why}",
   "Not installed, only a .zip is: {names}": "Yüklenmedi, yalnızca .zip dosyaları yüklenir: {names}",
   "vicerpf is finishing the change to your mods. This window closes when it is done.": "vicerpf modlarınızdaki değişikliği tamamlıyor. Bitince bu pencere kapanır.",
   "{n} entities in {files} map files": "{files} harita dosyasında {n} varlık",

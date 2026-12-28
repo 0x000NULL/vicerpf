@@ -190,6 +190,7 @@
   "{label} is in this table already: filter for it and edit its text.": "{label} уже есть в этой таблице: отфильтруйте её и измените текст.",
   "{name} is waiting.": "{name} ожидает.",
   "{name} was not installed.": "{name} не установлен.",
+  "{name} was not installed: {why}": "{name} не установлен: {why}",
   "Not installed, only a .zip is: {names}": "Не установлено, устанавливаются только файлы .zip: {names}",
   "vicerpf is finishing the change to your mods. This window closes when it is done.": "vicerpf завершает изменение ваших модов. Окно закроется, когда всё будет готово.",
   "{n} entities in {files} map files": "{n} объектов в {files} файлах карты",

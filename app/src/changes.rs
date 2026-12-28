@@ -1,15 +1,15 @@
 //! Changes: the staged files, building and installing a mod from them, the installed mods (order, uninstall), the
-//! mod loader, and the launcher whose mods folder they go to. As the old window's Changes panel (/api/staged, /api/unstage,
+//! mod loader, mods that were downloaded (/api/install), and the launcher whose mods folder they go to. As the old window's Changes panel (/api/staged, /api/unstage,
 //! /api/build, /api/mods, /api/order, /api/uninstall, /api/loader, /api/launcher), plus Check, Live and Redeploy all (/api/job,
 //! /api/jobs, /api/job-log, /api/job-stop). A change names the mods folder shown here (`root`), so the server refuses it when
 //! the launcher was changed since.
 //! Every call that can take a while runs on a worker thread and answers through a channel read each frame.
 
-use crate::backend::{enc, Api, Backend};
+use crate::backend::{enc, Api, Backend, Sent};
 use crate::Texts;
 use eframe::egui;
 use serde_json::Value;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -68,6 +68,8 @@ enum Act {
     Live,
     /// the loader: downloaded or copied, or this file
     Loader(Option<PathBuf>),
+    /// these mods' zips, in this order: that is their load order
+    Install(Vec<PathBuf>),
     // these are about the mods in the list that was shown
     Redeploy,
     Uninstall(String),
@@ -89,6 +91,83 @@ struct Waiting {
     listed: String,
     /// the folder that was picked for it
     picked: Option<String>,
+}
+
+/// The largest zip the server takes.
+const ZIP_MOST: u64 = 1 << 34;
+
+/// Where the install of a zip is.
+#[derive(Debug, PartialEq)]
+enum At {
+    Waiting,
+    Installing,
+    /// it is for another game version: why, and whether to install it anyway is asked
+    Asks(String),
+    /// what became of it, and whether that is all good
+    Done(String, bool),
+}
+
+/// A mod's zip that was picked or dropped. It stays in the list until the next ones come, so what became of it can be read.
+struct Zip {
+    path: PathBuf,
+    /// the mods folder shown when it was given
+    root: String,
+    /// installed although it is for another game version
+    force: bool,
+    at: At,
+}
+
+/// A file's name as it is shown.
+fn file_name(p: &Path) -> String {
+    p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned()
+}
+
+pub fn is_zip(p: &Path) -> bool {
+    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+}
+
+/// The texts an install can end with, in the person's language.
+struct ZipTexts {
+    installed: String,
+    needs_loader: String,
+    start: String,
+    warning: String,
+    not_installed: String,
+    not_sent: String,
+    too_large: String,
+}
+
+/// Sends the zip `path` to be installed in the mods folder `root`.
+fn install_zip(api: &Api, path: &Path, root: &str, force: bool, t: &ZipTexts) -> At {
+    let name = file_name(path);
+    let not = |why: &str| At::Done(t.not_installed.replace("{name}", &name).replace("{why}", why), false);
+    let (file, len) = match std::fs::File::open(path).and_then(|f| f.metadata().map(|m| (f, m.len()))) {
+        Ok(f) => f,
+        Err(e) => return not(&e.to_string()),
+    };
+    if len > ZIP_MOST {
+        return not(&t.too_large);
+    }
+    let q = format!("/api/install?name={}&root={}{}", enc(&name), enc(root), if force { "&force=1" } else { "" });
+    match api.install(&q, &file) {
+        Ok(Sent::Installed(v)) => {
+            let mut said = t.installed.replace("{name}", &text(&v, "installed"));
+            let (loader, old) = (!v["warning"].is_null(), v["old"].as_str());
+            if loader {
+                said += &format!(" {}", t.needs_loader);
+            } else if old.is_none() {
+                said += &format!(" {}", t.start);
+            }
+            if let Some(old) = old {
+                said += &format!("\n{} {old}", t.warning);
+            }
+            let (said, no_notes) = with_notes(said, &v);
+            At::Done(said, no_notes && !loader && old.is_none())
+        }
+        Ok(Sent::OtherVersion(why)) => At::Asks(why),
+        Err(Some(why)) => not(&why),
+        Err(None) => not(&t.not_sent),
+    }
 }
 
 fn text(v: &Value, k: &str) -> String {
@@ -144,6 +223,8 @@ enum Msg {
     Picked(LauncherInfo),
     /// a line for the status row, and whether it is good news
     Note(String, bool),
+    /// what became of the zip that was being installed
+    Zip(At),
     /// a job was started
     Job(usize, String),
     JobLog { id: usize, lines: Vec<String>, next: usize, running: bool, ended: Option<String> },
@@ -210,6 +291,15 @@ pub struct ChangesView {
     waiting: Option<Waiting>,
     /// the question has just come up: brought into view once
     show_question: bool,
+    /// zips picked or dropped that no launcher was looked at for yet
+    given: Vec<PathBuf>,
+    zips: Vec<Zip>,
+    /// what was dropped with a zip and is none
+    skipped: Vec<String>,
+    /// a zip's line has changed: brought into view once
+    show_zip: bool,
+    /// asks for zips: the system's dialog, or a test's answer
+    pick_zips: Box<dyn FnMut() -> Vec<PathBuf>>,
     /// asks for a folder, with this title: the system's dialog, or a test's answer
     pick_folder: Box<dyn FnMut(&str) -> Option<PathBuf>>,
     last_ui: Option<Instant>,
@@ -220,7 +310,7 @@ pub struct ChangesView {
 impl Default for ChangesView {
     fn default() -> Self {
         let (tx, rx) = channel();
-        ChangesView { staged: Vec::new(), mods: ModsInfo::default(), loader: LoaderInfo::default(), name: "my-mod".into(), version: String::new(), author: String::new(), description: String::new(), note: None, job: None, busy: 0, removed: Vec::new(), launcher: None, asking: false, waiting: None, show_question: false, pick_folder: Box::new(|title| rfd::FileDialog::new().set_title(title).pick_folder()), last_ui: None, tx, rx }
+        ChangesView { staged: Vec::new(), mods: ModsInfo::default(), loader: LoaderInfo::default(), name: "my-mod".into(), version: String::new(), author: String::new(), description: String::new(), note: None, job: None, busy: 0, removed: Vec::new(), launcher: None, asking: false, waiting: None, show_question: false, given: Vec::new(), zips: Vec::new(), skipped: Vec::new(), show_zip: false, pick_zips: Box::new(|| rfd::FileDialog::new().add_filter("zip", &["zip"]).pick_files().unwrap_or_default()), pick_folder: Box::new(|title| rfd::FileDialog::new().set_title(title).pick_folder()), last_ui: None, tx, rx }
     }
 }
 
@@ -285,6 +375,14 @@ impl ChangesView {
                 self.work(ctx, b, refresh);
             }
             Some(l) if !l.chosen => {
+                // more zips while the first ones wait for the pick: all of them are installed
+                let act = match (act, self.waiting.take().map(|w| w.act)) {
+                    (Act::Install(more), Some(Act::Install(mut zips))) => {
+                        zips.extend(more);
+                        Act::Install(zips)
+                    }
+                    (act, _) => act,
+                };
                 self.waiting = Some(Waiting { act, listed: self.mods.root.clone(), picked: None });
                 self.show_question = true;
             }
@@ -339,6 +437,13 @@ impl ChangesView {
                     refresh(api, tx);
                 });
             }
+            Act::Install(files) => {
+                if self.zips.iter().all(|z| matches!(z.at, At::Done(..))) {
+                    self.zips.clear();
+                }
+                self.zips.extend(files.into_iter().map(|path| Zip { path, root: root.to_string(), force: false, at: At::Waiting }));
+                self.show_zip = true;
+            }
             Act::Loader(file) => {
                 let (failed, copied) = (t.t("Copy failed:").to_string(), t.t("Mod loader copied.").to_string());
                 self.work(ctx, b, move |api, tx| {
@@ -382,6 +487,45 @@ impl ChangesView {
         });
     }
 
+    /// Files were dropped on the window and one of them at least is a zip: the zips are mods to install, the rest is named.
+    pub fn dropped(&mut self, files: Vec<PathBuf>) {
+        let (zips, rest): (Vec<_>, Vec<_>) = files.into_iter().partition(|p| is_zip(p));
+        self.give(zips, rest.iter().map(|p| file_name(p)).collect());
+    }
+
+    fn give(&mut self, zips: Vec<PathBuf>, skipped: Vec<String>) {
+        if zips.is_empty() {
+            return;
+        }
+        self.given.extend(zips);
+        self.skipped = skipped;
+    }
+
+    /// Called every frame, whichever tab is shown: installs the zips one after another. One that asks holds up the ones after it.
+    pub fn install_next(&mut self, ctx: &egui::Context, b: &Backend, t: &Texts) {
+        self.drain();
+        if self.busy > 0 || self.zips.iter().any(|z| matches!(z.at, At::Installing | At::Asks(_))) {
+            return;
+        }
+        let Some(z) = self.zips.iter_mut().find(|z| z.at == At::Waiting) else { return };
+        z.at = At::Installing;
+        let (path, root, force) = (z.path.clone(), z.root.clone(), z.force);
+        let s = |k: &str| t.t(k).to_string();
+        let texts = ZipTexts {
+            installed: s("Installed {name}."),
+            needs_loader: s("The game still needs the mod loader before it opens it: see the top of this panel."),
+            start: s("Start the game as usual."),
+            warning: s("Warning:"),
+            not_installed: s("{name} was not installed: {why}"),
+            not_sent: s("the file could not be sent. Check that it is still there and that vicerpf is still running, then try again."),
+            too_large: s("it is larger than 16 GB, the most this window takes."),
+        };
+        self.work(ctx, b, move |api, tx| {
+            let _ = tx.send(Msg::Zip(install_zip(api, &path, &root, force, &texts)));
+            refresh(api, tx);
+        });
+    }
+
     /// Another tab is shown: the question is over, and what waited for it is not done later.
     pub fn left(&mut self) {
         (self.asking, self.waiting) = (false, None);
@@ -405,6 +549,12 @@ impl ChangesView {
                     self.launcher = Some(l);
                 }
                 Msg::Note(n, ok) => self.note = Some((n, ok)),
+                Msg::Zip(at) => {
+                    if let Some(z) = self.zips.iter_mut().find(|z| z.at == At::Installing) {
+                        z.at = at;
+                        self.show_zip = true;
+                    }
+                }
                 Msg::Job(id, kind) => self.job = Some(Job { id, kind, log: Vec::new(), next: 0, running: true, ended: None, lost: None, polling: false, last_poll: Instant::now() - Duration::from_secs(5) }),
                 Msg::NoLog(id, why) => {
                     // asked again a second later: the job goes on without us
@@ -453,6 +603,11 @@ impl ChangesView {
                 self.run(&ctx, b, t, act, &root);
             }
         }
+        // read again first when this tab was not shown: the launcher may have been changed since
+        if self.busy == 0 && !self.given.is_empty() {
+            let zips = std::mem::take(&mut self.given);
+            self.go(&ctx, b, t, Act::Install(zips));
+        }
         // the running job's log, once a second
         let poll = self.job.as_mut().filter(|j| j.running && !j.polling && j.last_poll.elapsed() >= Duration::from_secs(1)).map(|j| {
             j.polling = true;
@@ -488,6 +643,7 @@ impl ChangesView {
             }
             self.launcher_ui(ui, &ctx, b, t);
             self.loader_ui(ui, &ctx, b, t);
+            self.zips_ui(ui, t);
             ui.separator();
 
             let mut unstage = None;
@@ -648,6 +804,58 @@ impl ChangesView {
         }
     }
 
+    /// The button that installs downloaded mods, and what becomes of the zips it was given or that were dropped.
+    fn zips_ui(&mut self, ui: &mut egui::Ui, t: &Texts) {
+        if ui.button(t.t("Install a mod...")).on_hover_text(t.t("Install a mod you downloaded. You can also drop its .zip anywhere in this window.")).clicked() {
+            let zips = (self.pick_zips)();
+            self.give(zips, Vec::new());
+        }
+        let (good, bad) = (egui::Color32::from_rgb(90, 190, 110), egui::Color32::from_rgb(230, 100, 90));
+        if !self.skipped.is_empty() {
+            ui.colored_label(bad, t.t("Not installed, only a .zip is: {names}").replace("{names}", &self.skipped.join(", ")));
+        }
+        for p in &self.given {
+            ui.label(t.t("{name} is waiting.").replace("{name}", &file_name(p)));
+        }
+        let mut shown = None;
+        for z in &mut self.zips {
+            let named = |k: &str| t.t(k).replace("{name}", &file_name(&z.path));
+            let mut answer = None;
+            let r = match &z.at {
+                At::Waiting => ui.label(named("{name} is waiting.")),
+                At::Installing => ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(named("Installing {name}..."));
+                }).response,
+                At::Asks(why) => ui.group(|ui| {
+                    ui.colored_label(bad, why);
+                    ui.label(t.t("It may not work, or stop the game from starting. Look for a newer version of the mod first."));
+                    ui.horizontal(|ui| {
+                        if ui.button(t.t("Install it anyway")).clicked() {
+                            answer = Some(true);
+                        }
+                        if ui.button(t.t("Cancel")).clicked() {
+                            answer = Some(false);
+                        }
+                    });
+                }).response,
+                At::Done(said, ok) => ui.colored_label(if *ok { good } else { bad }, said),
+            };
+            if z.at != At::Waiting || shown.is_none() {
+                shown = Some(r);
+            }
+            match answer {
+                Some(true) => (z.force, z.at) = (true, At::Waiting),
+                Some(false) => z.at = At::Done(named("{name} was not installed."), true),
+                None => {}
+            }
+        }
+        if let (true, Some(r)) = (self.show_zip, shown) {
+            r.scroll_to_me(None);
+            self.show_zip = false;
+        }
+    }
+
     /// The loader's warning, with the way to fix it.
     fn loader_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, b: &Backend, t: &Texts) {
         // with no launcher chosen it would name a folder the person may not play from
@@ -744,6 +952,10 @@ mod tests {
         beside: bool,
         /// every POST, without the token
         posts: Vec<String>,
+        /// what each zip held
+        zips: Vec<Vec<u8>>,
+        /// what the next zips are answered with; installed when there is none
+        answers: std::collections::VecDeque<(&'static str, Value)>,
     }
 
     /// /api/launcher's answer for the launcher `id` with the mods folder `root`; no `id`: nothing chosen.
@@ -764,17 +976,20 @@ mod tests {
 
     impl Tab {
         fn new(launcher_now: Value) -> Tab {
-            use std::io::{BufRead, BufReader, Write};
+            use std::io::{BufRead, BufReader, Read, Write};
             let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let backend = Backend::at(format!("http://{}", server.local_addr().unwrap()));
-            let fake = std::sync::Arc::new(std::sync::Mutex::new(Fake { launcher: launcher_now, refuse: None, beside: true, posts: Vec::new() }));
+            let fake = std::sync::Arc::new(std::sync::Mutex::new(Fake { launcher: launcher_now, refuse: None, beside: true, posts: Vec::new(), zips: Vec::new(), answers: Default::default() }));
             let state = fake.clone();
             std::thread::spawn(move || {
                 for s in server.incoming() {
                     let mut s = s.unwrap();
-                    let mut head = BufReader::new(&s).lines().map_while(Result::ok).take_while(|l| !l.is_empty());
-                    let first = head.next().unwrap_or_default();
-                    head.for_each(drop);
+                    let mut r = BufReader::new(&s);
+                    let head: Vec<String> = r.by_ref().lines().map_while(Result::ok).take_while(|l| !l.is_empty()).collect();
+                    let first = head.first().cloned().unwrap_or_default();
+                    let long = head.iter().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:")?.trim().parse().ok()).unwrap_or(0);
+                    let mut sent = vec![0; long];
+                    r.read_exact(&mut sent).unwrap();
                     let mut f = state.lock().unwrap();
                     let path = first.split(' ').nth(1).unwrap_or_default().replace("&t=0", "").replace("?t=0", "");
                     let root = f.launcher["root"].clone();
@@ -790,6 +1005,11 @@ mod tests {
                                 _ => launcher(Some("vodka"), "C:/v/mods"),
                             };
                             body = f.launcher.to_string();
+                        } else if path.starts_with("/api/install?") {
+                            f.zips.push(sent);
+                            if let Some((c, v)) = f.answers.pop_front() {
+                                (code, body) = (c, v.as_str().map_or(v.to_string(), String::from));
+                            }
                         }
                     } else {
                         body = match path.as_str() {
@@ -807,6 +1027,7 @@ mod tests {
             });
             let mut view = ChangesView::default();
             view.pick_folder = Box::new(|_| panic!("a folder was asked for"));
+            view.pick_zips = Box::new(|| panic!("zips were asked for"));
             let mut tab = Tab { view, texts: Texts::default(), ctx: egui::Context::default(), backend, fake };
             tab.settle();
             tab
@@ -814,7 +1035,10 @@ mod tests {
 
         fn frame(&mut self, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
             let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 1400.0))), events, ..Default::default() };
-            let mut o = self.ctx.run_ui(raw, |ui| self.view.ui(ui, &self.backend, &self.texts, &mut None));
+            let mut o = self.ctx.run_ui(raw, |ui| {
+                self.view.install_next(ui.ctx(), &self.backend, &self.texts);
+                self.view.ui(ui, &self.backend, &self.texts, &mut None);
+            });
             o.textures_delta.clear(); // nothing draws them here
             let mut now = Vec::new();
             o.shapes.iter().for_each(|s| texts_of(&s.shape, &mut now));
@@ -827,7 +1051,8 @@ mod tests {
                 self.frame(vec![]);
                 if self.view.busy == 0 && self.view.launcher.is_some() {
                     self.frame(vec![]);
-                    if self.view.busy == 0 {
+                    let next = self.view.zips.iter().find(|z| !matches!(z.at, At::Done(..)));
+                    if self.view.busy == 0 && next.is_none_or(|z| matches!(z.at, At::Asks(_))) {
                         return self.frame(vec![]).into_iter().map(|(t, _)| t).collect();
                     }
                 }
@@ -947,6 +1172,95 @@ mod tests {
         tab.view.pick_folder = Box::new(|_| Some("C:/v \u{fc}".into()));
         tab.click("vodka");
         assert_eq!(tab.posts(), [format!("/api/launcher?id=vodka&folder={}", enc("C:/v \u{fc}")), format!("/api/build?name=my-mod&version=&author=&description=&root={}", enc("C:/v/mods"))]);
+    }
+
+    /// Files of a test's own folder, each holding its name.
+    fn files(test: &str, names: &[&str]) -> Vec<PathBuf> {
+        let dir = std::env::temp_dir().join(format!("vicerpf-app-{test}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        names.iter().map(|n| dir.join(n)).inspect(|p| std::fs::write(p, file_name(p)).unwrap()).collect()
+    }
+
+    fn sent(name: &str, folder: &str, force: bool) -> String {
+        format!("/api/install?name={}&root={}{}", enc(name), enc(folder), if force { "&force=1" } else { "" })
+    }
+
+    /// Zips are sent whole, one after another in the order they came, and what is no zip is named. The next ones clear the list.
+    #[test]
+    fn dropped_zips_are_installed_in_their_order() {
+        let mut tab = Tab::new(launcher(Some("larp"), LARP));
+        let f = files("order", &["b \u{fc}.zip", "a.ZIP", "read me.txt"]);
+        tab.view.dropped(vec![f[0].clone(), f[2].clone(), f[1].clone()]);
+        let shown = tab.settle();
+        assert_eq!(tab.posts(), [sent("b \u{fc}.zip", LARP, false), sent("a.ZIP", LARP, false)]);
+        assert_eq!(tab.fake.lock().unwrap().zips, ["b \u{fc}.zip".as_bytes(), b"a.ZIP"]);
+        assert_eq!(shown.iter().filter(|t| *t == "Installed m. Start the game as usual.").count(), 2, "{shown:?}");
+        assert!(shown.contains(&"Not installed, only a .zip is: read me.txt".to_string()), "{shown:?}");
+        // the button: nothing picked changes nothing
+        tab.view.pick_zips = Box::new(Vec::new);
+        assert_eq!(tab.click("Install a mod..."), shown);
+        let gone = f[0].with_file_name("gone.zip");
+        let picked = vec![gone.clone(), f[1].clone()];
+        tab.view.pick_zips = Box::new(move || picked.clone());
+        // not there any more, then one that ends with a warning, a note and an old loader
+        tab.fake.lock().unwrap().answers.push_back(("200 OK", json!({ "installed": "m", "warning": "w", "old": "old loader", "notes": ["a note", "R/a.rpf is left"], "leftovers": ["R/a.rpf"] })));
+        let shown = tab.click("Install a mod...");
+        assert_eq!(tab.posts(), [sent("a.ZIP", LARP, false)]);
+        assert!(shown.iter().any(|t| t.starts_with("gone.zip was not installed: ")), "{shown:?}");
+        assert!(shown.contains(&"Installed m. The game still needs the mod loader before it opens it: see the top of this panel.\nWarning: old loader\na note".to_string()), "{shown:?}");
+        assert!(!shown.iter().any(|t| t.contains("read me.txt") || t.contains("as usual")), "{shown:?}");
+        assert_eq!(tab.view.zips.iter().map(|z| matches!(z.at, At::Done(_, true))).collect::<Vec<_>>(), [false, false]);
+        std::fs::remove_dir_all(gone.parent().unwrap()).unwrap();
+    }
+
+    /// A mod for another game version is asked about while the ones after it wait. Refused ones say why.
+    #[test]
+    fn a_zip_for_another_game_version_is_asked_about() {
+        let mut tab = Tab::new(launcher(Some("larp"), LARP));
+        let f = files("version", &["a.zip", "b.zip", "c.zip"]);
+        let other = ("409 Conflict", json!({ "error": "m was made for game version 1", "want": "1", "have": "2" }));
+        tab.fake.lock().unwrap().answers.extend([other.clone(), other, ("200 OK", json!({ "installed": "b", "notes": [] })), ("400 Bad Request", json!("no mod in it"))]);
+        tab.view.dropped(f.clone());
+        let shown = tab.settle();
+        assert_eq!(tab.posts(), [sent("a.zip", LARP, false)]);
+        for what in ["m was made for game version 1", "Install it anyway", "b.zip is waiting.", "c.zip is waiting."] {
+            assert!(shown.contains(&what.to_string()), "{what}: {shown:?}");
+        }
+        let shown = tab.click("Cancel");
+        assert_eq!(tab.posts(), [sent("b.zip", LARP, false)]);
+        assert!(shown.contains(&"a.zip was not installed.".to_string()), "{shown:?}");
+        let shown = tab.click("Install it anyway");
+        assert_eq!(tab.posts(), [sent("b.zip", LARP, true), sent("c.zip", LARP, false)]);
+        assert!(shown.contains(&"Installed b. Start the game as usual.".to_string()) && shown.contains(&"c.zip was not installed: no mod in it".to_string()), "{shown:?}");
+        std::fs::remove_dir_all(f[0].parent().unwrap()).unwrap();
+    }
+
+    /// The launcher was changed while another tab was shown: a zip dropped there goes into the folder of the new one.
+    #[test]
+    fn a_dropped_zip_goes_to_the_launcher_there_is_now() {
+        let mut tab = Tab::new(launcher(Some("larp"), LARP));
+        let f = files("changed", &["a.zip"]);
+        tab.fake.lock().unwrap().launcher = launcher(Some("victory"), VICTORY);
+        tab.view.last_ui = None;
+        tab.view.dropped(f.clone());
+        tab.settle();
+        assert_eq!(tab.posts(), [sent("a.zip", VICTORY, false)]);
+        std::fs::remove_dir_all(f[0].parent().unwrap()).unwrap();
+    }
+
+    /// With no launcher chosen nothing is sent before the pick, and all zips dropped until then go into the folder of that pick.
+    #[test]
+    fn zips_wait_for_the_launcher() {
+        let mut tab = Tab::new(launcher(None, VICTORY));
+        let f = files("launcher", &["a.zip", "b.zip"]);
+        for p in &f {
+            tab.view.dropped(vec![p.clone()]);
+            let shown = tab.settle();
+            assert!(shown.iter().any(|t| t == ASKS) && tab.posts().is_empty(), "{shown:?}");
+        }
+        tab.click("larp (found)");
+        assert_eq!(tab.posts(), ["/api/launcher?id=larp".to_string(), sent("a.zip", LARP, false), sent("b.zip", LARP, false)]);
+        std::fs::remove_dir_all(f[0].parent().unwrap()).unwrap();
     }
 
     #[test]

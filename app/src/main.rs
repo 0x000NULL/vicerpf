@@ -212,6 +212,12 @@ impl eframe::App for App {
                 });
             });
         }
+        // a zip is a mod wherever it is dropped, also on an entry: no other tab gets to see that drop
+        if let Some(files) = dropped_zips(ui.ctx()) {
+            self.changes.dropped(files);
+            self.tab = Tab::Changes;
+        }
+        self.changes.install_next(ui.ctx(), b, &self.texts);
         if self.tab != Tab::Changes {
             self.changes.left();
         }
@@ -232,6 +238,18 @@ impl eframe::App for App {
             Tab::World => self.world.ui(ui, b, &self.texts),
         });
     }
+}
+
+/// The files dropped on the window when one of them is a zip: taken out of what the tabs are given.
+fn dropped_zips(ctx: &egui::Context) -> Option<Vec<PathBuf>> {
+    ctx.input_mut(|i| {
+        let files: Vec<PathBuf> = i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect();
+        // a folder can be called x.zip
+        files.iter().any(|p| changes::is_zip(p) && !p.is_dir()).then(|| {
+            i.raw.dropped_files.clear();
+            files
+        })
+    })
 }
 
 /// The app's settings file: app.json in the vicerpf data folder (%LOCALAPPDATA%\vicerpf, ~/.local/share/vicerpf).
@@ -309,5 +327,32 @@ mod tests {
         // nothing else is left beside it
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[derive(Debug)]
+    struct File(std::path::PathBuf);
+
+    impl eframe::egui::DroppedFile for File {
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            unreachable!()
+        }
+    }
+
+    /// A drop with a zip in it goes to the installs and no tab sees it. Any other drop stays the tabs' own.
+    #[test]
+    fn a_dropped_zip_is_a_mod() {
+        use eframe::egui;
+        for (names, zip) in [(&["a.bin", "b.ZIP"][..], true), (&["a.bin", "zip"], false), (&[], false)] {
+            let raw = egui::RawInput { dropped_files: names.iter().map(|n| std::sync::Arc::new(File(n.into())) as _).collect(), ..Default::default() };
+            let mut got = None;
+            let mut o = egui::Context::default().run_ui(raw, |ui| got = Some((super::dropped_zips(ui.ctx()), ui.input(|i| i.raw.dropped_files.len()))));
+            o.textures_delta.clear(); // nothing draws them here
+            let all: Vec<std::path::PathBuf> = names.iter().map(Into::into).collect();
+            assert_eq!(got, Some(if zip { (Some(all), 0) } else { (None, names.len()) }));
+        }
     }
 }

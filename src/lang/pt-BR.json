@@ -190,6 +190,7 @@
   "{label} is in this table already: filter for it and edit its text.": "{label} já está nesta tabela: filtre por ele e edite o texto.",
   "{name} is waiting.": "{name} está na fila.",
   "{name} was not installed.": "{name} não foi instalado.",
+  "{name} was not installed: {why}": "{name} não foi instalado: {why}",
   "Not installed, only a .zip is: {names}": "Não instalado, só arquivos .zip são instalados: {names}",
   "vicerpf is finishing the change to your mods. This window closes when it is done.": "O vicerpf está terminando a alteração nos seus mods. Esta janela fecha quando acabar.",
   "{n} entities in {files} map files": "{n} entidades em {files} arquivos de mapa",
