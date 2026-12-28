@@ -10,7 +10,7 @@ use crate::Texts;
 use eframe::egui;
 
 /// The kinds: the path's word and the English text shown.
-const KINDS: [(&str, &str); 5] = [("collision", "Collision"), ("navmesh", "Navmesh"), ("lights", "Lights"), ("water", "Water"), ("height", "Height map")];
+pub(crate) const KINDS: [(&str, &str); 5] = [("collision", "Collision"), ("navmesh", "Navmesh"), ("lights", "Lights"), ("water", "Water"), ("height", "Height map")];
 
 /// A tile that has all five kinds: about a quarter of it sea, 8,918 distant lights, collision and navmeshes.
 const SAMPLE: &str = "s02_w01";

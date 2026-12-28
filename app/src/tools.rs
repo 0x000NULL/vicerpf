@@ -57,7 +57,7 @@ fn parse_log(v: &Value) -> (Vec<String>, usize) {
 }
 
 /// (button, job kind, tooltip), as the old Tools menu.
-const JOBS: [(&str, &str, &str); 5] = [
+pub(crate) const JOBS: [(&str, &str, &str); 5] = [
     ("Verify", "verify", "Signatures, layout and name hashes of every archive"),
     ("Verify deeply", "verify-deep", "Also read every entry vicerpf knows as its format (slow)"),
     ("Build name list", "names-build", "Collect names from the game's files in the background, which takes several minutes"),

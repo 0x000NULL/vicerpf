@@ -387,4 +387,39 @@ mod tests {
             assert_eq!(got, Some(if zip { (Some(all), 0) } else { (None, names.len()) }));
         }
     }
+
+    /// Every text the window hands to `Texts::t` is in src/lang: one that is not stays English in every language, and nothing says so.
+    /// (The server's test `every_language_translates_every_text` compares the other languages with en.json.)
+    #[test]
+    fn every_text_is_in_the_language_files() {
+        let en: serde_json::Value = serde_json::from_str(include_str!("../../src/lang/en.json")).unwrap();
+        let mut texts: Vec<(String, String)> = Vec::new();
+        for f in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap() {
+            let (file, s) = (f.as_ref().unwrap().file_name().into_string().unwrap(), std::fs::read_to_string(f.unwrap().path()).unwrap().replace("\r\n", "\n"));
+            let s = s.split("#[cfg(test)]\nmod tests").next().unwrap();
+            // `s` and `named` are changes.rs's short names for it
+            for call in [".t(", " s(", " named("] {
+                for after in s.split(call).skip(1).filter_map(|a| a.trim_start().strip_prefix('"')) {
+                    let mut end = 0;
+                    while !after[end..].starts_with('"') {
+                        end += if after[end..].starts_with('\\') { 2 } else { after[end..].chars().next().unwrap().len_utf8() };
+                    }
+                    texts.push((file.clone(), serde_json::from_str(&format!("\"{}\"", &after[..end])).unwrap()));
+                }
+            }
+        }
+        assert!(texts.len() > 150, "{} texts", texts.len());
+        // the ones it is handed from a list, and what the server calls an entry
+        use crate::browse::Kind::*;
+        let mut more = |file: &str, l: &[&str]| texts.extend(l.iter().map(|t| (file.to_string(), t.to_string())));
+        more("map.rs", &crate::map::LAYERS);
+        more("map.rs", &["1", "x y"].map(|c| crate::map::parse_coordinates(c).unwrap_err()));
+        more("world.rs", &crate::world::KINDS.map(|k| k.1));
+        crate::names::WAYS.iter().for_each(|w| more("names.rs", &[w.1, w.2]));
+        crate::tools::JOBS.iter().for_each(|j| more("tools.rs", &[j.0, j.2]));
+        more("browse.rs", &[Textures, Table, Xml, Model, Audio, Text, Binary].map(crate::browse::kind_name));
+        more("src/gui.rs", &["texture store", "compiled game data (PSIN)", "menu or HUD layout (RBF0)", "game data (PSO resource)"]);
+        let missing: Vec<_> = texts.iter().filter(|t| en["texts"][&t.1].is_null()).collect();
+        assert!(missing.is_empty(), "not in src/lang/en.json: {missing:?}");
+    }
 }

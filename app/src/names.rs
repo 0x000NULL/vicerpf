@@ -9,7 +9,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 /// The two ways to make the list: the job, its button and what the button's tip says. Only the second one downloads anything.
-const WAYS: [(&str, &str, &str); 2] = [
+pub(crate) const WAYS: [(&str, &str, &str); 2] = [
     ("names-build-offline", "Build it from the game's files", "Names found in the game's own files. Nothing is downloaded."),
     ("names-build-quick", "Build it and add ViceViewerVI's list", "Also downloads ViceViewerVI's public name list from GitHub, for more names."),
 ];

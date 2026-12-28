@@ -674,9 +674,9 @@ impl ChangesView {
 
             ui.add_space(6.0);
             egui::Grid::new("fields").num_columns(2).show(ui, |ui| {
-                for (label, hint, val) in [("Mod name", "A plain folder name", &mut self.name), ("Version", "1.0", &mut self.version), ("Author", "", &mut self.author), ("Description", "", &mut self.description)] {
-                    ui.label(t.t(label));
-                    ui.add(egui::TextEdit::singleline(val).hint_text(t.t(hint)).desired_width(320.0));
+                for (label, hint, val) in [(t.t("Mod name"), t.t("A plain folder name"), &mut self.name), (t.t("Version"), "1.0", &mut self.version), (t.t("Author"), "", &mut self.author), (t.t("Description"), "", &mut self.description)] {
+                    ui.label(label);
+                    ui.add(egui::TextEdit::singleline(val).hint_text(hint).desired_width(320.0));
                     ui.end_row();
                 }
             });

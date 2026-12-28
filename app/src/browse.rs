@@ -31,7 +31,7 @@ struct Item {
 
 /// What an entry is, as /api/info's `kind` says.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
-enum Kind {
+pub(crate) enum Kind {
     Textures,
     Table,
     Xml,
@@ -188,7 +188,7 @@ fn kind(info: &Value) -> Kind {
 }
 
 /// The kind's name, where /api/info gives no `what`.
-fn kind_name(k: Kind) -> &'static str {
+pub(crate) fn kind_name(k: Kind) -> &'static str {
     match k {
         Kind::Xml => "game data",
         Kind::Table => "text table",
@@ -651,13 +651,13 @@ impl BrowseView {
                 acts.push(Act::Save(format!("/api/raw{q}&loose=1"), name.clone()));
             }
             let extra = match e.kind {
-                Kind::Xml => Some(("Extract as XML", "/api/text", "xml")),
-                Kind::Table => Some(("Extract as JSON", "/api/text", "json")),
-                Kind::Model => Some(("Export glTF", "/api/glb", "glb")),
+                Kind::Xml => Some((t.t("Extract as XML"), "/api/text", "xml")),
+                Kind::Table => Some((t.t("Extract as JSON"), "/api/text", "json")),
+                Kind::Model => Some((t.t("Export glTF"), "/api/glb", "glb")),
                 _ => None,
             };
             if let Some((label, api, ext)) = extra {
-                if ui.button(t.t(label)).clicked() {
+                if ui.button(label).clicked() {
                     acts.push(Act::Save(format!("{api}{q}"), format!("{name}.{ext}")));
                 }
             }
@@ -790,7 +790,7 @@ fn textures_pane(ui: &mut egui::Ui, e: &mut Entry, staged: &[String], t: &Texts,
                                 None => drop(ui.put(rect, egui::Spinner::new())),
                             }
                             ui.add(egui::Label::new(&x.name).truncate());
-                            let mips = t.t(if x.levels > 1 { "mips" } else { "mip" });
+                            let mips = if x.levels > 1 { "mips" } else { "mip" };
                             ui.small(format!("{}×{} · DXGI {} · {} {mips}", x.w, x.h, x.dxgi, x.levels));
                             if rep(x) {
                                 ui.colored_label(WARN, t.t("replaced"));
