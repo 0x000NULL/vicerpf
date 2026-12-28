@@ -3348,9 +3348,18 @@ dictionary's or a fragment's drawables without their own roots.
   name (the bone's +0x1C) and under the u16 at +0x4A of the bone; a key's slot is `key & (slots - 1)`,
   or the next free one after it. +0x28 the bones, 0x50 bytes each, +0x30 a matrix a bone from model space to the bone's (the
   inverse bind matrix), +0x38 a matrix a bone of its place under its parent, +0x40 an i16 a bone, its
-  parent, +0x48, +0x50 and +0x58 pointers (not decoded), +0x60 three u32 (not decoded), +0x6C u16 the
+  parent, +0x48 and +0x58 pointers (not decoded), +0x50 a pointer to the list of a car's lamps (see
+  below; null in a car's far file), +0x60 three u32 (not decoded), +0x6C u16 the
   number of bones. A matrix is 16 floats with the translation in floats 12 to 14; floats 3, 7, 11 and
   15 are not 0, 0, 0, 1 (in the +0x38 matrices the last one is the bone's name hash).
+- List of lamps: +0x18 and +0x1C u32 the number of groups (1), +0x20 the place of the group. Every place
+  in the list is a u64 counted from where it is written. Group: +0x20 and +0x24 u32 the number of its
+  fields (2), +0x28 the place of the fields, 0x20 bytes each. Field: +0x00 u32 hash, +0x04 u8 kind,
+  +0x10 and +0x14 u32 the number of values (the top bit is something else), +0x18 the place of the
+  values. 0xDB82B1CC (kind 0x18) has the bone numbers of the lamps as u32, in no order, and
+  0xFAE1878F (kind 0x17) a float for each: how large the reflectors on that bone are, in m², summed
+  over all levels of the file. In four `_hi` and eight `_mid` files that fits the meshes within 5%,
+  except the small side markers of one van (11%) and bones that have other glowing parts too.
 - Bone: +0x00 rotation, a quaternion (x, y, z, w), +0x10 translation, +0x20 scale (three floats each),
   all three relative to the parent; +0x1C joaat of the name, +0x30 a pointer to the name (a string in
   the virtual block), +0x38 a pointer (null in the two skeletons looked at bone by bone), +0x40 u32

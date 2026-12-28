@@ -1,7 +1,8 @@
 //! Puts the wheels of a stock car of the game at other places, in other sizes. Each of a car's three files holds the
 //! place of a wheel in its bone, in the inverse binds, in the collision and in a point on the ground. The far file
 //! holds it once more in a table, in its crash cage and in its low wheels. All of them change together. The bones the game
-//! hangs its number plates on move the same way, and so do the hinges of its doors, bonnet and boot, and its lamps.
+//! hangs its number plates on move the same way, and so do the hinges of its doors, bonnet and boot, and its lamps. The
+//! list of how large each lamp is changes here too.
 
 use crate::carbody::WHEELS;
 use crate::carplates::Hook;
@@ -9,7 +10,7 @@ use crate::carwrite::{half_up, put_bounds, tilted_boxes, Grid, Place};
 use crate::model::{self, R};
 use crate::modeledit::{field_axes, fields, pack, FIELD_MAX};
 use anyhow::{bail, ensure, Context, Result};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use vicerpf_core::hash::joaat;
 
 /// Rows, as the game has them: a point is a row, and the place is the last row.
@@ -31,6 +32,10 @@ pub(crate) const LOOSE: f64 = 3e-3;
 /// The bones the game hangs its number plates on, in the order of `carplates::ENDS`. After each one come the bones of the
 /// lamps that light it.
 const PLATES: [&[&str]; 2] = [&["plate_r", "platelight", "platelight1"], &["plate_f"]];
+/// The two halves of a skeleton's list of its lamps, by hash and kind: the numbers of their bones, and how large the
+/// reflector on each of them is, in square metres.
+const LAMP_BONES: (u32, u8) = (0xDB82_B1CC, 0x18);
+const LAMP_AREAS: (u32, u8) = (0xFAE1_878F, 0x17);
 /// How far a lamp may be from the plate it lights, in metres.
 const LIT: f64 = 0.6;
 
@@ -127,6 +132,49 @@ pub(crate) fn lamps(files: &mut [(Vec<u8>, usize)], to: &[(String, [f64; 3])]) -
         }
     }
     Ok(off)
+}
+
+/// Writes how large lamps are into the list a file has of them, by the names of their bones and in square metres. A bone that
+/// is not in the list is passed over, and a lamp in the list without a new size keeps the one it has. Says how many it wrote.
+/// After an error the file is as it was.
+pub(crate) fn lamp_areas(d: &mut [u8], virt: usize, areas: &BTreeMap<String, f64>) -> Result<usize> {
+    let mut to = Vec::new();
+    {
+        let r = R { d: &*d, virt };
+        let skeleton = r.v(0x18).and_then(|drawable| r.v(drawable + 0x18)).context("the donor's file has no bones")?;
+        let list = r.v(skeleton + 0x50).context("the donor has no list of its lamps")?;
+        // a place in the list is counted from where it is written
+        let next = |at: usize| {
+            let to = usize::try_from(r.u64(at)?).ok().and_then(|o| o.checked_add(at));
+            to.filter(|&to| to < virt).context("the donor's list of its lamps ends past the file")
+        };
+        ensure!(r.u32(list + 0x18)? == 1, "the donor's list of its lamps has another shape");
+        let group = next(list + 0x20)?;
+        let (count, first) = (r.u32(group + 0x20)? as usize, next(group + 0x28)?);
+        ensure!(count <= 16, "the donor's list of its lamps has another shape");
+        // where the values of a half are, and how many
+        let half = |(hash, kind): (u32, u8)| {
+            let mut at = (0..count).map(|k| first + 0x20 * k);
+            let at = at.find(|&at| r.u32(at).is_ok_and(|h| h == hash) && r.d.get(at + 4) == Some(&kind)).context("the donor's list of its lamps has no bones or no sizes")?;
+            let (n, from) = ((r.u32(at + 0x10)? & 0x7FFF_FFFF) as usize, next(at + 0x18)?);
+            ensure!(n <= (virt - from) / 4, "the donor's list of its lamps ends past the file");
+            Ok((from, n))
+        };
+        let ((numbers, n), (sizes, m)) = (half(LAMP_BONES)?, half(LAMP_AREAS)?);
+        ensure!(n == m, "the donor's list of its lamps has {n} bones and {m} sizes");
+        let bones = bones(&r, skeleton)?;
+        for i in 0..n {
+            let bone = bones.get(r.u32(numbers + 4 * i)? as usize).context("the donor's list of its lamps has a bone that is not there")?;
+            if let Some(&area) = areas.get(&bone.name) {
+                ensure!(area.is_finite() && area > 0.0, "the size of {} is not a number above 0", bone.name);
+                to.push((sizes + 4 * i, area as f32));
+            }
+        }
+    }
+    for &(at, area) in &to {
+        d[at..at + 4].copy_from_slice(&area.to_le_bytes());
+    }
+    Ok(to.len())
 }
 
 struct Bone {
@@ -1605,6 +1653,69 @@ pub(crate) mod tests {
     /// A car with lamps in place of its wheels. The turn signal hangs on its glass, and a plate on the brake lamp.
     pub(crate) fn lit() -> (Vec<u8>, usize) {
         made(&["chassis", "taillight_l", "taillight_l_glass", "indicator_rf_glass", "indicator_rf", "brakelight_l", "plate_r", "x", "y"])
+    }
+
+    /// Where the made list of lamps is, and its two halves.
+    const LIST_AT: usize = 0x5000;
+    const NUMBERS: usize = LIST_AT + 0xB8;
+    const SIZES: usize = LIST_AT + 0xC4;
+
+    /// The same car with a list of three lamps, in another order than its bones.
+    pub(crate) fn listed() -> (Vec<u8>, usize) {
+        let mut car = lit();
+        let d = &mut car.0;
+        assert!(d[LIST_AT..LIST_AT + 0x100].iter().all(|&b| b == 0));
+        pointer(d, 0xB50, LIST_AT);
+        for (at, n) in [(0x18, 1u32), (0x1C, 1), (0x20, 8), (0x48, 2), (0x4C, 2), (0x50, 0x28)] {
+            put(d, LIST_AT + at, &n.to_le_bytes());
+        }
+        for (at, (hash, kind), to) in [(LIST_AT + 0x78, LAMP_BONES, NUMBERS), (LIST_AT + 0x98, LAMP_AREAS, SIZES)] {
+            put(d, at, &hash.to_le_bytes());
+            put(d, at + 4, &[kind, 0, 0xFF, 0xFF]);
+            // the top bit of the room is not part of it
+            put(d, at + 0x10, &[3u32, 0x8000_0003].map(u32::to_le_bytes).concat());
+            put(d, at + 0x18, &(to as u64 - at as u64 - 0x18).to_le_bytes());
+        }
+        put(d, NUMBERS, &[5u32, 1, 4].map(u32::to_le_bytes).concat());
+        words(d, SIZES, &[0.5, 0.25, 0.125]);
+        car
+    }
+
+    #[test]
+    fn a_lamp_gets_its_own_size() {
+        let areas = |list: &[(&str, f64)]| list.iter().map(|(n, a)| (n.to_string(), *a)).collect::<BTreeMap<_, _>>();
+        let sizes = |d: &[u8]| floats::<3>(&R { d, virt: JOINTED }, SIZES).unwrap();
+        let (old, virt) = listed();
+        let mut new = old.clone();
+        // the glass and the chassis are not in the list
+        let to = areas(&[("taillight_l", 2.0), ("brakelight_l", 0.75), ("taillight_l_glass", 9.0), ("chassis", 9.0), ("no such lamp", 9.0)]);
+        assert_eq!(lamp_areas(&mut new, virt, &to).unwrap(), 2);
+        assert_eq!(sizes(&new), [0.75, 2.0, 0.125]);
+        assert!((0..old.len()).all(|i| old[i] == new[i] || (SIZES..SIZES + 8).contains(&i)));
+        assert_eq!(lamp_areas(&mut new, virt, &areas(&[])).unwrap(), 0);
+
+        // what is wrong with it is said, and nothing is written
+        let fails = |at: usize, bytes: &[u8], why: &str| {
+            let mut bad = old.clone();
+            put(&mut bad, at, bytes);
+            let before = bad.clone();
+            let said = format!("{:#}", lamp_areas(&mut bad, virt, &to).unwrap_err());
+            assert!(said.contains(why) && bad == before, "{at:X}: {said}");
+        };
+        fails(0xB50, &[0; 8], "no list");
+        fails(LIST_AT + 0x18, &[2], "another shape");
+        fails(LIST_AT + 0x48, &[17], "another shape");
+        fails(LIST_AT + 0x48, &[1], "no sizes");
+        fails(LIST_AT + 0x98 + 4, &[0x18], "no sizes");
+        fails(LIST_AT + 0x98 + 0x10, &[2], "3 bones and 2 sizes");
+        fails(LIST_AT + 0x98 + 0x10, &[0xFF; 4], "past the file");
+        fails(LIST_AT + 0x98 + 0x18, &[0xFF; 8], "past the file");
+        fails(NUMBERS + 8, &[200], "not there");
+        for size in [0.0, -1.0, f64::NAN] {
+            let mut same = old.clone();
+            assert!(format!("{:#}", lamp_areas(&mut same, virt, &areas(&[("brakelight_l", 1.0), ("taillight_l", size)])).unwrap_err()).contains("above 0"));
+            assert!(same == old);
+        }
     }
 
     #[test]
