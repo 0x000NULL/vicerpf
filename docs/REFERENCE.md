@@ -845,9 +845,13 @@ UTF-8. A refusal names the file and says what to give instead.
   added, another material, another skeleton or a moved bone is refused, and the message says what to do.
   Keep the number and the order of a mesh's UV maps, or only the first: a file with one of the others gone is refused.
   Not written: bone numbers and weights, tangents, colours, a UV set the entry does not have, a set that
-  holds packed bits and no coordinates (`TEXCOORD_5` of the cars checked), the lower
-  levels of detail and a fragment's collision, so a part with a normal map may light wrongly where you
-  changed its UVs. A changed normal turns the tangent with it in a model that keeps both in one word (most props).
+  holds packed bits and no coordinates (`TEXCOORD_5` of the cars checked) and a fragment's collision, so a
+  part with a normal map may light wrongly where you changed its UVs. A changed normal turns the tangent with it
+  in a model that keeps both in one word (most props).
+  The lower levels of detail in the same entry, which the game draws from farther away, are not in the glb. They
+  follow your edit by themselves, each vertex with the closest spot of the nearest level. A level that would come
+  out as another shape stays the game's own, and a note says which one. This was not tried in the game yet.
+  Other entries of the same thing (`_hi`, `_mid`, `_batchlod`) don't follow: edit each one.
   A skinned mesh (one that follows bones) takes its vertices, not its object's matrix, as glTF says. A meshlet's radius grows by what its vertices moved; its centre and cone are not known,
   so a part pulled far out may be culled early at the screen's edge. Textures stay: use `<entry>.ztd/<texture>.png`.
   A vehicle's wheels in the same glb are other entries and are skipped.
@@ -858,7 +862,7 @@ UTF-8. A refusal names the file and says what to give instead.
   triangle's face normal. The donor needs at least as many free triangles as
   your model has (it says how many it can give). Copy the packed entry under a new name and give it an
   archetype to make a new prop (see `mod pack --loose` under Mods). Limits: the collision stays the donor's, far away
-  the donor's lower levels of detail still show, and a model with hollows can show a folded triangle.
+  the donor's lower levels of detail still show (`mod pack` says so in a note), and a model with hollows can show a folded triangle.
   If a file is at `-o` already, `fit` leaves it as it is and exits 1. `--overwrite` writes over it.
 - `<entry>.glb`, an animation clip (`.zcd`) or dictionary (`.zad`, not tried in the game yet): the glTF
   animation named after the clip (as `convert --clip` adds it to a ped's glb), and `2#<clip>` and so on if it

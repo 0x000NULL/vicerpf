@@ -38,6 +38,7 @@ mod hashtool;
 mod heightmap;
 mod interior;
 mod lang;
+mod levels;
 mod launcher;
 mod lights;
 mod live;

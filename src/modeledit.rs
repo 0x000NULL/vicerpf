@@ -9,11 +9,13 @@
 //! - normals, in the slot's own format (the octahedral 32-bit form, the three 10-bit fields, floats);
 //! - the first set of texture coordinates (16-bit integers, 8192 a texture, or floats);
 //! - the bounds: the model's boxes, the drawable's box and sphere, and each meshlet's radius (widened by
-//!   what its vertices moved).
+//!   what its vertices moved);
+//! - the lower levels of detail, which the file doesn't have: they go along with the nearest one (`levels`), and one
+//!   that the edit doesn't fit stays as the entry has it.
 //!
 //! What is refused, with what to do: a changed number of vertices or triangles (the topology), a missing
-//! or an added mesh, another material, another skeleton. Bone numbers and weights, tangents, colours and
-//! the lower levels of detail are left as the entry has them. Only a tangent in the normal's own word turns
+//! or an added mesh, another material, another skeleton. Bone numbers and weights, tangents and
+//! colours are left as the entry has them. Only a tangent in the normal's own word turns
 //! with the normal.
 //!
 //! shortcut: a meshlet's other culling values (its centre and its cone) are not known (docs/FORMAT.md,
@@ -697,8 +699,14 @@ fn put_box(out: &mut [u8], at: usize, lo: [f32; 3], hi: [f32; 3], w: [f32; 2]) {
     }
 }
 
-/// The glb `glb` written into the drawable resource `data` (virtual block `virt` bytes).
+#[cfg(test)]
 pub fn apply(data: &[u8], virt: usize, glb: &[u8]) -> Result<Vec<u8>> {
+    apply_noted(data, virt, glb).map(|x| x.0)
+}
+
+/// The glb `glb` written into the drawable resource `data` (virtual block `virt` bytes), and a line for each lower level
+/// of detail that does not show the edit.
+pub fn apply_noted(data: &[u8], virt: usize, glb: &[u8]) -> Result<(Vec<u8>, Vec<String>)> {
     let ds = model::drawables(data, virt)?;
     ensure!(!ds.is_empty(), "the entry has no drawable");
     let places = model::locate(data, virt)?;
@@ -767,8 +775,109 @@ pub fn apply(data: &[u8], virt: usize, glb: &[u8]) -> Result<Vec<u8>> {
             edited.entry(model_at).or_default().insert(local, bounds(&now));
         }
     }
+    let notes = carry_down(&mut out, data, virt, &ds, &places, &mut edited)?;
     update_bounds(&mut out, data, virt, &places, &edited)?;
-    Ok(out)
+    Ok((out, notes))
+}
+
+/// Takes the lower levels of detail along with the nearest one, so that the edit shows from far away too. A level the
+/// file edits itself stays as it says, and so does one that the edit doesn't fit: a line for each of those.
+fn carry_down(out: &mut Vec<u8>, data: &[u8], virt: usize, ds: &[Drawable], places: &[(usize, Vec<(usize, usize)>)], edited: &mut BTreeMap<usize, BTreeMap<usize, Box3>>) -> Result<Vec<String>> {
+    let (r, mut notes) = (R { d: data, virt }, Vec::new());
+    let geometry = |d: &[u8], shader: usize, g: usize| model::geometry(&R { d, virt }, g, shader);
+    let differ = |a: &model::Geometry, b: &model::Geometry| a.positions != b.positions || a.normals != b.normals || a.uvs != b.uvs || a.more_uvs != b.more_uvs;
+    // the geometries that use each vertex buffer's data
+    let mut users = BTreeMap::<usize, BTreeSet<usize>>::new();
+    for ((at, _), level) in places.iter().flat_map(|p| (0..4).map(move |l| (p, l))) {
+        for m in crate::carwrite::model_list(&r, *at, level).ok().flatten().unwrap_or_default() {
+            for i in 0..r.u16(m + 0x36)? as usize {
+                let g = r.v(m + 8).and_then(|ga| r.v(ga + 8 * i));
+                if let Some((g, vd)) = g.and_then(|g| Some((g, r.p(r.v(g + 8)? + 0x18)?))) {
+                    users.entry(vd).or_default().insert(g);
+                }
+            }
+        }
+    }
+    for (d, (at, geos)) in ds.iter().zip(places) {
+        // the third level of the drawable before it, not one of its own
+        if places.iter().any(|(p, _)| p + 0x10 == *at) || (1..4).all(|l| r.v(at + 0x50 + 8 * l).is_none()) {
+            continue;
+        }
+        let mut now = Vec::with_capacity(geos.len());
+        for (old, &(_, g)) in d.geometries.iter().zip(geos) {
+            now.push(model::Geometry { joints: Vec::new(), weights: Vec::new(), ..geometry(out, old.shader, g)? });
+        }
+        if !d.geometries.iter().zip(&now).any(|(a, b)| differ(a, b)) {
+            continue;
+        }
+        let Some(edit) = crate::levels::Edit::new(&d.geometries, &now) else { continue };
+        for level in 1..4 {
+            if let Err(why) = carry_level(out, data, virt, d, *at, level, &edit, &users, edited) {
+                notes.push(format!("level of detail {} of the model stays as the game has it, so it doesn't show this edit from farther away: {why:#}", level + 1));
+            }
+        }
+    }
+    Ok(notes)
+}
+
+/// A lower level of the drawable at `at`: for each geometry its model, its number in it and where it is, and the geometry
+/// with the bones it follows (none where they can't be read).
+type Level = (Vec<(usize, usize, usize)>, Vec<model::Geometry>);
+
+fn read_level(r: &R, d: &Drawable, at: usize, level: usize) -> Result<Level> {
+    let (mut own, mut geos, mut bones) = (Vec::new(), Vec::new(), d.bones.clone());
+    for m in crate::carwrite::model_list(r, at, level)?.into_iter().flatten() {
+        let (ga, map) = (r.v(m + 8).context("model without geometries")?, r.v(m + 0x20));
+        for i in 0..r.u16(m + 0x36)? as usize {
+            let g = r.v(ga + 8 * i).context("geometry pointer")?;
+            let mut geo = model::geometry(r, g, map.map_or(Ok(0), |s| r.u16(s + 2 * i))? as usize)?;
+            if model::bind(r, m, &mut bones, &mut geo).is_err() {
+                (geo.joints, geo.weights) = (Vec::new(), Vec::new());
+            }
+            own.push((m, i, g));
+            geos.push(geo);
+        }
+    }
+    Ok((own, geos))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn carry_level(out: &mut Vec<u8>, data: &[u8], virt: usize, d: &Drawable, at: usize, level: usize, edit: &crate::levels::Edit, users: &BTreeMap<usize, BTreeSet<usize>>, edited: &mut BTreeMap<usize, BTreeMap<usize, Box3>>) -> Result<()> {
+    let r = R { d: data, virt };
+    let (own, old) = read_level(&r, d, at, level)?;
+    for (&(_, _, g), b) in own.iter().zip(&old) {
+        // written by the file: the third level is in it as a drawable of its own, or this one shares the nearest one's vertices
+        let a = model::geometry(&R { d: out, virt }, g, b.shader)?;
+        if a.positions != b.positions || a.normals != b.normals || a.uvs != b.uvs {
+            return Ok(());
+        }
+    }
+    let (new, fit) = edit.carry(&old);
+    ensure!(fit.good(), "the edit makes another shape of it");
+    let mut trial = out.clone();
+    let mut boxes = Vec::new();
+    for ((&(m, i, g), was), now) in own.iter().zip(&old).zip(&new) {
+        let vb = r.v(g + 8).context("no vertex buffer")?;
+        let (vd, decl) = (r.p(vb + 0x18).context("vertex data not in the physical block")?, r.v(vb + 0x40).context("no vertex declaration")?);
+        ensure!(users.get(&vd).is_some_and(|u| u.len() == 1), "it shares its vertices with another part");
+        let moved = write_positions(&mut trial, &r, vb, vd, decl, &was.positions, &now.positions)?;
+        write_normals(&mut trial, &r, vd, decl, &was.normals, &now.normals)?;
+        for (set, (a, b)) in std::iter::once((&was.uvs, &now.uvs)).chain(was.more_uvs.iter().zip(&now.more_uvs)).enumerate() {
+            if let (Some(a), Some(b)) = (a, b) {
+                write_uvs(&mut trial, &r, vd, decl, set, a, b)?;
+            }
+        }
+        if moved {
+            let got = model::positions(&R { d: &trial, virt }, vd, decl, was.positions.len())?;
+            widen(&mut trial, &r, g, &was.positions, &got)?;
+            boxes.push((m, i, bounds(&got)));
+        }
+    }
+    *out = trial;
+    for (m, i, b) in boxes {
+        edited.entry(m).or_default().insert(i, b);
+    }
+    Ok(())
 }
 
 /// The boxes of the models that were edited (`edited`: per model, the new box of each edited geometry by its place
@@ -1469,6 +1578,59 @@ pub(crate) mod tests {
         assert!(diff.iter().all(|&i| (0x20..0x50).contains(&i) || (0x400..0x440).contains(&i) || (virt..virt + 0x100).contains(&i) || (md..md + 2).contains(&i)), "{diff:x?}");
     }
 
+    /// `fixture` with a second level of detail: the same mesh again, with vertices and boxes of its own.
+    fn two_levels() -> (Vec<u8>, usize) {
+        const MORE: usize = 0x1C0;
+        let (one, virt) = fixture();
+        let mut d = one[..virt].to_vec();
+        d.extend_from_slice(&[0; MORE]);
+        d.extend_from_slice(&one[virt..]);
+        d.extend_from_slice(&one[virt..]);
+        // the model list to the end of the meshlets' buffer: 0x100 to 0x240, now at 0x440 too; the box at 0x5A0
+        let (by, phys) = (virt - 0x100, (one.len() - virt) as u64);
+        let part = one[0x100..0x240].to_vec();
+        put(&mut d, virt, &part);
+        let box_ = one[0x400..0x440].to_vec();
+        put(&mut d, 0x5A0, &box_);
+        let v = |o: usize| (0x5000_0000 + o as u64).to_le_bytes();
+        for o in [0x100, 0x110, 0x128, 0x158, 0x168, 0x1A0, 0x210] {
+            let to = u64::from_le_bytes(one[o..o + 8].try_into().unwrap()) as usize - 0x5000_0000;
+            put(&mut d, o + by, &v(to + by));
+        }
+        put(&mut d, 0x138 + by, &v(0x5A0));
+        put(&mut d, 0x1D8 + by, &(0x6000_0000 + phys).to_le_bytes());
+        put(&mut d, 0x238 + by, &(0x6000_0000 + phys + 0x100).to_le_bytes());
+        put(&mut d, 0x58, &v(virt));
+        (d, virt + MORE)
+    }
+
+    /// An edit of the nearest level goes into the second one too, with its box; an unedited file changes neither.
+    #[test]
+    fn a_lower_level_goes_along() {
+        let (d, virt) = two_levels();
+        assert_eq!(apply(&d, virt, &glb_of(&d, virt, |_| {})).unwrap(), d);
+        let glb = glb_of(&d, virt, |ds| {
+            let g = &mut ds[0].geometries[0];
+            g.positions.iter_mut().for_each(|p| p[2] = p[2] * 3.0 + 1.0);
+            g.uvs.as_mut().unwrap().iter_mut().for_each(|uv| uv[0] += 0.25);
+        });
+        let out = apply(&d, virt, &glb).unwrap();
+        let level = |l: usize| {
+            let r = R { d: &out, virt };
+            let m = crate::carwrite::model_list(&r, 0, l).unwrap().unwrap()[0];
+            (model::geometry(&r, r.v(r.v(m + 8).unwrap()).unwrap(), 0).unwrap(), (0..8).map(|k| r.f32(r.v(m + 0x18).unwrap() + 4 * k).unwrap()).collect::<Vec<_>>())
+        };
+        let (near, far) = (level(0), level(1));
+        assert_ne!(near.0.positions, model::drawables(&d, virt).unwrap()[0].geometries[0].positions);
+        for (a, b) in near.0.positions.iter().zip(&far.0.positions) {
+            assert!((0..3).all(|k| (a[k] - b[k]).abs() < 1e-3), "{a:?} {b:?}");
+        }
+        for (a, b) in near.0.uvs.unwrap().iter().zip(&far.0.uvs.unwrap()) {
+            assert!((0..2).all(|k| (a[k] - b[k]).abs() < 1e-3), "{a:?} {b:?}");
+        }
+        assert!(near.1.iter().zip(&far.1).all(|(a, b)| (a - b).abs() < 1e-3), "{:?} {:?}", near.1, far.1);
+    }
+
     /// The other UV sets go back into their own streams: one changed point changes its own bytes and no others, a set
     /// the entry skips stays out, and a file without the sets keeps the entry's.
     #[test]
@@ -1837,6 +1999,81 @@ pub(crate) mod tests {
         println!("geometries: {kinds:?}"); println!("{done} models edited and read back; {counted} meshlets with values (and {unset} without), {small} with a radius under half their box's longest side; {words_ok} of {words} first words are (triangles - 1) << 7 | (vertices - 1); {boxes_left} drawable boxes left as they were; {lost} drawables not found again by the reader (a lower level of detail it took for a drawable); not taken: {skipped:#?}");
         assert!(done > 0 && skipped.is_empty(), "{skipped:#?}");
         assert!(small * 100_000 <= counted, "{small} radii smaller than their vertices need, of {counted}");
+    }
+
+    /// How well the lower levels follow some edits, by entry: the numbers behind `levels::Fit::good`.
+    #[test]
+    #[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
+    fn the_lower_levels_follow_an_edit() {
+        let Some((dir, mut ctx)) = crate::tests::game() else { return };
+        ctx.names = vicerpf_core::names::Names::load(vicerpf_core::names::Names::default_path()).unwrap();
+        let step: usize = std::env::var("VICERPF_STEP").ok().and_then(|s| s.parse().ok()).unwrap_or(40);
+        type Move = fn([f32; 3], usize, f32) -> [f32; 3];
+        let edits: [(&str, Move); 7] = [
+            ("taller", |p, _, _| [p[0], p[1], 3.0 * p[2]]),
+            ("larger", |p, _, _| p.map(|c| 2.0 * c)),
+            ("bent", |p, _, s| [p[0] + p[2] * p[2] / s, p[1], p[2]]),
+            ("dent", |p, _, s| [p[0], p[1], p[2] + 0.1 * s * (-(p[0] * p[0] + p[1] * p[1]) * 16.0 / (s * s)).exp()]),
+            ("ball", |p, i, s| { let (a, z) = (i as f32 * 2.4, (i * 7919 % 1000) as f32 / 500.0 - 1.0); let _ = p; let c = (1.0 - z * z).sqrt(); [a.cos() * c * s / 3.0, a.sin() * c * s / 3.0, z * s / 3.0] }),
+            // triangles apart from each other all over a ball, and the rest in its middle, as `fit` does it
+            ("fit", |_, i, s| { let k = i / 3; if k % 4 != 0 { return [0.0; 3]; } let (a, z) = (k as f32 * 2.4, (k * 7919 % 1000) as f32 / 500.0 - 1.0); let c = (1.0 - z * z).sqrt(); [a.cos() * c * s / 3.0 + (i % 3) as f32 * 0.02 * s, a.sin() * c * s / 3.0, z * s / 3.0 + (i % 2) as f32 * 0.02 * s] }),
+            ("heap", |_, i, s| { let f = |k: usize| ((i * k % 1009) as f32 / 1009.0 - 0.5) * s / 2.0; [f(7919), f(104_729), f(1_299_709)] }),
+        ];
+        let mut all = BTreeMap::<&str, Vec<(f64, crate::levels::Fit, String)>>::new();
+        let (mut seen, mut bad, mut slow) = (0, 0, (std::time::Duration::ZERO, String::new()));
+        for a in ctx.archives(&dir).unwrap() {
+            for e in a.entries.iter().filter(|e| e.ty.is_some_and(|t| [2, 3, 4].contains(&t)) && e.virt > 0 && e.size < 8 << 20 && e.cipher.is_none()) {
+                seen += 1;
+                if seen % step != 0 {
+                    continue;
+                }
+                let (d, virt) = (a.read(&ctx.exe, e).unwrap(), e.virt as usize);
+                let (Ok(ds), Ok(places)) = (model::drawables(&d, virt), model::locate(&d, virt)) else { continue };
+                let r = R { d: &d, virt };
+                for (dr, (at, _)) in ds.iter().zip(&places) {
+                    if places.iter().any(|p| p.0 + 0x10 == *at) || dr.geometries.is_empty() || (1..4).all(|l| r.v(at + 0x50 + 8 * l).is_none()) {
+                        continue;
+                    }
+                    let every: Vec<[f32; 3]> = dr.geometries.iter().flat_map(|g| g.positions.clone()).collect();
+                    let (lo, hi) = bounds(&every);
+                    let size = (0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f32>().sqrt();
+                    for level in 1..4 {
+                        let Ok((_, low)) = read_level(&r, dr, *at, level) else { bad += 1; continue };
+                        if low.is_empty() {
+                            continue;
+                        }
+                        for (name, edit) in &edits {
+                            let mut new = dr.geometries.clone();
+                            let mut i = 0;
+                            for p in new.iter_mut().flat_map(|g| g.positions.iter_mut()) {
+                                (*p, i) = (edit(*p, i, size), i + 1);
+                            }
+                            let from = std::time::Instant::now();
+                            let Some(ed) = crate::levels::Edit::new(&dr.geometries, &new) else { continue };
+                            let (_, fit) = ed.carry(&low);
+                            if from.elapsed() > slow.0 {
+                                slow = (from.elapsed(), ctx.name(e));
+                            }
+                            // what is left when twice the old distance is taken off, by the size
+                            all.entry(name).or_default().push(((fit.after - 2.0 * fit.before) / fit.size, fit, format!("{} 0x{at:x} level {level}", ctx.name(e))));
+                        }
+                    }
+                }
+            }
+        }
+        println!("levels that can't be read: {bad}; the slowest: {slow:?}");
+        for (name, mut l) in all {
+            l.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let at = |q: f64| l[((l.len() - 1) as f64 * q) as usize].0;
+            let mut torn: Vec<f64> = l.iter().map(|x| x.1.torn / x.1.size).collect();
+            torn.sort_by(f64::total_cmp);
+            let t = |q: f64| torn[((torn.len() - 1) as f64 * q) as usize];
+            println!("{name:8} torn, by size: least {:.4} 1% {:.4} 10% {:.4} half {:.4} 90% {:.4} 99% {:.4} most {:.4}", t(0.0), t(0.01), t(0.1), t(0.5), t(0.9), t(0.99), t(1.0));
+            println!("{name:8} {} levels, {} good; over twice the old distance, by size: 1% {:.4} 10% {:.4} half {:.4} 90% {:.4} 99% {:.4} most {:.4}", l.len(), l.iter().filter(|x| x.1.good()).count(), at(0.01), at(0.1), at(0.5), at(0.9), at(0.99), at(1.0));
+            for x in l.iter().rev().take(4).chain(l.iter().take(2)) {
+                println!("    {:.4} {:?} {}", x.0, x.1, x.2);
+            }
+        }
     }
 
     /// A glb from another program (VICERPF_GLB, for the entry whose name holds VICERPF_ENTRY; with VICERPF_OUT the
