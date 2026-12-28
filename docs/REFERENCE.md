@@ -1839,7 +1839,8 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   the closest lamp on its side: a brake or reverse light on a tail lamp, a front turn signal on a head lamp. One in the
   middle stays where the donor has it, and it names those. This has not been tried in the game yet.
 - The donor's near files list how large each lamp is, and the car's own lamps have other sizes. So each lamp gets its own
-  size there. One the car has no lamp for keeps the donor's. When the list can't be changed, it says why. This has not been
+  size there, and so does what the lamps have on the body or the boot. One the car has no lamp for keeps the donor's. It
+  names lamps that aren't in the list, which can stay dark. When the list can't be changed, it says why. This has not been
   tried in the game yet.
 - The paint, trim, glass and lamps go into geometries of the donor that have the same job. The donor's other geometries
   don't draw. Each keeps one flat triangle. One that can't be written that way keeps all its vertices, folded flat. The

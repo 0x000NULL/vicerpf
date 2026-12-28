@@ -1472,9 +1472,19 @@ struct Lamps {
     moved: Result<Option<Vec<String>>, String>,
     /// How far the donor's crash cage is from the new place of one at most, in metres.
     cage: f64,
-    /// How many places in the donor's lists of its lamps have the size of the car's own lamp now. Or why they still have the
-    /// size of the donor's.
-    areas: Result<usize, String>,
+    /// The sizes in the donor's lists of its lamps. Or why they are all still those of the donor's.
+    areas: Result<Areas, String>,
+}
+
+/// What the donor's lists of its lamps have now.
+#[derive(Debug, Default, PartialEq)]
+struct Areas {
+    /// How many bones have the size of the car's own lamps, both files together.
+    wrote: usize,
+    /// The car's lamps that a list doesn't have.
+    missing: BTreeSet<String>,
+    /// The files whose list is still the donor's, as one of their levels still has its body.
+    kept: Vec<usize>,
 }
 
 /// The game's own number plates on the car.
@@ -1692,54 +1702,62 @@ fn lamp_steps(own: &BTreeMap<&str, Vec<[f64; 3]>>, donor: &HashMap<String, [f64;
 fn place_lamps(lamps: &Soup, donor: &HashMap<String, [f64; 3]>, files: Vec<(Vec<u8>, usize)>) -> (Vec<(Vec<u8>, usize)>, Lamps) {
     let own = lamp_places(lamps);
     if own.is_empty() {
-        return (files, Lamps { moved: Ok(None), cage: 0.0, areas: Ok(0) });
+        return (files, Lamps { moved: Ok(None), cage: 0.0, areas: Ok(Areas::default()) });
     }
     let (to, stay) = lamp_steps(&own, donor);
     let mut new = files.clone();
     match carwheels::lamps(&mut new, &to) {
-        Ok(cage) => (new, Lamps { moved: Ok(Some(stay)), cage, areas: Ok(0) }),
-        Err(e) => (files, Lamps { moved: Err(format!("{e:#}")), cage: 0.0, areas: Ok(0) }),
+        Ok(cage) => (new, Lamps { moved: Ok(Some(stay)), cage, areas: Ok(Areas::default()) }),
+        Err(e) => (files, Lamps { moved: Err(format!("{e:#}")), cage: 0.0, areas: Ok(Areas::default()) }),
     }
 }
 
 /// How large the car's own lamps are in one of the donor's files, by bone, as that file's list has it: in square metres, all
-/// levels of the file together. The covers in front of the lamps don't count. It is empty when a level still has the donor's
-/// own lamps.
-fn lamp_areas(slots: &[Slot], levels: &[Level], file: usize) -> BTreeMap<String, f64> {
+/// levels of the file together. What a lamp has on the body or the boot counts there, as on the game's own cars. The covers in
+/// front of the lamps don't count. None when a level still has the donor's own lamps.
+fn lamp_areas(slots: &[Slot], levels: &[Level], file: usize) -> Option<BTreeMap<String, f64>> {
     let own: Vec<_> = slots.iter().zip(levels).filter(|(s, _)| s.file == file).collect();
     let mut all = BTreeMap::new();
     if own.iter().any(|(_, l)| l.from.is_none()) {
-        return all;
+        return None;
     }
     for (slot, level) in own {
         for mesh in level.puts.iter().filter(|p| p.job == LAMPS && slot.jobs[LAMPS].contains(&p.at)).map(|p| &p.mesh) {
             for t in &mesh.triangles {
                 let [a, b, c] = t.map(|v| &mesh.vertices[v as usize]);
-                if let Some(bone) = a.bone.as_deref().filter(|b| lit(b)) {
+                if let Some(bone) = a.bone.as_deref().filter(|b| !b.contains("glass")) {
                     *all.entry(bone.to_string()).or_insert(0.0) += long(cross(sub(b.position, a.position), sub(c.position, a.position))) / 2.0;
                 }
             }
         }
     }
     all.retain(|_, area| *area > 0.0);
-    all
+    Some(all)
 }
 
 /// Gives the donor's near files the sizes of the car's own lamps. The far one has no list of them. When one of the files does
 /// not take that, all of them stay as they are.
-fn size_lamps(slots: &[Slot], levels: &[Level], files: Vec<(Vec<u8>, usize)>) -> (Vec<(Vec<u8>, usize)>, Result<usize, String>) {
-    let (mut new, mut wrote) = (files.clone(), 0);
+fn size_lamps(slots: &[Slot], levels: &[Level], files: Vec<(Vec<u8>, usize)>) -> (Vec<(Vec<u8>, usize)>, Result<Areas, String>) {
+    let (mut new, mut done) = (files.clone(), Areas::default());
     for (f, (d, virt)) in new.iter_mut().enumerate().take(2) {
-        let areas = lamp_areas(slots, levels, f);
+        let Some(areas) = lamp_areas(slots, levels, f) else {
+            if slots.iter().zip(levels).any(|(s, l)| s.file == f && l.from.is_some()) {
+                done.kept.push(f);
+            }
+            continue;
+        };
         if areas.is_empty() {
             continue;
         }
         match carwheels::lamp_areas(d, *virt, &areas) {
-            Ok(n) => wrote += n,
+            Ok(names) => {
+                done.wrote += names.len();
+                done.missing.extend(areas.into_keys().filter(|b| lit(b) && !names.contains(b)));
+            }
             Err(e) => return (files, Err(format!("{e:#}"))),
         }
     }
-    (new, Ok(wrote))
+    (new, Ok(done))
 }
 
 /// The doors, bonnet and boot of the car that the donor has no bone for.
@@ -2081,8 +2099,17 @@ fn looks(donor: &Donor, done: &Done, roof: bool) -> Vec<String> {
         Err(why) => out.push(format!("the light of each lamp is where the {} has it, which can be off from the lamp. It could not be moved: {why}", donor.name)),
     }
     match &done.lamps.areas {
-        Ok(0) => {}
-        Ok(_) => out.push("each lamp has the brightness for its own size, which has not been tried in the game yet".to_string()),
+        Ok(areas) => {
+            if areas.wrote > 0 {
+                out.push("each lamp has the brightness for its own size, which has not been tried in the game yet".to_string());
+            }
+            for &f in &areas.kept {
+                out.push(format!("but in {0}{1} lamps can be too bright or too dark, as a level there still shows the {0}'s own body", donor.name, ENDS[f]));
+            }
+            if !areas.missing.is_empty() {
+                out.push(format!("these lamps can stay dark, as the {} has no size for them: {}", donor.name, areas.missing.iter().cloned().collect::<Vec<_>>().join(", ")));
+            }
+        }
         Err(why) => out.push(format!("lamps can be too bright or too dark, as they have the brightness for the sizes of the {}'s. That could not be changed: {why}", donor.name)),
     }
     if done.lamps.cage > carwheels::LOOSE {
@@ -2933,7 +2960,7 @@ mod tests {
     }
 
     fn dark() -> Lamps {
-        Lamps { moved: Ok(None), cage: 0.0, areas: Ok(0) }
+        Lamps { moved: Ok(None), cage: 0.0, areas: Ok(Areas::default()) }
     }
 
     /// A level with too many triangles gets fewer in its trim, then in its paint, and no job loses more than half.
@@ -3027,8 +3054,11 @@ mod tests {
         assert!(said(why).contains("the light of each lamp is where the banshee has it"));
         assert!(!said(dark()).contains("the light of"));
         assert!(!said(dark()).contains("brightness"));
-        let text = said(Lamps { moved: Ok(Some(stay)), cage: 0.05, areas: Ok(3) });
+        let text = said(Lamps { moved: Ok(Some(stay)), cage: 0.05, areas: Ok(Areas { wrote: 3, ..Areas::default() }) });
         assert!(text.contains("at the original's own lamp") && text.contains("no lamp for them: brakelight_m, taillight_r") && text.contains("can jump by up to 5.0 cm") && text.contains("the brightness for its own size"), "{text}");
+        assert!(!text.contains("can stay dark") && !text.contains("too dark"), "{text}");
+        let text = said(Lamps { areas: Ok(Areas { wrote: 3, missing: ["indicator_lf", "taillight_r"].map(str::to_string).into(), kept: vec![1] }), ..dark() });
+        assert!(text.contains("in banshee_mid lamps can be too bright") && text.contains("the banshee has no size for them: indicator_lf, taillight_r"), "{text}");
         let text = said(Lamps { areas: Err("no list".to_string()), ..dark() });
         assert!(text.contains("for the sizes of the banshee's. That could not be changed: no list"), "{text}");
     }
@@ -3059,26 +3089,33 @@ mod tests {
             lamps(&[("taillight_l", 0.5)]),
             lamps(&[("taillight_l", 0.125), ("brakelight_l", 0.25)]),
         ];
-        let of = |levels: &[Level], f: usize| lamp_areas(&SLOTS, levels, f).into_iter().collect::<Vec<_>>();
-        assert_eq!(of(&levels, 0), [("taillight_l".to_string(), 0.75)]);
+        let of = |levels: &[Level], f: usize| lamp_areas(&SLOTS, levels, f).unwrap().into_iter().collect::<Vec<_>>();
+        assert_eq!(of(&levels, 0), [("bodyshell".to_string(), 3.0), ("taillight_l".to_string(), 0.75)]);
         assert_eq!(of(&levels, 1), [("brakelight_l".to_string(), 0.25), ("taillight_l".to_string(), 0.625)]);
         assert!(of(&levels, 2).is_empty());
 
         // in the files. The far one has no list, and that is no error
         let files = || vec![carwheels::tests::listed(), carwheels::tests::listed(), carwheels::tests::lit()];
         let (new, wrote) = size_lamps(&SLOTS, &levels, files());
-        assert_eq!(wrote, Ok(3));
+        // the body has lamp parts too, but it is no lamp that stays dark
+        assert_eq!(wrote, Ok(Areas { wrote: 3, ..Areas::default() }));
         assert!(new[0] != files()[0] && new[1] != files()[1] && new[0] != new[1] && new[2] == files()[2]);
         // when one near file has none, both stay
         let mut bad = files();
         bad[1] = carwheels::tests::lit();
         let (same, why) = size_lamps(&SLOTS, &levels, bad.clone());
         assert!(same == bad && why.unwrap_err().contains("no list"));
+        // a lamp that isn't in the list is named
+        levels[2].puts.push(put(LAMPS, (0, 5), &[("indicator_lf", 0.5)]));
+        assert_eq!(size_lamps(&SLOTS, &levels, files()).1, Ok(Areas { wrote: 3, missing: ["indicator_lf".to_string()].into(), kept: Vec::new() }));
         // a file with a level of the donor's own keeps its list
         levels[2].from = None;
-        assert!(of(&levels, 1).is_empty());
+        assert!(lamp_areas(&SLOTS, &levels, 1).is_none());
         let (new, wrote) = size_lamps(&SLOTS, &levels, files());
-        assert!(wrote == Ok(1) && new[0] != files()[0] && new[1] == files()[1]);
+        assert!(wrote == Ok(Areas { wrote: 1, missing: BTreeSet::new(), kept: vec![1] }) && new[0] != files()[0] && new[1] == files()[1]);
+        // and when all its levels are the donor's, its list is right as it is
+        levels[1].from = None;
+        assert!(size_lamps(&SLOTS, &levels, files()).1.unwrap().kept.is_empty());
     }
 
     /// What doesn't fit gets fewer triangles, and no holes.

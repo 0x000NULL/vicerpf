@@ -3358,8 +3358,10 @@ dictionary's or a fragment's drawables without their own roots.
   +0x10 and +0x14 u32 the number of values (the top bit is something else), +0x18 the place of the
   values. 0xDB82B1CC (kind 0x18) has the bone numbers of the lamps as u32, in no order, and
   0xFAE1878F (kind 0x17) a float for each: how large the reflectors on that bone are, in m², summed
-  over all levels of the file. In four `_hi` and eight `_mid` files that fits the meshes within 5%,
-  except the small side markers of one van (11%) and bones that have other glowing parts too.
+  over all levels of the file. The body and the boot are in it too when they have reflectors, with only
+  those: that fits in the `_hi` files of five cars. In four `_hi` and eight `_mid` files the lamps fit
+  their meshes within 5%, except the small side markers of one van (11%). On a bone that has paint too
+  that can't be counted in the second level of a `_mid` file, where paint and lamps have one shader.
 - Bone: +0x00 rotation, a quaternion (x, y, z, w), +0x10 translation, +0x20 scale (three floats each),
   all three relative to the parent; +0x1C joaat of the name, +0x30 a pointer to the name (a string in
   the virtual block), +0x38 a pointer (null in the two skeletons looked at bone by bone), +0x40 u32

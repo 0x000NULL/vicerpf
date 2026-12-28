@@ -135,10 +135,10 @@ pub(crate) fn lamps(files: &mut [(Vec<u8>, usize)], to: &[(String, [f64; 3])]) -
 }
 
 /// Writes how large lamps are into the list a file has of them, by the names of their bones and in square metres. A bone that
-/// is not in the list is passed over, and a lamp in the list without a new size keeps the one it has. Says how many it wrote.
+/// is not in the list is passed over, and a lamp in the list without a new size keeps the one it has. Says which bones it wrote.
 /// After an error the file is as it was.
-pub(crate) fn lamp_areas(d: &mut [u8], virt: usize, areas: &BTreeMap<String, f64>) -> Result<usize> {
-    let mut to = Vec::new();
+pub(crate) fn lamp_areas(d: &mut [u8], virt: usize, areas: &BTreeMap<String, f64>) -> Result<BTreeSet<String>> {
+    let (mut to, mut names) = (Vec::new(), BTreeSet::new());
     {
         let r = R { d: &*d, virt };
         let skeleton = r.v(0x18).and_then(|drawable| r.v(drawable + 0x18)).context("the donor's file has no bones")?;
@@ -168,13 +168,14 @@ pub(crate) fn lamp_areas(d: &mut [u8], virt: usize, areas: &BTreeMap<String, f64
             if let Some(&area) = areas.get(&bone.name) {
                 ensure!(area.is_finite() && area > 0.0, "the size of {} is not a number above 0", bone.name);
                 to.push((sizes + 4 * i, area as f32));
+                names.insert(bone.name.clone());
             }
         }
     }
     for &(at, area) in &to {
         d[at..at + 4].copy_from_slice(&area.to_le_bytes());
     }
-    Ok(to.len())
+    Ok(names)
 }
 
 struct Bone {
@@ -1689,10 +1690,10 @@ pub(crate) mod tests {
         let mut new = old.clone();
         // the glass and the chassis are not in the list
         let to = areas(&[("taillight_l", 2.0), ("brakelight_l", 0.75), ("taillight_l_glass", 9.0), ("chassis", 9.0), ("no such lamp", 9.0)]);
-        assert_eq!(lamp_areas(&mut new, virt, &to).unwrap(), 2);
+        assert_eq!(lamp_areas(&mut new, virt, &to).unwrap(), ["brakelight_l", "taillight_l"].map(str::to_string).into());
         assert_eq!(sizes(&new), [0.75, 2.0, 0.125]);
         assert!((0..old.len()).all(|i| old[i] == new[i] || (SIZES..SIZES + 8).contains(&i)));
-        assert_eq!(lamp_areas(&mut new, virt, &areas(&[])).unwrap(), 0);
+        assert!(lamp_areas(&mut new, virt, &areas(&[])).unwrap().is_empty());
 
         // what is wrong with it is said, and nothing is written
         let fails = |at: usize, bytes: &[u8], why: &str| {
