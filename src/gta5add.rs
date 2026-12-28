@@ -417,9 +417,11 @@ fn differs(w: &Want, came: Option<Came>, lacks: Lacks) -> Vec<String> {
     }
 }
 
-/// Where to go for a map at `at` without a spot of its own: beside it, not inside a wall.
+/// Where to go for a map at `at` without a spot of its own: beside it, not inside a wall. In whole metres, as ViceMenu's
+/// Go to coordinates takes no point.
 fn beside(at: [f32; 3]) -> [f32; 3] {
-    [at[0] - 13.8, at[1], (at[2] * 10.0).ceil() / 10.0]
+    // + 0.0 so that it never says -0
+    [(at[0] - 13.8).round() + 0.0, at[1].round() + 0.0, at[2].ceil() + 0.0]
 }
 
 /// A spot as you type it in the game.
@@ -1285,7 +1287,7 @@ mod tests {
         let pack = || std::fs::read_to_string(f.root.join(PACK)).unwrap();
         let id = found(&app, &map());
         let v = add(&app, &f, &id, false, json!([{ "n": 0, "at": "1, 2, 3.01" }]), &|d, w| a_map(d, w, HELLO));
-        assert_eq!((&v["at"], &v["added"][0]["go"]), (&json!("done"), &json!("-12.8 2 3.1")), "{v}");
+        assert_eq!((&v["at"], &v["added"][0]["go"]), (&json!("done"), &json!("-13 2 4")), "{v}");
         assert_eq!((installed(&f), pack()), (vec!["first".to_string(), "big_hall".into()], "the pack of big_hall".into()));
         app.g5_undo(&id).unwrap();
         assert_eq!(snapshot(&f.root), none);
@@ -1660,7 +1662,7 @@ mod tests {
         assert_eq!(no_room("C:", 6, None), None);
         assert_eq!(no_room("C:", 6, Some(6 * GB - 1)).unwrap(), "Drive C: needs 6 GB free, it has 5 GB.");
         assert_eq!(no_room("C:", 1, Some(5)).unwrap(), "Drive C: needs 1 GB free, it has less than 1 GB.");
-        assert_eq!(typed(beside([-2426.2, -5771.2, 3.12])), "-2440 -5771.2 3.2");
+        assert_eq!(typed(beside([-2426.2, -5771.2, 3.12])), "-2440 -5771 4");
         assert_eq!(said(&Cancelled.into()), start());
         assert_eq!(said(&anyhow::Error::from(Refused("no".into())).context("more"))["why"], "no");
         // a map that only moves GTA V's own objects says so
