@@ -1348,6 +1348,91 @@ pub(crate) mod tests {
         assert!(n[1][0] > 0);
     }
 
+    /// The kinds of Opus packets (the first byte's config, 0 to 31) in every sound of the package (VICERPF_GAME_DIR; the
+    /// files of up to 64 MiB), and in the ones vicerpf writes of them at half loudness: every fifth sound of the banks the game loads whole
+    /// in the old sound's pages, those and every thousandth of the others at the encoder's own bitrate. Prints also how
+    /// many sounds of the banks loaded whole have neither peaks (0x36) nor loudness (0xB2). Those banks are found by
+    /// their names, so it needs a name list too (VICERPF_NAMES).
+    #[test]
+    #[ignore]
+    fn the_opus_packets_written_are_of_the_game_s_kinds() {
+        use crate::sound::{for_stream, of_stream, wav16};
+        let Some((dir, mut ctx)) = crate::tests::game() else { return };
+        ctx.names = crate::Names::load(crate::Names::default_path()).unwrap();
+        let all = ctx.archives(&dir).unwrap();
+        let table = all.iter().find_map(|a| a.entries.iter().find(|e| e.name == BANK_TABLE).map(|e| a.read(&ctx.exe, e).unwrap())).unwrap();
+        let mut kinds = [[0usize; 32]; 4]; // packets: the game's, those in banks loaded whole, written to fit, written at the own bitrate
+        let mut codes = [0usize; 4]; // the game's packets by frames in them
+        let (mut banks, mut sounds, mut bare, mut seen, mut made) = (0, 0, 0, 0usize, 0);
+        let mut low = Vec::new();
+        for a in &all {
+            for e in a.entries.iter().filter(|e| e.chunks.is_empty() && e.cipher.is_none() && e.stored >= 16) {
+                let read = |at: usize, n: usize| a.src.read_at(a.base + e.offset + at as u64, n).unwrap();
+                let head = read(0, 16);
+                if !head.starts_with(b"ADAT") {
+                    continue;
+                }
+                let name = ctx.name(e);
+                let whole = listed(&table, bank_hash(a.label.rsplit('/').next().unwrap(), &name), e.size as usize) > 0;
+                banks += whole as usize;
+                let d = read(0, (rd32(&head, 12).unwrap() as u64).min(e.size) as usize);
+                let mut pick = Vec::new();
+                for (k, (_, list)) in tags(&d).unwrap().iter().enumerate() {
+                    let find = |ty: u8| list.iter().find(|t| t.0 == ty).copied();
+                    let (Some(f), Some(x)) = (find(0x76), find(0x55)) else { continue };
+                    if whole {
+                        sounds += 1;
+                        bare += (find(0x36).is_none() && find(0xB2).is_none()) as usize;
+                    }
+                    if read(f.2, 0x20)[0x1C] != 0x0B {
+                        continue;
+                    }
+                    let mut packets = Vec::new();
+                    read(x.2, x.1).chunks(PAGE).for_each(|p| page(p, &mut packets));
+                    for p in &packets {
+                        kinds[0][p[0] as usize >> 3] += 1;
+                        codes[p[0] as usize & 3] += 1;
+                        kinds[1][p[0] as usize >> 3] += whole as usize;
+                    }
+                    seen += 1;
+                    if e.size < 32 << 20 && seen % if whole { 5 } else { 1000 } == 0 {
+                        pick.push(k);
+                    }
+                }
+                if pick.is_empty() {
+                    continue;
+                }
+                let ss = streams(&a.read(&ctx.exe, e).unwrap()).unwrap();
+                for s in pick.iter().filter_map(|&k| ss.get(k)).filter(|s| s.codec == 0x0B && s.music.is_none()) {
+                    let mut p = of_stream(s).unwrap();
+                    p.samples.iter_mut().for_each(|v| *v *= 0.5);
+                    made += 1;
+                    for (to, keep) in [(2, true), (3, false)].into_iter().filter(|t| whole || !t.1) {
+                        let packets = read_ogg(&for_stream(s, "wav", wav16(&p), keep).unwrap()).unwrap().0;
+                        for q in &packets {
+                            kinds[to][q[0] as usize >> 3] += 1;
+                        }
+                        let odd = packets.iter().filter(|q| q[0] >> 3 != 31).count();
+                        if odd > 0 && low.len() < 60 {
+                            let size = |v: &[Vec<u8>]| v.iter().map(|q| q.len()).sum::<usize>() * 400 / v.len();
+                            low.push(format!("{name} {:08x} keep {keep}: {odd} of {} packets, the game's {} bits a second, ours {}", s.hash, packets.len(), size(&s.packets), size(&packets)));
+                        }
+                    }
+                }
+            }
+        }
+        let show = |k: &[usize; 32]| k.iter().enumerate().filter(|c| *c.1 > 0).map(|(i, n)| format!("{i}: {n}")).collect::<Vec<_>>().join(", ");
+        println!("KINDS game {} | in banks loaded whole {} | codes {codes:?} | {seen} sounds", show(&kinds[0]), show(&kinds[1]));
+        println!("KINDS written to fit {} | at the own bitrate {} | {made} sounds", show(&kinds[2]), show(&kinds[3]));
+        println!("KINDS banks loaded whole {banks}, their sounds {sounds}, with neither tag {bare}");
+        low.iter().for_each(|l| println!("LOW {l}"));
+        assert!(banks > 0, "no bank of the bank table has a name in the list");
+        for i in 0..32 {
+            assert!(kinds[1][i] > 0 || kinds[2][i] == 0, "config {i} is written to fit, and no sound of a bank loaded whole has it");
+            assert!(kinds[0][i] > 0 || kinds[3][i] == 0, "config {i} is written, and no sound of the game has it");
+        }
+    }
+
     /// A pack of sounds (vgmstream layout): (codec, samples, rate, data) each, headers at 0x100, data from 0x800.
     pub(crate) fn pack(sounds: &[(u8, u32, u16, Vec<u8>)]) -> Vec<u8> {
         let n = sounds.len();

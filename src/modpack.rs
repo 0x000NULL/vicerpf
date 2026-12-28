@@ -710,16 +710,11 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
                 continue;
             }
         };
-        let mut made = unconvert::entry(&ctx.plugins, ctx.exe.platform, &base, &name, virt, &files);
-        // a bank the game loads whole keeps its size: its sounds are made again to fit the ones they replace. One that
-        // still changes is refused with the others, once this archive's level is done
-        if let (Some(table), Ok(b)) = (&r.table, &made) {
-            let pack = a.label.rsplit('/').next().unwrap_or_default();
-            if base.starts_with(b"ADAT") && b.len() as u64 != e.size && crate::awc::listed(table, crate::awc::bank_hash(pack, &name), e.size as usize) > 0 {
-                made = unconvert::entry_sized(&ctx.plugins, ctx.exe.platform, &base, &name, virt, &files, true);
-            }
-        }
-        match made {
+        // a bank the game loads whole keeps its size: its sounds are made to fit the ones they replace. One that still
+        // changes is refused with the others, once this archive's level is done
+        let pack = a.label.rsplit('/').next().unwrap_or_default();
+        let keep = base.starts_with(b"ADAT") && r.table.as_ref().is_some_and(|t| crate::awc::listed(t, crate::awc::bank_hash(pack, &name), e.size as usize) > 0);
+        match unconvert::entry_sized(&ctx.plugins, ctx.exe.platform, &base, &name, virt, &files, keep) {
             // what is written must read as what it is (verify --deep's reading)
             Ok(bytes) => {
                 // a sound added to a pack, as an added texture: a misspelt name adds one too
@@ -4242,7 +4237,13 @@ pub(crate) mod tests {
             Ok(b.read(&ctx.exe, &e.unwrap()).unwrap())
         };
         let name = format!("000_{:08x}.wav", s.hash);
-        for n in [72_000, 40_000] {
+        // a longer sound is refused, not encoded at a lower bitrate
+        for n in [72_960, 80_000] {
+            let err = put("bank.awc", &name, sound(n)).unwrap_err();
+            assert!(err.contains("the game loads this bank whole") && err.contains("the sound it replaces is 1.50"), "{err}");
+        }
+        assert!(put("streamed.awc", &name, sound(80_000)).is_ok());
+        for n in [72_000, 40_000, 72_959] {
             let new = put("bank.awc", &name, sound(n)).unwrap();
             assert!(new.len() == bank.len() && new != bank, "{n} samples");
         }

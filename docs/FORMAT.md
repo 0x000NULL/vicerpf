@@ -4010,7 +4010,12 @@ count of 69,285 here did not say what it counted).
   `awc::tests::every_opus_sound_counts_as_we_write_it`). The u16 at +0x16 repeats the loop start (0xFFFF for
   none) in the 17 PCM sounds of vehicles.horns.awc (two with a loop start, 7011 and 3937; the others none).
 - Codec 0x0B is Opus. The data is pages of 2 KiB: u16 length and an Opus packet, repeated until a zero
-  length or a packet that does not fit (20 ms CELT fullband frames seen). The packets decode to 312
+  length or a packet that does not fit. Each packet is one 20 ms frame. Of the 237,675,619
+  packets 123,236,349 are SILK wideband (config 9 of the packet's first byte), 99,474,202 CELT fullband (31), 5,301,769 CELT
+  superwideband (27), 4,740,873 hybrid fullband (15), 4,558,669 SILK mediumband (5), 323,317 hybrid superwideband (13), 39,528
+  CELT wideband (23) and 912 SILK narrowband (1). The banks the game loads whole have only 13, 15, 27 and 31. vicerpf's encoder
+  picks the kind by the bitrate and the sound: 31 at its own bitrate, 15 or 31 in a sound made to fit a bank loaded whole
+  (13,892 sounds made again; the ignored test `awc::tests::the_opus_packets_written_are_of_the_game_s_kinds`). The packets decode to 312
   samples more than the header's count at the start (the encoder's delay) and up to a packet of padding
   at the end. No field of the file holds that delay (an Ogg Opus file's pre-skip): vicerpf writes 312
   in the OpusHead it makes and takes back only an Ogg Opus file whose pre-skip is 312, since another

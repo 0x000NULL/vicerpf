@@ -210,21 +210,29 @@ pub fn of_stream(s: &crate::awc::Stream) -> Result<Pcm> {
 /// mono WAV at a PCM stream's rate as it is, and for the WAV that `convert --wav` writes of an Opus stream
 /// the stream's own packets (so an unedited one changes nothing); anything else that `decode` reads
 /// converted: to Ogg Opus at 48 kHz with the stream's channels, or to a 16-bit mono WAV at the PCM
-/// stream's rate. With `keep` the stream keeps its size, for a bank the game loads whole (`awc::listed`): a
-/// shorter sound gets silence at its end, and Opus the bitrate that fills the old sound's pages. A sound
-/// that cannot is converted as without it.
+/// stream's rate. With `keep` the stream keeps its length and size, for a bank the game loads whole
+/// (`awc::listed`): a shorter sound gets silence at its end, one that is longer by less than a packet (20 ms) loses
+/// that, a longer one is refused, and Opus gets the bitrate that fills the old sound's pages. A sound that cannot
+/// fill them is converted as without it.
 pub fn for_stream(s: &crate::awc::Stream, ext: &str, bytes: Vec<u8>, keep: bool) -> Result<Vec<u8>> {
     // an impulse response or XMA2 sound takes its own file alone (awc::import)
     if ext == "opus" || matches!(s.codec, 0x02 | 0x05) {
         return Ok(bytes);
     }
     let p = decode(&bytes)?;
-    let filled = |mut p: Pcm| {
-        let old = s.samples.unwrap_or(0) as usize * p.channels;
-        if keep && p.samples.len() < old {
-            p.samples.resize(old, 0.0);
+    let fit = |mut p: Pcm| {
+        if let Some(old) = s.samples.filter(|_| keep) {
+            let (new, old, rate) = (p.samples.len() / p.channels, old as usize, p.rate as usize);
+            // the WAV vicerpf up to 0.17.0 made of a stereo sound is longer than the sound by a part of a packet
+            ensure!(
+                new < old + rate / 50,
+                "it is {:.2} seconds long, the sound it replaces is {:.2}, and the game loads this bank whole, so its size cannot change: make it as long as the old one, or shorter, or add it to a streamed bank, one the audio metadata does not list",
+                new as f64 / rate as f64,
+                old as f64 / rate as f64
+            );
+            p.samples.resize(old * p.channels, 0.0);
         }
-        p
+        Ok(p)
     };
     match s.codec {
         0x0B => {
@@ -232,7 +240,7 @@ pub fn for_stream(s: &crate::awc::Stream, ext: &str, bytes: Vec<u8>, keep: bool)
                 return crate::awc::ogg_opus(s);
             }
             let stereo = s.packets.first().is_some_and(|p| p[0] & 4 != 0);
-            let p = filled(conform(&p, if stereo { 2 } else { 1 }, 48_000));
+            let p = fit(conform(&p, if stereo { 2 } else { 1 }, 48_000))?;
             if keep && s.music.is_none() {
                 if let Some(file) = ogg_opus_in(&p, crate::awc::paged(&s.packets)?.0.len() / crate::awc::PAGE)? {
                     return Ok(file);
@@ -242,11 +250,11 @@ pub fn for_stream(s: &crate::awc::Stream, ext: &str, bytes: Vec<u8>, keep: bool)
         }
         0x00 => {
             let plain = bytes.len() >= 36 && u16::from_le_bytes([bytes[20], bytes[21]]) == 1 && u16::from_le_bytes([bytes[34], bytes[35]]) == 16;
-            let long = !keep || p.samples.len() as u64 >= s.samples.unwrap_or(0);
-            if plain && p.channels == 1 && p.rate == s.rate as u32 && long {
+            let same = !keep || Some(p.samples.len() as u64) == s.samples;
+            if plain && p.channels == 1 && p.rate == s.rate as u32 && same {
                 return Ok(bytes);
             }
-            Ok(wav16(&filled(conform(&p, 1, s.rate as u32))))
+            Ok(wav16(&fit(conform(&p, 1, s.rate as u32))?))
         }
         c => bail!("a stream of codec 0x{c:02X}, which is not read, so it cannot be replaced"),
     }
@@ -342,8 +350,9 @@ pub(crate) mod tests {
         (d, s)
     }
 
-    /// The WAV `convert --wav` writes of an Opus sound gives the sound's own packets back. Edited, longer or not, it
-    /// fills the old sound's pages when the bank keeps its size, a shorter one with silence after it.
+    /// The WAV `convert --wav` writes of an Opus sound gives the sound's own packets back. Edited, it
+    /// fills the old sound's pages when the bank keeps its size: a shorter one with silence after it, one that is
+    /// longer by less than a packet without that part. One that is longer by a packet or more is refused.
     #[test]
     fn a_sound_keeps_its_size_in_a_bank_that_must() {
         for (channels, n, size) in [(1, 72_000, 60), (2, 100_000, 160), (1, 30_000, 700)] {
@@ -370,6 +379,14 @@ pub(crate) mod tests {
                 assert!((0.2..0.32).contains(&peak(&pcm.samples[..(len - 2_000) * channels])), "at half its loudness");
                 assert!(len == n || peak(&pcm.samples[(len + 2_000) * channels..]) < 0.02, "silence after it");
             }
+            let longer = |more: usize| Pcm { samples: own.samples.iter().cycle().take((n + more) * channels).map(|v| v * 0.5).collect(), channels, rate: own.rate };
+            let new = put(&longer(FRAME - 1), true);
+            assert_eq!((new.len(), &new[0x100..0x120]), (d.len(), &d[0x100..0x120]), "a part of a packet is left out");
+            for more in [FRAME, 5 * FRAME, n] {
+                let err = format!("{:#}", for_stream(&s, "wav", wav16(&longer(more)), true).unwrap_err());
+                assert!(err.contains(&format!("the sound it replaces is {:.2}", n as f64 / 48_000.0)) && err.contains("or shorter"), "{more} samples more: {err}");
+                assert!(put(&longer(more), false).len() >= 0x800, "a bank that may grow takes it");
+            }
             // without `keep` it is encoded as before: at the encoder's own bitrate, and no longer than it is
             let plain = quiet(&own, n - 7_000);
             assert_eq!(for_stream(&s, "wav", wav16(&plain), false).unwrap(), ogg_opus(&decode(&wav16(&plain)).unwrap()).unwrap());
@@ -381,6 +398,10 @@ pub(crate) mod tests {
         let made = |keep| crate::awc::import(&d, &[(0, for_stream(&s, "wav", short.clone(), keep).unwrap())]).unwrap();
         assert_eq!((made(true).len(), made(false).len()), (d.len(), d.len() - 4));
         assert_eq!(crate::awc::streams(&made(true)).unwrap()[0].pcm, crate::awc::tests::pcm16(&[16384, 16384, 0, 0]));
+        // 20 ms at its own rate
+        let long = |n| for_stream(&s, "wav", wav16(&Pcm { samples: vec![0.5; n], channels: 1, rate: 44_100 }), true);
+        assert_eq!(crate::awc::streams(&crate::awc::import(&d, &[(0, long(4 + 881).unwrap())]).unwrap()).unwrap()[0].pcm.len(), 8);
+        assert!(long(4 + 882).is_err());
     }
 
     /// With VICERPF_GAME_DIR: two sounds added to a bank of a prop's sounds from a WAV tone (`new_<name>.wav`

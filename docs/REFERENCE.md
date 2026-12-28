@@ -977,7 +977,7 @@ UTF-8. A refusal names the file and says what to give instead.
   a pack the game loads whole (746 of the 5,125, listed in its audio metadata) must keep its size, so a mod that
   changes it, by a new sound or a longer one, is refused with that reason (FORMAT.md, AWC sounds). To replace a sound in
   one, give a `.wav`, `.ogg`, `.flac` or `.mp3` that is as long as the old sound or shorter. vicerpf puts silence after a shorter
-  one, and encodes it at the bitrate that fills the 2 KiB pages of the old one, so the pack keeps its size. An `.opus` goes in as it is, and is
+  one, cuts less than 20 ms off one that is that much longer, and encodes it at the bitrate that fills the 2 KiB pages of the old one, so the pack keeps its size. A sound that is longer by more is refused. An `.opus` goes in as it is, and is
   refused when its pages are more or fewer. Not tried in the game yet. Its stream's id is the
   joaat of the name in 29 bits, as the pack's ids are, or the name itself when it is 8 hex digits
   (`new_0f59ec87.wav`). The new stream is a copy of the pack's first Opus sound (or PCM one, when it has
