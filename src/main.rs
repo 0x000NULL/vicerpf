@@ -1651,6 +1651,7 @@ fn run(cli: Cli) -> Result<()> {
         free_name(out, *overwrite)?;
         let tris = modeledit::model_triangles(&std::fs::read(model).with_context(|| model.display().to_string())?)?;
         let (glb, used, could) = modeledit::fit(&std::fs::read(donor).with_context(|| donor.display().to_string())?, &tris)?;
+        make_folder_of(out)?;
         write_whole(out, |f| Ok(f.write_all(&glb)?), |_| free_name(out, *overwrite))?;
         if cli.json {
             println!("{}", serde_json::json!({ "out": out, "triangles": used, "donor_free": could }));
@@ -2380,9 +2381,7 @@ impl Ctx {
             changes = vec![write::Change { virt: None, name: e.name, hash32: e.hash32, ty: e.ty, bytes: inner, raw: true }];
             current = parent;
         }
-        if let Some(d) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
-            std::fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
-        }
+        make_folder_of(out)?;
         let edits = edits.take().unwrap_or(&none);
         write_whole(out, |f| write::rebuild_edits(&self.exe, &current, changes, edits, f).map(|_| ()), |tmp| {
             self.reads_back(tmp, &path, &expect)?;
@@ -2586,6 +2585,14 @@ pub(crate) fn new_archive(chain: &[(Archive, Entry)], a: &Archive, out: &Path, o
 /// file takes the name.
 fn free_name(out: &Path, overwrite: bool) -> Result<()> {
     ensure!(overwrite || !out.is_file(), "{} is there and stays as it is: --overwrite writes over it", out.display());
+    Ok(())
+}
+
+/// Makes the folder that the file `out` goes into.
+fn make_folder_of(out: &Path) -> Result<()> {
+    if let Some(d) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
+    }
     Ok(())
 }
 
