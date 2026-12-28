@@ -2,6 +2,7 @@
 //! Han character is drawn differently in each of the four scripts, so the font of the language chosen comes first.
 
 use eframe::egui::{self, FontData, FontDefinitions, FontFamily};
+use skrifa::MetadataProvider;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -35,22 +36,39 @@ impl Script {
         windows.chain(mac.iter().map(|f| (f.to_string(), 0))).chain(NOTO.iter().map(|f| (f.to_string(), noto))).collect()
     }
 
-    /// The first of its fonts that is on this PC. Each file is read once and stays in memory until the app ends.
-    fn font(self) -> Option<FontData> {
-        static READ: OnceLock<Mutex<HashMap<String, &'static [u8]>>> = OnceLock::new();
-        let mut read = READ.get_or_init(Default::default).lock().unwrap();
-        self.places().into_iter().find_map(|(path, index)| {
-            let bytes = match read.get(&path) {
-                Some(b) => *b,
-                None => {
-                    let b: &'static [u8] = std::fs::read(&path).ok()?.leak();
-                    read.insert(path, b);
-                    b
-                }
-            };
-            Some(FontData { index, ..FontData::from_static(bytes) })
-        })
+    /// A character each of its fonts has.
+    fn sample(self) -> char {
+        match self {
+            Simplified | Traditional => '的',
+            Japanese => 'の',
+            Korean => '한',
+        }
     }
+
+    /// The first of its fonts that is on this PC.
+    fn font(self) -> Option<FontData> {
+        first(self.places(), self.sample())
+    }
+}
+
+/// The first of the `places` with a font that has the character `c`. egui panics on a file that is no font, a damaged one for example.
+/// Each font is read once and stays in memory until the app ends.
+fn first(places: Vec<(String, u32)>, c: char) -> Option<FontData> {
+    static READ: OnceLock<Mutex<HashMap<String, &'static [u8]>>> = OnceLock::new();
+    let mut read = READ.get_or_init(Default::default).lock().unwrap();
+    places.into_iter().find_map(|(path, index)| {
+        let has = |b: &[u8]| skrifa::FontRef::from_index(b, index).is_ok_and(|f| f.charmap().map(c).is_some());
+        let bytes = match read.get(&path) {
+            Some(b) => *b,
+            None => {
+                let b: &'static [u8] = std::fs::read(&path).ok().filter(|b| has(b))?.leak();
+                read.insert(path, b);
+                b
+            }
+        };
+        // a file can hold the fonts of more than one script
+        has(bytes).then(|| FontData { index, ..FontData::from_static(bytes) })
+    })
 }
 
 /// The scripts a language needs, its own first. Simplified Chinese and Korean are always there: between them they have what
@@ -122,8 +140,11 @@ mod tests {
         let gone = |lang: &str| scripts(lang).into_iter().filter(|s| s.font().is_none()).collect::<Vec<_>>();
         let all = languages();
         let names: String = all.iter().map(|l| l.1.as_str()).collect();
+        // CI's Linux machines have them: ci.yml installs them and says so
+        let must = std::env::var("VICERPF_APP_ALL_FONTS").is_ok_and(|v| v == "1");
         for (code, _, used) in &all {
-            // a PC without the fonts, like a build server, can only show the others
+            assert!(!must || gone(code).is_empty(), "{code}: no font for {:?}", gone(code));
+            // a PC without the fonts can only show the others
             if !gone(code).is_empty() {
                 println!("{code} not checked: no font here for {:?}", gone(code));
                 continue;
@@ -133,6 +154,36 @@ mod tests {
         }
         // the check can fail: no font here has a private character
         assert_eq!(missing("en", "a\u{f0f0f}"), "\u{f0f0f}");
+    }
+
+    /// A file that is no font is passed over, and so is a font without the script's characters.
+    #[test]
+    fn a_broken_font_file_is_passed_over() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-app-fonts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let own = FontDefinitions::default().font_data["Ubuntu-Light"].clone();
+        let whole: &[u8] = (*own.font).as_ref();
+        let files: [(&str, &[u8]); 5] = [("empty.ttf", b""), ("text.ttf", b"this is no font at all"), ("start.ttf", &whole[..64]), ("half.ttf", &whole[..whole.len() / 2]), ("good.ttf", whole)];
+        let place = |f: &str, index| (dir.join(f).to_str().unwrap().to_string(), index);
+        files.iter().for_each(|(f, b)| std::fs::write(dir.join(f), b).unwrap());
+        let mut places = vec![place("gone.ttf", 0)];
+        places.extend(files[..3].iter().map(|f| place(f.0, 0)));
+        places.extend([place("good.ttf", 1), place("good.ttf", 0)]);
+        let got = first(places, 'a').expect("the good one");
+        assert_eq!(((*got.font).as_ref(), got.index), (whole, 0));
+        assert!(first(vec![place("good.ttf", 0)], '한').is_none());
+        // whatever is taken can be drawn with, also the font of a file that lacks its second half
+        for data in [first(vec![place("half.ttf", 0)], 'a'), Some(got)].into_iter().flatten() {
+            let (ctx, mut d) = (egui::Context::default(), FontDefinitions::empty());
+            d.font_data.insert("x".into(), Arc::new(data));
+            d.families.insert(FontFamily::Proportional, vec!["x".into()]);
+            d.families.insert(FontFamily::Monospace, vec!["x".into()]);
+            ctx.set_fonts(d);
+            for _ in 0..2 {
+                ctx.run_ui(RawInput::default(), |ui| drop(ui.label("a text"))).textures_delta.clear();
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

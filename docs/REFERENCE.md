@@ -264,7 +264,8 @@ and each tab starts from the new paths. On Windows neither the app nor its backe
 - **Changes**: the staged files, the mod's name, version, author and description, Check, Build and install, Live,
   the installed mods with their load order and Uninstall, Redeploy all, and the mod loader (Download or Choose).
   **Install a mod...** installs downloaded .zip mods, and so does dropping them anywhere on the window, one after another.
-  A mod made for another game version is asked about first.
+  A zip dropped while the archives are read, or before a launcher is chosen, waits and is named until then. A mod made for another game
+  version is asked about first. Close the game before you install or uninstall: the app refuses it while the game is open.
 - **Tools**: search by name or by the text inside entries (a hit opens in Browse), and the jobs: verify, the name
   list, the search, reference and map indexes, compare with another build, each with its log and Stop. A job that failed says so, with its exit code.
 - **Sound**: find a sound pack, see its name (a radio song's artist and title when `credits.tsv` in the vicerpf data

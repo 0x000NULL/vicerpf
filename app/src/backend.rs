@@ -108,6 +108,12 @@ impl Backend {
         Backend { child: Some(child), wait, shared }
     }
 
+    /// A server that still reads the archives and says `line`.
+    #[cfg(test)]
+    pub fn reading(line: &str) -> Backend {
+        Backend { child: None, wait: CLOSE_WAIT, shared: Arc::new(Mutex::new((State::Starting(line.into()), None))) }
+    }
+
     /// A test's own server at `url`.
     #[cfg(test)]
     pub fn at(url: String) -> Backend {

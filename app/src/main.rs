@@ -174,15 +174,24 @@ impl App {
             });
             return;
         }
+        // a zip is a mod wherever it is dropped and whenever, also on an entry: no tab gets to see that drop
+        if let Some(files) = dropped_zips(ui.ctx()) {
+            self.changes.dropped(files);
+            self.tab = Tab::Changes;
+        }
         match state {
             None => {
-                egui::CentralPanel::default().show(ui, |ui| self.choose_game(ui));
+                egui::CentralPanel::default().show(ui, |ui| {
+                    self.choose_game(ui);
+                    self.changes.waiting_ui(ui, &self.texts);
+                });
                 return;
             }
             Some(State::Starting(line)) => {
                 egui::CentralPanel::default().show(ui, |ui| {
                     ui.spinner();
                     ui.label(format!("{} {}", self.texts.t("Reading the archives:"), line));
+                    self.changes.waiting_ui(ui, &self.texts);
                 });
                 ui.ctx().request_repaint_after(Duration::from_millis(200));
                 return;
@@ -191,6 +200,7 @@ impl App {
                 egui::CentralPanel::default().show(ui, |ui| {
                     ui.colored_label(egui::Color32::LIGHT_RED, why);
                     self.choose_game(ui);
+                    self.changes.waiting_ui(ui, &self.texts);
                 });
                 return;
             }
@@ -236,14 +246,9 @@ impl App {
         let idle = self.browse.idle(ui.ctx(), b, &self.texts);
         if self.names.ui(ui, b, &self.texts, self.browse.typed(), idle) {
             // new names are in, and with them other paths: what was read with the old ones is read again
-            (self.browse, self.sound, self.map) = Default::default();
+            (self.browse, self.sound, self.map, self.world) = Default::default();
             self.changes.names_shown();
             self.tools.names_shown();
-        }
-        // a zip is a mod wherever it is dropped, also on an entry: no other tab gets to see that drop
-        if let Some(files) = dropped_zips(ui.ctx()) {
-            self.changes.dropped(files);
-            self.tab = Tab::Changes;
         }
         self.changes.install_next(ui.ctx(), b, &self.texts);
         if self.tab != Tab::Changes {
@@ -340,7 +345,7 @@ fn main() -> eframe::Result {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #[test]
     fn a_saved_file_is_replaced_whole_and_a_read_only_one_stays() {
         let dir = std::env::temp_dir().join(format!("vicerpf-app-put-{}", std::process::id()));
@@ -362,7 +367,7 @@ mod tests {
     }
 
     #[derive(Debug)]
-    struct File(std::path::PathBuf);
+    pub struct File(pub std::path::PathBuf);
 
     impl eframe::egui::DroppedFile for File {
         fn path(&self) -> &std::path::Path {
@@ -396,7 +401,7 @@ mod tests {
         let mut texts: Vec<(String, String)> = Vec::new();
         for f in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap() {
             let (file, s) = (f.as_ref().unwrap().file_name().into_string().unwrap(), std::fs::read_to_string(f.unwrap().path()).unwrap().replace("\r\n", "\n"));
-            let s = s.split("#[cfg(test)]\nmod tests").next().unwrap();
+            let s = s.split("mod tests {\n").next().unwrap();
             // `s` and `named` are changes.rs's short names for it
             for call in [".t(", " s(", " named("] {
                 for after in s.split(call).skip(1).filter_map(|a| a.trim_start().strip_prefix('"')) {

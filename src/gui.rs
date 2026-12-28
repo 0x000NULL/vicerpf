@@ -22,7 +22,7 @@
 //! /api/job-log?id=&from=; POST /api/stage?p=&as= (body: the file), /api/unstage?f=, /api/loader (copy it from beside the program, or the file
 //! in the body), /api/build?name=&version=&author=&description=, /api/install?name=[&force=1] (body: a mod's zip;
 //! 409 with {error, want, have} for a mod of another game version, which force=1 installs), /api/uninstall?name=, /api/order?name=&to=,
-//! (&closed=1 with install and uninstall, from the Player page: refused while a game is open),
+//! (&closed=1 with install and uninstall, from the Player page and the native app: refused while a game is open),
 //! /api/switch (the Player page: turns one mod of its list on or off), /api/page (keeps which page the window was on),
 //! /api/names (GET: how far the name list is; POST /api/names/show: use the one on the disk now),
 //! /api/job?kind=[&other=], /api/job-stop?id=, /api/launcher?id=[&folder=][&ask=1] (VODKA's folder: this one, or asked for).

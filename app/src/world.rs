@@ -24,6 +24,11 @@ pub struct WorldView {
 }
 
 impl WorldView {
+    #[cfg(test)]
+    pub fn tiles(&self) -> &[String] {
+        self.tiles.as_ref().unwrap().as_ref().unwrap()
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui, b: &Backend, t: &Texts) {
         if self.tiles.is_none() {
             let Ok(api) = b.api() else {

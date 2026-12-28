@@ -157,6 +157,8 @@ mod tests {
         /// how often the tree's top was read, the staged files, and the list's state (null: that read fails)
         read: usize,
         staged: usize,
+        /// the World tab's tiles
+        tiles: Vec<&'static str>,
         asked: usize,
         /// `/api/names/show` and `/api/find` wait while this is set, and the first is refused with these words
         hold: bool,
@@ -216,6 +218,7 @@ mod tests {
                                 }
                             }
                             "/api/staged" => f.staged += 1,
+                            "/api/world" => body = json!(f.tiles).to_string(),
                             p if p.starts_with("/api/find?") => body = json!([{ "path": "/0x1234abcd", "dir": false }]).to_string(),
                             "/api/names/show" => match f.refuse {
                                 Some(why) => (code, body) = ("400 Bad Request", why.into()),
@@ -406,13 +409,51 @@ mod tests {
         while w.fake.lock().unwrap().staged == 0 {
             w.frame(vec![]);
         }
+        // two frames can be far enough apart that the tab reads them again by itself
+        let before = w.fake.lock().unwrap().staged;
         w.click("Show them");
         w.until("the names are in", |s| !has(s, "New names are ready.") && !has(s, "Reading the names…"));
         for _ in 0..60 {
             w.frame(vec![]);
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(w.fake.lock().unwrap().staged, 2);
+        assert!(w.fake.lock().unwrap().staged > before);
+    }
+
+    /// Without names the paths of the terrain tiles are hashes and the World tab has none. With the names it lists them.
+    #[test]
+    fn the_world_tiles_are_read_again() {
+        let mut w = Win::new(list("ok", None, true, None));
+        w.app.tab = crate::Tab::World;
+        w.shows("Tile");
+        assert_eq!(w.app.world.tiles(), [""; 0]);
+        w.fake.lock().unwrap().tiles = vec!["s02_w01", "s02_w02"];
+        w.click("Show them");
+        w.until("the names are in", |s| !has(s, "New names are ready.") && !has(s, "Reading the names…") && has(s, "Tile"));
+        assert_eq!(w.app.world.tiles(), ["s02_w01", "s02_w02"]);
+    }
+
+    /// Dropped before the server is ready, or with no game folder chosen: the window names the zip, and it still waits once the server is there.
+    #[test]
+    fn a_zip_dropped_at_the_start_waits() {
+        let mut w = Win::new(list("ok", None, false, None));
+        let ready = w.app.backend.take();
+        let drop_one = |w: &mut Win, name: &str| {
+            let raw = egui::RawInput { dropped_files: vec![Arc::new(crate::tests::File(name.into()))], ..Default::default() };
+            let app = &mut w.app;
+            w.ctx.run_ui(raw, |ui| app.draw(ui)).textures_delta.clear();
+        };
+        drop_one(&mut w, "a.zip");
+        w.shows("Choose the game folder");
+        w.shows("a.zip is waiting.");
+        w.app.backend = Some(Backend::reading("x.rpf"));
+        drop_one(&mut w, "b.zip");
+        let shown = w.shows("Reading the archives: x.rpf");
+        assert!(has(&shown, "a.zip is waiting.") && has(&shown, "b.zip is waiting."), "{shown:?}");
+        w.app.backend = ready;
+        // this server has no launcher chosen
+        let shown = w.shows("Which launcher do you play with?");
+        assert!(has(&shown, "a.zip is waiting.") && has(&shown, "b.zip is waiting."), "{shown:?}");
     }
 
     /// A file is still being staged or saved in Browse, whichever tab is shown: the names wait for it.
