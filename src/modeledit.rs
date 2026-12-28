@@ -785,19 +785,7 @@ pub fn apply_noted(data: &[u8], virt: usize, glb: &[u8]) -> Result<(Vec<u8>, Vec
 fn carry_down(out: &mut Vec<u8>, data: &[u8], virt: usize, ds: &[Drawable], places: &[(usize, Vec<(usize, usize)>)], edited: &mut BTreeMap<usize, BTreeMap<usize, Box3>>) -> Result<Vec<String>> {
     let (r, mut notes) = (R { d: data, virt }, Vec::new());
     let geometry = |d: &[u8], shader: usize, g: usize| model::geometry(&R { d, virt }, g, shader);
-    let differ = |a: &model::Geometry, b: &model::Geometry| a.positions != b.positions || a.normals != b.normals || a.uvs != b.uvs || a.more_uvs != b.more_uvs;
-    // the geometries that use each vertex buffer's data
-    let mut users = BTreeMap::<usize, BTreeSet<usize>>::new();
-    for ((at, _), level) in places.iter().flat_map(|p| (0..4).map(move |l| (p, l))) {
-        for m in crate::carwrite::model_list(&r, *at, level).ok().flatten().unwrap_or_default() {
-            for i in 0..r.u16(m + 0x36)? as usize {
-                let g = r.v(m + 8).and_then(|ga| r.v(ga + 8 * i));
-                if let Some((g, vd)) = g.and_then(|g| Some((g, r.p(r.v(g + 8)? + 0x18)?))) {
-                    users.entry(vd).or_default().insert(g);
-                }
-            }
-        }
-    }
+    let users = vertex_users(&r, places)?;
     for (d, (at, geos)) in ds.iter().zip(places) {
         // the third level of the drawable before it, not one of its own
         if places.iter().any(|(p, _)| p + 0x10 == *at) || (1..4).all(|l| r.v(at + 0x50 + 8 * l).is_none()) {
@@ -811,13 +799,40 @@ fn carry_down(out: &mut Vec<u8>, data: &[u8], virt: usize, ds: &[Drawable], plac
             continue;
         }
         let Some(edit) = crate::levels::Edit::new(&d.geometries, &now) else { continue };
+        let near = geos.iter().map(|g| g.1).collect();
         for level in 1..4 {
-            if let Err(why) = carry_level(out, data, virt, d, *at, level, &edit, &users, edited) {
-                notes.push(format!("level of detail {} of the model stays as the game has it, so it doesn't show this edit from farther away: {why:#}", level + 1));
+            let mut some = false;
+            if let Err(why) = carry_level(out, data, virt, d, *at, level, &edit, &near, &users, edited, &mut some) {
+                notes.push(if some {
+                    format!("level of detail {} of the model shows this edit only in the parts it has in common with the nearest level, so it looks wrong from farther away: {why:#}", level + 1)
+                } else {
+                    format!("level of detail {} of the model stays as the game has it, so it doesn't show this edit from farther away: {why:#}", level + 1)
+                });
             }
         }
     }
     Ok(notes)
+}
+
+/// The geometries that use each vertex buffer's data, by where that is.
+fn vertex_users(r: &R, places: &[(usize, Vec<(usize, usize)>)]) -> Result<BTreeMap<usize, BTreeSet<usize>>> {
+    let mut users = BTreeMap::<usize, BTreeSet<usize>>::new();
+    for ((at, _), level) in places.iter().flat_map(|p| (0..4).map(move |l| (p, l))) {
+        for m in crate::carwrite::model_list(r, *at, level).ok().flatten().unwrap_or_default() {
+            for i in 0..r.u16(m + 0x36)? as usize {
+                let g = r.v(m + 8).and_then(|ga| r.v(ga + 8 * i));
+                if let Some((g, vd)) = g.and_then(|g| Some((g, r.p(r.v(g + 8)? + 0x18)?))) {
+                    users.entry(vd).or_default().insert(g);
+                }
+            }
+        }
+    }
+    Ok(users)
+}
+
+/// Whether what a glb can change is different.
+fn differ(a: &model::Geometry, b: &model::Geometry) -> bool {
+    a.positions != b.positions || a.normals != b.normals || a.uvs != b.uvs || a.more_uvs != b.more_uvs
 }
 
 /// A lower level of the drawable at `at`: for each geometry its model, its number in it and where it is, and the geometry
@@ -841,22 +856,44 @@ fn read_level(r: &R, d: &Drawable, at: usize, level: usize) -> Result<Level> {
     Ok((own, geos))
 }
 
+/// Whether the geometry `g` of a lower level has the vertices of one of the nearest level's, `near`.
+fn shares(users: &BTreeMap<usize, BTreeSet<usize>>, near: &BTreeSet<usize>, g: usize) -> bool {
+    users.values().any(|u| u.contains(&g) && u.iter().any(|g| near.contains(g)))
+}
+
+/// Takes one lower level along. Its parts that have the vertices of the nearest level, `near`, show the edit already: they
+/// only get their bounds. `some`: whether one of those was changed.
 #[allow(clippy::too_many_arguments)]
-fn carry_level(out: &mut Vec<u8>, data: &[u8], virt: usize, d: &Drawable, at: usize, level: usize, edit: &crate::levels::Edit, users: &BTreeMap<usize, BTreeSet<usize>>, edited: &mut BTreeMap<usize, BTreeMap<usize, Box3>>) -> Result<()> {
+fn carry_level(out: &mut Vec<u8>, data: &[u8], virt: usize, d: &Drawable, at: usize, level: usize, edit: &crate::levels::Edit, near: &BTreeSet<usize>, users: &BTreeMap<usize, BTreeSet<usize>>, edited: &mut BTreeMap<usize, BTreeMap<usize, Box3>>, some: &mut bool) -> Result<()> {
     let r = R { d: data, virt };
     let (own, old) = read_level(&r, d, at, level)?;
-    for (&(_, _, g), b) in own.iter().zip(&old) {
-        // written by the file: the third level is in it as a drawable of its own, or this one shares the nearest one's vertices
-        let a = model::geometry(&R { d: out, virt }, g, b.shader)?;
-        if a.positions != b.positions || a.normals != b.normals || a.uvs != b.uvs {
-            return Ok(());
+    let mut given = Vec::with_capacity(own.len());
+    for (&(m, i, g), b) in own.iter().zip(&old) {
+        let a = model::Geometry { joints: b.joints.clone(), weights: b.weights.clone(), ..model::geometry(&R { d: out, virt }, g, b.shader)? };
+        let shared = shares(users, near, g);
+        if differ(&a, b) {
+            // the third level can be in the file as a drawable of its own: it stays as the file says
+            if !shared {
+                return Ok(());
+            }
+            *some = true;
+            if a.positions != b.positions {
+                if !near.contains(&g) {
+                    widen(out, &r, g, &b.positions, &a.positions)?;
+                }
+                edited.entry(m).or_default().insert(i, bounds(&a.positions));
+            }
         }
+        given.push(shared.then_some(a));
     }
-    let (new, fit) = edit.carry(&old);
+    if given.iter().all(Option::is_some) {
+        return Ok(());
+    }
+    let (new, fit) = edit.carry(&old, &given);
     ensure!(fit.good(), "the edit makes another shape of it");
     let mut trial = out.clone();
     let mut boxes = Vec::new();
-    for ((&(m, i, g), was), now) in own.iter().zip(&old).zip(&new) {
+    for (((&(m, i, g), was), now), _) in own.iter().zip(&old).zip(&new).zip(&given).filter(|x| x.1.is_none()) {
         let vb = r.v(g + 8).context("no vertex buffer")?;
         let (vd, decl) = (r.p(vb + 0x18).context("vertex data not in the physical block")?, r.v(vb + 0x40).context("no vertex declaration")?);
         ensure!(users.get(&vd).is_some_and(|u| u.len() == 1), "it shares its vertices with another part");
@@ -2008,18 +2045,28 @@ pub(crate) mod tests {
         let Some((dir, mut ctx)) = crate::tests::game() else { return };
         ctx.names = vicerpf_core::names::Names::load(vicerpf_core::names::Names::default_path()).unwrap();
         let step: usize = std::env::var("VICERPF_STEP").ok().and_then(|s| s.parse().ok()).unwrap_or(40);
-        type Move = fn([f32; 3], usize, f32) -> [f32; 3];
-        let edits: [(&str, Move); 7] = [
-            ("taller", |p, _, _| [p[0], p[1], 3.0 * p[2]]),
-            ("larger", |p, _, _| p.map(|c| 2.0 * c)),
-            ("bent", |p, _, s| [p[0] + p[2] * p[2] / s, p[1], p[2]]),
-            ("dent", |p, _, s| [p[0], p[1], p[2] + 0.1 * s * (-(p[0] * p[0] + p[1] * p[1]) * 16.0 / (s * s)).exp()]),
-            ("ball", |p, i, s| { let (a, z) = (i as f32 * 2.4, (i * 7919 % 1000) as f32 / 500.0 - 1.0); let _ = p; let c = (1.0 - z * z).sqrt(); [a.cos() * c * s / 3.0, a.sin() * c * s / 3.0, z * s / 3.0] }),
+        // a vertex, its number, the model's size and the number of its geometry
+        type Move = fn([f32; 3], usize, f32, usize) -> [f32; 3];
+        let edits: [(&str, Move); 9] = [
+            ("taller", |p, _, _, _| [p[0], p[1], 3.0 * p[2]]),
+            ("larger", |p, _, _, _| p.map(|c| 2.0 * c)),
+            ("bent", |p, _, s, _| [p[0] + p[2] * p[2] / s, p[1], p[2]]),
+            ("dent", |p, _, s, _| [p[0], p[1], p[2] + 0.1 * s * (-(p[0] * p[0] + p[1] * p[1]) * 16.0 / (s * s)).exp()]),
+            ("ball", |p, i, s, _| { let (a, z) = (i as f32 * 2.4, (i * 7919 % 1000) as f32 / 500.0 - 1.0); let _ = p; let c = (1.0 - z * z).sqrt(); [a.cos() * c * s / 3.0, a.sin() * c * s / 3.0, z * s / 3.0] }),
             // triangles apart from each other all over a ball, and the rest in its middle, as `fit` does it
-            ("fit", |_, i, s| { let k = i / 3; if k % 4 != 0 { return [0.0; 3]; } let (a, z) = (k as f32 * 2.4, (k * 7919 % 1000) as f32 / 500.0 - 1.0); let c = (1.0 - z * z).sqrt(); [a.cos() * c * s / 3.0 + (i % 3) as f32 * 0.02 * s, a.sin() * c * s / 3.0, z * s / 3.0 + (i % 2) as f32 * 0.02 * s] }),
-            ("heap", |_, i, s| { let f = |k: usize| ((i * k % 1009) as f32 / 1009.0 - 0.5) * s / 2.0; [f(7919), f(104_729), f(1_299_709)] }),
+            ("fit", |_, i, s, _| { let k = i / 3; if k % 4 != 0 { return [0.0; 3]; } let (a, z) = (k as f32 * 2.4, (k * 7919 % 1000) as f32 / 500.0 - 1.0); let c = (1.0 - z * z).sqrt(); [a.cos() * c * s / 3.0 + (i % 3) as f32 * 0.02 * s, a.sin() * c * s / 3.0, z * s / 3.0 + (i % 2) as f32 * 0.02 * s] }),
+            ("heap", |_, i, s, _| { let f = |k: usize| ((i * k % 1009) as f32 / 1009.0 - 0.5) * s / 2.0; [f(7919), f(104_729), f(1_299_709)] }),
+            // one part put out of sight
+            ("down", |p, _, _, g| if g == 0 { [p[0], p[1], p[2] - 1000.0] } else { p }),
+            ("point", |p, _, _, g| if g == 0 { [0.0; 3] } else { p }),
         ];
         let mut all = BTreeMap::<&str, Vec<(f64, crate::levels::Fit, String)>>::new();
+        let (mut common, mut own_shared) = ([0; 3], 0);
+        let mut kept_edges = BTreeMap::<&str, Vec<(f64, String)>>::new();
+        let edge = |of: &[model::Geometry]| {
+            let far = |a: [f32; 3], b: [f32; 3]| (0..3).map(|k| (a[k] as f64 - b[k] as f64).powi(2)).sum::<f64>().sqrt();
+            of.iter().flat_map(|g| g.indices.chunks_exact(3).flat_map(|t| [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])]).map(|(a, b)| far(g.positions[a as usize], g.positions[b as usize]))).fold(0.0, f64::max)
+        };
         let (mut seen, mut bad, mut slow) = (0, 0, (std::time::Duration::ZERO, String::new()));
         for a in ctx.archives(&dir).unwrap() {
             for e in a.entries.iter().filter(|e| e.ty.is_some_and(|t| [2, 3, 4].contains(&t)) && e.virt > 0 && e.size < 8 << 20 && e.cipher.is_none()) {
@@ -2030,7 +2077,8 @@ pub(crate) mod tests {
                 let (d, virt) = (a.read(&ctx.exe, e).unwrap(), e.virt as usize);
                 let (Ok(ds), Ok(places)) = (model::drawables(&d, virt), model::locate(&d, virt)) else { continue };
                 let r = R { d: &d, virt };
-                for (dr, (at, _)) in ds.iter().zip(&places) {
+                let users = vertex_users(&r, &places).unwrap();
+                for (dr, (at, geos)) in ds.iter().zip(&places) {
                     if places.iter().any(|p| p.0 + 0x10 == *at) || dr.geometries.is_empty() || (1..4).all(|l| r.v(at + 0x50 + 8 * l).is_none()) {
                         continue;
                     }
@@ -2038,19 +2086,29 @@ pub(crate) mod tests {
                     let (lo, hi) = bounds(&every);
                     let size = (0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f32>().sqrt();
                     for level in 1..4 {
-                        let Ok((_, low)) = read_level(&r, dr, *at, level) else { bad += 1; continue };
+                        let Ok((own, low)) = read_level(&r, dr, *at, level) else { bad += 1; continue };
                         if low.is_empty() {
                             continue;
+                        }
+                        let near: BTreeSet<usize> = geos.iter().map(|g| g.1).collect();
+                        let n = own.iter().filter(|o| shares(&users, &near, o.2)).count();
+                        common[if n == 0 { 0 } else if n == own.len() { 1 } else { 2 }] += 1;
+                        if own.iter().any(|o| !shares(&users, &near, o.2) && users.values().any(|u| u.contains(&o.2) && u.len() > 1)) {
+                            own_shared += 1;
                         }
                         for (name, edit) in &edits {
                             let mut new = dr.geometries.clone();
                             let mut i = 0;
-                            for p in new.iter_mut().flat_map(|g| g.positions.iter_mut()) {
-                                (*p, i) = (edit(*p, i, size), i + 1);
+                            for (g, p) in new.iter_mut().enumerate().flat_map(|(g, geo)| geo.positions.iter_mut().map(move |p| (g, p))) {
+                                (*p, i) = (edit(*p, i, size, g), i + 1);
                             }
                             let from = std::time::Instant::now();
                             let Some(ed) = crate::levels::Edit::new(&dr.geometries, &new) else { continue };
-                            let (_, fit) = ed.carry(&low);
+                            let (got, fit) = ed.carry(&low, &[]);
+                            if fit.good() {
+                                let (a, b) = (edge(&new), edge(&got));
+                                kept_edges.entry(name).or_default().push((b / a.max(edge(&low)).max(1e-9), format!("{b:.2} m, nearest {a:.2} m, before {:.2} m, {fit:?} {} level {level}", edge(&low), ctx.name(e))));
+                            }
                             if from.elapsed() > slow.0 {
                                 slow = (from.elapsed(), ctx.name(e));
                             }
@@ -2062,12 +2120,22 @@ pub(crate) mod tests {
             }
         }
         println!("levels that can't be read: {bad}; the slowest: {slow:?}");
+        println!("levels with vertices of the nearest one: no part {}, every part {}, some parts {}; with a part whose vertices another lower part has too: {own_shared}", common[0], common[1], common[2]);
+        for (name, mut l) in kept_edges {
+            l.sort_by(|a, b| b.0.total_cmp(&a.0));
+            println!("{name:8} longest edge of a kept level by the longest of the nearest level or of the old one: half {:.2} 1% over {:.2}", l[l.len() / 2].0, l[l.len() / 100].0);
+            l.iter().take(3).for_each(|x| println!("    {:.2} {}", x.0, x.1));
+        }
         for (name, mut l) in all {
             l.sort_by(|a, b| a.0.total_cmp(&b.0));
             let at = |q: f64| l[((l.len() - 1) as f64 * q) as usize].0;
             let mut torn: Vec<f64> = l.iter().map(|x| x.1.torn / x.1.size).collect();
             torn.sort_by(f64::total_cmp);
             let t = |q: f64| torn[((torn.len() - 1) as f64 * q) as usize];
+            let mut worst: Vec<f64> = l.iter().map(|x| x.1.worst / x.1.size).collect();
+            worst.sort_by(f64::total_cmp);
+            let w = |q: f64| worst[((worst.len() - 1) as f64 * q) as usize];
+            println!("{name:8} worst triangle, by size: 10% {:.4} half {:.4} 90% {:.4} 95% {:.4} 98% {:.4} 99% {:.4} most {:.4}", w(0.1), w(0.5), w(0.9), w(0.95), w(0.98), w(0.99), w(1.0));
             println!("{name:8} torn, by size: least {:.4} 1% {:.4} 10% {:.4} half {:.4} 90% {:.4} 99% {:.4} most {:.4}", t(0.0), t(0.01), t(0.1), t(0.5), t(0.9), t(0.99), t(1.0));
             println!("{name:8} {} levels, {} good; over twice the old distance, by size: 1% {:.4} 10% {:.4} half {:.4} 90% {:.4} 99% {:.4} most {:.4}", l.len(), l.iter().filter(|x| x.1.good()).count(), at(0.01), at(0.1), at(0.5), at(0.9), at(0.99), at(1.0));
             for x in l.iter().rev().take(4).chain(l.iter().take(2)) {

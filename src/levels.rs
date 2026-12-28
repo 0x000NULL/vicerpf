@@ -205,6 +205,8 @@ fn turn(v: V, a: V, b: V) -> V {
 pub(crate) struct Fit {
     /// how far the middle of a triangle ends up from the middle of its moved corners
     pub torn: f64,
+    /// the same for the worst triangle: one that is pulled between two parts that went apart
+    pub worst: f64,
     /// how far the two levels' surfaces are apart, before and after (0 where `torn` says enough)
     pub before: f64,
     pub after: f64,
@@ -218,11 +220,12 @@ impl Fit {
         self.whole() && self.after <= 2.0 * self.before + 0.01 * self.size
     }
 
-    /// 5% of the size. Tried on 1,293 lower levels of the game (`modeledit::tests::the_lower_levels_follow_an_edit`): a
-    /// stretch, a bend and a dent stay under it in 98% of the levels or more, and of the levels whose nearest one had its
-    /// triangles put somewhere else, 15 did.
+    /// 5% of the size, and 15% for the worst triangle. Tried on 2,054 lower levels of the game
+    /// (`modeledit::tests::the_lower_levels_follow_an_edit`): a stretch, a bend and a dent stay under both in 97% of the
+    /// levels or more, and of the levels whose nearest one had its triangles put somewhere else, under 1% did. The worst
+    /// one counts as one long triangle between two parts is too small to be seen in the mean.
     fn whole(&self) -> bool {
-        self.torn <= 0.05 * self.size
+        self.torn <= 0.05 * self.size && self.worst <= 0.15 * self.size
     }
 }
 
@@ -257,8 +260,9 @@ impl<'a> Edit<'a> {
         Some(Edit { old, new, list, was, now, tree, size })
     }
 
-    /// The geometries of a lower level after the edit, and how well they fit the edited model.
-    pub(crate) fn carry(&self, level: &[Geometry]) -> (Vec<Geometry>, Fit) {
+    /// The geometries of a lower level after the edit, and how well they fit the edited model. `given`: those that are known
+    /// already, as they share the nearest level's vertices.
+    pub(crate) fn carry(&self, level: &[Geometry], given: &[Option<Geometry>]) -> (Vec<Geometry>, Fit) {
         let mut out = level.to_vec();
         // vertices at one place stay at one place, whatever else is different about them
         let mut at_place: HashMap<([u32; 3], Option<u16>), (V, f64)> = HashMap::new();
@@ -286,27 +290,43 @@ impl<'a> Edit<'a> {
                 }
             }
         }
-        let mut fit = Fit { torn: self.torn(level, &out), before: 0.0, after: 0.0, size: size(&self.now) };
+        for (o, g) in out.iter_mut().zip(given) {
+            if let Some(g) = g {
+                *o = g.clone();
+            }
+        }
+        let (torn, worst) = self.torn(level, &out);
+        let mut fit = Fit { torn, worst, before: 0.0, after: 0.0, size: size(&self.now) };
         if fit.whole() {
             (fit.before, fit.after) = self.apart(level, &out);
         }
         (out, fit)
     }
 
-    /// The root of the mean square of how far the middles of a level's triangles are from where the edit has them.
-    fn torn(&self, was: &[Geometry], now: &[Geometry]) -> f64 {
-        let (mut sum, mut all) = (0.0, 0.0);
+    /// How far the middles of a level's triangles are from where the edit has them: the root of the mean square, and the most.
+    fn torn(&self, was: &[Geometry], now: &[Geometry]) -> (f64, f64) {
+        let (mut sum, mut all, mut worst) = (0.0, 0.0, 0.0f64);
         let list = corners(was);
-        for &(g, t) in list.iter().step_by(list.len().div_ceil(6000).max(1)) {
+        let step = list.len().div_ceil(6000).max(1);
+        for (nth, &(g, t)) in list.iter().enumerate() {
+            // not every triangle of a large level, but each one whose corners go apart
+            let went = t.map(|i| sub(wide(now[g].positions[i]), wide(was[g].positions[i])));
+            let apart = (0..3).any(|k| { let d = sub(went[k], went[(k + 1) % 3]); dot(d, d).sqrt() > 0.05 * self.size });
+            if nth % step != 0 && !apart {
+                continue;
+            }
             let middle = |of: &Geometry| t.iter().fold([0.0; 3], |m, &i| add(m, times(wide(of.positions[i]), 1.0 / 3.0)));
             let c = t.map(|i| wide(was[g].positions[i]));
             let n = cross(sub(c[1], c[0]), sub(c[2], c[0]));
             let (from, area) = (middle(&was[g]), dot(n, n).sqrt());
             let Some((k, share)) = self.spot(from, bone(&was[g], t[0]), was[g].shader, normal(&was[g], t, [1.0; 3])) else { continue };
             let d = sub(sub(middle(&now[g]), from), self.moved(k, share));
-            (sum, all) = (sum + dot(d, d) * area, all + area);
+            worst = worst.max(dot(d, d).sqrt());
+            if nth % step == 0 {
+                (sum, all) = (sum + dot(d, d) * area, all + area);
+            }
         }
-        if all > 0.0 { (sum / all).sqrt() } else { 0.0 }
+        (if all > 0.0 { (sum / all).sqrt() } else { 0.0 }, worst)
     }
 
     /// The triangle of the old nearest level that `p` goes along with, and the shares of its corners. A triangle that
@@ -415,7 +435,7 @@ mod tests {
         let (old, low) = ([sheet(16, |_, _| 0.0)], [sheet(5, |_, _| 0.0)]);
         let bend = |x: f32, y: f32| 0.3 * x * x + 0.1 * y;
         let new = [sheet(16, bend)];
-        let (out, fit) = Edit::new(&old, &new).unwrap().carry(&low);
+        let (out, fit) = Edit::new(&old, &new).unwrap().carry(&low, &[]);
         assert!(fit.good(), "{fit:?}");
         for p in &out[0].positions {
             assert!((p[2] - bend(p[0], p[1])).abs() < 0.002, "{p:?}");
@@ -426,8 +446,37 @@ mod tests {
         for (i, p) in other[0].positions.iter_mut().enumerate() {
             *p = [(i * 7 % 17) as f32 / 16.0, (i * 5 % 13) as f32 / 12.0, (i * 11 % 19) as f32 / 18.0];
         }
-        let (_, fit) = Edit::new(&old, &other).unwrap().carry(&low);
+        let (_, fit) = Edit::new(&old, &other).unwrap().carry(&low, &[]);
         assert!(!fit.good(), "{fit:?}");
+    }
+
+    /// Two parts go apart, and one thin triangle of the lower level has corners on both.
+    #[test]
+    fn one_long_triangle_is_seen() {
+        let part = |n: usize, x: f32, z: f32| {
+            let mut g = sheet(n, |_, _| z);
+            g.positions.iter_mut().for_each(|p| p[0] += x);
+            g
+        };
+        let low = |bridge: bool| {
+            let (mut a, b) = (part(5, 0.0, 0.0), part(5, 1.1, 0.0));
+            let n = a.positions.len() as u32;
+            a.indices.extend(b.indices.iter().map(|i| i + n));
+            a.positions.extend(&b.positions);
+            if bridge {
+                a.indices.extend([5, n, 2 * n]);
+                a.positions.push([1.0, 0.002, 0.0]);
+            }
+            a.normals = vec![[0.0, 0.0, 1.0]; a.positions.len()];
+            a.uvs = Some(vec![[0.0; 2]; a.positions.len()]);
+            [a]
+        };
+        let (old, new) = ([part(16, 0.0, 0.0), part(16, 1.1, 0.0)], [part(16, 0.0, 0.0), part(16, 1.1, 2.0)]);
+        let edit = Edit::new(&old, &new).unwrap();
+        for bridge in [false, true] {
+            let (_, fit) = edit.carry(&low(bridge), &[]);
+            assert!(fit.torn <= 0.05 * fit.size && fit.good() != bridge, "{bridge}: {fit:?}");
+        }
     }
 
     #[test]
