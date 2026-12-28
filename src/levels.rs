@@ -384,7 +384,8 @@ impl<'a> Edit<'a> {
             let changed = |(a, b): (&Geometry, &Geometry)| a.shader == g.shader && !same(set(a, k).map_or(&[], |s| s), set(b, k).map_or(&[], |s| s));
             let (Some(own), true) = (set(g, k), self.old.iter().zip(self.new).any(changed)) else { continue };
             let mut new = own.clone();
-            for i in (0..own.len().min(used.len())).filter(|&i| used[i]) {
+            // packed bits that read as NaN are near nothing
+            for i in (0..own.len().min(used.len())).filter(|&i| used[i] && own[i].iter().all(|v| v.is_finite())) {
                 let at = |of: &[Geometry], t: usize, share: V| -> Option<[f64; 2]> {
                     let (og, c) = self.list[t];
                     let uv = set(&of[og], k)?;
