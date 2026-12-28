@@ -99,27 +99,33 @@ struct Node {
     at: u32,
     /// how many triangles are in it; 0 for a node with children
     n: u32,
+    /// what its triangles have, one bit for each thing: `Tree::new`'s `has`
+    has: [u64; 2],
 }
 
 impl Tree {
-    fn new(triangles: &[[V; 3]]) -> Tree {
+    /// `has` says what a triangle has, for a search that wants to pass by a node without it.
+    fn new(triangles: &[[V; 3]], has: impl Fn(usize) -> [u64; 2]) -> Tree {
         let mut t = Tree { nodes: Vec::new(), order: (0..triangles.len() as u32).collect() };
         let middle: Vec<V> = triangles.iter().map(|t| times(add(add(t[0], t[1]), t[2]), 1.0 / 3.0)).collect();
-        t.nodes.push(Node { low: [0.0; 3], high: [0.0; 3], at: 0, n: triangles.len() as u32 });
+        t.nodes.push(Node { low: [0.0; 3], high: [0.0; 3], at: 0, n: triangles.len() as u32, has: [0; 2] });
         let mut open = vec![0usize];
         while let Some(i) = open.pop() {
             let (from, n) = (t.nodes[i].at as usize, t.nodes[i].n as usize);
             let own = &mut t.order[from..from + n];
             let (mut low, mut high) = ([f64::MAX; 3], [f64::MIN; 3]);
             let (mut ml, mut mh) = (low, high);
+            let mut all = [0; 2];
             for &k in own.iter() {
                 for p in triangles[k as usize] {
                     (low, high) = (std::array::from_fn(|a| low[a].min(p[a])), std::array::from_fn(|a| high[a].max(p[a])));
                 }
+                let h = has(k as usize);
+                all = [all[0] | h[0], all[1] | h[1]];
                 let m = middle[k as usize];
                 (ml, mh) = (std::array::from_fn(|a| ml[a].min(m[a])), std::array::from_fn(|a| mh[a].max(m[a])));
             }
-            (t.nodes[i].low, t.nodes[i].high) = (low, high);
+            (t.nodes[i].low, t.nodes[i].high, t.nodes[i].has) = (low, high, all);
             if n <= 4 {
                 continue;
             }
@@ -127,7 +133,7 @@ impl Tree {
             own.select_nth_unstable_by(n / 2, |&a, &b| middle[a as usize][axis].total_cmp(&middle[b as usize][axis]));
             let child = t.nodes.len();
             for (at, n) in [(from, n / 2), (from + n / 2, n - n / 2)] {
-                t.nodes.push(Node { low: [0.0; 3], high: [0.0; 3], at: at as u32, n: n as u32 });
+                t.nodes.push(Node { low: [0.0; 3], high: [0.0; 3], at: at as u32, n: n as u32, has: [0; 2] });
             }
             (t.nodes[i].at, t.nodes[i].n) = (child as u32, 0);
             open.extend([child, child + 1]);
@@ -136,15 +142,16 @@ impl Tree {
     }
 
     /// The triangle with the least distance to `p` plus what `more` puts on it, and the shares of its corners there.
-    fn find(&self, p: V, triangles: &[[V; 3]], more: impl Fn(usize, V) -> f64) -> Option<(f64, usize, V)> {
+    /// `least`: what `more` puts at least on every triangle of a node.
+    fn find(&self, p: V, triangles: &[[V; 3]], least: impl Fn(&Node) -> f64, more: impl Fn(usize, V) -> f64) -> Option<(f64, usize, V)> {
         let away = |n: &Node| (0..3).map(|k| (n.low[k] - p[k]).max(p[k] - n.high[k]).max(0.0).powi(2)).sum::<f64>().sqrt();
         let mut best: Option<(f64, usize, V)> = None;
         let mut open = vec![(away(&self.nodes[0]), 0usize)];
         while let Some((far, i)) = open.pop() {
-            if best.is_some_and(|b| far >= b.0) {
+            let node = &self.nodes[i];
+            if best.is_some_and(|b| far + least(node) >= b.0) {
                 continue;
             }
-            let node = &self.nodes[i];
             if node.n == 0 && !self.order.is_empty() {
                 let c = node.at as usize;
                 let (a, b) = (away(&self.nodes[c]), away(&self.nodes[c + 1]));
@@ -188,6 +195,15 @@ pub(crate) fn same<const N: usize>(a: &[[f32; N]], b: &[[f32; N]]) -> bool {
 fn bone(g: &Geometry, i: usize) -> Option<u16> {
     let (j, w) = (g.joints.get(i)?, g.weights.get(i)?);
     (0..8).filter(|&k| w[k] != 0).max_by_key(|&k| (w[k], std::cmp::Reverse(k))).map(|k| j[k])
+}
+
+/// The bit that stands for a bone in a node. Two bones may have the same one: then the node is looked into for nothing.
+fn bone_bit(b: Option<u16>) -> u64 {
+    1 << b.map_or(63, |b| b % 63)
+}
+
+fn shader_bit(s: usize) -> u64 {
+    1 << (s % 64)
 }
 
 /// The normal of a geometry at a spot of its triangle `t`.
@@ -261,7 +277,11 @@ impl<'a> Edit<'a> {
             return None;
         }
         let (was, now) = (places(old, &list), places(new, &list));
-        let (tree, size) = (Tree::new(&was), size(&was));
+        let has = |k: usize| {
+            let (g, t) = list[k];
+            [t.iter().fold(0, |all, &i| all | bone_bit(bone(&old[g], i))), shader_bit(old[g].shader)]
+        };
+        let (tree, size) = (Tree::new(&was, has), size(&was));
         Some(Edit { old, new, list, was, now, tree, size })
     }
 
@@ -344,7 +364,9 @@ impl<'a> Edit<'a> {
             let faces = n.zip(normal(o, t, share)).map_or(0.0, |(a, b)| (1.0 - dot(a, b)) / 2.0);
             ((bone(o, t[most]) != own) as u8 as f64 * 0.05 + (o.shader != shader) as u8 as f64 * 0.02 + faces * 0.01) * self.size
         };
-        self.tree.find(p, &self.was, more).map(|(_, k, share)| (k, share))
+        let (b, s) = (bone_bit(own), shader_bit(shader));
+        let least = |n: &Node| ((n.has[0] & b == 0) as u8 as f64 * 0.05 + (n.has[1] & s == 0) as u8 as f64 * 0.02) * self.size;
+        self.tree.find(p, &self.was, least, more).map(|(_, k, share)| (k, share))
     }
 
     /// What the edit moved this spot by.
@@ -371,7 +393,8 @@ impl<'a> Edit<'a> {
                 let far = |a: [f64; 2]| ((a[0] - own[i][0] as f64).powi(2) + (a[1] - own[i][1] as f64).powi(2)).sqrt();
                 // another material can't say anything here
                 let more = |t: usize, share: V| if self.old[self.list[t].0].shader == g.shader { at(self.old, t, share).map_or(1e30, |a| far(a) * self.size) } else { 1e30 };
-                let Some((cost, t, share)) = self.tree.find(wide(g.positions[i]), &self.was, more) else { continue };
+                let least = |n: &Node| if n.has[1] & shader_bit(g.shader) == 0 { 1e30 } else { 0.0 };
+                let Some((cost, t, share)) = self.tree.find(wide(g.positions[i]), &self.was, least, more) else { continue };
                 if let (true, Some(a), Some(b)) = (cost < 1e29, at(self.old, t, share), at(self.new, t, share)) {
                     new[i] = std::array::from_fn(|c| (own[i][c] as f64 + b[c] - a[c]) as f32);
                 }
@@ -385,11 +408,11 @@ impl<'a> Edit<'a> {
         let list = corners(was);
         let apart = |near: &[[V; 3]], near_tree: &Tree, of: &[Geometry]| {
             let low = places(of, &list);
-            let tree = Tree::new(&low);
+            let tree = Tree::new(&low, |_| [0; 2]);
             // from the nearest level to the lower one, and back: a part that is missing shows in one of the two
             far(near, &low, &tree).max(far(&low, near, near_tree))
         };
-        (apart(&self.was, &self.tree, was), apart(&self.now, &Tree::new(&self.now), now))
+        (apart(&self.was, &self.tree, was), apart(&self.now, &Tree::new(&self.now, |_| [0; 2]), now))
     }
 }
 
@@ -410,7 +433,7 @@ fn far(from: &[[V; 3]], to: &[[V; 3]], tree: &Tree) -> f64 {
         let spots = [[1.0, 1.0, 1.0], [4.0, 1.0, 1.0], [1.0, 4.0, 1.0], [1.0, 1.0, 4.0]];
         for s in spots {
             let p = times(add(add(times(t[0], s[0]), times(t[1], s[1])), times(t[2], s[2])), 1.0 / (s[0] + s[1] + s[2]));
-            if let Some((d, _, _)) = tree.find(p, to, |_, _| 0.0) {
+            if let Some((d, _, _)) = tree.find(p, to, |_| 0.0, |_, _| 0.0) {
                 (sum, all) = (sum + d * d * area, all + area);
             }
         }
@@ -484,11 +507,39 @@ mod tests {
         }
     }
 
+    /// The search passes by what can't win. It has to find what a look at every triangle finds.
+    #[test]
+    fn a_spot_is_the_best_of_all_triangles() {
+        // sheets close together, each with its own material, the bones in stripes
+        let old: Vec<Geometry> = (0..5usize).map(|k| {
+            let mut g = sheet(8, |x, y| 0.02 * k as f32 + 0.1 * (5.0 * x).sin() * y);
+            g.shader = 63 + k;
+            g.joints = (0..g.positions.len()).map(|i| [(i / 20 + 62 * k) as u16; 8]).collect();
+            g.weights = vec![[255, 0, 0, 0, 0, 0, 0, 0]; g.positions.len()];
+            g
+        }).collect();
+        let edit = Edit::new(&old, &old).unwrap();
+        for i in 0..300usize {
+            let p = [(i * 37 % 101) as f64 / 100.0, (i * 53 % 97) as f64 / 100.0, (i * 29 % 89) as f64 / 400.0];
+            let (own, shader, n) = ((i % 7 != 0).then_some((i % 70) as u16), 62 + i % 7, unit([0.1, (i % 5) as f64 - 2.0, 1.0]));
+            let cost = |k: usize, s: V| {
+                let ((g, t), c) = (edit.list[k], edit.was[k]);
+                let d = sub(p, add(add(times(c[0], s[0]), times(c[1], s[1])), times(c[2], s[2])));
+                let most = (0..3).max_by(|&a, &b| s[a].total_cmp(&s[b])).unwrap();
+                let faces = (1.0 - dot(n.unwrap(), normal(&old[g], t, s).unwrap())) / 2.0;
+                dot(d, d).sqrt() + ((bone(&old[g], t[most]) != own) as u8 as f64 * 0.05 + (old[g].shader != shader) as u8 as f64 * 0.02 + faces * 0.01) * edit.size
+            };
+            let least = (0..edit.list.len()).map(|k| cost(k, closest(p, edit.was[k]))).fold(f64::MAX, f64::min);
+            let (k, share) = edit.spot(p, own, shader, n).unwrap();
+            assert!((cost(k, share) - least).abs() < 1e-9, "{i}: {} {least}", cost(k, share));
+        }
+    }
+
     #[test]
     fn the_tree_finds_the_closest_triangle() {
         let g = [sheet(9, |x, y| (7.0 * x).sin() * 0.2 + y * y)];
         let t = places(&g, &corners(&g));
-        let tree = Tree::new(&t);
+        let tree = Tree::new(&t, |_| [0; 2]);
         for i in 0..200u32 {
             let p = [(i * 37 % 101) as f64 / 80.0, (i * 53 % 97) as f64 / 80.0, (i * 29 % 89) as f64 / 80.0 - 0.2];
             let away = |k: usize| {
@@ -497,7 +548,7 @@ mod tests {
                 dot(d, d).sqrt()
             };
             let least = (0..t.len()).map(away).fold(f64::MAX, f64::min);
-            assert!((tree.find(p, &t, |_, _| 0.0).unwrap().0 - least).abs() < 1e-12);
+            assert!((tree.find(p, &t, |_| 0.0, |_, _| 0.0).unwrap().0 - least).abs() < 1e-12);
         }
     }
 }
