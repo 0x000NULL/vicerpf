@@ -42,7 +42,7 @@ pub fn list(root: &Path) -> Vec<Value> {
             continue;
         }
         let about = small(&dir.join("manifest.ini")).unwrap_or_default();
-        let field = |k: &str| about.lines().filter_map(pair).filter(|(key, v)| key.eq_ignore_ascii_case(k) && !v.is_empty()).next_back().map(|(_, v)| v.to_string());
+        let field = |k: &str| about.lines().filter_map(pair).rfind(|(key, v)| key.eq_ignore_ascii_case(k) && !v.is_empty()).map(|(_, v)| v.to_string());
         let on = !off.iter().any(|o| same_name(o, &id));
         let set = on && aside.has(root, &format!("scripts\\{id}"));
         all.push(json!({ "kind": "lua", "id": id, "name": field("name").unwrap_or_else(|| id.clone()), "version": field("version"), "author": field("author"), "on": on && !set, "aside": set }));

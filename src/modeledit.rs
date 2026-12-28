@@ -832,7 +832,9 @@ fn vertex_users(r: &R, places: &[(usize, Vec<(usize, usize)>)]) -> Result<BTreeM
 
 /// Whether what a glb can change is different.
 fn differ(a: &model::Geometry, b: &model::Geometry) -> bool {
-    a.positions != b.positions || a.normals != b.normals || a.uvs != b.uvs || a.more_uvs != b.more_uvs
+    use crate::levels::same;
+    let uvs = |a: &Option<Vec<[f32; 2]>>, b: &Option<Vec<[f32; 2]>>| a.is_some() == b.is_some() && a.iter().zip(b).all(|(a, b)| same(a, b));
+    !(same(&a.positions, &b.positions) && same(&a.normals, &b.normals) && uvs(&a.uvs, &b.uvs) && a.more_uvs.len() == b.more_uvs.len() && a.more_uvs.iter().zip(&b.more_uvs).all(|(a, b)| uvs(a, b)))
 }
 
 /// A lower level of the drawable at `at`: for each geometry its model, its number in it and where it is, and the geometry
@@ -1666,6 +1668,30 @@ pub(crate) mod tests {
             assert!((0..2).all(|k| (a[k] - b[k]).abs() < 1e-3), "{a:?} {b:?}");
         }
         assert!(near.1.iter().zip(&far.1).all(|(a, b)| (a - b).abs() < 1e-3), "{:?} {:?}", near.1, far.1);
+    }
+
+    /// A UV set of packed bits that read as NaN, as the game's buses have it, doesn't hold a lower level back, and its own
+    /// bits stay.
+    #[test]
+    fn a_lower_level_with_packed_bits_goes_along() {
+        let (mut d, virt) = two_levels();
+        put(&mut d, 0x240 + 4 * 33, &0xD0u32.to_le_bytes());
+        (d[0x240 + 0xD0 + 33], d[0x240 + 0x104 + 33]) = (8, 0x10);
+        let far = virt + (d.len() - virt) / 2;
+        for i in 0..8 {
+            for block in [virt, far] {
+                put(&mut d, block + 0xD0 + 4 * i, &(0xFFC0_0000u32 + i as u32).to_le_bytes());
+            }
+        }
+        let low = |d: &[u8]| read_level(&R { d, virt }, &model::drawables(d, virt).unwrap()[0], 0, 1).unwrap().1.remove(0);
+        assert!(low(&d).more_uvs[4].as_ref().unwrap()[3][1].is_nan());
+        let glb = glb_of(&d, virt, |ds| ds[0].geometries[0].positions.iter_mut().for_each(|p| p[2] = p[2] * 3.0 + 1.0));
+        let (out, notes) = apply_noted(&d, virt, &glb).unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        for (a, b) in low(&d).positions.iter().zip(&low(&out).positions) {
+            assert!((a[2] * 3.0 + 1.0 - b[2]).abs() < 1e-3, "{a:?} {b:?}");
+        }
+        assert_eq!(out[far + 0xD0..far + 0xF0], d[far + 0xD0..far + 0xF0]);
     }
 
     /// The other UV sets go back into their own streams: one changed point changes its own bytes and no others, a set

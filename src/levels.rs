@@ -179,6 +179,11 @@ fn places(of: &[Geometry], list: &[(usize, [usize; 3])]) -> Vec<[V; 3]> {
     list.iter().map(|(g, t)| t.map(|i| wide(of[*g].positions[i]))).collect()
 }
 
+/// Whether two lists hold the same values. Some UV sets are packed bits that read as NaN, and a NaN is never equal to itself.
+pub(crate) fn same<const N: usize>(a: &[[f32; N]], b: &[[f32; N]]) -> bool {
+    a.len() == b.len() && a.iter().flatten().zip(b.iter().flatten()).all(|(a, b)| a == b || a.is_nan() && b.is_nan())
+}
+
 /// The bone a vertex follows most, None for one that follows none.
 fn bone(g: &Geometry, i: usize) -> Option<u16> {
     let (j, w) = (g.joints.get(i)?, g.weights.get(i)?);
@@ -354,14 +359,14 @@ impl<'a> Edit<'a> {
             if k == 0 { g.uvs.as_ref() } else { g.more_uvs.get(k - 1)?.as_ref() }
         }
         for k in 0..=g.more_uvs.len() {
-            let changed = |(a, b): (&Geometry, &Geometry)| a.shader == g.shader && set(a, k) != set(b, k);
+            let changed = |(a, b): (&Geometry, &Geometry)| a.shader == g.shader && !same(set(a, k).map_or(&[], |s| s), set(b, k).map_or(&[], |s| s));
             let (Some(own), true) = (set(g, k), self.old.iter().zip(self.new).any(changed)) else { continue };
             let mut new = own.clone();
             for i in (0..own.len().min(used.len())).filter(|&i| used[i]) {
                 let at = |of: &[Geometry], t: usize, share: V| -> Option<[f64; 2]> {
                     let (og, c) = self.list[t];
                     let uv = set(&of[og], k)?;
-                    Some(mix(share, [*uv.get(c[0])?, *uv.get(c[1])?, *uv.get(c[2])?]))
+                    Some(mix(share, [*uv.get(c[0])?, *uv.get(c[1])?, *uv.get(c[2])?])).filter(|uv| uv.iter().all(|v| v.is_finite()))
                 };
                 let far = |a: [f64; 2]| ((a[0] - own[i][0] as f64).powi(2) + (a[1] - own[i][1] as f64).powi(2)).sqrt();
                 // another material can't say anything here
