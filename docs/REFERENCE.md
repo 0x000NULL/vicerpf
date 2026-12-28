@@ -496,7 +496,9 @@ What it writes depends on what the entry holds:
   each and the numbers of its `values` in the graph. For reading only.
 - Audio settings (`.dat<number>.rel` in `core.metadata.rpf` and the packs' `*.metadata.rpf`) go to `<entry>.json`: which sound plays
   when, how loud, and in what mix. Each of the `items` has its `name`, its `kind`, what it `uses` from other files, the `groups` it
-  names and its bytes as `data`. The numbers and texts of the audio config have a `value` too. The two `.nametable` files go to a list of the
+  names and its bytes as `data`. An item of the Sounds and Speech files that plays from a sound pack has it in `banks`: the `bank`
+  `core.resident/hud` is `hud.awc` in `core.resident.rpf`, and in Sounds the `sound` is the 8 digits in the name of that sound's
+  file. So a search for both finds what plays a sound. A bank whose name isn't in the name list shows as a hash. The numbers and texts of the audio config have a `value` too. The two `.nametable` files go to a list of the
   names of the audio config's items, in their order. What most bytes of the other items mean is not known. `mod pack`
   takes an edited one back.
 - Small tables go to `<entry>.json`: which textures stand for which (`globalduplicates.ztdup`), the shader presets
@@ -937,6 +939,8 @@ UTF-8. A refusal names the file and says what to give instead.
   - The `value` of an audio config item. A text can have up to 63 bytes.
   - The `name` in `uses`, so an item plays or uses another one. It has to be of the type that `in` says. vicerpf does not check
     that it exists.
+  - The `bank` and the `sound` in `banks`, so an item plays another sound. For one you added as `new_<name>.wav`, write
+    `<name>`. vicerpf does not check that they exist.
   - The names in one of the `groups` at the end. Every item with that group's number changes with it.
   - The `group` number of an item. To give one item a group of its own, add a list at the end of `groups` and use its number. The first
     one is 0. A group can have as many names as the longest one of the file.
@@ -992,7 +996,7 @@ UTF-8. A refusal names the file and says what to give instead.
   the pack has is refused, and so is a pack with no Opus or PCM sound (the music packs, and banks of
   codec 0x02 or 0x05). On the real package two sounds added to a prop's pack of 117 read back as the
   tone, and the 117 keep theirs (`a_sound_is_added_to_a_game_bank`). The game finds a sound through the
-  sound metadata, so a new one plays only once something there names it.
+  sound metadata, so a new one plays only once something there names it: `banks` in the JSON of the audio settings, below.
 - `<entry>.opus`, or `<entry>/<NNN_hash>.opus` for one sound of a pack: Ogg Opus, mono or stereo as the
   sound was (`ffmpeg -i in.wav -c:a libopus -frame_duration 20 out.opus`). An AWC stream has no place
   for the Opus pre-skip and is read with libopus's 312 samples, so a file of another pre-skip (libopus's

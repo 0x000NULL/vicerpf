@@ -764,7 +764,7 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
                 if base.starts_with(b"ADAT") {
                     for (m, _) in files.iter().filter(|f| f.0.starts_with("new_")) {
                         let stem = m.rsplit_once('.').map_or(m.as_str(), |x| x.0);
-                        r.warnings.push(format!("{}/{name}/{m}: adds sound {:08x}; the game plays it only where its sound metadata names it", a.label, crate::awc::stream_hash(&stem["new_".len()..])));
+                        r.warnings.push(format!("{}/{name}/{m}: adds sound {:08x}; the game plays it only where its sound metadata names it (`banks` in the JSON of a Sounds file)", a.label, crate::awc::stream_hash(&stem["new_".len()..])));
                     }
                 }
                 // a converted form keeps the physical block and may grow the virtual one (items added to a PSO resource's arrays)

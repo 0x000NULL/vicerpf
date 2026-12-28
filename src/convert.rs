@@ -334,7 +334,7 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
         write(ctx, &with_ext(base, "json"), crate::rig::to_json(d, dict)?.as_bytes())?;
         n.json += 1;
     } else if crate::audiosettings::is(data) {
-        write(ctx, &with_ext(base, "json"), crate::audiosettings::to_json(data, dict)?.as_bytes())?;
+        write(ctx, &with_ext(base, "json"), crate::audiosettings::to_json(data, dict, &Dict(&|h| sound_banks(ctx).get(&h).cloned()))?.as_bytes())?;
         n.json += 1;
     } else if crate::audiosettings::is_name_table(data) {
         write(ctx, &with_ext(base, "json"), serde_json::to_string_pretty(&crate::audiosettings::name_table(data)?)?.as_bytes())?;
@@ -651,6 +651,32 @@ fn by_archive(patterns: &[String]) -> (Vec<(usize, &str)>, Vec<(&str, Vec<(usize
 /// The game folder (the executable's), whose texture stores models take their textures from.
 pub(crate) static GAME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 static STORES: std::sync::Mutex<Option<model::Stores>> = std::sync::Mutex::new(None);
+
+/// The game's sound banks by their hash, each as `<pack>/<bank>`: those of audio.rpf and the packs, as far as the name
+/// list has their names. Read once a process, and none when there is no game folder.
+fn sound_banks(ctx: &Ctx) -> &'static HashMap<u32, String> {
+    static BANKS: std::sync::OnceLock<HashMap<u32, String>> = std::sync::OnceLock::new();
+    BANKS.get_or_init(|| {
+        let Some(game) = GAME.get() else { return HashMap::new() };
+        let mut tops = vec![game.join("audio.rpf")];
+        let inside = |d: &Path| std::fs::read_dir(d).into_iter().flatten().flatten().map(|f| f.path()).collect::<Vec<_>>();
+        tops.extend(inside(&game.join("pack")).iter().filter(|d| d.is_dir()).flat_map(|d| inside(d)).filter(|f| f.extension().is_some_and(|x| x.eq_ignore_ascii_case("rpf"))));
+        let mut banks = HashMap::new();
+        for a in tops.iter().filter_map(|t| Archive::open(&ctx.exe, t).ok()) {
+            for (e, pack) in a.entries.iter().filter(|e| a.is_archive(e)).map(|e| (e, ctx.name(e))) {
+                // sfx/core.resident.rpf, audio/sfx/story000.script.rpf
+                let Some(pack) = format!("/{pack}").rsplit_once("/sfx/").map(|p| p.1.trim_end_matches(".rpf").to_string()) else { continue };
+                let Ok(inner) = a.nested(&ctx.exe, e, &pack) else { continue };
+                for bank in inner.entries.iter().map(|e| ctx.name(e)) {
+                    if let Some(bank) = bank.strip_suffix(".awc") {
+                        banks.insert(crate::awc::bank_hash(&pack, bank), format!("{pack}/{bank}"));
+                    }
+                }
+            }
+        }
+        banks
+    })
+}
 
 /// The texture stores beside the executable, and the duplicates tables (`ttdb/globalduplicates.ztdup`)
 /// of textures.rpf and the packs' archives: textures the models name by a hash the stores lack.
