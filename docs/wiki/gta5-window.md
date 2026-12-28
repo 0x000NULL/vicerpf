@@ -125,7 +125,6 @@ You don't have to. **More options**, under the button, has these:
 | **Build on** | Cars, vans, bikes, peds | What the new one is built on |
 | **Car to change** | Handling | The GTA VI car that gets the new values |
 | **Color** | Cars, vans, bikes | One color for all of it |
-| **Hair and clothes** | Peds | Which set the ped wears |
 | **Turn (degrees)** and **Lamps** | Maps | Which way it faces, and whether it gets lamps under the ceilings |
 | **Keep the converted files** | All but handling | Puts a copy in your Downloads folder |
 
