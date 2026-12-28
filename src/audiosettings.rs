@@ -259,8 +259,9 @@ impl Banks {
     fn files(&self, s: &Settings) -> BTreeMap<u32, &str> {
         let mut plays: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
         for &(_, bank, sound) in s.items.iter().flat_map(|i| &i.banks).filter(|b| !self.names.contains_key(&b.1)) {
-            if let Some(sound) = sound {
-                plays.entry(bank).or_default().insert(sound & SOUND_ID);
+            // 0 is what the channels of a music file share, not a sound
+            if let Some(sound) = sound.map(|x| x & SOUND_ID).filter(|x| *x != 0) {
+                plays.entry(bank).or_default().insert(sound);
             }
         }
         let mut has: HashMap<u32, BTreeSet<usize>> = plays.values().flatten().map(|&sound| (sound, BTreeSet::new())).collect();
@@ -275,7 +276,6 @@ impl Banks {
             let all = sounds.iter().map(|x| has[x].clone()).reduce(|a, b| &a & &b)?;
             let first = all.first().filter(|_| all.len() == 1)?;
             let (file, has) = &self.sounds[*first];
-            // 0 is what the channels of a music file share, not a sound
             (sounds.len() > 1 || has.iter().filter(|x| **x != 0).count() == 1).then_some(file.as_deref())?
         };
         plays.iter().filter_map(|(&bank, sounds)| Some((bank, one(sounds)?))).collect()
@@ -845,9 +845,11 @@ mod tests {
         for (n, v) in [json(&[], &[other]), json(&[], &[large]), json(&[], &[ours, ours]), json(&[], &[(None, ours.1), ours]), json(&[], &[(None, ours.1)]), json(&[(hud, "core.test/hud")], &[ours])].iter().enumerate() {
             assert!(v.get("unnamed").is_none(), "case {n}");
         }
-        // two sounds of the larger file are enough, and both have to be in it
+        // two sounds of the larger file are enough, but 0 is not one, and both have to be in it
         let mut s = read(&d).unwrap();
         let banks = Banks { names: HashMap::new(), sounds: vec![(large.0.map(str::to_string), large.1.to_vec())] };
+        s.items[0].banks.push((0, hud, Some(0x6000_0000)));
+        assert_eq!(banks.files(&s), BTreeMap::new());
         s.items[0].banks.push((0, hud, Some(6)));
         assert_eq!(banks.files(&s), BTreeMap::from([(hud, "core.test.rpf/00112233445566ff")]));
         s.items[0].banks.push((0, hud, Some(7)));
