@@ -3,7 +3,7 @@
 //! (`levels`). But the file says what the new model is: it is in the triangles `fit` takes, and all else is folded away
 //! into one point. A lower level gets the same model the same way, with fewer triangles where it has no room for all.
 
-use crate::levels::{between, used};
+use crate::levels::{between, used, Edit};
 use crate::model::Geometry;
 use crate::modeledit::Corner;
 use crate::{carwrite, pedwrite, thin};
@@ -39,6 +39,21 @@ pub(crate) struct Placed {
     step: f64,
     /// empty when all of the drawable is folded away: the model is in another one of the file
     model: Vec<[Corner; 3]>,
+    /// something of the donor is folded away. Without that, any edit of a geometry whose triangles share no corner looks
+    /// like a placed model.
+    pub(crate) sure: bool,
+}
+
+/// A lower level with the edit: a model that `fit` placed is put in, and any other edit is carried over. Where both can be
+/// (`Placed::sure`), it is carried over if that comes out well.
+pub(crate) fn carried(edit: &Edit, level: &[Geometry], given: &[Option<Geometry>], placed: Option<&Placed>) -> Result<Vec<Geometry>> {
+    if placed.is_none_or(|p| !p.sure) {
+        let (new, fit) = edit.carry(level, given);
+        if fit.good() {
+            return Ok(new);
+        }
+    }
+    placed.context("the edit makes another shape of it")?.put_into(level, given)
 }
 
 fn apart(a: [f32; 3], b: [f32; 3]) -> f64 {
@@ -86,7 +101,7 @@ impl Placed {
         let step = 0.002 * size + 1e-5 * extent(was.iter().flat_map(drawn)).1;
         let mut with = now.iter().filter(|g| !folded(g, step));
         let Some(g) = with.next() else {
-            return (size <= step).then_some(Placed { shader: 0, centre: middle, size, step, model: Vec::new() });
+            return (size <= step).then_some(Placed { shader: 0, centre: middle, size, step, model: Vec::new(), sure: true });
         };
         if with.next().is_some() {
             return None;
@@ -98,7 +113,9 @@ impl Placed {
         let slots: HashSet<usize> = free_of(g).into_iter().take(model.len()).flatten().collect();
         let own = used(g).into_iter().enumerate().filter(|(i, u)| *u && !slots.contains(i)).map(|(i, _)| g.positions[i]);
         let others = now.iter().filter(|o| folded(o, step)).flat_map(drawn);
-        own.chain(others).all(|p| apart(p, centre) <= 2.0 * step + off * size).then_some(Placed { shader: g.shader, centre, size, step, model })
+        let mut rest = own.chain(others).peekable();
+        let sure = rest.peek().is_some();
+        rest.all(|p| apart(p, centre) <= 2.0 * step + off * size).then_some(Placed { shader: g.shader, centre, size, step, model, sure })
     }
 
     /// The model in a lower level. `given`: its geometries that are the nearest level's own.
@@ -260,6 +277,36 @@ mod tests {
         let placed = find(&[emptied(mesh(20, 9, 0)), emptied(mesh(3, 4, 1))]).unwrap();
         let out = placed.put_into(&[mesh(9, 5, 4)], &[]).unwrap();
         assert!(out[0].positions.iter().all(|p| *p == [0.0; 3]));
+    }
+
+    /// Nothing is left over in a mesh whose triangles share no corner, so any edit of it looks like a placed model.
+    #[test]
+    fn an_edit_of_triangles_that_share_no_corner_is_carried_over() {
+        let was = mesh(20, 0, 0);
+        let mut now = was.clone();
+        now.positions[4][2] += 0.25;
+        let placed = find(std::slice::from_ref(&now)).unwrap();
+        assert!(!placed.sure);
+        // the lower level has room for 4 of the 20 triangles, and its own UVs
+        let mut level = Geometry { positions: was.positions[..12].to_vec(), ..mesh(4, 0, 0) };
+        level.uvs = Some(vec![[0.5; 2]; 12]);
+        let (old, new) = ([was], [now]);
+        let edit = Edit::new(&old, &new).unwrap();
+        assert!(placed.put_into(std::slice::from_ref(&level), &[]).is_err());
+        let out = carried(&edit, std::slice::from_ref(&level), &[], Some(&placed)).unwrap();
+        assert_eq!((&out[0].uvs, out[0].positions[4]), (&level.uvs, new[0].positions[4]));
+        // a model that takes every triangle of the donor makes another shape of the level, and goes in as a placed one
+        let model = cube(1);
+        let new = [fitted(mesh(12, 0, 0), &model)];
+        let placed = Placed::find(&[mesh(12, 0, 0)], &new).unwrap();
+        assert!(!placed.sure);
+        let old = [mesh(12, 0, 0)];
+        let edit = Edit::new(&old, &new).unwrap();
+        let level = [mesh(13, 0, 0)];
+        let out = carried(&edit, &level, &[], Some(&placed)).unwrap();
+        assert!(model.iter().flatten().zip(&out[0].positions).all(|(c, p)| c.pos == *p));
+        // with something folded away it is sure
+        assert!(find(&[fitted(mesh(20, 9, 0), &model)]).unwrap().sure);
     }
 
     #[test]

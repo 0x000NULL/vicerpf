@@ -892,18 +892,12 @@ fn carry_level(out: &mut Vec<u8>, data: &[u8], virt: usize, d: &Drawable, at: us
         given.push(shared.then_some(a));
     }
     // a model that `fit` placed is in some of the triangles: others of the same vertices are not the model's
+    let placed = placed.filter(|p| p.sure || !others);
     ensure!(placed.is_none() || !others, "it draws the nearest level's vertices as other triangles, and those are not your model's");
     if given.iter().all(Option::is_some) {
         return Ok(());
     }
-    let new = match placed {
-        Some(p) => p.put_into(&old, &given)?,
-        None => {
-            let (new, fit) = edit.carry(&old, &given);
-            ensure!(fit.good(), "the edit makes another shape of it");
-            new
-        }
-    };
+    let new = crate::fitlevels::carried(edit, &old, &given, placed)?;
     let mut trial = out.clone();
     let mut boxes = Vec::new();
     for (((&(m, i, g), was), now), _) in own.iter().zip(&old).zip(&new).zip(&given).filter(|x| x.1.is_none()) {
