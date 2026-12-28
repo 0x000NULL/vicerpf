@@ -11,7 +11,7 @@ Since 0.10.0. The window of 0.9.9 and older can't install a mod's zip. For a mod
 - A PC with Windows 10 or 11.
 - GTA VI for Xbox Series, version 1.0.2.1. It already has to run in your launcher, the program you start the game with. [Launchers](launchers.md) lists them.
 - A mod for vicerpf, as a `.zip`. [Which mods work](#which-mods-work) says how to tell.
-- Free space on the drive with your mods folder. vicerpf makes a copy of each game archive the mod changes. An archive is one big file with many game files in it. A small picture mod can need 200 MB, a new car about 6 GB, and a mod that changes sounds 28.5 GB.
+- Free space on the drive with your mods folder. vicerpf makes a copy of each game archive the mod changes. An archive is one big file with many game files in it. A small picture mod can need 200 MB, a new car about 2 GB, and a mod that changes sounds 28.5 GB. In 0.16.0 and older a new car needs about 6 GB.
 
 ## Get vicerpf
 
@@ -26,16 +26,20 @@ You should see a black window with text, and a window that asks for the GTA VI g
 
 5. Pick the folder with `game_scarlett_master.exe` in it, such as `D:\Games\GTA6`.
 
-Then vicerpf's own window opens, with **Changes** and **Tools** at the top. The first time, a line under them says `Getting the names of the game's files`. You don't have to wait for that. Go on with the next step. The black window goes out of the way by itself. If you still see it in the taskbar, leave it open. vicerpf closes when you close it.
+Then vicerpf's own window opens on the page **Player**. This page is for people who play with mods. The other page, **Files**, is for making them. The two buttons are at the top left.
+
+The Player page is new since 0.17.1. In 0.17.0 and older, click **Changes** at the top wherever this guide says **Player**. The buttons have the same names there, but there is no switch to turn a mod off.
+
+The first time, vicerpf also gets the names of the game's files. You don't have to wait for that. Go on with the next step. The black window goes out of the way by itself. If you still see it in the taskbar, leave it open. vicerpf closes when you close it.
 
 ## Pick your launcher and get the mod loader
 
 You do this once for each launcher.
 
-1. Click **Changes**.
+1. Click **Player** at the top left.
 2. It asks **Which launcher do you play with?** Click yours. It says **(found)** next to the ones it sees on your PC. For VODKA, a folder window opens. Pick the folder with `vodka.exe` in it.
 
-   You should see `Mods go into` and a folder. That is your mods folder. For larp it's `%LOCALAPPDATA%\larp\mods`.
+   You should see `Launcher:` and its name. Further down it says `The mods are in` and a folder. That is your mods folder. For larp it's `%LOCALAPPDATA%\larp\mods`.
 
 3. If it warns that the mod loader is missing, click **Download the mod loader**. The game needs it to open mods.
 
@@ -46,19 +50,19 @@ If you got the mod loader a while ago, get it again before you install a new car
 ## Install it
 
 1. Download the mod. Leave the `.zip` zipped.
-2. Close the game.
-3. Double-click `vicerpf.exe` and click **Changes**.
+2. Close the game and your launcher.
+3. Double-click `vicerpf.exe` and click **Player**.
 4. Click **Install a mod...** and pick the zip. You can also drop the zip anywhere in the window.
 
    You should see `Installing` and the name of the zip.
 
 5. Wait until it says **Installed** and the mod's name. A big archive takes a while.
 
-   You should see `Installed Some mod. Start the game as usual.` The mod is in the list under **Installed mods** now, with its version, its author and an **Uninstall** button.
+   You should see `Installed Some mod. Start the game as usual.` The mod is in the list now, with a switch and an **Uninstall** button.
 
 6. Start the game in your launcher like normal.
 
-<!-- picture: window-install-a-mod | The Changes panel with the launcher picked and one mod installed -->
+<!-- picture: window-install-a-mod | The Player page with the launcher picked and one mod installed -->
 
 You can drop more than one zip. They're installed one after another, and that's their load order too, unless a mod asks for another place. When two mods change the same thing, the later one wins.
 
@@ -85,7 +89,7 @@ These need mod loader v0.2.6 or newer. With an older one a new car doesn't work,
 
 ### A new car
 
-Install the zip in the window like any other mod. It rebuilds two big archives, so keep about 6 GB free. The game has room for 350 cars, and 23 of those places are free. Two mods can't add a car with the same name.
+Install the zip in the window like any other mod. Keep about 2 GB free. In 0.16.0 and older it's about 6 GB. The game has room for 350 cars, and 23 of those places are free. Two mods can't add a car with the same name.
 
 ### New peds
 
@@ -120,11 +124,37 @@ The window leaves out the file with the place too. You copy it by hand:
 
 The window tells you and asks what to do. Click **Cancel** and look for a newer version of the mod first. If there isn't one, you can click **Install it anyway**. It may not work, or the game may not start with it.
 
+## Turn a mod off and on
+
+Since 0.17.1. You can turn a mod off and keep it, so you don't need its zip again.
+
+1. Close the game and your launcher. While one of them is open, the page changes nothing and says which one it is.
+2. Open vicerpf and click **Player**.
+3. Click the switch next to the mod.
+
+You should see the mod's name and `is off.` For a big archive that can take a few minutes. Click the switch again to turn it on. The mod gets its old place in the load order back.
+
+The list has these mods:
+
+| Mod | What the switch does | How to remove it |
+|---|---|---|
+| A mod vicerpf installed | Makes the archives it changes again, with the mod or without it | **Uninstall** |
+| An `.asi` file | Off adds `.off` to the end of the file's name, so ViceHook doesn't load it | Delete the file from your mods folder |
+| A Lua mod | The same as its switch in ViceMenu, under **Mods** | Delete its folder in `scripts`, in your mods folder |
+
+- ViceMenu and Kerosene use the same keys, so only one of them can be on. Turning one on turns the other one off.
+- A mod that ViceHook left out after a crash shows as off. Turn it on again in ViceMenu, under **Mods**.
+- Luau, JavaScript and .NET mods aren't in the list.
+- A mod that another mod needs can't be turned off while that one is on.
+- vicerpf 0.17.0 and older don't show a mod that is off. They leave its files alone.
+
+We started the game once under larp with a mod from vicerpf turned off, and it ran. We haven't tried the switches for `.asi` files and Lua mods in the game yet.
+
 ## Remove a mod
 
-1. Close the game.
-2. Open vicerpf and click **Changes**.
-3. Click **Uninstall** next to the mod, under **Installed mods**.
+1. Close the game and your launcher.
+2. Open vicerpf and click **Player**.
+3. Click **Uninstall** next to the mod. It asks `Uninstall it?`. Click it again within 5 seconds.
 
 You should see `Uninstalled` and the mod's name, and the mod is gone from the list.
 
@@ -149,7 +179,7 @@ The window only has the download button when the mod loader is missing. It doesn
 A mod is built from the game's files. When the game changes, the mods have to be made again.
 
 1. Get [the newest vicerpf](install.md#update-vicerpf).
-2. Open it and click **Changes**.
+2. Open it and click **Files**, then **Changes**.
 3. Click **Redeploy all**.
 
 Get [the newest mod loader](#get-a-newer-mod-loader) too.
@@ -162,7 +192,7 @@ If the update is in a new folder, see [The game is in a new folder](install.md#t
 
 ## Use another launcher
 
-Click **Change** next to the launcher's name, under **Installed mods**, and pick the other one. Each launcher has its own mods folder, so the mods you have in the first one stay there. Install them again for the second one.
+Click **Player**, then **Change** next to the launcher's name, and pick the other one. Each launcher has its own mods folder, so the mods you have in the first one stay there. Install them again for the second one.
 
 ## The same with the command line
 
@@ -225,6 +255,7 @@ The window puts `was not installed:` and the reason after the zip's name. The co
 | `this is an OpenIV package, made for an older game` | It doesn't work in GTA VI. |
 | `this zip has a password` | Unpack it with the password from the mod's page. Zip the folder again without one. |
 | `was made for game version` | See [The mod is for another game version](#the-mod-is-for-another-game-version). On the command line it says `is for game version`. |
+| `Nothing was changed:` | The Player page did nothing, and the rest of the line says why. Most of the time the game or a launcher is still open. Close it and try again. |
 | `a game file is open in another program` | The game is most likely still running. Close it and try again. |
 | `the mod loader (vicerpf_mods.dll) is not in` | A warning. The mod is installed, but the game doesn't use it yet. Click **Download the mod loader**. |
 | `is too old for a mod that adds a car` or `is too old for a mod that adds a pack of its own` | A warning. Don't start the game yet. [Get a newer mod loader](#get-a-newer-mod-loader) first. |

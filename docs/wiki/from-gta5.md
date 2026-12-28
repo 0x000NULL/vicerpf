@@ -66,7 +66,7 @@ Each command says what it left out. Read that before you install.
 
 - Look at the mod's license first. Many authors don't allow you to share a converted copy.
 - A new car, ped or map needs [mod loader](mod-loader.md) v0.2.6 or newer. vicerpf 0.11.0 and newer get one that is new enough.
-- Installing a car needs about 6 GB of free space. The commands only read the game folder, they never change it.
+- Installing a car needs about 2 GB of free space, or 6 GB in 0.16.0 and older. The commands only read the game folder, they never change it.
 - One converted map can be in the game at a time. All converted peds go in one pack.
 
 ## The commands
