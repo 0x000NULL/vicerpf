@@ -557,6 +557,16 @@ pub fn bank_hash(pack: &str, bank: &str) -> u32 {
     vicerpf_core::hash::joaat(&format!("{}/{}", strip(".rpf", pack), strip(".awc", bank)))
 }
 
+/// The sounds of the AWC that entry `e` holds, from its header alone. None if it is something else, or packed.
+pub(crate) fn sounds_in(a: &vicerpf_core::rpf::Archive, e: &vicerpf_core::rpf::Entry) -> Option<Vec<u32>> {
+    if !e.chunks.is_empty() || e.cipher.is_some() || e.stored < 16 {
+        return None;
+    }
+    let head = a.src.read_at(a.base + e.offset, 16).ok().filter(|h| h.starts_with(b"ADAT"))?;
+    let d = a.src.read_at(a.base + e.offset, (rd32(&head, 12).ok()? as u64).min(e.size) as usize).ok()?;
+    Some(tags(&d).ok()?.iter().map(|t| t.0).collect())
+}
+
 /// How many of the bank table's records give bank `hash` at `size` bytes: none for a bank the game streams.
 /// The table (`meta`) keeps two records per loaded bank (746 banks, 234 of them twice; every value matches
 /// its bank in the package): { hash, size, loaded, header, slot, 4 } and { header, size, hash, 0,

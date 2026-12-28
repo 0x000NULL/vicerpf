@@ -498,7 +498,8 @@ What it writes depends on what the entry holds:
   when, how loud, and in what mix. Each of the `items` has its `name`, its `kind`, what it `uses` from other files, the `groups` it
   names and its bytes as `data`. An item of the Sounds and Speech files that plays from a sound pack has it in `banks`: the `bank`
   `core.resident/hud` is `hud.awc` in `core.resident.rpf`, and in Sounds the `sound` is the 8 digits in the name of that sound's
-  file. So a search for both finds what plays a sound. A bank whose name isn't in the name list shows as a hash. The numbers and texts of the audio config have a `value` too. The two `.nametable` files go to a list of the
+  file. So a search for both finds what plays a sound. A bank whose name isn't in the name list shows as a hash, and
+  `unnamed` says which `file` of the game it is, as far as the sounds that are played from it tell. That list is for reading only. The numbers and texts of the audio config have a `value` too. The two `.nametable` files go to a list of the
   names of the audio config's items, in their order. What most bytes of the other items mean is not known. `mod pack`
   takes an edited one back.
 - Small tables go to `<entry>.json`: which textures stand for which (`globalduplicates.ztdup`), the shader presets
