@@ -73,7 +73,7 @@ fn page(d: &[u8], out: &mut Vec<Vec<u8>>) {
 /// stream's first tag) when 0x10000 is, one u32 and n u32 when 0x200000 is; then the stream words.
 /// In all 71,676 AWC files of the package the stream words' tag counts add up to the tags before the
 /// header's end, and with 0x10000 each stream's first tag by them is its u16, so the u16s are not read.
-fn tags(d: &[u8]) -> Result<Vec<(u32, Vec<Tag>)>> {
+pub(crate) fn tags(d: &[u8]) -> Result<Vec<(u32, Vec<Tag>)>> {
     ensure!(d.starts_with(b"ADAT"), "not an AWC file");
     let flags = rd32(d, 4)?;
     ensure!(flags & 0xFF00_FFFF == 0xFF00_0001, "AWC flags 0x{flags:08X} are not known");

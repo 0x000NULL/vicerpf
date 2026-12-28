@@ -61,7 +61,7 @@ pub struct Settings<'a> {
     groups_at: Range<usize>,
     names_at: Range<usize>,
     names: Vec<(u32, u32)>,
-    /// The offsets in the file of the words whose meaning is not known but which a list names, and of the empty group places.
+    /// The offsets in the file of the hashes of sound banks (list B), and of the empty group places.
     kept: BTreeSet<usize>,
 }
 
@@ -405,7 +405,7 @@ fn item_edits(s: &Settings, n: usize, new: &Value, groups: &[Vec<u32>], used: &m
             ensure!(!differ(at..at + 4), "the data differs at byte {at}, where the item uses another: change it in {what}");
         }
         if let Some(at) = s.kept.range(old.at..old.at + to.len()).map(|p| p - old.at).find(|&at| differ(at..at + 4)) {
-            bail!("the 4 bytes of the data from byte {at} on cannot be changed: what they stand for is not known");
+            bail!("the 4 bytes of the data from byte {at} on cannot be changed: they name a sound bank, or say that there is no group");
         }
         out.push(Edit::Data { item: n, to });
     }
@@ -762,5 +762,90 @@ mod tests {
         println!("audio settings: PASS {files} files, {items} items, {tables} name tables, written {written:?}");
         assert!(written.iter().all(|n| *n > 0), "{written:?}");
         assert_eq!((files, items, tables), (34, 724_619, 2));
+    }
+
+    /// List B holds the hashes of sound banks, kind 12 of Sounds is one sound of a bank and kind 49 a set of
+    /// sounds by name, in every file of the game.
+    #[test]
+    #[ignore = "needs the game (VICERPF_GAME_DIR)"]
+    fn sounds_name_their_banks() {
+        let Some((dir, mut ctx)) = crate::tests::game() else { return };
+        ctx.names = vicerpf_core::names::Names::load(vicerpf_core::names::Names::default_path()).unwrap();
+        let all = ctx.archives(&dir).unwrap();
+        let mut banks: HashMap<u32, BTreeSet<u32>> = HashMap::new();
+        for a in &all {
+            let pack = a.label.rsplit('/').next().unwrap();
+            for e in a.entries.iter().filter(|e| e.chunks.is_empty() && e.cipher.is_none() && e.stored >= 16) {
+                let head = a.src.read_at(a.base + e.offset, 16).unwrap();
+                if head.starts_with(b"ADAT") {
+                    let d = a.src.read_at(a.base + e.offset, (u32_at(&head, 12).unwrap() as u64).min(e.size) as usize).unwrap();
+                    banks.entry(crate::awc::bank_hash(pack, &ctx.name(e))).or_default().extend(crate::awc::tags(&d).unwrap().iter().map(|t| t.0));
+                }
+            }
+        }
+        println!("{} banks", banks.len());
+        let mut c: std::collections::BTreeMap<(u32, u8, &str), usize> = Default::default();
+        for a in all.iter().filter(|a| a.label.ends_with(".metadata.rpf")) {
+            for e in a.entries.iter().filter(|e| !a.is_archive(e)) {
+                let d = a.read(&ctx.exe, e).unwrap();
+                if !is(&d) {
+                    continue;
+                }
+                let s = read(&d).unwrap();
+                let mut n = |k: u8, what: &'static str| *c.entry((s.number, k, what)).or_default() += 1;
+                for &p in s.kept.iter().filter(|&&p| u32_at(&d, p).unwrap() != u32::MAX) {
+                    let i = &s.items[s.items.partition_point(|i| i.at <= p) - 1];
+                    let (k, o, bank) = (i.data[0], p - i.at, u32_at(&d, p).unwrap());
+                    n(k, "places");
+                    match (banks.get(&bank), u32_at(i.data, o + 4)) {
+                        (None, _) => n(k, "bank not in the names"),
+                        (Some(b), Ok(id)) if b.contains(&(id & 0x1FFF_FFFF)) => n(k, "bank and sound"),
+                        _ => n(k, if s.number == 166 { "bank without the sound" } else { "bank" }),
+                    }
+                    if (s.number, k) == (166, 12) {
+                        // u32 bank, u32 sound, u16 0, u8 count, the pairs
+                        let t = &i.data[o + 8..];
+                        assert_eq!(t[..2], [0, 0]);
+                        let end = 3 + 4 * t[2] as usize;
+                        assert!(t[end..].iter().all(|b| *b == 0));
+                        assert!(i.uses.iter().map(|u| u.0).filter(|u| *u > o).eq((3..end).step_by(4).map(|x| o + 8 + x)));
+                        assert_eq!(i.data[1] == 0, o == 2);
+                        n(k, if o == 2 { "short" } else { "with a header" });
+                        if t.len() > end {
+                            n(k, "zeros after it");
+                        }
+                    }
+                }
+                for i in s.items.iter().filter(|_| s.number == 166) {
+                    n(i.data[0], "items");
+                    if i.data[0] == 12 && s.kept.range(i.at..i.at + i.data.len()).next().is_none() {
+                        // -1 for the bank and 0 for the sound
+                        assert!(i.data.windows(8).any(|w| w == [0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0]));
+                        n(12, "no bank");
+                    }
+                    if i.data[0] == 49 {
+                        // u32 flags, u16 count, then the sounds: u32 name, u32 pair, u32 group
+                        let m = i.data[5] as usize | (i.data[6] as usize) << 8;
+                        assert_eq!((i.data.len(), &i.data[1..5]), (7 + 12 * m, &[0xAA; 4][..]));
+                        assert!(i.uses.iter().map(|u| (u.0, u.2)).eq((0..m).map(|x| (11 + 12 * x, 2))));
+                        let names: Vec<u32> = (0..m).map(|x| u32_at(i.data, 7 + 12 * x).unwrap()).collect();
+                        assert!(names.windows(2).all(|w| w[0] <= w[1]));
+                        names.iter().for_each(|_| n(49, "sounds"));
+                        i.groups.iter().for_each(|_| n(49, "groups"));
+                        if names.windows(2).any(|w| w[0] == w[1]) {
+                            n(49, "a name twice");
+                        }
+                    }
+                }
+            }
+        }
+        c.iter().for_each(|x| println!("{x:?}"));
+        let count = |what: &[(u32, u8, &'static str)]| what.iter().map(|k| c.get(k).copied().unwrap_or(0)).collect::<Vec<_>>();
+        assert_eq!(count(&[(18, 2, "places"), (166, 12, "items"), (166, 12, "places"), (166, 12, "no bank"), (166, 12, "zeros after it")]), [64_624, 52_990, 52_979, 11, 3]);
+        assert_eq!(count(&[(166, 49, "items"), (166, 49, "sounds"), (166, 49, "groups"), (166, 49, "a name twice")]), [12_718, 54_760, 22_418, 4]);
+        // How many banks are found depends on the name list.
+        let all = |what: &str| c.iter().filter(|(k, _)| k.0 == 166 && k.2 == what).map(|(_, n)| n).sum::<usize>();
+        assert!(all("bank and sound") > 500 * all("bank without the sound") && all("bank and sound") > 10_000);
+        assert!(count(&[(18, 2, "bank")])[0] > 50_000);
     }
 }

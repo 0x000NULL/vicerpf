@@ -4184,7 +4184,7 @@ The parts follow one after the other. All numbers are little-endian:
    byte, then by the hash. An item ends where the next one starts.
 6. The same index with the u64 name64 of each name, only in types 61 and 581.
 7. List A (0x1425A03E0): u32 n, n places in the items that hold a hash of something outside the file. What it names is not known.
-8. List B, not known.
+8. List B: the places that hold the hash of a sound bank, the same hash as in the bank table (AWC, above).
 9. List C (0x145561CF0): the places that hold the number of a group, or -1. Not in type 18.
 10. The names from other files (0x1425A0630): u32 n, n of { u32 hash, u32 flags }. Not in types 18 and 25.
 11. List D: the places that hold the number of a pair of part 10. Not in types 18 and 25.
@@ -4205,10 +4205,22 @@ place is in two of them. The flags say which type the name is in. How many of th
 | 0x42 | DynamicMixer or Sounds | 345 of 345 |
 | 0x100 | Curves | 4,797 of 4,800 |
 
-The first byte of an item is its kind, and each type has its own kinds. Only the items of AudioConfig are worked out: u8 the kind,
+The first byte of an item is its kind, and each type has its own kinds. The items of AudioConfig are worked out: u8 the kind,
 u24 where its name starts in the name table, u32 flags, and the value at +0x08. Kind 0 is a whole number, 1 one without a sign, 2 a
 float (12 bytes each), 3 a text (72 bytes), 7 a list of { u32 hash, u32 value } after its u32 count, 8 a slot for sounds (44 bytes).
-What the fields of the other types mean is not known.
+Of the other types these are known:
+
+- **A sound bank** (list B). In Speech only kind 2 has one, and 63,911 of its 64,624 places hold a bank of the package. In Sounds
+  32,930 of 64,121 do, in kinds 12, 13, 16, 21, 32, 69 and 70. The other hashes fit no bank whose name is in the list. In Sounds the
+  u32 after it is the sound: its low 29 bits are the sound's id in that bank (32,891 of the 32,930).
+- **One sound of a bank** (Sounds, kind 12, 52,990 items). With a 0 at +1 the bank is at +2. With another byte there, settings come
+  first, and how they are laid out is not known. Then: u32 bank, u32 sound, u16 0, u8 n, n of u32 the number of a pair. 11 items have
+  -1 as the bank and 0 as the sound, and are not in list B. 3 have a few zero bytes after the end.
+- **A set of sounds** (Sounds, kind 49, 12,718 items): u8 49, u32 0xAAAAAAAA, u16 n at +5, then n of { u32 the joaat of a name, u32
+  the number of the sound's pair, u32 the number of a group or -1 }. They are sorted by the hash, and 4 sets have a name twice.
+  54,760 sounds are in them, 22,418 with a group. It gives each sound of the set its short name, like `reload` or `land`.
+
+What the rest of the fields mean is not known.
 
 The game reads parts 3 and 10 by their counts, so both can grow. It keeps a pair's number in 20 bits. Many items share a pair or a
 group: in the biggest GameObjects file 450,138 places use 112,077 pairs, 22,188 of them more than once. So another name for one item

@@ -497,7 +497,7 @@ What it writes depends on what the entry holds:
 - Audio settings (`.dat<number>.rel` in `core.metadata.rpf` and the packs' `*.metadata.rpf`) go to `<entry>.json`: which sound plays
   when, how loud, and in what mix. Each of the `items` has its `name`, its `kind`, what it `uses` from other files, the `groups` it
   names and its bytes as `data`. The numbers and texts of the audio config have a `value` too. The two `.nametable` files go to a list of the
-  names of the audio config's items, in their order. What the bytes of the other items mean is not known. `mod pack`
+  names of the audio config's items, in their order. What most bytes of the other items mean is not known. `mod pack`
   takes an edited one back.
 - Small tables go to `<entry>.json`: which textures stand for which (`globalduplicates.ztdup`), the shader presets
   (`.spsdb`), how much of its picture a far away plant fills (`imposterextents.dat`), and the two `.zdatb` files. One of those
