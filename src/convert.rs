@@ -334,7 +334,7 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
         write(ctx, &with_ext(base, "json"), crate::rig::to_json(d, dict)?.as_bytes())?;
         n.json += 1;
     } else if crate::audiosettings::is(data) {
-        write(ctx, &with_ext(base, "json"), crate::audiosettings::to_json(data, dict)?.as_bytes())?;
+        write(ctx, &with_ext(base, "json"), crate::audiosettings::to_json(data, dict, sound_banks(ctx))?.as_bytes())?;
         n.json += 1;
     } else if crate::audiosettings::is_name_table(data) {
         write(ctx, &with_ext(base, "json"), serde_json::to_string_pretty(&crate::audiosettings::name_table(data)?)?.as_bytes())?;
@@ -457,13 +457,7 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
             let bytes = if pcm {
                 awc::wav(s)?
             } else if wav {
-                // Opus decoded at 48 kHz, its pre-skip left out, to the samples the header gives
-                let ch = if s.packets.first().is_some_and(|p| p[0] & 4 != 0) { 2 } else { 1 };
-                let pcm = crate::sound::decode_opus(&s.packets, ch)?;
-                let skip = (awc::PRE_SKIP as usize * ch).min(pcm.len());
-                let end = s.samples.map_or(pcm.len(), |k| (skip + k as usize * ch).min(pcm.len()));
-                let samples = pcm[skip..end].iter().map(|&v| v as f32 / 32768.0).collect();
-                crate::sound::wav16(&crate::sound::Pcm { samples, channels: ch, rate: 48_000 })
+                crate::sound::wav16(&crate::sound::of_stream(s)?)
             } else {
                 awc::ogg_opus(s)?
             };
@@ -657,6 +651,35 @@ fn by_archive(patterns: &[String]) -> (Vec<(usize, &str)>, Vec<(&str, Vec<(usize
 /// The game folder (the executable's), whose texture stores models take their textures from.
 pub(crate) static GAME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 static STORES: std::sync::Mutex<Option<model::Stores>> = std::sync::Mutex::new(None);
+
+/// The game's sound banks, those of audio.rpf and the packs. Read once a process, and none when there is no game folder.
+fn sound_banks(ctx: &Ctx) -> &'static crate::audiosettings::Banks {
+    static BANKS: std::sync::OnceLock<crate::audiosettings::Banks> = std::sync::OnceLock::new();
+    BANKS.get_or_init(|| {
+        let Some(game) = GAME.get() else { return Default::default() };
+        let mut tops = vec![game.join("audio.rpf")];
+        let inside = |d: &Path| std::fs::read_dir(d).into_iter().flatten().flatten().map(|f| f.path()).collect::<Vec<_>>();
+        tops.extend(inside(&game.join("pack")).iter().filter(|d| d.is_dir()).flat_map(|d| inside(d)).filter(|f| f.extension().is_some_and(|x| x.eq_ignore_ascii_case("rpf"))));
+        let mut banks = crate::audiosettings::Banks::default();
+        for a in tops.iter().filter_map(|t| Archive::open(&ctx.exe, t).ok()) {
+            for (e, pack) in a.entries.iter().filter(|e| a.is_archive(e)).map(|e| (e, ctx.name(e))) {
+                // sfx/core.resident.rpf, audio/sfx/story000.script.rpf
+                let Some(pack) = format!("/{pack}").rsplit_once("/sfx/").map(|p| p.1.trim_end_matches(".rpf").to_string()) else { continue };
+                let Ok(inner) = a.nested(&ctx.exe, e, &pack) else { continue };
+                for e in &inner.entries {
+                    let name = ctx.name(e);
+                    if let Some(bank) = name.strip_suffix(".awc") {
+                        banks.names.insert(crate::awc::bank_hash(&pack, bank), format!("{pack}/{bank}"));
+                    }
+                    if let Some(sounds) = crate::awc::sounds_in(&inner, e) {
+                        banks.sounds.push(((!name.ends_with(".awc")).then(|| format!("{pack}.rpf/{name}")), sounds));
+                    }
+                }
+            }
+        }
+        banks
+    })
+}
 
 /// The texture stores beside the executable, and the duplicates tables (`ttdb/globalduplicates.ztdup`)
 /// of textures.rpf and the packs' archives: textures the models name by a hash the stores lack.

@@ -685,7 +685,7 @@ pub fn apply(file: &Path, original: &[u8], mut bytes: Vec<u8>, mut virt: u64, na
                         // made in that form, as another one's path can find something else there
                         let forms = before(&bytes, virt, &xml);
                         let old: Vec<bool> = run.iter().map(|op| forms.iter().any(|(_, doc)| for_older(doc, op))).collect();
-                        if !old.contains(&true) {
+                        if !old.contains(&true) || e.downcast_ref::<crate::pso::FifteenInPlace>().is_some() {
                             return Err(e);
                         }
                         let (mut d, mut v, mut from) = (bytes.clone(), virt, 0);
@@ -820,6 +820,23 @@ mod tests {
         assert!(crate::pso::tests::WIDE_099.contains(&old));
         let p = patch(&d, "wide", serde_json::json!({ "patches": [{ "xpath": "/*/_0x00000061", "set": format!("{one}{}", "0".repeat(16)), "expect": old }] }));
         assert_eq!(shown(&apply(&p, &data, data.clone(), 0, "cars.zmt").unwrap().0), shown(&data).replacen(">base_game/vehicleinfo<", ">vrcar1<", 1));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// The hex of 15 characters in place is refused with that reason only, also beside a patch that puts an item in.
+    #[test]
+    fn hex_of_15_characters_is_refused_with_its_reason() {
+        let d = tmp("hex15");
+        let data = crate::pso::tests::text_and_items();
+        let hex = format!("{}8f", "%ROOT%/pack/sq/".bytes().map(|b| format!("{b:02x}")).collect::<String>());
+        let set = serde_json::json!({ "xpath": "/*/_0xBDA5F9F5/Item", "replace": format!("<Item hex=\"1\">{hex}</Item>") });
+        let delete = serde_json::json!({ "xpath": "/*/_0x0000004C/Item[1]/@delete", "set": "1" });
+        let five = serde_json::json!({ "xpath": "/*/_0x0000004C/Item[2]/_0x00000062", "set": "5" });
+        for (n, patches) in [("one", vec![set.clone()]), ("three", vec![delete, set, five])] {
+            let p = patch(&d, n, serde_json::json!({ "patches": patches }));
+            let e = format!("{:#}", apply(&p, &data, data.clone(), 0, "cars.zmt").unwrap_err());
+            assert!(e.contains("%ROOT%/pack/sq/") && e.contains("take hex=\"1\" away") && !e.contains("earlier build"), "{n}: {e}");
+        }
         let _ = std::fs::remove_dir_all(d);
     }
 

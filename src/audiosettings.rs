@@ -6,7 +6,7 @@ use crate::clip::{f32_at, u32_at};
 use crate::psin::Dict;
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{Map, Value};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use vicerpf_core::hash::joaat;
 
@@ -28,6 +28,9 @@ const TYPES: [(u32, &str, u32); 9] = [
     (581, "GameObjects", 8),
 ];
 const AUDIO_CONFIG: u32 = 26;
+const SOUNDS: u32 = 166;
+/// The bits of a sound's id in its bank.
+const SOUND_ID: u32 = 0x1FFF_FFFF;
 
 /// What a name's flags say: the types that can hold the item it names.
 const WHERE: [(u32, &str); 7] = [
@@ -49,6 +52,9 @@ pub struct Item<'a> {
     pub uses: Vec<(usize, u32, u32)>,
     /// The groups in it: offset in the item and number.
     pub groups: Vec<(usize, u32)>,
+    /// The sound banks in it: offset in the item, the bank's hash (`awc::bank_hash`) and, in Sounds, the word after it, whose
+    /// low 29 bits are the sound in that bank.
+    pub banks: Vec<(usize, u32, Option<u32>)>,
 }
 
 pub struct Settings<'a> {
@@ -61,7 +67,7 @@ pub struct Settings<'a> {
     groups_at: Range<usize>,
     names_at: Range<usize>,
     names: Vec<(u32, u32)>,
-    /// The offsets in the file of the words whose meaning is not known but which a list names, and of the empty group places.
+    /// The offsets in the file of the hashes of sound banks (list B), and of the empty group places.
     kept: BTreeSet<usize>,
 }
 
@@ -138,7 +144,7 @@ pub fn read(d: &[u8]) -> Result<Settings<'_>> {
     let mut items: Vec<Item> = index
         .iter()
         .enumerate()
-        .map(|(i, &(at, hash))| Item { hash, at: at + PLACE, data: &data[at..index.get(i + 1).map_or(data.len(), |n| n.0)], uses: vec![], groups: vec![] })
+        .map(|(i, &(at, hash))| Item { hash, at: at + PLACE, data: &data[at..index.get(i + 1).map_or(data.len(), |n| n.0)], uses: vec![], groups: vec![], banks: vec![] })
         .collect();
 
     // Each place of a list: the item it is in, the offset there and the word it holds.
@@ -151,9 +157,10 @@ pub fn read(d: &[u8]) -> Result<Settings<'_>> {
     let mut kept = BTreeSet::new();
     for list in 0..2 {
         for p in words(records(&mut left, 4)?) {
-            held(p)?;
+            let (i, at, bank) = held(p)?;
             if list == 1 {
                 kept.insert(p as usize);
+                items[i].banks.push((at, bank, None));
             }
         }
     }
@@ -180,6 +187,14 @@ pub fn read(d: &[u8]) -> Result<Settings<'_>> {
         }
     }
     ensure!(left.is_empty(), "{} bytes after the end", left.len());
+    for i in items.iter_mut().filter(|_| number == SOUNDS) {
+        let mut taken: Vec<usize> = i.uses.iter().map(|u| u.0).chain(i.groups.iter().map(|g| g.0)).chain(i.banks.iter().map(|b| b.0)).collect();
+        taken.extend(kept.range(i.at..i.at + i.data.len()).map(|p| p - i.at));
+        for b in &mut i.banks {
+            let at = b.0 + 4;
+            b.2 = u32_at(i.data, at).ok().filter(|_| taken.iter().all(|t| t.abs_diff(at) >= 4));
+        }
+    }
     Ok(Settings { number, kind, items, groups, groups_at, names_at, names, kept })
 }
 
@@ -228,8 +243,49 @@ fn value(d: &[u8]) -> Option<String> {
     })
 }
 
-pub fn to_json(d: &[u8], names: &Dict) -> Result<String> {
+/// The sound banks of a game folder.
+#[derive(Default)]
+pub struct Banks {
+    /// The names that are known, `<pack>/<bank>`, by their hash (`awc::bank_hash`).
+    pub names: HashMap<u32, String>,
+    /// The sounds of every bank, and where its file is if its name is not known.
+    pub sounds: Vec<(Option<String>, Vec<u32>)>,
+}
+
+impl Banks {
+    /// The files of the banks `s` names whose name is not known: the one bank of the game that has every sound `s` plays
+    /// from it. None where several have them, and one sound alone has to be all the file holds: the settings also name banks
+    /// that are not in the game, and among the 2,000 sounds of a large bank one can have the same number by chance.
+    fn files(&self, s: &Settings) -> BTreeMap<u32, &str> {
+        let mut plays: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+        for &(_, bank, sound) in s.items.iter().flat_map(|i| &i.banks).filter(|b| !self.names.contains_key(&b.1)) {
+            // 0 is what the channels of a music file share, not a sound
+            if let Some(sound) = sound.map(|x| x & SOUND_ID).filter(|x| *x != 0) {
+                plays.entry(bank).or_default().insert(sound);
+            }
+        }
+        let mut has: HashMap<u32, BTreeSet<usize>> = plays.values().flatten().map(|&sound| (sound, BTreeSet::new())).collect();
+        for (n, (_, sounds)) in self.sounds.iter().enumerate() {
+            for sound in sounds {
+                if let Some(files) = has.get_mut(sound) {
+                    files.insert(n);
+                }
+            }
+        }
+        let one = |sounds: &BTreeSet<u32>| {
+            let all = sounds.iter().map(|x| has[x].clone()).reduce(|a, b| &a & &b)?;
+            let first = all.first().filter(|_| all.len() == 1)?;
+            let (file, has) = &self.sounds[*first];
+            (sounds.len() > 1 || has.iter().filter(|x| **x != 0).count() == 1).then_some(file.as_deref())?
+        };
+        plays.iter().filter_map(|(&bank, sounds)| Some((bank, one(sounds)?))).collect()
+    }
+}
+
+pub fn to_json(d: &[u8], names: &Dict, banks: &Banks) -> Result<String> {
     let s = read(d)?;
+    let find = |h: u32| banks.names.get(&h).cloned();
+    let known = Dict(&find);
     let mut out = format!("{{\n\"type\": {},\n\"number\": {},\n\"items\": [", quoted(s.kind), s.number);
     for (n, i) in s.items.iter().enumerate() {
         out += if n == 0 { "\n  " } else { ",\n  " };
@@ -252,6 +308,17 @@ pub fn to_json(d: &[u8], names: &Dict) -> Result<String> {
             let groups: Vec<String> = i.groups.iter().map(|&(at, g)| format!("{{\"at\": {at}, \"group\": {g}}}")).collect();
             out += &format!(", \"groups\": [{}]", groups.join(", "));
         }
+        if !i.banks.is_empty() {
+            let banks: Vec<String> = i
+                .banks
+                .iter()
+                .map(|&(at, bank, sound)| {
+                    let sound = sound.map(|s| format!(", \"sound\": \"{:08x}\"", s & SOUND_ID)).unwrap_or_default();
+                    format!("{{\"at\": {at}, \"bank\": {}{sound}}}", named(&known, bank))
+                })
+                .collect();
+            out += &format!(", \"banks\": [{}]", banks.join(", "));
+        }
         out += ", \"data\": \"";
         for b in i.data {
             for d in [b >> 4, b & 15] {
@@ -265,7 +332,12 @@ pub fn to_json(d: &[u8], names: &Dict) -> Result<String> {
         out += if n == 0 { "\n  " } else { ",\n  " };
         out += &format!("[{}]", g.iter().map(|&h| named(names, h)).collect::<Vec<_>>().join(", "));
     }
-    out += "\n]\n}\n";
+    out += "\n]";
+    let files: Vec<String> = banks.files(&s).iter().map(|(bank, file)| format!("\n  {{\"bank\": \"0x{bank:08X}\", \"file\": {}}}", quoted(file))).collect();
+    if !files.is_empty() {
+        out += &format!(",\n\"unnamed\": [{}\n]", files.join(","));
+    }
+    out += "\n}\n";
     if s.items.is_empty() && s.groups.is_empty() {
         out = out.replace("[\n]", "[]");
     }
@@ -283,6 +355,8 @@ pub enum Edit {
     Group { at: usize, to: u32 },
     /// The same with a group the file does not have yet.
     NewGroup { at: usize, to: Vec<u32> },
+    /// The sound bank at an offset, or the word after it that says which of its sounds.
+    Sound { at: usize, to: u32 },
     /// The names a group is made of.
     Members { group: usize, to: Vec<u32> },
 }
@@ -309,6 +383,16 @@ pub fn hash(v: &Value) -> Result<u32> {
     match s.strip_prefix("0x") {
         Some(h) => u32::from_str_radix(h, 16).ok().filter(|_| h.len() == 8).with_context(|| format!("{v} is not a hash of 8 digits")),
         None => Ok(joaat(s)),
+    }
+}
+
+/// The hash of a sound bank, which the JSON gives as `<pack>/<bank>` or by the hash itself.
+fn bank_hash(v: &Value) -> Result<u32> {
+    match v.as_str().and_then(|s| s.split_once('/')) {
+        Some((_, bank)) if bank.len() == 16 && bank.bytes().all(|b| b.is_ascii_hexdigit()) => bail!("{v} is a bank whose name is not known: write its hash, the one that \"unnamed\" has for this file"),
+        Some((pack, bank)) if !pack.is_empty() && !bank.is_empty() && !bank.contains('/') => Ok(crate::awc::bank_hash(pack, bank)),
+        _ if v.as_str().is_some_and(|s| s.starts_with("0x")) => hash(v),
+        _ => bail!("{v} is not a sound bank: write it as `pack/bank`, like `core.resident/hud`"),
     }
 }
 
@@ -344,7 +428,9 @@ fn with_value(d: &[u8], v: &Value) -> Result<Vec<u8>> {
 pub fn edits(d: &[u8], text: &str) -> Result<Vec<Edit>> {
     let s = read(d)?;
     let new: Value = serde_json::from_str(text).context("not JSON")?;
-    let top = members(&new, &["type", "number", "items", "groups"])?;
+    // where the banks with no known name are: for reading only
+    let unnamed = new.get("unnamed").map(|_| "unnamed");
+    let top = members(&new, &["type", "number", "items", "groups"].into_iter().chain(unnamed).collect::<Vec<_>>())?;
     ensure!(top["type"] == s.kind && top["number"] == s.number, "these are not {} settings, which are type {}", s.kind, s.number);
     let mut out = Vec::new();
 
@@ -382,6 +468,9 @@ fn item_edits(s: &Settings, n: usize, new: &Value, groups: &[Vec<u32>], used: &m
     keys.extend(known.is_some().then_some("value"));
     keys.extend((!old.uses.is_empty()).then_some("uses"));
     keys.extend((!old.groups.is_empty()).then_some("groups"));
+    // the JSON of vicerpf up to 0.17.0 does not have them
+    let banks = new.get("banks").filter(|_| !old.banks.is_empty());
+    keys.extend(banks.is_some().then_some("banks"));
     let new = members(new, &keys)?;
     ensure!(hash(&new["name"])? == old.hash, "the name cannot be changed, and the items stay in their order");
     ensure!(new["kind"] == old.data[0], "the kind cannot be changed");
@@ -405,9 +494,34 @@ fn item_edits(s: &Settings, n: usize, new: &Value, groups: &[Vec<u32>], used: &m
             ensure!(!differ(at..at + 4), "the data differs at byte {at}, where the item uses another: change it in {what}");
         }
         if let Some(at) = s.kept.range(old.at..old.at + to.len()).map(|p| p - old.at).find(|&at| differ(at..at + 4)) {
-            bail!("the 4 bytes of the data from byte {at} on cannot be changed: what they stand for is not known");
+            ensure!(!old.banks.iter().any(|b| b.0 == at), "the data differs at byte {at}, where the item names a sound bank: change it in \"banks\"");
+            bail!("the 4 bytes of the data from byte {at} on cannot be changed: they say that there is no group");
         }
-        out.push(Edit::Data { item: n, to });
+        out.push(Edit::Data { item: n, to: to.clone() });
+    }
+    if let Some(banks) = banks {
+        let banks = list(banks, "\"banks\"")?;
+        ensure!(banks.len() == old.banks.len(), "it names {} sound banks where the game's item names {}", banks.len(), old.banks.len());
+        for (b, (&(at, bank, sound), new)) in old.banks.iter().zip(banks).enumerate() {
+            let mut change = || -> Result<()> {
+                let new = members(new, if sound.is_some() { &["at", "bank", "sound"] } else { &["at", "bank"] })?;
+                ensure!(new["at"] == at, "\"at\" cannot be changed");
+                let to_bank = bank_hash(&new["bank"])?;
+                if to_bank != bank {
+                    out.push(Edit::Sound { at: old.at + at, to: to_bank });
+                }
+                let Some(sound) = sound else { return Ok(()) };
+                let name = new["sound"].as_str().filter(|s| !s.is_empty()).with_context(|| format!("{} is not a sound", new["sound"]))?;
+                let id = crate::awc::stream_hash(name);
+                if id != sound & SOUND_ID {
+                    let (id, data) = (sound & !SOUND_ID | id, u32_at(&to, at + 4)?);
+                    ensure!(data == sound || data == id, "\"sound\" and the data say two different things: change one of them");
+                    out.push(Edit::Sound { at: old.at + at + 4, to: id });
+                }
+                Ok(())
+            };
+            change().with_context(|| format!("banks/{b}"))?;
+        }
     }
 
     if !old.uses.is_empty() {
@@ -466,7 +580,8 @@ pub fn apply(d: &[u8], edits: &[Edit]) -> Result<Vec<u8>> {
     }
     for e in edits {
         match e {
-            Edit::Members { .. } => {}
+            // the sounds go in last: the bytes of another mod's change to the item have the game's own there
+            Edit::Members { .. } | Edit::Sound { .. } => {}
             Edit::Data { item, to } => {
                 let i = &s.items[*item];
                 let others: Vec<usize> = i.uses.iter().map(|u| u.0).chain(i.groups.iter().map(|g| g.0)).collect();
@@ -487,6 +602,11 @@ pub fn apply(d: &[u8], edits: &[Edit]) -> Result<Vec<u8>> {
                 let n = groups[own..].iter().position(|g| *g == to).map_or_else(|| { groups.push(to); groups.len() - 1 }, |n| own + n);
                 put(&mut head, *at, n as u32);
             }
+        }
+    }
+    for e in edits {
+        if let Edit::Sound { at, to } = e {
+            put(&mut head, *at, *to);
         }
     }
     // the game takes 20 bits of a name's number
@@ -551,7 +671,7 @@ mod tests {
         assert_eq!((s.items[2].uses.clone(), s.items[2].groups.clone()), (vec![(8, joaat("a_sound"), 0x82)], vec![(4, 1)]));
         let known = ["one", "two", "a_float", "a_slot", "a_number", "a_sound"];
         let find = |h: u32| known.iter().find(|n| joaat(n) == h).map(|n| n.to_string());
-        let v: Value = serde_json::from_str(&to_json(&d, &Dict(&find)).unwrap()).unwrap();
+        let v: Value = serde_json::from_str(&to_json(&d, &Dict(&find), &Banks::default()).unwrap()).unwrap();
         assert_eq!(v["items"][0]["name"], "a_number");
         assert_eq!(v["items"][0]["value"], -5);
         assert_eq!(v["items"][1]["value"], 1.5);
@@ -564,7 +684,7 @@ mod tests {
     /// The made-up file with one change to its JSON.
     fn edited(change: impl Fn(&mut Value)) -> Result<(Vec<Edit>, Vec<u8>)> {
         let d = made();
-        let mut v: Value = serde_json::from_str(&to_json(&d, &Dict(&|_| None))?)?;
+        let mut v: Value = serde_json::from_str(&to_json(&d, &Dict(&|_| None), &Banks::default())?)?;
         change(&mut v);
         let e = edits(&d, &v.to_string())?;
         let out = apply(&d, &e)?;
@@ -578,7 +698,7 @@ mod tests {
         let find = |h: u32| known.iter().find(|n| joaat(n) == h).map(|n| n.to_string());
         // with names or without, an unedited one is the same file
         for names in [Dict(&|_| None), Dict(&find)] {
-            let e = edits(&d, &to_json(&d, &names).unwrap()).unwrap();
+            let e = edits(&d, &to_json(&d, &names, &Banks::default()).unwrap()).unwrap();
             assert_eq!((e.len(), apply(&d, &e).unwrap()), (0, d.clone()));
         }
 
@@ -626,6 +746,116 @@ mod tests {
         }
     }
 
+    /// A made-up Sounds file with one sound of a bank (kind 12), which uses a name.
+    fn one_sound() -> Vec<u8> {
+        let mut items = ITEMS.to_le_bytes().to_vec();
+        items.extend([12, 0]);
+        items.extend(crate::awc::bank_hash("core.test", "hud").to_le_bytes());
+        items.extend(0x6123_4567u32.to_le_bytes());
+        items.extend([0, 0, 1, 0, 0, 0, 0]);
+        let mut d = SOUNDS.to_le_bytes().to_vec();
+        d.extend((items.len() as u32).to_le_bytes());
+        d.extend(&items);
+        sized(&mut d, &[0]);
+        sized(&mut d, &[0]);
+        list(&mut d, 8, &[joaat("a_beep"), 4]);
+        list(&mut d, 4, &[]);
+        list(&mut d, 4, &[6 + 8]);
+        list(&mut d, 4, &[]);
+        list(&mut d, 8, &[joaat("a_curve"), 0x100]);
+        list(&mut d, 4, &[17 + 8]);
+        d
+    }
+
+    /// The bank and the sound an item plays are in the JSON, and can be others.
+    #[test]
+    fn a_sound_names_its_bank() {
+        let d = one_sound();
+        let hud = crate::awc::bank_hash("core.test.rpf", "hud.awc");
+        let named = Banks { names: HashMap::from([(hud, "core.test/hud".to_string())]), ..Banks::default() };
+        let json = |banks: &Banks| -> Value { serde_json::from_str(&to_json(&d, &Dict(&|_| None), banks).unwrap()).unwrap() };
+        let v = json(&named);
+        assert_eq!(v["items"][0]["banks"], serde_json::json!([{"at": 2, "bank": "core.test/hud", "sound": "01234567"}]));
+        assert_eq!(json(&Banks::default())["items"][0]["banks"][0]["bank"], format!("0x{hud:08X}"));
+        let change = |f: &dyn Fn(&mut Value)| { let mut v = v.clone(); f(&mut v["items"][0]); edits(&d, &v.to_string()) };
+
+        // unedited, with the bank's hash, and as vicerpf up to 0.17.0 wrote it: the same file
+        assert_eq!(change(&|_| ()).unwrap(), []);
+        assert_eq!(edits(&d, &json(&Banks::default()).to_string()).unwrap(), []);
+        assert_eq!(change(&|i| { i.as_object_mut().unwrap().remove("banks"); }).unwrap(), []);
+
+        // another bank and sound: the upper bits stay, and only those 8 bytes differ
+        let e = change(&|i| { i["banks"][0]["bank"] = "core.other/beeps".into(); i["banks"][0]["sound"] = "my_beep".into(); }).unwrap();
+        let out = apply(&d, &e).unwrap();
+        let to = (crate::awc::bank_hash("core.other", "beeps"), crate::awc::stream_hash("my_beep") | 0x6000_0000);
+        assert_eq!(read(&out).unwrap().items[0].banks, [(2, to.0, Some(to.1))]);
+        assert_eq!((out.len(), (0..d.len()).filter(|&i| d[i] != out[i]).all(|i| (14..22).contains(&i))), (d.len(), true));
+
+        // with another mod's bytes of the same item, in either order
+        let mut data = d[12..29].to_vec();
+        data[1] = 7;
+        let data = Edit::Data { item: 0, to: data };
+        for both in [[vec![data.clone()], e.clone()].concat(), [e.clone(), vec![data]].concat()] {
+            let out = apply(&d, &both).unwrap();
+            let s = read(&out).unwrap();
+            assert_eq!((s.items[0].data[1], s.items[0].banks.clone()), (7, vec![(2, to.0, Some(to.1))]));
+        }
+
+        // the sound by the bytes, as before
+        let bytes = |at: usize| v["items"][0]["data"].as_str().unwrap().char_indices().map(|(i, c)| if i == 2 * at + 1 { if c == '1' { '2' } else { '1' } } else { c }).collect::<String>();
+        let out = apply(&d, &change(&|i| i["data"] = bytes(6).into()).unwrap()).unwrap();
+        assert_ne!(read(&out).unwrap().items[0].banks[0].2, Some(0x6123_4567));
+        type Change<'a> = &'a dyn Fn(&mut Value);
+        let cases: [(Change, &str); 8] = [
+            (&|i| i["banks"][0]["bank"] = "core.test.rpf/00112233445566ff".into(), "write its hash"),
+            (&|i| i["data"] = bytes(2).into(), "change it in \"banks\""),
+            (&|i| { i["data"] = bytes(6).into(); i["banks"][0]["sound"] = "my_beep".into(); }, "two different things"),
+            (&|i| i["banks"][0]["bank"] = "hud".into(), "write it as `pack/bank`"),
+            (&|i| i["banks"][0]["sound"] = "".into(), "is not a sound"),
+            (&|i| i["banks"][0]["at"] = 3.into(), "\"at\" cannot be changed"),
+            (&|i| { i["banks"][0].as_object_mut().unwrap().remove("sound"); }, "\"sound\" is missing"),
+            (&|i| i["banks"] = serde_json::json!([]), "names 0 sound banks"),
+        ];
+        for (n, (f, says)) in cases.iter().enumerate() {
+            let e = format!("{:#}", change(f).expect_err(&format!("case {n}")));
+            assert!(e.contains(says), "case {n}: {e}");
+        }
+    }
+
+    /// A bank whose name is not known is found by its sounds, if only one file has them.
+    #[test]
+    fn a_bank_without_a_name_is_found_by_its_sounds() {
+        let d = one_sound();
+        let hud = crate::awc::bank_hash("core.test", "hud");
+        let json = |names: &[(u32, &str)], files: &[(Option<&str>, &[u32])]| -> Value {
+            let banks = Banks {
+                names: names.iter().map(|n| (n.0, n.1.to_string())).collect(),
+                sounds: files.iter().map(|f| (f.0.map(str::to_string), f.1.to_vec())).collect(),
+            };
+            let text = to_json(&d, &Dict(&|_| None), &banks).unwrap();
+            assert_eq!(edits(&d, &text).unwrap(), []);
+            serde_json::from_str(&text).unwrap()
+        };
+        let (ours, other) = ((Some("core.test.rpf/00112233445566ff"), &[0, 0x0123_4567][..]), (Some("core.test.rpf/aa"), &[5, 6][..]));
+        let large = (ours.0, &[0, 0x0123_4567, 6][..]);
+        let v = json(&[], &[other, ours]);
+        assert_eq!(v["unnamed"], serde_json::json!([{"bank": format!("0x{hud:08X}"), "file": "core.test.rpf/00112233445566ff"}]));
+        // no file has it, it is one sound of a larger file, two have it, one of them with a name, only one with a name, and
+        // the bank's own name is known
+        for (n, v) in [json(&[], &[other]), json(&[], &[large]), json(&[], &[ours, ours]), json(&[], &[(None, ours.1), ours]), json(&[], &[(None, ours.1)]), json(&[(hud, "core.test/hud")], &[ours])].iter().enumerate() {
+            assert!(v.get("unnamed").is_none(), "case {n}");
+        }
+        // two sounds of the larger file are enough, but 0 is not one, and both have to be in it
+        let mut s = read(&d).unwrap();
+        let banks = Banks { names: HashMap::new(), sounds: vec![(large.0.map(str::to_string), large.1.to_vec())] };
+        s.items[0].banks.push((0, hud, Some(0x6000_0000)));
+        assert_eq!(banks.files(&s), BTreeMap::new());
+        s.items[0].banks.push((0, hud, Some(6)));
+        assert_eq!(banks.files(&s), BTreeMap::from([(hud, "core.test.rpf/00112233445566ff")]));
+        s.items[0].banks.push((0, hud, Some(7)));
+        assert_eq!(banks.files(&s), BTreeMap::new());
+    }
+
     /// A text keeps what lies after it when it stays, and has only zeros after it when it does not.
     #[test]
     fn audio_settings_text() {
@@ -661,7 +891,7 @@ mod tests {
             (|v| v["items"][0]["data"] = "00000000".into(), "the data has 4 bytes where the game's has 12"),
             (|v| v["items"][0]["data"] = "010000000700000009000000".into(), "cannot be changed"),
             (|v| v["items"][2]["data"] = "08000000000000000000000000000000".into(), "change it in \"groups\""),
-            (|v| v["items"][2]["data"] = "080000000100000000000000fffffff0".into(), "the 4 bytes of the data from byte 12 on cannot be changed"),
+            (|v| v["items"][2]["data"] = "080000000100000000000000fffffff0".into(), "the 4 bytes of the data from byte 12 on cannot be changed: they say that there is no group"),
             (|v| v["items"][2]["uses"][0]["in"] = serde_json::json!(["Music"]), "uses/0: \"in\" cannot be changed"),
             (|v| v["items"][2]["groups"][0]["group"] = 2.into(), "groups/0: 2 is not one of the 2 groups"),
         ];
@@ -682,15 +912,15 @@ mod tests {
                 let mut b = d.clone();
                 b[at] = v;
                 if read(&b).is_ok() {
-                    to_json(&b, &Dict(&|_| None)).unwrap();
+                    to_json(&b, &Dict(&|_| None), &Banks::default()).unwrap();
                 }
             }
         }
     }
 
-    /// Changes a value, a name, a group's number and a group of a game file and reads them back. How many of each were there.
-    fn change_all(d: &[u8], s: &Settings) -> [usize; 4] {
-        let mut v: Value = serde_json::from_str(&to_json(d, &Dict(&|_| None)).unwrap()).unwrap();
+    /// Changes a value, a name, a group's number, a group and a bank's sound of a game file and reads them back. How many of each were there.
+    fn change_all(d: &[u8], s: &Settings) -> [usize; 5] {
+        let mut v: Value = serde_json::from_str(&to_json(d, &Dict(&|_| None), &Banks::default()).unwrap()).unwrap();
         let config = s.number == AUDIO_CONFIG;
         let number = s.items.iter().position(|i| config && i.data[0] < 2 && value(i.data).is_some());
         let user = s.items.iter().rposition(|i| !i.uses.is_empty());
@@ -705,6 +935,11 @@ mod tests {
             v["groups"].as_array_mut().unwrap().push(serde_json::json!(["a_new_group"]));
             v["items"][n]["groups"][0]["group"] = s.groups.len().into();
         }
+        let player = s.items.iter().rposition(|i| i.banks.iter().any(|b| b.2.is_some()));
+        if let Some(n) = player {
+            v["items"][n]["banks"][0]["bank"] = "a/b".into();
+            v["items"][n]["banks"][0]["sound"] = "a_name_of_ours".into();
+        }
         if !s.groups.is_empty() {
             v["groups"][0][0] = "a_name_of_ours".into();
         }
@@ -713,13 +948,14 @@ mod tests {
         let ours = joaat("a_name_of_ours");
         assert_eq!(new.items.len(), s.items.len());
         for (n, (a, b)) in s.items.iter().zip(&new.items).enumerate() {
-            assert!(Some(n) == number || Some(n) == user || Some(n) == grouped || (a.data == b.data && a.uses == b.uses && a.groups == b.groups), "item {n}");
+            assert!(Some(n) == player || Some(n) == number || Some(n) == user || Some(n) == grouped || (a.data == b.data && a.uses == b.uses && a.groups == b.groups), "item {n}");
         }
         assert!(number.is_none_or(|n| value(new.items[n].data).unwrap() == "77"));
         assert!(user.is_none_or(|n| new.items[n].uses[0].1 == ours && new.items[n].uses[1..] == s.items[n].uses[1..]));
         assert!(grouped.is_none_or(|n| new.items[n].groups[0].1 as usize == s.groups.len() && new.groups[s.groups.len()] == [joaat("a_new_group")]));
         assert!(s.groups.is_empty() || new.groups[0].contains(&ours) && new.groups[1..s.groups.len()] == s.groups[1..]);
-        [number.is_some(), user.is_some(), grouped.is_some(), !s.groups.is_empty()].map(usize::from)
+        assert!(player.is_none_or(|n| { let b = new.items[n].banks[0]; b.1 == crate::awc::bank_hash("a", "b") && b.2.unwrap() & SOUND_ID == ours & SOUND_ID }));
+        [number.is_some(), user.is_some(), grouped.is_some(), !s.groups.is_empty(), player.is_some()].map(usize::from)
     }
 
     /// Every audio settings file of the game reads, and its JSON is JSON with every item. An unedited one gives the same bytes. The AudioConfig items that
@@ -730,7 +966,7 @@ mod tests {
         let Some((dir, mut ctx)) = crate::tests::game() else { return };
         // the archives are found by their names
         ctx.names = vicerpf_core::names::Names::load(vicerpf_core::names::Names::default_path()).unwrap();
-        let (mut files, mut items, mut tables, mut written) = (0, 0, 0, [0; 4]);
+        let (mut files, mut items, mut tables, mut written) = (0, 0, 0, [0; 5]);
         for a in ctx.archives(&dir).unwrap().iter().filter(|a| a.label.ends_with(".metadata.rpf")) {
             let mut configs: Vec<Vec<u32>> = Vec::new();
             let mut names: Vec<Vec<u8>> = Vec::new();
@@ -738,12 +974,12 @@ mod tests {
                 let d = a.read(&ctx.exe, e0).unwrap();
                 if is(&d) {
                     let s = read(&d).unwrap_or_else(|err| panic!("{}/{}: {err:#}", a.label, ctx.name(e0)));
-                    let v: Value = serde_json::from_str(&to_json(&d, &Dict(&|_| None)).unwrap()).unwrap();
+                    let v: Value = serde_json::from_str(&to_json(&d, &Dict(&|_| None), &Banks::default()).unwrap()).unwrap();
                     assert_eq!((v["items"].as_array().unwrap().len(), v["groups"].as_array().unwrap().len()), (s.items.len(), s.groups.len()));
                     println!("{}/{}: {} {}", a.label, ctx.name(e0), s.kind, s.items.len());
                     files += 1;
                     items += s.items.len();
-                    let e = edits(&d, &to_json(&d, &Dict(&|_| None)).unwrap()).unwrap();
+                    let e = edits(&d, &to_json(&d, &Dict(&|_| None), &Banks::default()).unwrap()).unwrap();
                     assert!(e.is_empty() && apply(&d, &e).unwrap() == d, "{}/{}: not the same bytes", a.label, ctx.name(e0));
                     change_all(&d, &s).iter().zip(&mut written).for_each(|(n, all)| *all += n);
                     if s.number == AUDIO_CONFIG {
@@ -762,5 +998,103 @@ mod tests {
         println!("audio settings: PASS {files} files, {items} items, {tables} name tables, written {written:?}");
         assert!(written.iter().all(|n| *n > 0), "{written:?}");
         assert_eq!((files, items, tables), (34, 724_619, 2));
+    }
+
+    /// List B holds the hashes of sound banks, kind 12 of Sounds is one sound of a bank and kind 49 a set of
+    /// sounds by name, in every file of the game.
+    #[test]
+    #[ignore = "needs the game (VICERPF_GAME_DIR)"]
+    fn sounds_name_their_banks() {
+        let Some((dir, mut ctx)) = crate::tests::game() else { return };
+        ctx.names = vicerpf_core::names::Names::load(vicerpf_core::names::Names::default_path()).unwrap();
+        let all = ctx.archives(&dir).unwrap();
+        let mut banks: HashMap<u32, BTreeSet<u32>> = HashMap::new();
+        // the same banks with no names, to see that the sounds alone find the right one
+        let mut nameless = Banks::default();
+        for a in &all {
+            let pack = a.label.rsplit('/').next().unwrap();
+            for e in &a.entries {
+                if let Some(sounds) = crate::awc::sounds_in(a, e) {
+                    nameless.sounds.push((Some(format!("{pack}/{}", ctx.name(e))), sounds.clone()));
+                    banks.entry(crate::awc::bank_hash(pack, &ctx.name(e))).or_default().extend(sounds);
+                }
+            }
+        }
+        println!("{} banks", banks.len());
+        let (mut right, mut wrong, mut unnamed) = (0, 0, 0);
+        let mut c: std::collections::BTreeMap<(u32, u8, &str), usize> = Default::default();
+        for a in all.iter().filter(|a| a.label.ends_with(".metadata.rpf")) {
+            for e in a.entries.iter().filter(|e| !a.is_archive(e)) {
+                let d = a.read(&ctx.exe, e).unwrap();
+                if !is(&d) {
+                    continue;
+                }
+                let s = read(&d).unwrap();
+                for (bank, file) in nameless.files(&s) {
+                    let (pack, name) = file.split_once('/').unwrap();
+                    if name.ends_with(".awc") {
+                        *(if crate::awc::bank_hash(pack, name) == bank { &mut right } else { &mut wrong }) += 1;
+                    } else {
+                        unnamed += 1;
+                    }
+                }
+                let mut n = |k: u8, what: &'static str| *c.entry((s.number, k, what)).or_default() += 1;
+                for &p in s.kept.iter().filter(|&&p| u32_at(&d, p).unwrap() != u32::MAX) {
+                    let i = &s.items[s.items.partition_point(|i| i.at <= p) - 1];
+                    let (k, o, bank) = (i.data[0], p - i.at, u32_at(&d, p).unwrap());
+                    n(k, "places");
+                    match (banks.get(&bank), u32_at(i.data, o + 4)) {
+                        (None, _) => n(k, "bank not in the names"),
+                        (Some(b), Ok(id)) if b.contains(&(id & 0x1FFF_FFFF)) => n(k, "bank and sound"),
+                        _ => n(k, if s.number == 166 { "bank without the sound" } else { "bank" }),
+                    }
+                    if (s.number, k) == (166, 12) {
+                        // u32 bank, u32 sound, u16 0, u8 count, the pairs
+                        let t = &i.data[o + 8..];
+                        assert_eq!(t[..2], [0, 0]);
+                        let end = 3 + 4 * t[2] as usize;
+                        assert!(t[end..].iter().all(|b| *b == 0));
+                        assert!(i.uses.iter().map(|u| u.0).filter(|u| *u > o).eq((3..end).step_by(4).map(|x| o + 8 + x)));
+                        assert_eq!(i.data[1] == 0, o == 2);
+                        n(k, if o == 2 { "short" } else { "with a header" });
+                        if t.len() > end {
+                            n(k, "zeros after it");
+                        }
+                    }
+                }
+                for i in s.items.iter().filter(|_| s.number == 166) {
+                    n(i.data[0], "items");
+                    if i.data[0] == 12 && s.kept.range(i.at..i.at + i.data.len()).next().is_none() {
+                        // -1 for the bank and 0 for the sound
+                        assert!(i.data.windows(8).any(|w| w == [0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0]));
+                        n(12, "no bank");
+                    }
+                    if i.data[0] == 49 {
+                        // u32 flags, u16 count, then the sounds: u32 name, u32 pair, u32 group
+                        let m = i.data[5] as usize | (i.data[6] as usize) << 8;
+                        assert_eq!((i.data.len(), &i.data[1..5]), (7 + 12 * m, &[0xAA; 4][..]));
+                        assert!(i.uses.iter().map(|u| (u.0, u.2)).eq((0..m).map(|x| (11 + 12 * x, 2))));
+                        let names: Vec<u32> = (0..m).map(|x| u32_at(i.data, 7 + 12 * x).unwrap()).collect();
+                        assert!(names.windows(2).all(|w| w[0] <= w[1]));
+                        names.iter().for_each(|_| n(49, "sounds"));
+                        i.groups.iter().for_each(|_| n(49, "groups"));
+                        if names.windows(2).any(|w| w[0] == w[1]) {
+                            n(49, "a name twice");
+                        }
+                    }
+                }
+            }
+        }
+        c.iter().for_each(|x| println!("{x:?}"));
+        println!("banks found by their sounds: {right} with a name, {wrong} wrong, and {unnamed} without");
+        // the one is a bank that is not in the game, with one sound that a file of one sound has too
+        assert!(right > 3000 && wrong <= 1);
+        let count = |what: &[(u32, u8, &'static str)]| what.iter().map(|k| c.get(k).copied().unwrap_or(0)).collect::<Vec<_>>();
+        assert_eq!(count(&[(18, 2, "places"), (166, 12, "items"), (166, 12, "places"), (166, 12, "no bank"), (166, 12, "zeros after it")]), [64_624, 52_990, 52_979, 11, 3]);
+        assert_eq!(count(&[(166, 49, "items"), (166, 49, "sounds"), (166, 49, "groups"), (166, 49, "a name twice")]), [12_718, 54_760, 22_418, 4]);
+        // How many banks are found depends on the name list.
+        let all = |what: &str| c.iter().filter(|(k, _)| k.0 == 166 && k.2 == what).map(|(_, n)| n).sum::<usize>();
+        assert!(all("bank and sound") > 500 * all("bank without the sound") && all("bank and sound") > 10_000);
+        assert!(count(&[(18, 2, "bank")])[0] > 50_000);
     }
 }

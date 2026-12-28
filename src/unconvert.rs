@@ -58,10 +58,16 @@ pub(crate) fn utf8(b: &[u8], p: &Path) -> Result<String> {
 /// `data` (the entry `name`, `virt` bytes of virtual block) rebuilt from `files`: (the file's path
 /// under the entry's folder, or `.<ext>` for `<entry>.<ext>`, and where it is).
 pub fn entry(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: &[u8], name: &str, virt: u64, files: &[(String, PathBuf)]) -> Result<Vec<u8>> {
+    entry_sized(plugins, platform, data, name, virt, files, false)
+}
+
+/// `entry`, and with `keep` a replaced sound keeps its size where it can (`sound::for_stream`), for a bank the game
+/// loads whole.
+pub fn entry_sized(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: &[u8], name: &str, virt: u64, files: &[(String, PathBuf)], keep: bool) -> Result<Vec<u8>> {
     // patches (`.patch.json`) go last, in load order, on what the other files made of the entry
     let (patches, files): (Vec<_>, Vec<_>) = files.iter().cloned().partition(|f| f.0.eq_ignore_ascii_case(crate::patch::SUFFIX));
     if !patches.is_empty() {
-        let mut bytes = if files.is_empty() { data.to_vec() } else { entry(plugins, platform, data, name, virt, &files)? };
+        let mut bytes = if files.is_empty() { data.to_vec() } else { entry_sized(plugins, platform, data, name, virt, &files, keep)? };
         let mut v = if virt > 0 { (virt + bytes.len() as u64).saturating_sub(data.len() as u64) } else { 0 };
         for (_, p) in &patches {
             (bytes, v) = crate::patch::apply(p, data, bytes, v, name)?;
@@ -138,7 +144,7 @@ pub fn entry(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
             }
             let data = crate::fragment::apply(data, virt as usize, &edits).with_context(|| name.to_string())?;
             match files.iter().find(|f| f.0 == ".glb") {
-                Some((_, p)) => crate::modeledit::apply(&data, virt as usize, &read(p)?).with_context(|| format!("{name}: {}", p.display())),
+                Some((_, p)) => model(name, &data, virt, p),
                 None => Ok(data),
             }
         }
@@ -175,7 +181,7 @@ pub fn entry(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
             crate::menu::from_swf(data, &read(p)?).with_context(|| format!("{name}: {}", p.display()))
         }
         [(m, p)] if m == ".glb" && ["dr", "dd", "ft"].iter().any(|x| name.ends_with(&platform.ext(x))) && virt > 0 => {
-            crate::modeledit::apply(data, virt as usize, &read(p)?).with_context(|| format!("{name}: {}", p.display()))
+            model(name, data, virt, p)
         }
         [(m, p)] if m == ".glb" && ["cd", "ad"].iter().any(|x| name.ends_with(&platform.ext(x))) && virt > 0 => {
             // the glTF animation `convert --clip` named after the clip, edited, back into the clip's values
@@ -218,7 +224,7 @@ pub fn entry(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
         _ if data.starts_with(b"ADAT") => {
             // `new_<name>.<ext>`: a sound added to the bank (awc::add), after the other files' streams are replaced
             let (adds, files): (Vec<_>, Vec<_>) = files.iter().cloned().partition(|(m, _)| m.starts_with("new_"));
-            let mut out = if files.is_empty() { data.to_vec() } else { replace_streams(data, name, &files, read)? };
+            let mut out = if files.is_empty() { data.to_vec() } else { replace_streams(data, name, &files, read, keep)? };
             for (m, p) in &adds {
                 let (stem, ext) = m.rsplit_once('.').unwrap_or((m, ""));
                 ensure!(SOUND_EXTS.contains(&ext), "{}: a sound is added from an .opus (Ogg Opus), .wav, .ogg (Ogg Vorbis), .flac or .mp3 file", p.display());
@@ -226,7 +232,7 @@ pub fn entry(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
                 // the new stream is a copy of the bank's first sound (Opus if it has one), so it is what that holds
                 let ss = awc::streams(&out)?;
                 let like = [0x0B, 0x00].iter().find_map(|&c| ss.iter().position(|s| s.src.is_some() && s.codec == c)).with_context(|| format!("{}: {name} has no Opus or PCM sound to copy, so a sound cannot be added to it", p.display()))?;
-                let bytes = crate::sound::for_stream(&ss[like], ext, read(p)?).with_context(|| p.display().to_string())?;
+                let bytes = crate::sound::for_stream(&ss[like], ext, read(p)?, false).with_context(|| p.display().to_string())?;
                 let (added, i) = awc::add(&out, like, hash).with_context(|| p.display().to_string())?;
                 out = awc::import(&added, &[(i, bytes)]).with_context(|| p.display().to_string())?;
             }
@@ -237,7 +243,7 @@ pub fn entry(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
 }
 
 /// An AWC's streams replaced from `files` (`NNN_hash.<ext>`, or `.<ext>` for the first).
-fn replace_streams(data: &[u8], name: &str, files: &[(String, PathBuf)], read: impl Fn(&PathBuf) -> Result<Vec<u8>>) -> Result<Vec<u8>> {
+fn replace_streams(data: &[u8], name: &str, files: &[(String, PathBuf)], read: impl Fn(&PathBuf) -> Result<Vec<u8>>, keep: bool) -> Result<Vec<u8>> {
     // a file that does not read is refused by awc::import
     let hashes = awc::names(data).unwrap_or_default();
     let idx = files
@@ -270,7 +276,7 @@ fn replace_streams(data: &[u8], name: &str, files: &[(String, PathBuf)], read: i
         .map(|(i, (m, p))| {
             let ext = m.rsplit_once('.').map_or("", |x| x.1);
             let bytes = read(p)?;
-            Ok((i, match streams.get(i) { Some(s) => crate::sound::for_stream(s, ext, bytes).with_context(|| p.display().to_string())?, None => bytes }))
+            Ok((i, match streams.get(i) { Some(s) => crate::sound::for_stream(s, ext, bytes, keep).with_context(|| p.display().to_string())?, None => bytes }))
         })
         .collect::<Result<Vec<_>>>()?;
     // a refusal names the file: the one that is refused alone
@@ -278,6 +284,14 @@ fn replace_streams(data: &[u8], name: &str, files: &[(String, PathBuf)], read: i
         Some((x, (_, p))) => x.context(p.display().to_string()),
         None => err,
     })
+}
+
+/// The edited model at `p` in the entry, with a note for what does not follow the edit.
+fn model(name: &str, data: &[u8], virt: u64, p: &Path) -> Result<Vec<u8>> {
+    let glb = std::fs::read(p).with_context(|| format!("reading {}", p.display()))?;
+    let (out, notes) = crate::modeledit::apply_noted(data, virt as usize, &glb).with_context(|| format!("{name}: {}", p.display()))?;
+    notes.iter().for_each(|n| eprintln!("note: {name}: {n}"));
+    Ok(out)
 }
 
 #[cfg(test)]

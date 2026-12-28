@@ -10,7 +10,8 @@
 //!   three flags this is vgmstream's layout (GTA V).
 //! - Tag: u64 = type << 56 | size << 28 | offset. 0x55 data, 0x48 music header (blocked data), 0x76
 //!   sound header (u32 samples, u32 loop start at +4 (0xFFFFFFFF: none), u16 rate at +8, codec at +0x1C;
-//!   for codecs 0x02 and 0x05 the samples are the u32 at +0xC).
+//!   for codecs 0x02 and 0x05 the samples are the u32 at +0xC). An Opus sound's count at +0 is over all its
+//!   channels (u8 at +0x1D), as its seek table's are; the one at +0xC is per channel.
 //!   A PCM sound's data is its samples, mono, as the header's count says (size = samples x 2).
 //! - Data: 2 KiB pages of u16 length + Opus packet, until a zero length. Music data is blocks of the
 //!   header's block size: per channel { start, pages, skip, samples, 0, 0 } (24 bytes), a u32 per page (its first sample),
@@ -18,7 +19,7 @@
 
 use anyhow::{bail, ensure, Context, Result};
 
-const PAGE: usize = 0x800;
+pub(crate) const PAGE: usize = 0x800;
 
 /// A tag: type, size, offset, and where the tag itself is.
 type Tag = (u8, usize, usize, usize);
@@ -72,7 +73,7 @@ fn page(d: &[u8], out: &mut Vec<Vec<u8>>) {
 /// stream's first tag) when 0x10000 is, one u32 and n u32 when 0x200000 is; then the stream words.
 /// In all 71,676 AWC files of the package the stream words' tag counts add up to the tags before the
 /// header's end, and with 0x10000 each stream's first tag by them is its u16, so the u16s are not read.
-fn tags(d: &[u8]) -> Result<Vec<(u32, Vec<Tag>)>> {
+pub(crate) fn tags(d: &[u8]) -> Result<Vec<(u32, Vec<Tag>)>> {
     ensure!(d.starts_with(b"ADAT"), "not an AWC file");
     let flags = rd32(d, 4)?;
     ensure!(flags & 0xFF00_FFFF == 0xFF00_0001, "AWC flags 0x{flags:08X} are not known");
@@ -162,8 +163,15 @@ pub fn streams(d: &[u8]) -> Result<Vec<Stream>> {
                 Some((_, _, h, _)) => {
                     let codec = *d.get(h + 0x1C).context("AWC header out of range")?;
                     // the first count is of stored values for 0x02 and of whole XMA2 frames for 0x05
-                    let count = if matches!(codec, 0x02 | 0x05) { h + 0xC } else { h };
-                    (codec, u16::from_le_bytes(d.get(h + 8..h + 10).context("AWC header out of range")?.try_into()?), Some(rd32(d, count)? as u64))
+                    let (first, second) = (rd32(d, h)? as u64, rd32(d, h + 0xC)? as u64);
+                    // and over all channels for 0x0B, where the second is the length of one. A stereo sound
+                    // that vicerpf up to 0.17.0 wrote has the length of one in both
+                    let count = match codec {
+                        0x02 | 0x05 => second,
+                        0x0B if second > 0 => second,
+                        _ => first,
+                    };
+                    (codec, u16::from_le_bytes(d.get(h + 8..h + 10).context("AWC header out of range")?.try_into()?), Some(count))
                 }
                 None => (0x0B, 0, None),
             };
@@ -434,8 +442,8 @@ pub fn read_ogg(bytes: &[u8]) -> Result<(Vec<Vec<u8>>, u64, u8)> {
 }
 
 /// Packets in 2 KiB pages (u16 length + packet, a page ending where the next packet does not fit),
-/// and the seek table (tag 0xA3): each page's first sample, then the last packet's.
-fn paged(packets: &[Vec<u8>]) -> Result<(Vec<u8>, Vec<u32>)> {
+/// and the seek table (tag 0xA3): each page's first unit (`units`), then the last packet's.
+pub(crate) fn paged(packets: &[Vec<u8>]) -> Result<(Vec<u8>, Vec<u32>)> {
     let (mut data, mut table, mut at, mut used) = (Vec::new(), Vec::new(), 0u64, PAGE);
     for p in packets {
         ensure!(!p.is_empty() && p.len() + 4 <= PAGE, "an Opus packet of {} bytes does not fit a page", p.len());
@@ -447,10 +455,11 @@ fn paged(packets: &[Vec<u8>]) -> Result<(Vec<u8>, Vec<u32>)> {
         data.extend_from_slice(&(p.len() as u16).to_le_bytes());
         data.extend_from_slice(p);
         used += 2 + p.len();
-        at += packet_samples(p).context("malformed Opus packet")?;
+        packet_samples(p).context("malformed Opus packet")?;
+        at += units(p);
     }
     data.resize(data.len().next_multiple_of(PAGE), 0);
-    table.push((at - packet_samples(packets.last().unwrap()).unwrap()) as u32);
+    table.push((at - packets.last().map_or(0, |p| units(p))) as u32);
     Ok((data, table))
 }
 
@@ -548,6 +557,16 @@ pub fn bank_hash(pack: &str, bank: &str) -> u32 {
     vicerpf_core::hash::joaat(&format!("{}/{}", strip(".rpf", pack), strip(".awc", bank)))
 }
 
+/// The sounds of the AWC that entry `e` holds, from its header alone. None if it is something else, or packed.
+pub(crate) fn sounds_in(a: &vicerpf_core::rpf::Archive, e: &vicerpf_core::rpf::Entry) -> Option<Vec<u32>> {
+    if !e.chunks.is_empty() || e.cipher.is_some() || e.stored < 16 {
+        return None;
+    }
+    let head = a.src.read_at(a.base + e.offset, 16).ok().filter(|h| h.starts_with(b"ADAT"))?;
+    let d = a.src.read_at(a.base + e.offset, (rd32(&head, 12).ok()? as u64).min(e.size) as usize).ok()?;
+    Some(tags(&d).ok()?.iter().map(|t| t.0).collect())
+}
+
 /// How many of the bank table's records give bank `hash` at `size` bytes: none for a bank the game streams.
 /// The table (`meta`) keeps two records per loaded bank (746 banks, 234 of them twice; every value matches
 /// its bank in the package): { hash, size, loaded, header, slot, 4 } and { header, size, hash, 0,
@@ -630,7 +649,8 @@ pub fn add(d: &[u8], like: usize, hash: u32) -> Result<(Vec<u8>, usize)> {
     Ok((out, i))
 }
 
-/// Units the music tables count a packet in: its samples times the channels of its Opus stream.
+/// Units the seek tables, music tables and a sound's first count are in: samples times the channels of
+/// the Opus stream.
 fn units(p: &[u8]) -> u64 {
     packet_samples(p).unwrap_or(0) * if p.first().is_some_and(|t| t & 4 != 0) { 2 } else { 1 }
 }
@@ -810,7 +830,8 @@ pub fn import(d: &[u8], edits: &[(usize, Vec<u8>)]) -> Result<Vec<u8>> {
             continue;
         }
         let k = s.src.context("stream without tags")?;
-        ensure!(samples <= u32::MAX as u64, "stream {i} is too long");
+        let ch: usize = if stereo(&packets) { 2 } else { 1 };
+        ensure!(samples * ch as u64 <= u32::MAX as u64, "stream {i} is too long");
         let (data, table) = paged(&packets)?;
         let list = &all[k].1;
         let find = |ty: u8| list.iter().find(|t| t.0 == ty).copied();
@@ -821,7 +842,6 @@ pub fn import(d: &[u8], edits: &[(usize, Vec<u8>)]) -> Result<Vec<u8>> {
         if let Some(t) = find(0x36) {
             // measured again from the new sound, as for a PCM one: decoded, the pre-skip left out, the louder channel.
             // The game drops new speech wherever the old peaks are 0: issue #14's dropouts were these, not 0xB2
-            let ch = if stereo(&packets) { 2 } else { 1 };
             let pcm = crate::sound::decode_opus(&packets, ch).with_context(|| format!("stream {i}: decoding it to measure its peaks"))?;
             let mono: Vec<u8> = pcm.chunks_exact(ch).skip(PRE_SKIP as usize).take(samples as usize).flat_map(|f| (f.iter().map(|v| v.unsigned_abs()).max().unwrap_or(0).min(i16::MAX as u16) as i16).to_le_bytes()).collect();
             repl.insert(t.3, pcm_peaks(&mono));
@@ -830,7 +850,6 @@ pub fn import(d: &[u8], edits: &[(usize, Vec<u8>)]) -> Result<Vec<u8>> {
             // measured again from the new sound, so the records match it. They do not decide what is heard: old
             // records caused no dropouts in scripted speech (issue #14), and ambient speech played the same with
             // every record at -100 dB (V35)
-            let ch = if stereo(&packets) { 2 } else { 1 };
             let heard = |p: &[Vec<u8>], n: u64| -> Result<Vec<i16>> {
                 let pcm = crate::sound::decode_opus(p, ch).with_context(|| format!("stream {i}: decoding it to measure its loudness"))?;
                 Ok(pcm.into_iter().skip(PRE_SKIP as usize * ch).take(n as usize * ch).collect())
@@ -839,7 +858,7 @@ pub fn import(d: &[u8], edits: &[(usize, Vec<u8>)]) -> Result<Vec<u8>> {
             repl.insert(t.3, loudness(&d[t.2..t.2 + t.1], &old, &heard(&packets, samples)?, ch, samples));
         }
         if let Some((_, _, h, _)) = find(0x76) {
-            out[h..h + 4].copy_from_slice(&(samples as u32).to_le_bytes());
+            out[h..h + 4].copy_from_slice(&((samples * ch as u64) as u32).to_le_bytes());
             out[h + 0xC..h + 0x10].copy_from_slice(&(samples as u32).to_le_bytes());
         }
     }
@@ -1280,6 +1299,148 @@ pub(crate) mod tests {
         }
         println!("{files} AWC files of up to 8 MiB, {same} laid out again as stored; {peaks} PCM peak values, {exact} the same as stored, the largest difference {worst}");
         assert!(files > 0 && same == files);
+    }
+
+    /// Every Opus sound of the package (VICERPF_GAME_DIR; the files of up to 64 MiB): its count at +0 is the
+    /// one at +0xC times its channels, the byte at +0x1D gives the channels its packets have, and a stereo
+    /// one's seek table is what `paged` makes of its packets. Prints also what its loudness records count in.
+    #[test]
+    #[ignore]
+    fn every_opus_sound_counts_as_we_write_it() {
+        let Some((dir, ctx)) = crate::tests::game() else { return };
+        let mut n = [[0usize; 4]; 2]; // mono, stereo: sounds, counts right, byte right, seek table right
+        let mut steps = std::collections::BTreeMap::<(bool, u32), usize>::new();
+        let mut last = [[0usize; 2]; 2]; // sounds with records, the count of records that the length per channel gives
+        let mut odd = 0;
+        for a in ctx.archives(&dir).unwrap() {
+            for e in a.entries.iter().filter(|e| e.chunks.is_empty() && e.cipher.is_none() && e.stored >= 16) {
+                let read = |at: usize, n: usize| a.src.read_at(a.base + e.offset + at as u64, n).unwrap();
+                let head = read(0, 16);
+                if !head.starts_with(b"ADAT") {
+                    continue;
+                }
+                let d = read(0, (rd32(&head, 12).unwrap() as u64).min(e.size) as usize);
+                for (hash, list) in tags(&d).unwrap() {
+                    let find = |ty: u8| list.iter().find(|t| t.0 == ty).copied();
+                    let (Some(f), Some(x)) = (find(0x76), find(0x55)) else { continue };
+                    let h = read(f.2, 0x20);
+                    if h[0x1C] != 0x0B {
+                        continue;
+                    }
+                    let st = read(x.2, 3)[2] & 4 != 0;
+                    let ch = 1 + st as u32;
+                    let (first, second) = (rd32(&h, 0).unwrap(), rd32(&h, 0xC).unwrap());
+                    let c = &mut n[st as usize];
+                    c[0] += 1;
+                    c[1] += (first == second * ch) as usize;
+                    c[2] += (h[0x1D] as u32 == ch) as usize;
+                    if (first != second * ch || h[0x1D] as u32 != ch) && odd < 12 {
+                        odd += 1;
+                        println!("{}/{:016x} {hash:08x}: {first}, {second}, {ch} channel(s), byte {}", a.label, e.name, h[0x1D]);
+                    }
+                    if st {
+                        let mut packets = Vec::new();
+                        read(x.2, x.1).chunks(PAGE).for_each(|p| page(p, &mut packets));
+                        let table = paged(&packets).unwrap().1;
+                        c[3] += find(0xA3).is_some_and(|t| read(t.2, t.1) == table.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()) as usize;
+                    }
+                    if let Some(t) = find(0xB2).filter(|t| t.1 >= 16 && (st || n[0][0] % 50 == 0)) {
+                        let r = read(t.2, 16);
+                        *steps.entry((st, rd32(&r, 8).unwrap() - rd32(&r, 0).unwrap())).or_default() += 1;
+                        last[st as usize][0] += 1;
+                        last[st as usize][1] += (t.1 / 8 == (second as usize).checked_sub(LOUDNESS_WINDOW).map_or(1, |r| r / LOUDNESS_STEP + 1)) as usize;
+                    }
+                }
+            }
+        }
+        println!("[sounds, counts, channel byte, seek table (stereo alone)]: mono {:?}, stereo {:?}", n[0], n[1]);
+        println!("loudness records, (stereo, step) -> sounds: {steps:?}; [sounds, as many records as the length per channel gives]: mono {:?}, stereo {:?}", last[0], last[1]);
+        assert!(n[1][0] > 0);
+    }
+
+    /// The kinds of Opus packets (the first byte's config, 0 to 31) in every sound of the package (VICERPF_GAME_DIR; the
+    /// files of up to 64 MiB), and in the ones vicerpf writes of them at half loudness: every fifth sound of the banks the game loads whole
+    /// in the old sound's pages, those and every thousandth of the others at the encoder's own bitrate. Prints also how
+    /// many sounds of the banks loaded whole have neither peaks (0x36) nor loudness (0xB2). Those banks are found by
+    /// their names, so it needs a name list too (VICERPF_NAMES).
+    #[test]
+    #[ignore]
+    fn the_opus_packets_written_are_of_the_game_s_kinds() {
+        use crate::sound::{for_stream, of_stream, wav16};
+        let Some((dir, mut ctx)) = crate::tests::game() else { return };
+        ctx.names = crate::Names::load(crate::Names::default_path()).unwrap();
+        let all = ctx.archives(&dir).unwrap();
+        let table = all.iter().find_map(|a| a.entries.iter().find(|e| e.name == BANK_TABLE).map(|e| a.read(&ctx.exe, e).unwrap())).unwrap();
+        let mut kinds = [[0usize; 32]; 4]; // packets: the game's, those in banks loaded whole, written to fit, written at the own bitrate
+        let mut codes = [0usize; 4]; // the game's packets by frames in them
+        let (mut banks, mut sounds, mut bare, mut seen, mut made) = (0, 0, 0, 0usize, 0);
+        let mut low = Vec::new();
+        for a in &all {
+            for e in a.entries.iter().filter(|e| e.chunks.is_empty() && e.cipher.is_none() && e.stored >= 16) {
+                let read = |at: usize, n: usize| a.src.read_at(a.base + e.offset + at as u64, n).unwrap();
+                let head = read(0, 16);
+                if !head.starts_with(b"ADAT") {
+                    continue;
+                }
+                let name = ctx.name(e);
+                let whole = listed(&table, bank_hash(a.label.rsplit('/').next().unwrap(), &name), e.size as usize) > 0;
+                banks += whole as usize;
+                let d = read(0, (rd32(&head, 12).unwrap() as u64).min(e.size) as usize);
+                let mut pick = Vec::new();
+                for (k, (_, list)) in tags(&d).unwrap().iter().enumerate() {
+                    let find = |ty: u8| list.iter().find(|t| t.0 == ty).copied();
+                    let (Some(f), Some(x)) = (find(0x76), find(0x55)) else { continue };
+                    if whole {
+                        sounds += 1;
+                        bare += (find(0x36).is_none() && find(0xB2).is_none()) as usize;
+                    }
+                    if read(f.2, 0x20)[0x1C] != 0x0B {
+                        continue;
+                    }
+                    let mut packets = Vec::new();
+                    read(x.2, x.1).chunks(PAGE).for_each(|p| page(p, &mut packets));
+                    for p in &packets {
+                        kinds[0][p[0] as usize >> 3] += 1;
+                        codes[p[0] as usize & 3] += 1;
+                        kinds[1][p[0] as usize >> 3] += whole as usize;
+                    }
+                    seen += 1;
+                    if e.size < 32 << 20 && seen % if whole { 5 } else { 1000 } == 0 {
+                        pick.push(k);
+                    }
+                }
+                if pick.is_empty() {
+                    continue;
+                }
+                let ss = streams(&a.read(&ctx.exe, e).unwrap()).unwrap();
+                for s in pick.iter().filter_map(|&k| ss.get(k)).filter(|s| s.codec == 0x0B && s.music.is_none()) {
+                    let mut p = of_stream(s).unwrap();
+                    p.samples.iter_mut().for_each(|v| *v *= 0.5);
+                    made += 1;
+                    for (to, keep) in [(2, true), (3, false)].into_iter().filter(|t| whole || !t.1) {
+                        let packets = read_ogg(&for_stream(s, "wav", wav16(&p), keep).unwrap()).unwrap().0;
+                        for q in &packets {
+                            kinds[to][q[0] as usize >> 3] += 1;
+                        }
+                        let odd = packets.iter().filter(|q| q[0] >> 3 != 31).count();
+                        if odd > 0 && low.len() < 60 {
+                            let size = |v: &[Vec<u8>]| v.iter().map(|q| q.len()).sum::<usize>() * 400 / v.len();
+                            low.push(format!("{name} {:08x} keep {keep}: {odd} of {} packets, the game's {} bits a second, ours {}", s.hash, packets.len(), size(&s.packets), size(&packets)));
+                        }
+                    }
+                }
+            }
+        }
+        let show = |k: &[usize; 32]| k.iter().enumerate().filter(|c| *c.1 > 0).map(|(i, n)| format!("{i}: {n}")).collect::<Vec<_>>().join(", ");
+        println!("KINDS game {} | in banks loaded whole {} | codes {codes:?} | {seen} sounds", show(&kinds[0]), show(&kinds[1]));
+        println!("KINDS written to fit {} | at the own bitrate {} | {made} sounds", show(&kinds[2]), show(&kinds[3]));
+        println!("KINDS banks loaded whole {banks}, their sounds {sounds}, with neither tag {bare}");
+        low.iter().for_each(|l| println!("LOW {l}"));
+        assert!(banks > 0, "no bank of the bank table has a name in the list");
+        for i in 0..32 {
+            assert!(kinds[1][i] > 0 || kinds[2][i] == 0, "config {i} is written to fit, and no sound of a bank loaded whole has it");
+            assert!(kinds[0][i] > 0 || kinds[3][i] == 0, "config {i} is written, and no sound of the game has it");
+        }
     }
 
     /// A pack of sounds (vgmstream layout): (codec, samples, rate, data) each, headers at 0x100, data from 0x800.

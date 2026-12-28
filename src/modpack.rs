@@ -8,7 +8,7 @@
 
 use crate::{texttable, ttpf, unconvert, Ctx};
 use anyhow::{anyhow, bail, ensure, Context, Result};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use vicerpf_core::{platform::Platform, rpf::{self, Archive}, write};
 
@@ -167,6 +167,8 @@ pub struct Report {
     /// sound banks whose size changed, for the check against the audio bank table (awc::listed): hash, old and
     /// new size, path
     banks: Vec<(u32, usize, usize, String)>,
+    /// the audio bank table of the archive being written, when it has one, for the banks inside it
+    table: Option<Vec<u8>>,
     /// an archive was rebuilt, not written in place (a nested one too): its signature no longer holds
     rebuilt: bool,
     /// the mod folders that the files come from (`folders`): a mod's whole file for an entry goes before its own edits of it
@@ -533,6 +535,41 @@ fn refusals(ctx: &Ctx, a: &Archive, changes: &[write::Change], edits: &write::Ed
     }
 }
 
+/// What the game's files of one model have after its name, the most detailed one first.
+const LEVEL_FILES: [&str; 4] = ["_hi", "_mid", "", "_batchlod"];
+
+/// A line for each model in `a` that a mod changes in some of its files and not in the others (`LEVEL_FILES`): seen from
+/// another distance it still has the game's shape. `models`: the entries that get another shape, with the name each has.
+/// `given`: whether the mod has a file for an entry, or takes it out.
+fn other_level_files(ctx: &Ctx, a: &Archive, models: &[(usize, String)], given: impl Fn(usize) -> bool) -> Vec<String> {
+    let exts = ["ft", "dr"].map(|x| ctx.exe.platform.ext(x));
+    let mut by_model: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (i, name) in models {
+        let Some((stem, _)) = name.rsplit_once('.').filter(|(_, x)| exts.iter().any(|e| e.trim_start_matches('.').eq_ignore_ascii_case(x))) else { continue };
+        let model = LEVEL_FILES.iter().filter(|s| !s.is_empty()).find_map(|s| stem.strip_suffix(s)).unwrap_or(stem);
+        // the hash of an entry with no known name says nothing about its other files
+        if !model.is_empty() && a.entries.get(*i).is_some() {
+            by_model.entry(model).or_default().push(name);
+        }
+    }
+    let mut out = Vec::new();
+    for (model, names) in by_model {
+        let rest: Vec<String> = LEVEL_FILES
+            .iter()
+            .flat_map(|s| exts.iter().map(move |x| format!("{model}{s}.{}", x.trim_start_matches('.'))))
+            .filter(|n| {
+                let (name, ty, _) = write::naming(&ctx.exe, n);
+                a.entries.iter().position(|e| (e.name, e.ty) == (name, ty)).is_some_and(|i| !given(i))
+            })
+            .collect();
+        if !rest.is_empty() {
+            let (it, them) = if rest.len() == 1 { ("another file", "it has the game's own shape. Change that one") } else { ("other files", "they have the game's own shape. Change those") };
+            out.push(format!("{}/{}: the game has {it} of this model for other distances, and the mod doesn't change {}: there {them} too", a.label, names.join(", "), rest.join(", ")));
+        }
+    }
+    out
+}
+
 /// The key and 32-bit hash of an entry added as `rel`. `<16 hex digits>[.<type>]` (an unnamed entry as vicerpf
 /// shows it) is that hash, as names_entry reads it; its 32-bit hash is not known, so it has none.
 fn added_name(ctx: &Ctx, rel: &str) -> (u64, Option<u8>, Option<u32>) {
@@ -542,6 +579,13 @@ fn added_name(ctx: &Ctx, rel: &str) -> (u64, Option<u8>, Option<u32>) {
         Some(h) => (h, ty, None),
         None => (name, ty, hash32),
     }
+}
+
+/// The audio bank table (`awc::listed`), when `a` is the archive that has it (audio.rpf).
+fn bank_table(ctx: &Ctx, a: &Archive) -> Result<Option<Vec<u8>>> {
+    let Some(e) = a.entries.iter().find(|e| ctx.name(e) == "core.metadata.rpf") else { return Ok(None) };
+    let inner = a.nested(&ctx.exe, e, &ctx.name(e))?;
+    inner.entries.iter().find(|e| e.name == crate::awc::BANK_TABLE).map(|t| inner.read(&ctx.exe, t)).transpose()
 }
 
 /// `a` with `files` (paths relative to it, in the order the mods load) put in, into `out` (none: only
@@ -683,6 +727,9 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
             }
         }
     }
+    // the entries the mod has something for, and the ones among them that are a model with another shape
+    let given: BTreeSet<usize> = converted.keys().chain(raws.keys()).copied().chain((0..a.entries.len()).filter(|&i| edits.delete.iter().any(|d| d.0 == a.entries[i].name && d.1.is_none_or(|t| Some(t) == a.entries[i].ty)))).collect();
+    let mut models: Vec<(usize, String)> = raws.iter().map(|(&i, (path, ..))| (i, path.rsplit('/').next().unwrap_or_default().to_string())).collect();
     for (i, files) in converted {
         let e = &a.entries[i];
         let name = ctx.name(e);
@@ -701,14 +748,23 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
                 continue;
             }
         };
-        match unconvert::entry(&ctx.plugins, ctx.exe.platform, &base, &name, virt, &files) {
+        // a bank the game loads whole keeps its size: its sounds are made to fit the ones they replace. One that still
+        // changes is refused with the others, once this archive's level is done
+        let pack = a.label.rsplit('/').next().unwrap_or_default();
+        let keep = base.starts_with(b"ADAT") && r.table.as_ref().is_some_and(|t| crate::awc::listed(t, crate::awc::bank_hash(pack, &name), e.size as usize) > 0);
+        match unconvert::entry_sized(&ctx.plugins, ctx.exe.platform, &base, &name, virt, &files, keep) {
             // what is written must read as what it is (verify --deep's reading)
             Ok(bytes) => {
+                if let Some((_, f)) = files.iter().find(|f| f.0.eq_ignore_ascii_case(".glb")).filter(|_| bytes != base && models.iter().all(|m| m.0 != i)) {
+                    // without a name list the entry is its hash, and the mod's file has the name
+                    let own = f.file_stem().map(|s| s.to_string_lossy().into_owned()).filter(|_| ctx.names.get(e.name).is_none());
+                    models.push((i, own.unwrap_or_else(|| name.clone())));
+                }
                 // a sound added to a pack, as an added texture: a misspelt name adds one too
                 if base.starts_with(b"ADAT") {
                     for (m, _) in files.iter().filter(|f| f.0.starts_with("new_")) {
                         let stem = m.rsplit_once('.').map_or(m.as_str(), |x| x.0);
-                        r.warnings.push(format!("{}/{name}/{m}: adds sound {:08x}; the game plays it only where its sound metadata names it", a.label, crate::awc::stream_hash(&stem["new_".len()..])));
+                        r.warnings.push(format!("{}/{name}/{m}: adds sound {:08x}; the game plays it only where its sound metadata names it (`banks` in the JSON of a Sounds file)", a.label, crate::awc::stream_hash(&stem["new_".len()..])));
                     }
                 }
                 // a converted form keeps the physical block and may grow the virtual one (items added to a PSO resource's arrays)
@@ -731,6 +787,7 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
         }
         changes.push((path, write::Change { virt: given, name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: e.ty == Some(0) || r.stored }));
     }
+    r.warnings.extend(other_level_files(ctx, a, &models, |i| given.contains(&i)));
     if point {
         point_at_copy(ctx, a, &mut changes, &edits, r.stored)?;
     }
@@ -744,6 +801,11 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
         }
     }
     let mut n = changes.len() + edits.delete.len() + edits.rename.len();
+    // read before the banks inside are written. One that does not read is an error below, if a bank's size changes
+    let outer = r.table.clone();
+    if !nested.is_empty() {
+        r.table = bank_table(ctx, a).ok().flatten().or(r.table.take());
+    }
     for (i, files) in nested {
         let e = &a.entries[i];
         let inner = a.nested(&ctx.exe, e, &ctx.name(e))?;
@@ -751,14 +813,14 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
         n += rebuild(ctx, &inner, files, out.is_some().then_some(&mut bytes as &mut dyn std::io::Write), r)?;
         changes.push((format!("{}/{}", a.label, ctx.name(e)), write::Change { virt: None, name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: true }));
     }
+    r.table = outer;
     // a bank the game loads whole keeps its size (awc::listed): refused here, before this archive is written
-    if let Some(e) = a.entries.iter().find(|e| ctx.name(e) == "core.metadata.rpf").filter(|_| !r.banks.is_empty()) {
-        let inner = a.nested(&ctx.exe, e, &ctx.name(e))?;
-        if let Some(t) = inner.entries.iter().find(|e| e.name == crate::awc::BANK_TABLE) {
-            let table = inner.read(&ctx.exe, t)?;
+    // (the table of an archive around this one too: a loose build has only this one)
+    if !r.banks.is_empty() {
+        if let Some(table) = bank_table(ctx, a)?.or_else(|| r.table.clone()) {
             for (h, old, new, path) in std::mem::take(&mut r.banks) {
                 if crate::awc::listed(&table, h, old) > 0 {
-                    r.errors.push(format!("{path}: the game loads this bank whole, at the {old} bytes its audio metadata gives, so its size cannot change (it would be {new}): add a sound to a streamed bank, one the metadata does not list, or keep each sound's length"));
+                    r.errors.push(format!("{path}: the game loads this bank whole, at the {old} bytes its audio metadata gives, so its size cannot change (it would be {new}): make each sound as long as the one it replaces, or shorter, and give it as a .wav, which vicerpf fits to the old size (an .opus goes in as it is), or add the sound to a streamed bank, one the metadata does not list"));
                 }
             }
         }
@@ -962,7 +1024,7 @@ fn loose_from(ctx: &Ctx, game: &Path, list: &[(String, PathBuf)], work: &Path, o
     // "nothing to pack"
     let others = !written.is_empty() || !alone.is_empty();
     if !alone.is_empty() {
-        pack_files(ctx, &stand_in, alone, &alone_out)?;
+        pack_files_from(ctx, &stand_in, alone, &alone_out, false, Some(game))?;
     }
     if others && whole.iter().all(|(rel, _)| archive_parts(game, rel).is_none()) {
         print_warnings(&Report { warnings: plan(game, whole).1, ..Report::default() });
@@ -1222,7 +1284,12 @@ pub fn pack_files(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &P
 
 /// `pack_files`, new contents in stored chunks when `stored` (`Report::stored`).
 pub fn pack_files_with(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, stored: bool) -> Result<Vec<String>> {
-    let built = build(ctx, game, files, out, stored, Dest::Given(out))?;
+    pack_files_from(ctx, game, files, out, stored, None)
+}
+
+/// `pack_files_with`; `real` as in `build_from`.
+fn pack_files_from(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, stored: bool, real: Option<&Path>) -> Result<Vec<String>> {
+    let built = build_from(ctx, game, files, out, stored, Dest::Given(out), false, real)?;
     // (held until the old archives are gone)
     let _lock = match pack_lock(out).and_then(|l| bring_back(&built).map(|()| l)) {
         Ok(l) => l,
@@ -1538,6 +1605,13 @@ pub fn build(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, 
 /// `build`; with `small` the files that go into the game's car lists go into a copy of them (`COPY`). A `NoLine` error
 /// says that this can't be done, and then nothing was written.
 pub fn build_as(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, stored: bool, goes: Dest, small: bool) -> Result<Vec<Built>> {
+    build_from(ctx, game, files, out, stored, goes, small, None)
+}
+
+/// `build_as`; `real` is the game folder when `game` stands in for it with nested archives taken out (`loose_from`): the
+/// audio bank table is in the archive around them, so it's read from there.
+#[allow(clippy::too_many_arguments)]
+fn build_from(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, stored: bool, goes: Dest, small: bool, real: Option<&Path>) -> Result<Vec<Built>> {
     let folders = folders(&files);
     let (mut plan, left) = plan(game, files);
     ensure!(!plan.is_empty(), NOTHING);
@@ -1566,6 +1640,9 @@ pub fn build_as(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Pat
                 continue;
             }
             let a = Archive::open(&ctx.exe, &archive)?;
+            if let Some((real, k)) = real.zip(rel.to_ascii_lowercase().find(".rpf/")) {
+                r.table = bank_table(ctx, &Archive::open(&ctx.exe, &real.join(&rel[..k + 4]))?)?;
+            }
             let mut more = 0;
             if with_cars && key == SCRIPT {
                 let (n, copy) = car_copy(ctx, game, std::mem::take(&mut cars), stored, &folders)?;
@@ -2601,6 +2678,34 @@ pub(crate) mod tests {
             }
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    /// A mod that changes one of a model's files hears which others the game has.
+    #[test]
+    fn the_other_files_of_a_model_are_named() {
+        let mut exts = vec![""; 12];
+        (exts[9], exts[10], exts[11]) = ("ztd", "zft", "zdr");
+        let ctx = Ctx { exe: Exe::with_exts(&exts), ..ctx() };
+        let dir = std::env::temp_dir().join(format!("vicerpf-levelfiles-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        write::resource_archive(&dir.join("p.rpf"), &RESOURCES, 1, 11, 96, &[0; 96]);
+        let mut a = Archive::open(&ctx.exe, &dir.join("p.rpf")).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let names = ["car.zft", "car_mid.zft", "car_hi.zft", "car.ztd", "chair.zft", "chair_batchlod.zdr", "box.zdr", "high_hi.zdr"];
+        let one = a.entries[0].clone();
+        a.entries = names.map(|n| { let mut e = one.clone(); (e.name, e.ty, e.hash32) = write::naming(&ctx.exe, n); e }).to_vec();
+        a.label = "p.rpf".into();
+        let say = |changed: &[usize], given: &[usize]| other_level_files(&ctx, &a, &changed.iter().map(|&i| (i, names[i].to_string())).collect::<Vec<_>>(), |i| changed.contains(&i) || given.contains(&i));
+        assert_eq!(say(&[2], &[]), ["p.rpf/car_hi.zft: the game has other files of this model for other distances, and the mod doesn't change car_mid.zft, car.zft: there they have the game's own shape. Change those too"]);
+        assert_eq!(say(&[2, 0], &[]), ["p.rpf/car_hi.zft, car.zft: the game has another file of this model for other distances, and the mod doesn't change car_mid.zft: there it has the game's own shape. Change that one too"]);
+        assert_eq!(say(&[4], &[]), ["p.rpf/chair.zft: the game has another file of this model for other distances, and the mod doesn't change chair_batchlod.zdr: there it has the game's own shape. Change that one too"]);
+        // all of them, one the mod has a file for, a texture dictionary, a model of one file, and a name that only ends the same
+        for (changed, given) in [(&[0, 1, 2][..], &[][..]), (&[4], &[5]), (&[3], &[]), (&[6], &[]), (&[7], &[])] {
+            assert!(say(changed, given).is_empty(), "{changed:?}");
+        }
+        // a name with no list, as its hash
+        assert!(other_level_files(&ctx, &a, &[(2, "00000000000000ab.zft".into())], |i| i == 2).is_empty());
     }
 
     /// A model's vertices and a dictionary's texture across two blocks of the physical part are named; ending on the
@@ -4161,6 +4266,82 @@ pub(crate) mod tests {
         let mut r = Report::default();
         store(&src, "data/ttdb/s.ttpf", files(), None, &mut r).unwrap();
         assert!(r.errors.len() == 1 && r.errors[0].starts_with("data/ttdb/s.ttpf: ") && r.errors[0].contains("8 GiB"), "{:?}", r.errors);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A bank the game loads whole takes another sound of the old one's length, or a shorter one, at its own size. An
+    /// added sound, and an .opus file of another size, are refused. A bank the table doesn't list may change size.
+    #[test]
+    fn a_bank_the_game_loads_whole_keeps_its_size() {
+        use crate::sound::{of_stream, tests::opus_bank, wav16, Pcm};
+        let mut ctx = ctx();
+        ["core.metadata.rpf", "sfx/core.test.rpf", "bank.awc", "streamed.awc"].iter().for_each(|n| {
+            ctx.names.add(n);
+        });
+        let dir = std::env::temp_dir().join(format!("vicerpf-loadedbank-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cols = [(COL_LOC, 24), (COL_NAME, 8)];
+        let (bank, s) = opus_bank(1, 72_000, 60);
+        archive(&ctx, &dir.join("pack.rpf"), &cols, vec![("bank.awc", None, bank.clone()), ("streamed.awc", None, bank.clone())]);
+        // the bank table: one record, laid out as the game's
+        let table: Vec<u8> = [0, 0, crate::awc::bank_hash("core.test.rpf", "bank.awc"), bank.len() as u32, 0, 2048, 7, 4].iter().flat_map(|v: &u32| v.to_le_bytes()).collect();
+        write::empty_archive(&dir.join("start.rpf"), &cols);
+        let row = write::Change { virt: None, name: crate::awc::BANK_TABLE, hash32: None, ty: None, bytes: table, raw: false };
+        write::rebuild(&ctx.exe, &Archive::open(&ctx.exe, &dir.join("start.rpf")).unwrap(), vec![row], &mut std::fs::File::create(dir.join("meta.rpf")).unwrap()).unwrap();
+        let read = |n: &str| std::fs::read(dir.join(n)).unwrap();
+        archive(&ctx, &dir.join("audio.rpf"), &cols, vec![("core.metadata.rpf", Some(0), read("meta.rpf")), ("sfx/core.test.rpf", Some(0), read("pack.rpf"))]);
+        let a = Archive::open(&ctx.exe, &dir.join("audio.rpf")).unwrap();
+
+        let own = of_stream(&s).unwrap();
+        let sound = |n: usize| wav16(&Pcm { samples: own.samples.iter().cycle().take(n).map(|v| v * 0.5).collect(), channels: 1, rate: 48_000 });
+        // the errors, and the size the bank has in what is written
+        let put = |bank: &str, file: &str, bytes: Vec<u8>| {
+            let p = dir.join(file);
+            std::fs::write(&p, bytes).unwrap();
+            let (mut r, mut out) = (Report::default(), Vec::new());
+            rebuild(&ctx, &a, vec![(["sfx", "core.test.rpf", bank, file].map(String::from).to_vec(), p)], Some(&mut out), &mut r).unwrap();
+            assert!(r.table.is_none());
+            if !r.errors.is_empty() {
+                return Err(r.errors.join("; "));
+            }
+            std::fs::write(dir.join("out.rpf"), out).unwrap();
+            let (b, e) = ctx.open(&format!("{}/out.rpf/sfx/core.test.rpf/{bank}", dir.display())).unwrap();
+            Ok(b.read(&ctx.exe, &e.unwrap()).unwrap())
+        };
+        let name = format!("000_{:08x}.wav", s.hash);
+        // a longer sound is refused, not encoded at a lower bitrate
+        for n in [72_960, 80_000] {
+            let err = put("bank.awc", &name, sound(n)).unwrap_err();
+            assert!(err.contains("the game loads this bank whole") && err.contains("the sound it replaces is 1.50"), "{err}");
+        }
+        assert!(put("streamed.awc", &name, sound(80_000)).is_ok());
+        for n in [72_000, 40_000, 72_959] {
+            let new = put("bank.awc", &name, sound(n)).unwrap();
+            assert!(new.len() == bank.len() && new != bank, "{n} samples");
+        }
+        let streamed = put("streamed.awc", &name, sound(72_000)).unwrap();
+        assert!(streamed.len() > bank.len(), "at the encoder's own bitrate: {} and {}", streamed.len(), bank.len());
+        let err = put("bank.awc", "new_beep.wav", sound(72_000)).unwrap_err();
+        assert!(err.contains("the game loads this bank whole") && err.contains("give it as a .wav"), "{err}");
+        // an .opus file goes in as it is
+        let big = crate::sound::ogg_opus(&crate::sound::decode(&sound(72_000)).unwrap()).unwrap();
+        let err = put("bank.awc", &name.replace(".wav", ".opus"), big).unwrap_err();
+        assert!(err.contains(&format!("at the {} bytes", bank.len())), "{err}");
+        // --loose builds the archive in audio.rpf on its own: the table still holds
+        let at = dir.join("mod/audio.rpf/sfx/core.test.rpf/bank.awc");
+        std::fs::create_dir_all(&at).unwrap();
+        let loose = |ext: &str| {
+            std::fs::copy(dir.join(name.replace(".wav", ext)), at.join(name.replace(".wav", ext))).unwrap();
+            let r = pack_loose(&ctx, &dir, &dir.join("mod"), &dir.join("loose"));
+            std::fs::remove_file(at.join(name.replace(".wav", ext))).unwrap();
+            r.map_err(|e| format!("{e:#}"))
+        };
+        assert_eq!(loose(".wav").unwrap(), ["audio/sfx/core.test.rpf"]);
+        let (b, e) = ctx.open(&format!("{}/loose/audio/sfx/core.test.rpf/bank.awc", dir.display())).unwrap();
+        let new = b.read(&ctx.exe, &e.unwrap()).unwrap();
+        assert!(new.len() == bank.len() && new != bank);
+        let err = loose(".opus").unwrap_err();
+        assert!(err.contains("the game loads this bank whole"), "{err}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

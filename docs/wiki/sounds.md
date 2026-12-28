@@ -30,9 +30,9 @@ ffmpeg -i in.wav -c:a libopus -frame_duration 20 out.opus
 
 ## Packs that have to keep their size
 
-The game loads some packs whole, like `hud.awc`. `mod check` refuses a sound that changes the size of one, and says what the size would be. A sound of the same length can be refused too, because vicerpf's own `.opus` can come out bigger than the game's.
+The game loads some packs whole, like `hud.awc`. Those can't get bigger. Use a `.wav`, `.ogg`, `.flac` or `.mp3` that's as long as the old sound or shorter, and vicerpf fits it to the old size. A longer sound is refused, and the message says so.
 
-Make the `.opus` file yourself, as long as the game's sound and with a fixed bitrate:
+In versions up to 0.17.0, a sound of the same length can be refused too. An `.opus` file goes in as it is, so it's also refused when its size differs. For both, make the `.opus` file yourself, as long as the game's sound and with a fixed bitrate:
 
 ```bat
 ffmpeg -i in.wav -c:a libopus -b:a 64k -vbr off -frame_duration 20 out.opus
@@ -50,6 +50,6 @@ A file called `new_<name>.wav` adds a sound to the pack. The game only plays it 
 
 ## Limits
 
-- Some packs are loaded whole and have to keep their size: 746 of 5,125. A sound that changes the pack's size is refused, shorter or longer, and so is a new sound. [This is how to make one fit](#packs-that-have-to-keep-their-size).
+- Some packs are loaded whole and can't get bigger: 746 of 5,125. A longer or new sound in one of those is refused. [This is what fits](#packs-that-have-to-keep-their-size).
 - 1,818 engine sounds come out as `.xma`, and 227 reverbs as `.wav`. That's since 0.15.0. You can't replace them yet. ffmpeg turns an `.xma` into a `.wav`: `ffmpeg -i sound.xma sound.wav`.
 - A change in `audio.rpf` makes a copy of that whole archive, which is about 28.5 GB. Check your free space first. [Loose files](loose-files.md) can avoid that.

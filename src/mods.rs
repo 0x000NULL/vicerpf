@@ -16,7 +16,8 @@
 //! merge (a text table per label, a dictionary per texture, an AWC per stream), raw files do not. Of a
 //! raw file and converted edits of one entry the load order decides: a raw file replaces what the
 //! mods before it did, and edits of later mods are applied on top of it (`conflicts`).
-//! Uninstalling the last mod removes everything the manager made.
+//! Uninstalling the last mod removes everything the manager made. A mod that is off is in `<mods>/vicerpf/off/<name>`,
+//! and nowhere else (`off`).
 
 use crate::{modpack, newcar, Ctx};
 use anyhow::{anyhow, bail, ensure, Context, Result};
@@ -26,6 +27,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use vicerpf_core::platform::PLATFORMS;
 use vicerpf_core::write;
+
+pub(crate) mod off;
 
 pub const MANIFEST: &str = "vicerpf-mod.json";
 
@@ -644,6 +647,9 @@ fn broken(st: &State) -> Option<String> {
     for (i, m) in st.mods.iter().enumerate() {
         let me = State::name(m);
         if let Some(r) = names_in(m, "requires").find(|r| st.position(r).is_none()) {
+            if st.off_one(r).is_some() {
+                return Some(format!("{me} requires {r}, which is off: turn {r} on first"));
+            }
             return Some(format!("{me} requires {r}, which is not installed: install {r} first (look for it on the page of {me})"));
         }
         for (j, o) in st.mods.iter().enumerate().filter(|(j, _)| *j != i) {
@@ -875,6 +881,7 @@ impl Drop for Lock {
         if !dir.join("mods.json").exists() {
             // (removed while held: a command that opens it in that instant is told "access denied", and waits)
             remove_folder(&dir.join("packages"));
+            remove_folder(&dir.join("off"));
             remove_folder(&self.root.join("rpf"));
             // (from here on the next command can make its own)
             let _ = std::fs::remove_file(dir.join("lock"));
@@ -1451,10 +1458,11 @@ impl State {
         }
         for (rel, p) in modpack::files(&self.dir()).unwrap_or_default() {
             // the packages are the mods' own files, whatever they are called
-            if rel.ends_with(".partial") && !rel.starts_with("packages/") && remove_file_and_folders(&p, &rpf) {
+            if rel.ends_with(".partial") && !["packages/", "off/"].iter().any(|d| rel.starts_with(d)) && remove_file_and_folders(&p, &rpf) {
                 gone.push(p);
             }
         }
+        self.tidy_off(&mut gone);
         if say {
             for p in gone {
                 eprintln!("removed {}: left by a mod command that did not finish", p.display());
@@ -1479,7 +1487,7 @@ fn own_rpf(game: &Path, root: &Path) -> Result<()> {
 /// The same for the folders vicerpf keeps its list and the packages in.
 fn own_vicerpf(game: &Path, root: &Path) -> Result<()> {
     let dir = root.join("vicerpf");
-    for d in [dir.join("packages"), dir] {
+    for d in [dir.join("packages"), dir.join("off"), dir] {
         if d.is_symlink() && d.try_exists().with_context(|| format!("reading {}", d.display()))? && (under(game, &d)? || (under(&d, game)? && !modpack::kept(&d, game, None)?)) {
             bail!("{} leads to the game's own files: choose another mods folder (--mods), or make it a folder of its own", d.display());
         }
@@ -2157,12 +2165,26 @@ fn named_after(m: &Value) -> Option<(&str, &str)> {
 /// which it replaces, else the first of <name>, <name>-<kind>, <name>-<kind>-2 ... that no mod has. So it never takes the
 /// place of a mod that gave its own name.
 fn free_name(st: &State, kind: &str, name: &str) -> String {
-    if let Some(same) = st.mods.iter().find(|o| named_after(o).is_some_and(|(_, n)| n.eq_ignore_ascii_case(name))) {
+    let all: Vec<Value> = st.every().into_iter().map(|m| m.0).collect();
+    if let Some(same) = all.iter().find(|o| named_after(o).is_some_and(|(_, n)| n.eq_ignore_ascii_case(name))) {
         return State::name(same).to_string();
     }
-    let held = |n: &String| st.mods.iter().any(|o| State::name(o).eq_ignore_ascii_case(n));
-    let all = [name.to_string(), format!("{name}-{kind}")].into_iter().chain((2..).map(|n| format!("{name}-{kind}-{n}")));
-    all.into_iter().find(|n| !held(n)).unwrap()
+    let held = |n: &String| all.iter().any(|o| State::name(o).eq_ignore_ascii_case(n));
+    let ways = [name.to_string(), format!("{name}-{kind}")].into_iter().chain((2..).map(|n| format!("{name}-{kind}-{n}")));
+    ways.into_iter().find(|n| !held(n)).unwrap()
+}
+
+/// How `install_folder` takes its mod folder.
+#[derive(Clone, Copy, Default)]
+struct As {
+    /// `foreign::convert` made it just now, so its `NAMED_AFTER` is true
+    made: bool,
+    /// it was in a zip
+    zip: bool,
+    /// also when it is for another version of the game
+    force: bool,
+    /// it is an installed mod that was off (`off::turn_on`)
+    on: bool,
 }
 
 /// What an install says when the mod `new` took the place of `old`. `zip`: `new` came in a zip.
@@ -2198,28 +2220,33 @@ fn install_as(ctx: &Ctx, game: &Path, root: &Path, src: &Path, name: Option<(&st
         let out = tmp.join("mod");
         std::fs::create_dir(&out).with_context(|| format!("making {}", out.display()))?;
         let d = crate::foreign::convert(ctx, game, src, name, &out, &mut notes)?;
-        let i = install_folder(ctx, game, root, &d, true, name.is_some(), force)?;
+        let i = install_folder(ctx, game, root, &d, As { made: true, zip: name.is_some(), force, on: false })?;
         return Ok(Installed { notes: notes.into_iter().chain(i.notes).collect(), ..i });
     }
-    install_folder(ctx, game, root, src, false, name.is_some(), force)
+    install_folder(ctx, game, root, src, As { zip: name.is_some(), force, ..As::default() })
 }
 
-/// `install` of a mod folder of vicerpf's own. `made`: `foreign::convert` made it just now, so its `NAMED_AFTER` is true.
-/// `zip`: it was in a zip.
-fn install_folder(ctx: &Ctx, game: &Path, root: &Path, src: &Path, made: bool, zip: bool, force: bool) -> Result<Installed> {
+/// `install` of a mod folder of vicerpf's own.
+fn install_folder(ctx: &Ctx, game: &Path, root: &Path, src: &Path, As { made, zip, force, on }: As) -> Result<Installed> {
+    let not = if on { "stays off" } else { "is not installed" };
     let mut notes = Vec::new();
     let (mut over, mut same_author) = (None, false);
     let mut m = manifest(src)?;
-    if !made {
+    if !made && !on {
         m.as_object_mut().unwrap().remove(NAMED_AFTER);
     }
+    off::plain_manifest(&mut m);
     let mut name = State::name(&m).to_string();
     let (want, have) = (m["build"].as_str().unwrap_or_default(), game_build(game)?);
-    if want != have && !force {
+    if want != have && on {
+        note(&mut notes, format!("{name} was made for game version {want}, and the game is {have} now: check that it still works"), "warning: ");
+    } else if want != have && !force {
         bail!(WrongBuild { name, want: want.to_string(), have });
     }
     let mut left = Vec::new();
-    modpack::mod_files(src, &mut left)?;
+    if !on {
+        modpack::mod_files(src, &mut left)?;
+    }
     for w in left {
         note(&mut notes, w, "warning: ");
     }
@@ -2236,31 +2263,41 @@ fn install_folder(ctx: &Ctx, game: &Path, root: &Path, src: &Path, made: bool, z
     m["files"] = json!(files.into_iter().chain(stream).collect::<Vec<_>>());
     let after = change(game, root, |st| {
         let mut said = Vec::new();
-        if let Some((kind, after)) = named_after(&m) {
+        if let Some((kind, after)) = named_after(&m).filter(|_| !on) {
             name = free_name(st, kind, after);
-            if !name.eq_ignore_ascii_case(after) && st.position(&name).is_none() {
+            if !name.eq_ignore_ascii_case(after) && st.position(&name).is_none() && st.off_one(&name).is_none() {
                 said.push(format!("{after} is installed already and may be a different mod, so this one is installed as {name}. If it is the same mod, uninstall {after}."));
             }
             m["name"] = json!(name);
         }
-        if let Some(other) = st.mods.iter().map(State::name).find(|o| *o != name && o.eq_ignore_ascii_case(&name)) {
+        if let Some(other) = st.every().iter().map(|m| State::name(&m.0)).find(|o| *o != name && o.eq_ignore_ascii_case(&name)) {
             bail!("{name}: {other} is installed, and Windows does not tell their folders apart: give this mod another name, or spell it {other} to replace that one");
         }
         // what it changes: its own archives, and those of the version it replaces
         let mut touched = vec![m.clone()];
+        let was_off = st.off_one(&name);
+        let author = |m: &Value| m["author"].as_str().unwrap_or("").trim().to_string();
         // an upgrade keeps its place in the load order; a new mod goes where its manifest asks, else last
         match st.position(&name) {
             Some(i) => {
                 let old = std::mem::replace(&mut st.mods[i], m.clone());
                 let text = replaced(&old, &m, zip);
                 over = Some(text.clone());
-                let author = |m: &Value| m["author"].as_str().unwrap_or("").trim().to_string();
                 same_author = author(&old) == author(&m);
                 said.push(text);
                 touched.push(old);
             }
             None => {
-                let mut at = m["order"].as_u64().map_or(st.mods.len(), |o| (o as usize - 1).min(st.mods.len()));
+                let mut at = match &was_off {
+                    Some(w) => w.1,
+                    None => m["order"].as_u64().map_or(st.mods.len(), |o| (o as usize - 1).min(st.mods.len())),
+                };
+                if let Some((old, _)) = was_off.as_ref().filter(|_| !on) {
+                    let text = format!("{} It was off, and it is on now.", replaced(old, &m, zip));
+                    over = Some(text.clone());
+                    same_author = author(old) == author(&m);
+                    said.push(text);
+                }
                 // after the mods it loads after, before those it loads before (or that load after it)
                 let after = |o: &Value| names(&m, "load_after", State::name(o)) || names(o, "load_before", &name);
                 let before = |o: &Value| names(&m, "load_before", State::name(o)) || names(o, "load_after", &name);
@@ -2274,17 +2311,17 @@ fn install_folder(ctx: &Ctx, game: &Path, root: &Path, src: &Path, made: bool, z
             }
         }
         if let Some(why) = broken(st) {
-            bail!("{name} is not installed: {why}");
+            bail!("{name} {not}: {why}");
         }
         if let Some(why) = clash(st, &name, src) {
-            bail!("{name} is not installed: {why}");
+            bail!("{name} {not}: {why}");
         }
         let loose = st.loose(&name);
         let ours = st.loose_ours().remove(&name);
-        ensure!(ours.is_none() || !st.loose_linked(&name), "{name} is not installed: {} is a link to another folder now, so remove it yourself first", loose.display());
-        ensure!(ours.is_some() || streams(&m).next().is_none() || !taken(&loose), "{name} is not installed: {} is there and not from vicerpf. Move that folder away first", loose.display());
+        ensure!(ours.is_none() || !st.loose_linked(&name), "{name} {not}: {} is a link to another folder now, so remove it yourself first", loose.display());
+        ensure!(ours.is_some() || streams(&m).next().is_none() || !taken(&loose), "{name} {not}: {} is there and not from vicerpf. Move that folder away first", loose.display());
         if let Some(f) = ours.as_ref().and_then(|had| streams(&m).find(|f| !has_file(had, f) && loose.join(f).exists())) {
-            bail!("{name} is not installed: {} is there and not from vicerpf. Move that file away first", loose.join(f).display());
+            bail!("{name} {not}: {} is there and not from vicerpf. Move that file away first", loose.join(f).display());
         }
         #[cfg(test)]
         tests::meanwhile("copied");
@@ -2295,7 +2332,8 @@ fn install_folder(ctx: &Ctx, game: &Path, root: &Path, src: &Path, made: bool, z
             // looked at again now: the folder may have changed since the manifest was read
             listed(src, f).context("nothing was installed")?;
             let to = staging.join(f);
-            std::fs::create_dir_all(to.parent().unwrap()).and_then(|_| std::fs::copy(src.join(f), &to)).with_context(|| format!("copying {f} to {}", staging.display()))?;
+            let copied = if on { same_file(&src.join(f), &to, &st.loose_tmp()) } else { std::fs::create_dir_all(to.parent().unwrap()).and_then(|_| std::fs::copy(src.join(f), &to)).map(drop).map_err(Into::into) };
+            copied.with_context(|| format!("copying {f} to {}", staging.display()))?;
             // another file than the one the game reads now, also when their sizes and times are the same
             if let Some(there) = streamed(f).filter(|_| ours.is_some()).map(|n| loose.join(n)) {
                 if same_stamp(&to, &there)? {
@@ -2340,7 +2378,7 @@ fn install_folder(ctx: &Ctx, game: &Path, root: &Path, src: &Path, made: bool, z
         for w in loader_warnings(root, files_of(&st.mods), any_adds_car(root, &st.mods)) {
             eprintln!("warning: {w}");
         }
-        println!("installed {name} ({} of {} in load order)", st.position(&name).unwrap() + 1, st.mods.len());
+        println!("{}{name}{} ({} of {} in load order)", if on { "" } else { "installed " }, if on { " is on" } else { "" }, st.position(&name).unwrap() + 1, st.mods.len());
         Ok(())
     })?;
     add_notes(&mut notes, after);
@@ -2351,6 +2389,9 @@ fn install_folder(ctx: &Ctx, game: &Path, root: &Path, src: &Path, made: bool, z
 /// Returns what it warned of, but not what was so before.
 pub fn uninstall(ctx: &Ctx, game: &Path, root: &Path, name: &str) -> Result<Vec<String>> {
     not_ps5(game)?;
+    if off::remove(game, root, name)? {
+        return Ok(Vec::new());
+    }
     own_vicerpf(game, root)?;
     if own_rpf(game, root).is_err() {
         return take_off(game, root, name);
@@ -2476,15 +2517,26 @@ pub fn list(json_out: bool, root: &Path, game: Option<&Path>, exts: &[String]) -
     if let Some(l) = &st.live {
         eprintln!("warning: `mod live` of {l} has written its edits into the archives in {} (it is running, or it ended without Ctrl+C): `vicerpf mod redeploy` gives them back the installed mods alone", st.root.join("rpf").display());
     }
-    for (i, m) in st.mods.iter().enumerate() {
+    let every = st.every();
+    let mut place = 0;
+    for (m, on) in &every {
         let n = m["files"].as_array().map_or(0, Vec::len);
+        if !on {
+            if json_out {
+                println!("{}", json!({ "off": true, "name": m["name"], "version": m["version"], "build": m["build"], "files": n }));
+            } else {
+                println!("off  {}  {}  (game {}, {n} files)", State::name(m), m["version"].as_str().unwrap_or("-"), m["build"].as_str().unwrap_or("?"));
+            }
+            continue;
+        }
+        place += 1;
         if json_out {
-            println!("{}", json!({ "order": i + 1, "name": m["name"], "version": m["version"], "build": m["build"], "files": n }));
+            println!("{}", json!({ "order": place, "name": m["name"], "version": m["version"], "build": m["build"], "files": n }));
         } else {
-            println!("{:>3}  {}  {}  (game {}, {n} files)", i + 1, State::name(m), m["version"].as_str().unwrap_or("-"), m["build"].as_str().unwrap_or("?"));
+            println!("{place:>3}  {}  {}  (game {}, {n} files)", State::name(m), m["version"].as_str().unwrap_or("-"), m["build"].as_str().unwrap_or("?"));
         }
     }
-    if st.mods.is_empty() && !json_out {
+    if every.is_empty() && !json_out {
         println!("no mods installed in {}", root.display());
     }
     if let Some(text) = left_text(&st) {
@@ -7697,6 +7749,10 @@ pub(crate) mod tests {
             at_every_stop(&ctx, &root, &dir, "second car", || put(&a_car_mod(&dir, "vrtwo")));
             seen(&["vrone", "vrtwo"]);
             at_every_stop(&ctx, &root, &dir, "upgrade", || put(&a_car_mod(&dir.join("v2"), "vrtwo")));
+            seen(&["vrone", "vrtwo"]);
+            at_every_stop(&ctx, &root, &dir, "off", || off::turn_off(&ctx, &g, &root, "vrone", None).map(drop).unwrap());
+            seen(&["vrtwo"]);
+            at_every_stop(&ctx, &root, &dir, "on", || off::turn_on(&ctx, &g, &root, "vrone").map(drop).unwrap());
             seen(&["vrone", "vrtwo"]);
             at_every_stop(&ctx, &root, &dir, "one of two out", || uninstall(&ctx, &g, &root, "vrtwo").map(drop).unwrap());
             seen(&["vrone"]);

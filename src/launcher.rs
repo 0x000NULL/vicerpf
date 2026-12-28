@@ -26,6 +26,9 @@ pub struct Launcher {
     file: Option<PathBuf>,
 }
 
+/// The window's pages.
+const PAGES: [&str; 2] = ["player", "files"];
+
 /// Whether `dir` holds `vodka.exe` (in any case, on any system).
 fn has_vodka(dir: &Path) -> bool {
     std::fs::read_dir(dir).is_ok_and(|d| d.flatten().any(|e| e.file_name().eq_ignore_ascii_case("vodka.exe")))
@@ -100,6 +103,22 @@ impl Launcher {
         };
         (self.root, self.layer) = (Some(root), Some(layer));
         Ok(self.save().err().map(|e| format!("{e:#}")))
+    }
+
+    /// The page the window opens on, `player` until the person went to the other one.
+    pub fn page(&self) -> &'static str {
+        let kept = self.page_file().and_then(|f| std::fs::read_to_string(f).ok());
+        PAGES.into_iter().find(|p| kept.as_deref().map(str::trim) == Some(p)).unwrap_or(PAGES[0])
+    }
+
+    /// Keep `page` for the next start.
+    pub fn keep_page(&self, page: &str) -> Result<()> {
+        ensure!(PAGES.contains(&page), "{page:?}: not a page of the window ({})", PAGES.join(", "));
+        crate::put_new(&self.page_file().context("there is no folder to keep it in")?, format!("{page}\n").as_bytes(), true)
+    }
+
+    fn page_file(&self) -> Option<PathBuf> {
+        self.file.as_ref().map(|f| f.with_file_name("gui-page.txt"))
     }
 
     fn save(&self) -> Result<()> {
@@ -193,6 +212,22 @@ pub(crate) mod tests {
         std::fs::rename(&away, &v).unwrap();
         l.pick(Layer::Vodka, None, &env).unwrap();
         assert!(l.chosen());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn the_page_is_kept() {
+        let (d, env) = world("page");
+        let open = || Launcher::open(None, None, Some(d.join("vicerpf/gui-launcher.txt")), &env).unwrap();
+        assert_eq!(open().page(), "player");
+        for p in ["files", "player", "files"] {
+            open().keep_page(p).unwrap();
+            assert_eq!(open().page(), p);
+        }
+        assert!(open().keep_page("../x").is_err());
+        assert_eq!(open().page(), "files");
+        std::fs::write(d.join("vicerpf/gui-page.txt"), "\u{0}?").unwrap();
+        assert_eq!(open().page(), "player");
         std::fs::remove_dir_all(&d).unwrap();
     }
 

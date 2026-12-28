@@ -1897,8 +1897,9 @@ reader do not settle. The code is src/fxdb.rs; `convert` writes `<entry>.json`.
   parameter table (u32 size, bytes), a block (u32 size, bytes), u32 W, W & 0xFFFFFF descriptor groups
   (u32 size and a group, or 0x80000000 and the u32 key of a shared group), and the names block (u32
   size, NUL-separated technique and pass names).
-- Technique (u32): bits 0-14 the name's offset in the names block, bit 15 a flag (a model variant
-  [guess]), bits 16-23 the first pass, bits 24-31 the pass count.
+- Technique (u32): bits 0-14 the name's offset in the names block, bits 15-23 the first pass, bits 24-31 the
+  pass count. Read so, the techniques' passes follow each other from the first to the last in every effect of
+  both files (`fxdb::tests::both_fxdb_entries_read`).
 - Pass (24 bytes): bytes 0-5 the 1-based place in the effect's stage list for VS, PS, GS, the two empty
   stages and CS (0 none); 6-8 indexes into state tables 1-3, used when byte 10 has bit 0, 1 or 2; 14-15
   the name's offset; 18-21 up to four descriptor groups (0xFF none). State tables 1-3 are rasterizer,
@@ -2806,7 +2807,7 @@ of type 0x10 takes texts of up to 14 bytes, and a longer one is refused. A text 
 UTF-8 is shown with `hex="1"`, and so is every text of the older form (type 200), whose layout is not known. XML
 from 0.9.9 shows every text, and a list of them, as hex, with the digits of all the bytes up to the next member. It
 still applies, and so does a patch that sets or expects that hex. The changed file has to read back. Hex with a bad
-length, or with a reference that is outside the file's blocks, is refused. Hex of characters that aren't UTF-8 or that
+length, with 15 bytes in place, or with a reference that is outside the file's blocks, is refused. Hex of characters that aren't UTF-8 or that
 XML can't hold goes in as it is, and stays hex.
 
 Type 66 is a u64 reference to a text of UTF-8 bytes in a block of type 0x10, with a zero after it. The low 20 bits
@@ -4006,12 +4007,19 @@ count of 69,285 here did not say what it counted).
   files of more than 4,095 streams.
 - Tag: u64 = `type << 56 | size << 28 | offset`. 0x55 data, 0x76 sound format, 0x48 music format, 0xA3
   seek table, 0x36 peaks, 0xBD markers (rare).
-- Sound format (0x76, 32 bytes): u32 samples, u32 loop start (-1: none) at +0x04, u16 rate (48000) at
-  +0x08, s16 headroom, u32 samples again at +0x0C (the sound's length; 0x02 and 0x05 below have another first count), u16 the first
-  peak at +0x1A, u8 codec at +0x1C, u8 1 at +0x1D. The u16 at +0x16 repeats the loop start (0xFFFF for
+- Sound format (0x76, 32 bytes): u32 samples over all channels, u32 loop start (-1: none) at +0x04, u16 rate (48000) at
+  +0x08, s16 headroom, u32 samples of one channel at +0x0C (the sound's length; 0x02 and 0x05 below have another first count), u16 the first
+  peak at +0x1A, u8 codec at +0x1C, u8 channels at +0x1D. In all 1,833,438 Opus sounds
+  the first count is the second times that byte, which is the channels its packets have (20,387 are stereo; the ignored test
+  `awc::tests::every_opus_sound_counts_as_we_write_it`). The u16 at +0x16 repeats the loop start (0xFFFF for
   none) in the 17 PCM sounds of vehicles.horns.awc (two with a loop start, 7011 and 3937; the others none).
 - Codec 0x0B is Opus. The data is pages of 2 KiB: u16 length and an Opus packet, repeated until a zero
-  length or a packet that does not fit (20 ms CELT fullband frames seen). The packets decode to 312
+  length or a packet that does not fit. Each packet is one 20 ms frame. Of the 237,675,619
+  packets 123,236,349 are SILK wideband (config 9 of the packet's first byte), 99,474,202 CELT fullband (31), 5,301,769 CELT
+  superwideband (27), 4,740,873 hybrid fullband (15), 4,558,669 SILK mediumband (5), 323,317 hybrid superwideband (13), 39,528
+  CELT wideband (23) and 912 SILK narrowband (1). The banks the game loads whole have only 13, 15, 27 and 31. vicerpf's encoder
+  picks the kind by the bitrate and the sound: 31 at its own bitrate, 15 or 31 in a sound made to fit a bank loaded whole
+  (13,892 sounds made again; the ignored test `awc::tests::the_opus_packets_written_are_of_the_game_s_kinds`). The packets decode to 312
   samples more than the header's count at the start (the encoder's delay) and up to a packet of padding
   at the end. No field of the file holds that delay (an Ogg Opus file's pre-skip): vicerpf writes 312
   in the OpusHead it makes and takes back only an Ogg Opus file whose pre-skip is 312, since another
@@ -4065,7 +4073,7 @@ count of 69,285 here did not say what it counted).
   the byte of +0x0D to +0x1D, which it sets to 1 when it is 0 or 0x10); where the game then picks a decoder
   by that byte was not found.
 - Seek table (0xA3) of a sound: a u32 for each page, the page's first sample, then the last packet's
-  first sample. Peaks (0x36): a u16 for each 4096 samples after the first, `floor(samples / 4096) - 1`
+  first sample, both counted over all channels (twice the sample of one channel in a stereo sound). Peaks (0x36): a u16 for each 4096 samples after the first, `floor(samples / 4096) - 1`
   of them (a sound with none has no 0x36 tag; 4 PCM sounds of three packs have it, with 13 values). For a PCM sound a value is about twice the largest
   absolute sample of the 4,096 after the first block: vicerpf's measure is within 2 of 65,535 of the
   stored 13 (equal in 8); the game's own is not known.
@@ -4114,7 +4122,8 @@ data; the two sample counts and the rate of the format header follow the file, a
 the u16 at +0x16) that the new length does not reach becomes none (0xFFFFFFFF, 0xFFFF), and the peaks
 (0x36) are measured again (none left when the length gives none: the tag stays with no bytes, as a
 header cannot lose a tag; not tried in the game). A sound of codec 0x02 or 0x05 is not replaced: only its own file, not edited, is taken. An Ogg
-Opus file's packets go into new pages with a new seek table; the format's two sample counts are updated;
+Opus file's packets go into new pages with a new seek table; the format's two sample counts are updated
+(vicerpf up to 0.17.0 wrote a stereo sound's first count and seek table at half);
 the peaks are measured again from the decoded sound. So are the loudness records (0xB2, `{u32 sample, f32
 level}`): one for each 400 ms window from every 4,800th sample that fits, `(samples - 19200) / 4800 + 1` of
 them (as 401 of 403 speech sounds in issue #14's banks have; one at 0 for a shorter sound). A level is
@@ -4179,7 +4188,7 @@ The parts follow one after the other. All numbers are little-endian:
    byte, then by the hash. An item ends where the next one starts.
 6. The same index with the u64 name64 of each name, only in types 61 and 581.
 7. List A (0x1425A03E0): u32 n, n places in the items that hold a hash of something outside the file. What it names is not known.
-8. List B, not known.
+8. List B: the places that hold the hash of a sound bank, the same hash as in the bank table (AWC, above).
 9. List C (0x145561CF0): the places that hold the number of a group, or -1. Not in type 18.
 10. The names from other files (0x1425A0630): u32 n, n of { u32 hash, u32 flags }. Not in types 18 and 25.
 11. List D: the places that hold the number of a pair of part 10. Not in types 18 and 25.
@@ -4200,10 +4209,22 @@ place is in two of them. The flags say which type the name is in. How many of th
 | 0x42 | DynamicMixer or Sounds | 345 of 345 |
 | 0x100 | Curves | 4,797 of 4,800 |
 
-The first byte of an item is its kind, and each type has its own kinds. Only the items of AudioConfig are worked out: u8 the kind,
+The first byte of an item is its kind, and each type has its own kinds. The items of AudioConfig are worked out: u8 the kind,
 u24 where its name starts in the name table, u32 flags, and the value at +0x08. Kind 0 is a whole number, 1 one without a sign, 2 a
 float (12 bytes each), 3 a text (72 bytes), 7 a list of { u32 hash, u32 value } after its u32 count, 8 a slot for sounds (44 bytes).
-What the fields of the other types mean is not known.
+Of the other types these are known:
+
+- **A sound bank** (list B). In Speech only kind 2 has one, and 63,911 of its 64,624 places hold a bank of the package. In Sounds
+  32,930 of 64,121 do, in kinds 12, 13, 16, 21, 32, 69 and 70. The other hashes fit no bank whose name is in the list. In Sounds the
+  u32 after it is the sound: its low 29 bits are the sound's id in that bank (32,891 of the 32,930).
+- **One sound of a bank** (Sounds, kind 12, 52,990 items). With a 0 at +1 the bank is at +2. With another byte there, settings come
+  first, and how they are laid out is not known. Then: u32 bank, u32 sound, u16 0, u8 n, n of u32 the number of a pair. 11 items have
+  -1 as the bank and 0 as the sound, and are not in list B. 3 have a few zero bytes after the end.
+- **A set of sounds** (Sounds, kind 49, 12,718 items): u8 49, u32 0xAAAAAAAA, u16 n at +5, then n of { u32 the joaat of a name, u32
+  the number of the sound's pair, u32 the number of a group or -1 }. They are sorted by the hash, and 4 sets have a name twice.
+  54,760 sounds are in them, 22,418 with a group. It gives each sound of the set its short name, like `reload` or `land`.
+
+What the rest of the fields mean is not known.
 
 The game reads parts 3 and 10 by their counts, so both can grow. It keeps a pair's number in 20 bits. Many items share a pair or a
 group: in the biggest GameObjects file 450,138 places use 112,077 pairs, 22,188 of them more than once. So another name for one item

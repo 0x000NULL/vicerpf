@@ -179,7 +179,26 @@ requests, not other programs of the same user. `--serve` only serves it, for any
 new change then, finishes the one it is making to the installed mods (for up to 15 minutes, then it stops it), removes its
 temporary files and exits.
 
-The window asks once which launcher you play with: VIctory, larp, darner or VODKA. It asks in the Changes panel, and
+At the top left you pick the page: **Player** or **Files**. The window opens on Player the first time, and after that on
+the page you were on last. **Files** has the tree, the search and the previews. **Player** has one list of the mods in your mods folder, each
+with a switch:
+
+- Archive mods, which vicerpf installed. The switch does what `mod off` and `mod on` do (below), and **Uninstall** what
+  `mod uninstall` does. You press Uninstall twice.
+- `.asi` files. Off renames the file to `<name>.asi.off`, which ViceHook doesn't load. A file that ends in
+  `.asi.disabled` shows as off too. ViceMenu and Kerosene use the same keys, so turning one on turns the other off. Loaders
+  that only run other mods, such as ViceLua, are not in the list.
+- Lua mods of ViceLua, the folders in `scripts` with a `main.lua`. The switch writes to `ViceMenu.ini`, the same as the
+  switch under Mods in ViceMenu. Luau, JavaScript and .NET mods are not in the list.
+
+Only archive mods have an Uninstall button. To remove an `.asi` mod, delete its file from the mods folder. To remove a Lua
+mod, delete its folder in `scripts`. The page names the mods folder under the list.
+
+Close the game first. While a launcher or the game is open on the PC, the switches, **Uninstall** and **Install a mod...** on this page change nothing and say
+which program is open. A mod that ViceHook left
+out after a crash shows as off, and you turn it on again in ViceMenu, under Mods. **Install a mod...** takes a mod's `.zip`, and so does dropping one on the page.
+
+The window asks once which launcher you play with: VIctory, larp, darner or VODKA. It asks on the Player page and in the Changes panel, and
 at the latest before Build and install, Live or the mod loader's buttons put anything into a mods folder. Those wait
 until you pick. Until then the list under Installed mods is of VIctory's folder. If there are mods in it already, the
 order buttons, Uninstall and Redeploy work on that folder. If there are none, and no archive is left from an earlier change, Redeploy does nothing. The pick is kept in `gui-launcher.txt` beside the name list, and Change under Installed mods
@@ -477,9 +496,14 @@ What it writes depends on what the entry holds:
   each and the numbers of its `values` in the graph. For reading only.
 - Audio settings (`.dat<number>.rel` in `core.metadata.rpf` and the packs' `*.metadata.rpf`) go to `<entry>.json`: which sound plays
   when, how loud, and in what mix. Each of the `items` has its `name`, its `kind`, what it `uses` from other files, the `groups` it
-  names and its bytes as `data`. The numbers and texts of the audio config have a `value` too. The two `.nametable` files go to a list of the
-  names of the audio config's items, in their order. What the bytes of the other items mean is not known. `mod pack`
-  takes an edited one back.
+  names and its bytes as `data`. An item of the Sounds and Speech files that plays from a sound pack has it in `banks`: the `bank`
+  `core.resident/hud` is `hud.awc` in `core.resident.rpf`, and in Sounds the `sound` is the 8 digits in the name of that sound's
+  file. So a search for both finds what plays a sound. A bank whose name isn't in the name list shows as a hash, and
+  `unnamed` says which `file` of the game it most likely is, going by the sounds that are played from it. That list is for
+  reading only. The numbers and texts of the audio config have a `value` too. The two `.nametable` files go to a list of
+  the names of the audio config's items, in their order. What most bytes of the other items mean is not known. `mod pack`
+  takes an edited one back. When one mod changes an item's `sound` and another changes the same bytes in `data`, the
+  `sound` is what goes in.
 - Small tables go to `<entry>.json`: which textures stand for which (`globalduplicates.ztdup`), the shader presets
   (`.spsdb`), how much of its picture a far away plant fills (`imposterextents.dat`), and the two `.zdatb` files. One of those
   has the names of car parts. The other has the 4,456 rows the story keeps of its shops, activities, events and secrets, each with
@@ -845,9 +869,14 @@ UTF-8. A refusal names the file and says what to give instead.
   added, another material, another skeleton or a moved bone is refused, and the message says what to do.
   Keep the number and the order of a mesh's UV maps, or only the first: a file with one of the others gone is refused.
   Not written: bone numbers and weights, tangents, colours, a UV set the entry does not have, a set that
-  holds packed bits and no coordinates (`TEXCOORD_5` of the cars checked), the lower
-  levels of detail and a fragment's collision, so a part with a normal map may light wrongly where you
-  changed its UVs. A changed normal turns the tangent with it in a model that keeps both in one word (most props).
+  holds packed bits and no coordinates (`TEXCOORD_5` of the cars checked) and a fragment's collision, so a
+  part with a normal map may light wrongly where you changed its UVs. A changed normal turns the tangent with it
+  in a model that keeps both in one word (most props).
+  The lower levels of detail in the same entry, which the game draws from farther away, are not in the glb. They
+  follow your edit by themselves, each vertex with the closest spot of the nearest level. A level that would come
+  out as another shape stays the game's own, and a note says which one. This was not tried in the game yet.
+  Other entries of the same thing (`_hi`, `_mid`, `_batchlod`) don't follow: edit each one.
+  `mod check` and `mod pack` name the ones in the same archive that your mod leaves out.
   A skinned mesh (one that follows bones) takes its vertices, not its object's matrix, as glTF says. A meshlet's radius grows by what its vertices moved; its centre and cone are not known,
   so a part pulled far out may be culled early at the screen's edge. Textures stay: use `<entry>.ztd/<texture>.png`.
   A vehicle's wheels in the same glb are other entries and are skipped.
@@ -857,8 +886,11 @@ UTF-8. A refusal names the file and says what to give instead.
   of your model, where the triangles left over fold away. A corner with no normal (an OBJ without `vn`) gets its
   triangle's face normal. The donor needs at least as many free triangles as
   your model has (it says how many it can give). Copy the packed entry under a new name and give it an
-  archetype to make a new prop (see `mod pack --loose` under Mods). Limits: the collision stays the donor's, far away
-  the donor's lower levels of detail still show, and a model with hollows can show a folded triangle.
+  archetype to make a new prop (see `mod pack --loose` under Mods). When the glb goes back in, the lower levels of
+  detail in the same entry get your model too. One with room for fewer triangles gets a simpler version of it, at
+  most 3% of its size away. This was not tried in the game yet. Limits: the collision stays the donor's, a model with hollows can
+  show a folded triangle, and a lower level stays the donor's where it has no part with the material your model is
+  on, or no room for a version that still looks like your model. `mod pack` says in a note which level that is and why. Another donor can help.
   If a file is at `-o` already, `fit` leaves it as it is and exits 1. `--overwrite` writes over it.
 - `<entry>.glb`, an animation clip (`.zcd`) or dictionary (`.zad`, not tried in the game yet): the glTF
   animation named after the clip (as `convert --clip` adds it to a ped's glb), and `2#<clip>` and so on if it
@@ -910,6 +942,8 @@ UTF-8. A refusal names the file and says what to give instead.
   - The `value` of an audio config item. A text can have up to 63 bytes.
   - The `name` in `uses`, so an item plays or uses another one. It has to be of the type that `in` says. vicerpf does not check
     that it exists.
+  - The `bank` and the `sound` in `banks`, so an item plays another sound. For one you added as `new_<name>.wav`, write
+    `<name>`. vicerpf does not check that they exist.
   - The names in one of the `groups` at the end. Every item with that group's number changes with it.
   - The `group` number of an item. To give one item a group of its own, add a list at the end of `groups` and use its number. The first
     one is 0. A group can have as many names as the longest one of the file.
@@ -946,12 +980,16 @@ UTF-8. A refusal names the file and says what to give instead.
   Measuring the peaks again (since 0.5.0) is the fix. The loudness records do not decide whether a line is heard,
   for scripted speech under Darner nor for Jason's ambient speech under larp, where a replaced line played at its
   own level with every record set to -100 dB (the sixty-second launch in [TEST-LOG.md](TEST-LOG.md)); they are written again anyway.
-  `convert --wav` writes Opus sounds as 16-bit WAV at 48 kHz (pre-skip left out). On the real package the
+  `convert --wav` writes Opus sounds as 16-bit WAV at 48 kHz (pre-skip left out). A WAV with the same samples as that one
+  gives the sound's own packets back, so an unedited one changes nothing. On the real package the
   pause menu's music pack decodes, and a stream replaced from a 3 s WAV tone reads back 3.02 s long at the
   tone's loudness (`a_game_sound_is_replaced_from_a_wav`).
 - A new sound in a pack: `<entry>/new_<name>.<ext>`, any of the sound files above. Only in a streamed pack:
   a pack the game loads whole (746 of the 5,125, listed in its audio metadata) must keep its size, so a mod that
-  changes it, by a new sound or one that takes more or fewer bytes, is refused with that reason (FORMAT.md, AWC sounds). Its stream's id is the
+  changes it, by a new sound or a longer one, is refused with that reason (FORMAT.md, AWC sounds). To replace a sound in
+  one, give a `.wav`, `.ogg`, `.flac` or `.mp3` that is as long as the old sound or shorter. vicerpf puts silence after a shorter
+  one, cuts less than 20 ms off one that is that much longer, and encodes it at the bitrate that fills the 2 KiB pages of the old one, so the pack keeps its size. A sound that is longer by more is refused. An `.opus` goes in as it is, and is
+  refused when its pages are more or fewer. Not tried in the game yet. Its stream's id is the
   joaat of the name in 29 bits, as the pack's ids are, or the name itself when it is 8 hex digits
   (`new_0f59ec87.wav`). The new stream is a copy of the pack's first Opus sound (or PCM one, when it has
   no Opus sound) with the file's sound in it, and goes where its id sorts: all 71,676 packs of the
@@ -961,7 +999,7 @@ UTF-8. A refusal names the file and says what to give instead.
   the pack has is refused, and so is a pack with no Opus or PCM sound (the music packs, and banks of
   codec 0x02 or 0x05). On the real package two sounds added to a prop's pack of 117 read back as the
   tone, and the 117 keep theirs (`a_sound_is_added_to_a_game_bank`). The game finds a sound through the
-  sound metadata, so a new one plays only once something there names it.
+  sound metadata, so a new one plays only once something there names it: `banks` in the JSON of the audio settings, below.
 - `<entry>.opus`, or `<entry>/<NNN_hash>.opus` for one sound of a pack: Ogg Opus, mono or stereo as the
   sound was (`ffmpeg -i in.wav -c:a libopus -frame_duration 20 out.opus`). An AWC stream has no place
   for the Opus pre-skip and is read with libopus's 312 samples, so a file of another pre-skip (libopus's
@@ -1949,9 +1987,10 @@ vicerpf gta5 addon-map "C:\Mods\my place" --game "C:\Games\GTA6" --name my_place
   more than 50 m past its models.
 - The last lines have a spot to go to, in whole metres: open floor of the map near its largest room, with nothing of
   the map above it. Without such floor it is on the mod's ground, which can be plain grey. When only a roof is open,
-  it is on the roof. There is no line when the command finds no such spot. With `--json` it is `go`, three numbers or
+  it is on the roof. There is no line when the command finds no such spot. On a map too large to look for its
+  rooms, only the four parts of 100 m by 100 m that show the most are looked at. With `--json` it is `go`, three numbers or
   null, and `lamps_in_rooms` says how many of the `lamps` are not at a light of the mod. The spot was tried in the
-  game with two houses. Both times the player stood outside, by the house.
+  game with two houses, not on a map that large. Both times the player stood outside, by the house.
 - With `--json`, `refuse` lists each reason the window would not add the map. Every one has a `why` and the `text`:
   `unreadable` and `not_near` have the `file` that is left out, `too_far` has the `file` and how many metres it is
   `past` the models, `bare_floor` has the `models`, each with its `name`, `all` its square metres of floor and how
@@ -2432,6 +2471,8 @@ vicerpf mod install D:\Games\GTA6 mymod     # into VIctory's mods folder (--laye
 vicerpf mod install D:\Games\GTA6 mymod.zip # the same from a zip
 vicerpf mod list    --game D:\Games\GTA6    # load order; entries changed by more than one
 vicerpf mod order   D:\Games\GTA6 my-mod 1  # 1 = first, lowest priority
+vicerpf mod off     D:\Games\GTA6 my-mod    # out of the game, but its files are kept
+vicerpf mod on      D:\Games\GTA6 my-mod    # back in, at its old place in the load order
 vicerpf mod uninstall D:\Games\GTA6 my-mod
 vicerpf mod redeploy  D:\Games\GTA6         # after a game update
 ```
@@ -2449,6 +2490,13 @@ An install that would break one of these is refused, and the message names both 
 other-labels conflict"). A new mod goes after the mods it loads after, even when its `order` asks for an
 earlier place. `mod uninstall` won't remove a mod another one requires, and `mod order` won't move a mod to
 the wrong side of one it names.
+
+`mod off` rebuilds the archives without that mod, and `mod on` rebuilds them with it. While it is off, its files are in
+`<mods>\vicerpf\off\<name>`, and a pack that came with it (peds, a converted map) is there too. `mod list` shows it with
+`off` in place of a number. Two mods whose packs have the same place can both be installed when only one of them is on.
+`mod off` won't turn off a mod that another one requires, and `mod on` won't turn on a mod while one it requires is off. If either fails, nothing
+has changed. `mod uninstall` takes out a mod that is off too, and installing a new version of it turns it on. vicerpf 0.17.0 and older don't know a mod that is
+off: they don't list it, but they leave its files alone.
 
 `vicerpf mod zip <mod folder>` writes the folder as one zip, `<name>-<version>.zip`, with the manifest at its
 top, to share it. `mod install` takes that zip. A zip of that name that is there is replaced.
