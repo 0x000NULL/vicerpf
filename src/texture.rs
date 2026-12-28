@@ -390,13 +390,18 @@ pub fn read_png(bytes: &[u8]) -> Result<Image> {
     Ok(Image { width: w, height: h, kind, px })
 }
 
+/// The sRGB formats with an alpha, without BC1 (`black_under_clear`).
+fn srgb_with_alpha(dxgi: u32) -> bool {
+    matches!(dxgi, 29 | 75 | 78 | 91 | 99)
+}
+
 /// Whether the mips of `img`, a texture's level 0 in DXGI format `dxgi`, are made with its colour weighted by alpha:
 /// a cutout (a leaf, a fence) whose see-through pixels were left black, which a plain average mixes into its edge.
 /// The format is sRGB with an alpha (not BC1, whose clear pixels always read as black), at least 1 in 1,000 pixels
 /// are clear (alpha under 16), and at least 99% of those are near black (R, G and B under 10). The game's own mips are
 /// plain averages, and its sRGB textures can hold a mask in the alpha, so everything else stays one.
 fn black_under_clear(dxgi: u32, img: &Image) -> bool {
-    if !matches!(dxgi, 29 | 75 | 78 | 91 | 99) || img.kind == Px::Grey16 {
+    if !srgb_with_alpha(dxgi) || img.kind == Px::Grey16 {
         return false;
     }
     let (ch, size) = img.kind.shape();
@@ -837,7 +842,7 @@ pub fn replace_dds(entry: &mut [u8], t: &Texture, levels: &[Vec<u8>]) -> Result<
                         Some(m) => m,
                         None => {
                             let last = decode(t.format.dxgi, (t.width >> (i - 1)).max(1), (t.height >> (i - 1)).max(1), &levels[i - 1])?;
-                            let by_alpha = if i == 1 { black_under_clear(t.format.dxgi, &last) } else { black_under_clear(t.format.dxgi, &pixels(t, &levels[0])?) };
+                            let by_alpha = if i == 1 { black_under_clear(t.format.dxgi, &last) } else { srgb_with_alpha(t.format.dxgi) && black_under_clear(t.format.dxgi, &pixels(t, &levels[0])?) };
                             (last, by_alpha)
                         }
                     };
