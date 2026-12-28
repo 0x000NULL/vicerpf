@@ -77,6 +77,7 @@ mod pedpicture;
 mod pedwrite;
 mod place;
 mod plainground;
+mod plugins;
 mod psin;
 mod pso;
 mod raytrace;
@@ -1112,6 +1113,22 @@ enum ModCmd {
         #[arg(long)]
         mods: Option<PathBuf>,
     },
+    /// Turn an installed mod off: the game starts without it, and vicerpf keeps its files
+    Off {
+        /// The game folder
+        game: PathBuf,
+        name: String,
+        #[arg(long)]
+        mods: Option<PathBuf>,
+    },
+    /// Turn a mod on again that is off, in the place it had in the load order
+    On {
+        /// The game folder
+        game: PathBuf,
+        name: String,
+        #[arg(long)]
+        mods: Option<PathBuf>,
+    },
     /// The installed mods in load order (later ones win), and the entries more than one changes
     List {
         #[arg(long)]
@@ -1663,7 +1680,7 @@ fn run(cli: Cli) -> Result<()> {
     let start = match &cli.cmd {
         Cmd::Info { path } | Cmd::Toc { path } | Cmd::Script { path, .. } | Cmd::Convert { path, .. } | Cmd::Ls { path, .. } | Cmd::Cat { path, .. } | Cmd::Extract { path, .. } => split(path)?.0,
         Cmd::Catalog { dir, .. } | Cmd::Map { dir, .. } | Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Refs { dir, .. } | Cmd::RefsNative { dir, .. } | Cmd::Search { dir, .. } | Cmd::Gui { dir, .. } | Cmd::Mount { dir, .. } | Cmd::Mcp { dir, .. } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Textures { dir } | NamesCmd::Stats { dir, .. } } => dir.clone(),
-        Cmd::Mod { cmd: ModCmd::Pack { game, .. } | ModCmd::Install { game, .. } | ModCmd::Uninstall { game, .. } | ModCmd::Order { game, .. } | ModCmd::Redeploy { game, .. } | ModCmd::Check { game, .. } | ModCmd::Reads { game, .. } | ModCmd::Live { game, .. } } => game.clone(),
+        Cmd::Mod { cmd: ModCmd::Pack { game, .. } | ModCmd::Install { game, .. } | ModCmd::Uninstall { game, .. } | ModCmd::Off { game, .. } | ModCmd::On { game, .. } | ModCmd::Order { game, .. } | ModCmd::Redeploy { game, .. } | ModCmd::Check { game, .. } | ModCmd::Reads { game, .. } | ModCmd::Live { game, .. } } => game.clone(),
         Cmd::Gta5 { cmd: Gta5Cmd::Prop { game, .. } } => game.clone(),
         Cmd::Lang { cmd: LangCmd::Export { game, .. } | LangCmd::Import { game, .. } } => game.clone(),
         Cmd::Car { cmd: CarCmd::Copy { game, .. } } | Cmd::Gta5 { cmd: Gta5Cmd::Addon { game, .. } | Gta5Cmd::AddonPed { game, .. } | Gta5Cmd::AddonMap { game, .. } } => game.clone(),
@@ -1876,6 +1893,8 @@ fn run(cli: Cli) -> Result<()> {
             Ok(())
         }
         Cmd::Mod { cmd: ModCmd::Install { game, src, mods, force } } => mods::install_from(&ctx, &game, &mods_root(&mods)?, &src, force).map(drop),
+        Cmd::Mod { cmd: ModCmd::Off { game, name, mods } } => newped::turn_off(&ctx, &game, &mods_root(&mods)?, &name).map(drop),
+        Cmd::Mod { cmd: ModCmd::On { game, name, mods } } => newped::turn_on(&ctx, &game, &mods_root(&mods)?, &name).map(drop),
         Cmd::Mod { cmd: ModCmd::Uninstall { game, name, mods } } => mods::uninstall(&ctx, &game, &mods_root(&mods)?, &name).map(drop),
         Cmd::Mod { cmd: ModCmd::Order { game, name, position, mods } } => mods::order(&ctx, &game, &mods_root(&mods)?, &name, position).map(drop),
         Cmd::Mod { cmd: ModCmd::Redeploy { game, mods } } => mods::redeploy(&ctx, &game, &mods_root(&mods)?),

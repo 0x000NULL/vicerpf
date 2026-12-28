@@ -1269,26 +1269,73 @@ fn take_out_mod(ctx: &Ctx, game: &Path, root: &Path, w: &WithPeds) -> Result<()>
     uninstall(ctx, game, root, &w.name).map(drop)
 }
 
-/// `mods::uninstall`, and the pack that came with the mod goes too: peds and converted maps have one. When it fails, both stay.
-pub(crate) fn uninstall(ctx: &Ctx, game: &Path, root: &Path, name: &str) -> Result<Vec<String>> {
-    let out = || crate::mods::uninstall(ctx, game, root, name);
+/// The places in a mods folder that the pack which came with a mod may have: peds and converted maps have one.
+const PLACES: [&str; 2] = ["rpf/pack/q/q.rpf", crate::mapmod::IN_MODS];
+
+/// The pack in the mods folder `root` that came with the installed mod `name`, and its place there. One that somebody else put
+/// there is not it.
+fn came_with(root: &Path, name: &str) -> Result<Option<(PathBuf, &'static str)>> {
     let mods = crate::mods::manifests(root)?;
-    let hash = mods.iter().find(|m| m["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name))).and_then(|m| m["pack"].as_str());
-    // a pack that somebody else put there stays
-    let is_its = |p: &PathBuf| anyhow::Ok(p.is_file() && hash == Some(sha256(&std::fs::read(p).with_context(|| format!("reading {}", p.display()))?).as_str()));
-    let mut pack = None;
-    for p in [in_mods(root), root.join(crate::mapmod::IN_MODS)] {
-        if hash.is_some() && is_its(&p)? {
-            pack = Some(p);
+    let Some(hash) = mods.iter().find(|m| m["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name))).and_then(|m| m["pack"].as_str()) else { return Ok(None) };
+    for at in PLACES {
+        let p = root.join(at);
+        if p.is_file() && hash_of(&p)? == hash {
+            return Ok(Some((p, at)));
         }
     }
-    let Some(pack) = pack else { return out() };
-    let mut notes = Vec::new();
-    away(&pack, || out().map(|n| notes = n))?;
-    // only empty folders go, the deepest first
+    Ok(None)
+}
+
+fn hash_of(p: &Path) -> Result<String> {
+    Ok(sha256(&std::fs::read(p).with_context(|| format!("reading {}", p.display()))?))
+}
+
+/// Removes the folders that held `pack` when they are empty, the deepest first.
+fn no_empty_folders(pack: &Path) {
     for d in pack.ancestors().skip(1).take(2) {
         let _ = std::fs::remove_dir(d);
     }
+}
+
+/// `mods::off::turn_off`, and the pack that came with the mod is kept with it until the mod is on again.
+pub(crate) fn turn_off(ctx: &Ctx, game: &Path, root: &Path, name: &str) -> Result<Vec<String>> {
+    let pack = came_with(root, name)?;
+    let mut notes = crate::mods::off::turn_off(ctx, game, root, name, pack.as_ref().map(|(p, at)| (p.as_path(), *at)))?;
+    // last: without its mod the game does not look for it, and the mod without its pack would not work
+    if let Some((p, _)) = pack {
+        if crate::mods::patiently(|| std::fs::remove_file(&p)).is_err() {
+            notes.push(format!("{} was only for {name} and is still there: close the program that has it open, then delete it", p.display()));
+        }
+        no_empty_folders(&p);
+    }
+    Ok(notes)
+}
+
+/// `mods::off::turn_on`, and the pack that came with the mod goes back in its place. When it fails, both stay off.
+pub(crate) fn turn_on(ctx: &Ctx, game: &Path, root: &Path, name: &str) -> Result<Vec<String>> {
+    let on = || crate::mods::off::turn_on(ctx, game, root, name);
+    let Some((pack, at)) = crate::mods::off::pack_of(root, name)? else { return on() };
+    ensure!(PLACES.contains(&at.as_str()), "{name} stays off: its pack has no place at {at}. Install the mod again");
+    let to = root.join(at);
+    if to.exists() && hash_of(&to)? != hash_of(&pack)? {
+        let whose = crate::mods::manifests(root)?.iter().filter_map(|m| m["name"].as_str()).find(|n| came_with(root, n).is_ok_and(|p| p.is_some_and(|p| p.0 == to))).map(str::to_string);
+        match whose {
+            Some(o) => bail!("{name} stays off: {o} has its pack in the same place, so only one of them can be on. Turn {o} off first"),
+            None => bail!("{name} stays off: {} is there and is not from an installed mod. Move it away first", to.display()),
+        }
+    }
+    let mut notes = Vec::new();
+    with_pack(&pack, &to, || on().map(|n| notes = n))?;
+    Ok(notes)
+}
+
+/// `mods::uninstall`, and the pack that came with the mod goes too. When it fails, both stay.
+pub(crate) fn uninstall(ctx: &Ctx, game: &Path, root: &Path, name: &str) -> Result<Vec<String>> {
+    let out = || crate::mods::uninstall(ctx, game, root, name);
+    let Some((pack, _)) = came_with(root, name)? else { return out() };
+    let mut notes = Vec::new();
+    away(&pack, || out().map(|n| notes = n))?;
+    no_empty_folders(&pack);
     Ok(notes)
 }
 
@@ -1641,6 +1688,41 @@ mod tests {
         let leaves = |peds: &[&str], leaves| may_go_in("peds", peds, &there("peds", &["one", "two"]), file("1"), leaves);
         assert!(leaves(&["one"], Some("two")).is_ok());
         assert!(leaves(&["one"], Some("one")).is_err() && leaves(&[], Some("two")).is_err(), "only that one");
+    }
+
+    /// The pack that came with a mod goes off and on with it. One that somebody else put there stays, and keeps the mod off.
+    #[test]
+    fn the_pack_goes_off_and_on_with_its_mod() {
+        use crate::mods::tests::{a_mod, game, snapshot};
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-offpack-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (g, root) = (game(&ctx, &dir), dir.join("mods"));
+        for (at, name, file) in [(PLACES[0], "peds", "a.rpf/hello.txt"), (PLACES[1], "house", "a.rpf/w.xml")] {
+            let to = root.join(at);
+            let made = a_mod(&dir, name, &[(file, b"<x/>")]);
+            let mut m: serde_json::Value = serde_json::from_slice(&std::fs::read(made.join("vicerpf-mod.json")).unwrap()).unwrap();
+            m["pack"] = sha256(name.as_bytes()).into();
+            std::fs::write(made.join("vicerpf-mod.json"), m.to_string()).unwrap();
+            crate::mods::install_from(&ctx, &g, &root, &made, false).unwrap();
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            std::fs::write(&to, name).unwrap();
+            let was = snapshot(&root);
+            turn_off(&ctx, &g, &root, name).unwrap();
+            assert!(!to.exists() && !to.parent().unwrap().exists(), "{at}");
+            turn_on(&ctx, &g, &root, name).unwrap();
+            assert!(snapshot(&root) == was, "{at}");
+            turn_off(&ctx, &g, &root, name).unwrap();
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            std::fs::write(&to, b"by hand").unwrap();
+            let e = turn_on(&ctx, &g, &root, name).unwrap_err().to_string();
+            assert!(e.contains("stays off") && e.contains("is not from an installed mod"), "{e}");
+            assert_eq!(std::fs::read(&to).unwrap(), b"by hand");
+            std::fs::remove_file(&to).unwrap();
+            turn_on(&ctx, &g, &root, name).unwrap();
+            assert!(snapshot(&root) == was, "{at}, again");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A folder of peds goes in a mods folder and an upgrade takes its place. One that fails leaves all as it was, and so does
