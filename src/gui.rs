@@ -2248,7 +2248,7 @@ mod tests {
         let langs = languages(None);
         let en = langs["en"]["texts"].as_object().unwrap();
         // the native app (whose texts these are), the window's page, and the server for what it sends to be shown (why a pack has no name)
-        let page = concat!(include_str!("../app/src/main.rs"), include_str!("../app/src/browse.rs"), include_str!("../app/src/map.rs"), include_str!("../app/src/sound.rs"), include_str!("../app/src/changes.rs"), include_str!("../app/src/tools.rs"), include_str!("../app/src/model.rs"), include_str!("../app/src/world.rs"), include_str!("gui.rs"), include_str!("gui.html"));
+        let page = concat!(include_str!("../app/src/main.rs"), include_str!("../app/src/browse.rs"), include_str!("../app/src/map.rs"), include_str!("../app/src/sound.rs"), include_str!("../app/src/changes.rs"), include_str!("../app/src/names.rs"), include_str!("../app/src/tools.rs"), include_str!("../app/src/model.rs"), include_str!("../app/src/world.rs"), include_str!("gui.rs"), include_str!("gui.html"));
         for k in en.keys().filter(|k| !k.contains('{') && *k != "machine-made") {
             let forms = [k.clone(), k.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"), k.replace('\'', "\\'"), k.replace('"', "\\\"")];
             assert!(forms.iter().any(|f| page.contains(f.as_str())), "the page does not show {k:?}");

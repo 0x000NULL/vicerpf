@@ -150,7 +150,7 @@ pub struct BrowseView {
     rx: Receiver<(u64, Got)>,
     /// counts the entries chosen: a reply for an earlier one is dropped
     gen: u64,
-    busy: usize,
+    pub busy: usize,
 }
 
 impl Default for BrowseView {
@@ -379,8 +379,9 @@ impl BrowseView {
     /// The staged files of the open entry changed: it is read again. Text that was typed and not staged stays, and the note says so.
     fn read_again(&mut self, b: &Backend, t: &Texts) {
         let note = self.note.take();
+        let typed = self.typed();
         let Some(e) = &self.entry else { return };
-        if e.xml.as_ref().is_some_and(|x| x.dirty) || e.table.as_ref().is_some_and(|x| x.dirty) {
+        if typed {
             let why = t.t("The staged file changed. Your typed text is still here, but staging it puts back the version it was made from. Choose the entry again to start from the new one.");
             self.note = Some(Ok(match note {
                 Some(Ok(n)) => format!("{n}. {why}"),
@@ -392,6 +393,17 @@ impl BrowseView {
         self.select(b, path);
         self.note = note;
         self.entry.as_mut().unwrap().pane = pane;
+    }
+
+    /// Text was typed into the open entry and not staged.
+    pub fn typed(&self) -> bool {
+        self.entry.as_ref().is_some_and(|e| e.xml.as_ref().is_some_and(|x| x.dirty) || e.table.as_ref().is_some_and(|x| x.dirty))
+    }
+
+    /// Nothing is on its way: no staged file and no saved one, also when another tab is shown.
+    pub fn idle(&mut self, ctx: &egui::Context, b: &Backend, t: &Texts) -> bool {
+        self.replies(ctx, b, t);
+        self.busy == 0
     }
 
     pub fn select(&mut self, b: &Backend, path: String) {
@@ -996,6 +1008,7 @@ mod tests {
         let type_it = |v: &mut BrowseView| {
             let x = v.entry.as_mut().unwrap().xml.as_mut().unwrap();
             (x.text, x.dirty) = ("<typed/>".into(), true);
+            assert!(v.typed());
         };
         type_it(&mut v);
         v.stage(&b, ".xml".into(), true, || Ok(b"<dropped/>".to_vec()));

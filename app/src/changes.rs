@@ -526,6 +526,11 @@ impl ChangesView {
         });
     }
 
+    /// New names are in: the staged files have other names now.
+    pub fn names_shown(&mut self) {
+        self.last_ui = None;
+    }
+
     /// Another tab is shown: the question is over, and what waited for it is not done later.
     pub fn left(&mut self) {
         (self.asking, self.waiting) = (false, None);

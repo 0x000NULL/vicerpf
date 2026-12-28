@@ -19,6 +19,7 @@ mod changes;
 mod fonts;
 mod map;
 mod model;
+mod names;
 mod sound;
 mod tools;
 mod weekone;
@@ -68,9 +69,7 @@ struct App {
     goto: Option<String>,
     /// the game folder was kept for the next start
     saved: bool,
-    /// the name list's size, once asked (0: none yet); a build was started from the first-run banner
-    names: Option<u64>,
-    names_started: bool,
+    names: names::NamesLine,
 }
 
 impl App {
@@ -79,6 +78,10 @@ impl App {
         if let Some(r) = &cc.wgpu_render_state {
             let _ = map::WINDOW_FORMAT.set(r.target_format);
         }
+        App::start(game)
+    }
+
+    fn start(game: Option<PathBuf>) -> App {
         let mut app = App { game: game.as_ref().map(|g| g.display().to_string()).unwrap_or_default(), backend: None, tab: match std::env::var("VICERPF_APP_TAB").as_deref() {
                 Ok("sound") => Tab::Sound,
                 Ok("map") => Tab::Map,
@@ -86,7 +89,7 @@ impl App {
                 Ok("tools") => Tab::Tools,
                 Ok("world") => Tab::World,
                 _ => Tab::Browse,
-            }, texts: Texts::default(), langs: Vec::new(), lang: "en".into(), browse: Default::default(), sound: Default::default(), map: Default::default(), changes: Default::default(), tools: Default::default(), world: Default::default(), goto: std::env::var("VICERPF_APP_OPEN").ok(), saved: false, names: None, names_started: false };
+            }, texts: Texts::default(), langs: Vec::new(), lang: "en".into(), browse: Default::default(), sound: Default::default(), map: Default::default(), changes: Default::default(), tools: Default::default(), world: Default::default(), goto: std::env::var("VICERPF_APP_OPEN").ok(), saved: false, names: Default::default() };
         if let Some(g) = game {
             app.backend = Some(Backend::start(&g));
         }
@@ -124,6 +127,12 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.draw(ui);
+    }
+}
+
+impl App {
+    fn draw(&mut self, ui: &mut egui::Ui) {
         let state = self.backend.as_ref().map(Backend::state);
         match state {
             None => {
@@ -184,33 +193,12 @@ impl eframe::App for App {
             self.set_lang(ui.ctx(), &code);
         }
         let b = self.backend.as_ref().unwrap();
-        if self.names.is_none() {
-            self.names = Some(b.json("/api/names").ok().and_then(|v| v["n"].as_u64()).unwrap_or(1));
-        }
-        // the first run: no name list yet. It is built in the background, and the download only when asked for
-        if self.names == Some(0) {
-            egui::Panel::top("names").show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if self.names_started {
-                        ui.label(self.texts.t("The name list is being built (see Tools). Start the app again when it is done."));
-                        return;
-                    }
-                    ui.label(self.texts.t("No name list yet, so entries show as hashes. Build it now (in the background)?"));
-                    for (kind, label, tip) in [
-                        ("names-build-offline", "Build it from the game's files", "Names found in the game's own files. Nothing is downloaded."),
-                        ("names-build", "Build it and add ViceViewerVI's list", "Also downloads ViceViewerVI's public name list from GitHub, for more names."),
-                    ] {
-                        if ui.button(self.texts.t(label)).on_hover_text(self.texts.t(tip)).clicked() {
-                            match b.post(&format!("/api/job?kind={kind}")) {
-                                Ok(_) => self.names_started = true,
-                                Err(e) => {
-                                    ui.colored_label(egui::Color32::LIGHT_RED, e);
-                                }
-                            }
-                        }
-                    }
-                });
-            });
+        let idle = self.browse.idle(ui.ctx(), b, &self.texts);
+        if self.names.ui(ui, b, &self.texts, self.browse.typed(), idle) {
+            // new names are in, and with them other paths: what was read with the old ones is read again
+            (self.browse, self.sound, self.map) = Default::default();
+            self.changes.names_shown();
+            self.tools.names_shown();
         }
         // a zip is a mod wherever it is dropped, also on an entry: no other tab gets to see that drop
         if let Some(files) = dropped_zips(ui.ctx()) {
@@ -228,6 +216,10 @@ impl eframe::App for App {
         if let Some(p) = self.goto.take() {
             self.browse.select(b, p);
             self.tab = Tab::Browse;
+        }
+        if self.names.showing() {
+            egui::CentralPanel::default().show(ui, |ui| ui.spinner());
+            return;
         }
         egui::CentralPanel::default().show(ui, |ui| match self.tab {
             Tab::Browse => self.browse.ui(ui, b, &self.texts),

@@ -251,7 +251,8 @@ draws. If you close the app while the installed mods change, vicerpf finishes th
 **First run.** Started with no folder, it asks for the game folder (**Browse…** picks it) and keeps it for the next
 start (`app.json` in the vicerpf data folder). With no name list yet, it offers to build one in the background: from
 the game's files only, or with ViceViewerVI's public list added, which is a download from GitHub and only happens
-when that button is clicked. On Windows neither the app nor its backend opens a console window.
+when that button is clicked. You can go on working meanwhile. When names are ready, **Show them** at the top reads them into the open window,
+and each tab starts from the new paths. On Windows neither the app nor its backend opens a console window.
 
 - **Browse**: the package as a tree and each entry's preview, as in the window above: texture dictionaries and
   stores as a grid (PNG, Replace…, an Exposure slider for HDR formats), text tables as an editable list (Add a

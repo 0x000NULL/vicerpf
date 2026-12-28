@@ -118,6 +118,12 @@ impl ToolsView {
         });
     }
 
+    /// New names are in: what was found has other paths now, and more may be found.
+    pub fn names_shown(&mut self) {
+        self.search_id += 1;
+        (self.hits, self.searching) = (None, false);
+    }
+
     fn start(&mut self, api: Api, kind: &str, other: Option<String>) {
         let (tx, kind) = (self.tx.clone(), kind.to_string());
         self.note.clear();
