@@ -2801,7 +2801,7 @@ of type 0x10 takes texts of up to 14 bytes, and a longer one is refused. A text 
 UTF-8 is shown with `hex="1"`, and so is every text of the older form (type 200), whose layout is not known. XML
 from 0.9.9 shows every text, and a list of them, as hex, with the digits of all the bytes up to the next member. It
 still applies, and so does a patch that sets or expects that hex. The changed file has to read back. Hex with a bad
-length, or with a reference that is outside the file's blocks, is refused. Hex of characters that aren't UTF-8 or that
+length, with 15 bytes in place, or with a reference that is outside the file's blocks, is refused. Hex of characters that aren't UTF-8 or that
 XML can't hold goes in as it is, and stays hex.
 
 Type 66 is a u64 reference to a text of UTF-8 bytes in a block of type 0x10, with a zero after it. The low 20 bits
