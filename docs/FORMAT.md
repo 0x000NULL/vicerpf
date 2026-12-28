@@ -1891,8 +1891,9 @@ reader do not settle. The code is src/fxdb.rs; `convert` writes `<entry>.json`.
   parameter table (u32 size, bytes), a block (u32 size, bytes), u32 W, W & 0xFFFFFF descriptor groups
   (u32 size and a group, or 0x80000000 and the u32 key of a shared group), and the names block (u32
   size, NUL-separated technique and pass names).
-- Technique (u32): bits 0-14 the name's offset in the names block, bit 15 a flag (a model variant
-  [guess]), bits 16-23 the first pass, bits 24-31 the pass count.
+- Technique (u32): bits 0-14 the name's offset in the names block, bits 15-23 the first pass, bits 24-31 the
+  pass count. Read so, the techniques' passes follow each other from the first to the last in every effect of
+  both files (`fxdb::tests::both_fxdb_entries_read`).
 - Pass (24 bytes): bytes 0-5 the 1-based place in the effect's stage list for VS, PS, GS, the two empty
   stages and CS (0 none); 6-8 indexes into state tables 1-3, used when byte 10 has bit 0, 1 or 2; 14-15
   the name's offset; 18-21 up to four descriptor groups (0xFF none). State tables 1-3 are rasterizer,
