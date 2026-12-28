@@ -390,8 +390,32 @@ pub fn read_png(bytes: &[u8]) -> Result<Image> {
     Ok(Image { width: w, height: h, kind, px })
 }
 
-/// `img` halved (box filter; an odd size repeats its last row or column).
-pub(crate) fn half(img: &Image) -> Image {
+/// Whether the mips of `img`, a texture's level 0 in DXGI format `dxgi`, are made with its colour weighted by alpha:
+/// a cutout (a leaf, a fence) whose see-through pixels were left black, which a plain average mixes into its edge.
+/// The format is sRGB with an alpha (not BC1, whose clear pixels always read as black), at least 1 in 1,000 pixels
+/// are clear (alpha under 16), and at least 99% of those are near black (R, G and B under 10). The game's own mips are
+/// plain averages, and its sRGB textures can hold a mask in the alpha, so everything else stays one.
+fn black_under_clear(dxgi: u32, img: &Image) -> bool {
+    if !matches!(dxgi, 29 | 75 | 78 | 91 | 99) || img.kind == Px::Grey16 {
+        return false;
+    }
+    let (ch, size) = img.kind.shape();
+    let (mut clear, mut black) = (0, 0);
+    for p in img.px.chunks_exact(ch * size) {
+        // of 16-bit samples the top byte, as `encode` takes them
+        let v = |c: usize| p[c * size + size - 1];
+        if v(3) < 16 {
+            clear += 1;
+            black += (v(0) < 10 && v(1) < 10 && v(2) < 10) as usize;
+        }
+    }
+    clear * 1000 >= img.px.len() / (ch * size) && black * 100 >= clear * 99
+}
+
+/// `img` halved (box filter; an odd size repeats its last row or column). `by_alpha` weights the colour by alpha, so
+/// a pixel nobody can see adds none (`black_under_clear` says when); the alpha itself is always the plain average, and
+/// so is the colour of four pixels that are all clear, which have no weights to go by.
+pub(crate) fn half(img: &Image, by_alpha: bool) -> Image {
     let (w, h) = ((img.width / 2).max(1), (img.height / 2).max(1));
     let (ch, size) = img.kind.shape();
     let sample = |x: u32, y: u32, c: usize| -> u32 {
@@ -402,9 +426,19 @@ pub(crate) fn half(img: &Image) -> Image {
     let mut px = Vec::with_capacity(w as usize * h as usize * ch * size);
     for y in 0..h {
         for x in 0..w {
+            let (sx, sy) = (2 * x, 2 * y);
+            let four = |c: usize| [sample(sx, sy, c), sample(sx + 1, sy, c), sample(sx, sy + 1, c), sample(sx + 1, sy + 1, c)];
+            let alpha = if by_alpha && ch == 4 { four(3) } else { [0; 4] };
+            let a: u32 = alpha.iter().sum();
             for c in 0..ch {
-                let (sx, sy) = (2 * x, 2 * y);
-                let v = (sample(sx, sy, c) + sample(sx + 1, sy, c) + sample(sx, sy + 1, c) + sample(sx + 1, sy + 1, c) + 2) / 4;
+                let s = four(c);
+                let v = if a > 0 && c < 3 {
+                    // u64: 16-bit samples times 16-bit alphas
+                    let sum: u64 = s.iter().zip(alpha).map(|(&s, a)| s as u64 * a as u64).sum();
+                    ((sum + a as u64 / 2) / a as u64) as u32
+                } else {
+                    (s.iter().sum::<u32>() + 2) / 4
+                };
                 if size == 2 {
                     px.extend_from_slice(&(v as u16).to_le_bytes())
                 } else {
@@ -561,7 +595,7 @@ fn retile(stored: &mut [u8], p: &Place, pat: &str, elem: usize, elems: &[u8]) {
     }
 }
 
-/// `t`'s stored bytes in `entry` replaced by `img`, every mip level made from it. Returns false (and
+/// `t`'s stored bytes in `entry` replaced by `img`, every mip level made from it (`half`). Returns false (and
 /// changes nothing) when `img` is already level 0's pixels, so an unedited PNG keeps the encoding. Only
 /// what the image changes is encoded again: an element of a level (a pixel, or a block of 4x4) keeps its
 /// stored bytes when no pixel of level 0 it is made from (by the halving below) changed, so an edit of a
@@ -590,12 +624,13 @@ pub fn replace(entry: &mut [u8], t: &Texture, img: &Image) -> Result<bool> {
     };
     let (levels, pat, elem) = chain(t)?;
     let stored = &mut entry[t.at..t.at + t.data.len()];
+    let by_alpha = black_under_clear(t.format.dxgi, img);
     let mut level = img.clone();
     let (mut w, mut h) = (w0, h0);
     let b = if t.format.block { 4 } else { 1 };
     for (i, p) in levels.iter().enumerate() {
         if i > 0 {
-            level = half(&level);
+            level = half(&level, by_alpha);
             // as `half` takes its pixels: 2x2, an odd size repeating its last row or column
             let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
             changed = (0..nw * nh).map(|k| (0..4).any(|q| changed[(2 * (k / nw) + q / 2).min(h - 1) * w + (2 * (k % nw) + q % 2).min(w - 1)])).collect();
@@ -785,28 +820,33 @@ pub(crate) const BC1: u32 = 71;
 
 /// `t`'s stored bytes in `entry` replaced by `levels` (`read_dds`) as they are, without decoding. Levels
 /// the DDS lacks are made from its last one, each from the one before as `replace` makes them, where
-/// vicerpf decodes and encodes the format; else the DDS is refused. Returns whether a byte changed.
+/// vicerpf decodes and encodes the format; else the DDS is refused. Its level 0 says how (`black_under_clear`): in the
+/// smaller ones the alpha is averaged already. Returns whether a byte changed.
 pub fn replace_dds(entry: &mut [u8], t: &Texture, levels: &[Vec<u8>]) -> Result<bool> {
     let (places, pat, elem) = chain(t)?;
     ensure!(!levels.is_empty(), "a DDS of no levels");
     let stored = &mut entry[t.at..t.at + t.data.len()];
     let old = stored.to_vec();
-    let mut made: Option<Image> = None;
+    let mut made: Option<(Image, bool)> = None;
     for (i, p) in places.iter().enumerate() {
         let elems = match levels.get(i) {
             Some(l) => l.clone(),
             None => {
-                let mut more = || -> Result<(Image, Vec<u8>)> {
-                    let last = match made.take() {
-                        Some(img) => img,
-                        None => decode(t.format.dxgi, (t.width >> (i - 1)).max(1), (t.height >> (i - 1)).max(1), &levels[i - 1])?,
+                let mut more = || -> Result<((Image, bool), Vec<u8>)> {
+                    let (last, by_alpha) = match made.take() {
+                        Some(m) => m,
+                        None => {
+                            let last = decode(t.format.dxgi, (t.width >> (i - 1)).max(1), (t.height >> (i - 1)).max(1), &levels[i - 1])?;
+                            let by_alpha = if i == 1 { black_under_clear(t.format.dxgi, &last) } else { black_under_clear(t.format.dxgi, &pixels(t, &levels[0])?) };
+                            (last, by_alpha)
+                        }
                     };
-                    let img = half(&last);
+                    let img = half(&last, by_alpha);
                     let elems = encode(t.format.dxgi, &img)?;
-                    Ok((img, elems))
+                    Ok(((img, by_alpha), elems))
                 };
-                let (img, elems) = more().with_context(|| format!("the DDS has {} of the {} levels of {}, and vicerpf cannot make the others in DXGI format {}: give all {}", levels.len(), t.levels, t.name, t.format.dxgi, t.levels))?;
-                made = Some(img);
+                let (next, elems) = more().with_context(|| format!("the DDS has {} of the {} levels of {}, and vicerpf cannot make the others in DXGI format {}: give all {}", levels.len(), t.levels, t.name, t.format.dxgi, t.levels))?;
+                made = Some(next);
                 elems
             }
         };
@@ -1001,7 +1041,7 @@ mod tests {
         let mut want = img.clone();
         for (i, lv) in got.iter().enumerate() {
             if i > 0 {
-                want = half(&want);
+                want = half(&want, false);
             }
             let g = decode(71, want.width, want.height, lv).unwrap();
             let clear = |m: &Image| m.px.chunks_exact(4).map(|p| p[3] < 128).collect::<Vec<_>>();
@@ -1015,6 +1055,156 @@ mod tests {
             let img = Image { width: 4, height: 4, kind: Px::Rgba8, px: (0..16).flat_map(px).collect() };
             let g = decode(71, 4, 4, &encode(71, &img).unwrap()).unwrap();
             assert!(g.px.chunks_exact(4).zip(img.px.chunks_exact(4)).all(|(g, w)| if w[3] == 0 { g[3] == 0 } else { g == w }), "{n}: {:?}", g.px);
+        }
+    }
+
+    /// A 64 x 64 cutout: one pixel in 16 is `clear`, the others are solid, all of one green and blue. The red
+    /// goes from 0 to 255 between a pixel of level 1 made with a clear one and the next, so level 2 shows the weights too.
+    fn cutout(clear: [u8; 4]) -> Image {
+        let px = |i: usize| if i % 4 == 0 && i / 64 % 4 == 0 { clear } else { [if i % 4 < 2 { 0 } else { 255 }, 200, 40, 255] };
+        Image { width: 64, height: 64, kind: Px::Rgba8, px: (0..64 * 64).flat_map(px).collect() }
+    }
+
+    /// The levels a 64 x 64 texture of format `dxgi` has once `replace` put `img` in, and those it should have: each
+    /// halved from the one before, with its colour weighted by alpha or not.
+    fn made(dxgi: u8, img: &Image, by_alpha: bool) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+        let t = texture(dxgi, 64, 64, 7, 9);
+        let mut entry = t.data.clone();
+        assert!(replace(&mut entry, &t, img).unwrap());
+        let mut level = img.clone();
+        let want = (0..7).map(|i| {
+            if i > 0 {
+                level = half(&level, by_alpha);
+            }
+            encode(dxgi as u32, &level).unwrap()
+        });
+        let want = want.collect();
+        (levels(&Texture { data: entry, ..texture(dxgi, 64, 64, 7, 9) }).unwrap(), want)
+    }
+
+    /// Clear black pixels beside green ones leave the green as it was, the alpha is the plain average, and four clear
+    /// pixels keep the plain average of their colour. Without the weights the black counts.
+    #[test]
+    fn halving_by_alpha_keeps_the_colour_beside_clear_black() {
+        let (green, black) = ([30, 200, 40, 255], [0; 4]);
+        let row = |a: [[u8; 4]; 6]| a.concat();
+        let px = [row([green, black, black, black, [8, 4, 0, 0], black]), row([green, black, black, green, black, [8, 4, 0, 0]])].concat();
+        let img = Image { width: 6, height: 2, kind: Px::Rgba8, px };
+        assert_eq!(half(&img, true).px, [[30, 200, 40, 128], [30, 200, 40, 64], [4, 2, 0, 0]].concat());
+        assert_eq!(half(&img, false).px, [[15, 100, 20, 128], [8, 50, 10, 64], [4, 2, 0, 0]].concat());
+        // rounded to the nearest: (10 * 255 + 21 * 100) / 355 = 13.1, (0 + 5 * 100) / 355 = 1.4, (3 * 255 + 0) / 355 = 2.2
+        let two = Image { width: 2, height: 1, kind: Px::Rgba8, px: vec![10, 0, 3, 255, 21, 5, 0, 100] };
+        assert_eq!(half(&two, true).px, [13, 1, 2, 178]);
+        // the largest 16-bit samples
+        let wide = |v: &[u16]| v.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>();
+        let img = Image { width: 2, height: 1, kind: Px::Rgba16, px: wide(&[65535, 65535, 300, 65535, 65535, 0, 0, 0]) };
+        assert_eq!(half(&img, true).px, wide(&[65535, 65535, 300, 32768]));
+    }
+
+    /// A cutout with black under its clear pixels keeps its colour on every level, in each sRGB format with an alpha.
+    #[test]
+    fn a_cutout_over_black_keeps_its_colour() {
+        let img = cutout([0; 4]);
+        for dxgi in [29, 75, 78, 91, 99] {
+            let (got, want) = made(dxgi, &img, true);
+            assert!(got == want, "DXGI {dxgi}");
+            assert!(got != made(dxgi, &img, false).1, "DXGI {dxgi}: the weights make a difference");
+        }
+        for (i, l) in made(29, &img, true).0.iter().enumerate().skip(1) {
+            assert!(l.chunks_exact(4).all(|p| p[1..3] == [200, 40]), "level {i}");
+        }
+    }
+
+    /// The mips that stay plain averages: of a format that holds data (a normal map, a packed map) with the very pixels
+    /// that count as a cutout in sRGB, of BC1 sRGB with clear black pixels, of an sRGB picture with a mask in its alpha
+    /// and no clear pixels, and of one with leaf colour or white under the clear ones.
+    #[test]
+    fn other_mips_stay_plain_averages() {
+        let mut mask = cutout([0; 4]);
+        for (i, p) in mask.px.chunks_exact_mut(4).enumerate() {
+            p[3] = 16 + (i * 7 % 240) as u8;
+        }
+        let cases = [
+            ("data", vec![28, 74, 77, 87, 98], cutout([0; 4])),
+            ("BC1 sRGB", vec![72], cutout([0; 4])),
+            ("a mask in the alpha", vec![29, 78, 99], mask),
+            ("leaf colour under the clear pixels", vec![29, 78, 99], cutout([30, 180, 40, 0])),
+            ("white under the clear pixels", vec![29, 78, 99], cutout([255, 255, 255, 0])),
+        ];
+        for (what, formats, img) in cases {
+            for dxgi in formats {
+                let (got, want) = made(dxgi, &img, false);
+                assert!(got == want, "{what}, DXGI {dxgi}");
+                // the weights would show
+                assert!(half(&img, true).px != half(&img, false).px, "{what}");
+            }
+        }
+    }
+
+    /// An opaque picture gives the same bytes with the weights as without.
+    #[test]
+    fn an_opaque_picture_halves_the_same_by_alpha() {
+        let mut img = Image { width: 64, height: 64, kind: Px::Rgba8, px: texture(28, 64, 64, 1, 5).data[..64 * 64 * 4].to_vec() };
+        img.px.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+        assert!(half(&img, true) == half(&img, false));
+        for dxgi in [29, 72, 78, 99] {
+            let (got, want) = made(dxgi, &img, false);
+            assert!(got == want, "DXGI {dxgi}");
+        }
+    }
+
+    /// Where the lines of `black_under_clear` are: 1 pixel in 1,000 clear, 99 in 100 of them near black, a clear pixel's
+    /// alpha under 16 and a near black one's colours under 10; of 16-bit samples the top bytes.
+    #[test]
+    fn what_counts_as_black_under_clear() {
+        let of = |parts: &[(usize, [u8; 4])]| {
+            let px: Vec<u8> = parts.iter().flat_map(|&(n, p)| p.repeat(n)).collect();
+            Image { width: px.len() as u32 / 4, height: 1, kind: Px::Rgba8, px }
+        };
+        let solid = [90, 200, 30, 255];
+        let cases = [
+            (of(&[(1, [0; 4]), (999, solid)]), true),
+            (of(&[(1, [0; 4]), (1000, solid)]), false),
+            (of(&[(1000, solid)]), false),
+            (of(&[(99, [0; 4]), (1, [90, 200, 30, 0]), (900, solid)]), true),
+            (of(&[(98, [0; 4]), (1, [90, 200, 30, 0]), (900, solid)]), false),
+            (of(&[(10, [9, 9, 9, 15]), (90, solid)]), true),
+            (of(&[(10, [0, 0, 0, 16]), (90, solid)]), false),
+            (of(&[(10, [10, 0, 0, 0]), (90, solid)]), false),
+            (of(&[(10, [0, 10, 0, 0]), (90, solid)]), false),
+            (of(&[(10, [0, 0, 10, 0]), (90, solid)]), false),
+        ];
+        for (i, (img, want)) in cases.into_iter().enumerate() {
+            let wide = Image { kind: Px::Rgba16, px: img.px.iter().flat_map(|&v| [255, v]).collect(), ..img.clone() };
+            for dxgi in [29, 75, 78, 91, 99] {
+                assert_eq!((black_under_clear(dxgi, &img), black_under_clear(dxgi, &wide)), (want, want), "case {i}, DXGI {dxgi}");
+            }
+            assert!([11, 28, 71, 72, 74, 77, 87, 93, 98].iter().all(|&dxgi| !black_under_clear(dxgi, &img)), "case {i}");
+        }
+    }
+
+    /// The levels a DDS lacks are made by alpha when its level 0 is a cutout over black, also from a later level whose
+    /// alpha is averaged already and has no clear pixel left; a DDS of data keeps the plain average.
+    #[test]
+    fn a_dds_goes_by_its_level_0() {
+        let img = cutout([0; 4]);
+        let next = half(&img, false);
+        assert!(next.px.chunks_exact(4).all(|p| p[3] > 16));
+        for (dxgi, by_alpha) in [(29, true), (28, false)] {
+            for given in [vec![img.clone()], vec![img.clone(), next.clone()]] {
+                let t = texture(dxgi, 64, 64, 7, 3);
+                let lv: Vec<Vec<u8>> = given.iter().map(|g| g.px.clone()).collect();
+                let mut entry = t.data.clone();
+                replace_dds(&mut entry, &t, &read_dds(&t, &dds(&t, &lv)).unwrap()).unwrap();
+                let got = levels(&Texture { data: entry, ..texture(dxgi, 64, 64, 7, 3) }).unwrap();
+                assert!(got[..lv.len()] == lv);
+                let mut last = given.last().unwrap().clone();
+                for (i, l) in got.iter().enumerate().skip(lv.len()) {
+                    assert!(half(&last, true).px != half(&last, false).px || i > lv.len(), "the weights would show");
+                    last = half(&last, by_alpha);
+                    assert!(*l == last.px, "DXGI {dxgi}, {} levels given, level {i}", lv.len());
+                }
+            }
         }
     }
 
@@ -1149,7 +1339,7 @@ mod tests {
         let mut img = Image { width: 32, height: 32, kind: Px::Rgba8, px: all[1].clone() };
         assert!(got[..2] == all[..2]);
         for l in &got[2..] {
-            img = half(&img);
+            img = half(&img, false);
             assert!(*l == img.px);
         }
         let bc6 = texture(95, 64, 64, 7, 4);

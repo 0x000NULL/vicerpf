@@ -1363,7 +1363,7 @@ fn smaller(png: &[u8]) -> Vec<u8> {
         return png.to_vec();
     }
     while img.width.max(img.height) > THUMB_SIDE {
-        img = crate::texture::half(&img);
+        img = crate::texture::half(&img, false);
     }
     let mut out = Vec::new();
     let mut enc = png::Encoder::new(&mut out, img.width, img.height);
