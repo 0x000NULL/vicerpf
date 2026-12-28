@@ -100,6 +100,17 @@ For one texture of a store, put its name after the store:
 vicerpf convert "D:\Games\GTA6\<path>.ttpf\<texture>" -o "D:\converted"
 ```
 
+For all textures of a store, leave the name out. These two stores have liveries, stickers and other textures of the cars:
+
+```bat
+vicerpf convert "D:\Games\GTA6\data\ttdb\vehicles\ttdb_vehicles_loose_0_1.ttpf" -o "D:\textures"
+vicerpf convert "D:\Games\GTA6\data\ttdb\vehicles\ttdb_vehicles_loose_1_1.ttpf" -o "D:\textures"
+```
+
+Together they gave us 10,388 PNGs and 2 DDS files. That is 2.3 GB and took about 15 minutes.
+
+About half of these PNGs only have a number as their name. The others start with the car's name, if you made the [labels](names.md#give-textures-a-label) first.
+
 ## Read the last line
 
 The last line counts each kind of file. It ends like this:

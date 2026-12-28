@@ -64,7 +64,7 @@ The other tabs:
 
 ## Save a copy
 
-The buttons above the preview save the file to your PC. You only see the ones that fit it:
+The buttons above the preview save the file to your PC. On Windows it goes to your Downloads folder. You only see the buttons that fit the file:
 
 | Button | What you get |
 |---|---|
@@ -78,7 +78,7 @@ The buttons above the preview save the file to your PC. You only see the ones th
 
 Dragging a file out of the list may work too, but we haven't tested it in the window.
 
-A texture store has no **Extract**. Save its textures one at a time with **PNG**.
+A texture store has no **Extract**. Save its textures one at a time with **PNG**, or [all of them at once](convert.md#options) with `vicerpf convert`.
 
 ## Change a file
 
