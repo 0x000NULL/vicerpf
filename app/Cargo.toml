@@ -10,7 +10,7 @@ publish = false
 [workspace]
 
 [features]
-default = []
+default = ["clipboard"]
 clipboard = ["eframe/clipboard"]
 
 [dependencies]

@@ -16,6 +16,7 @@
 mod backend;
 mod browse;
 mod changes;
+mod fonts;
 mod map;
 mod model;
 mod sound;
@@ -74,7 +75,7 @@ struct App {
 
 impl App {
     fn new(cc: &eframe::CreationContext, game: Option<PathBuf>) -> App {
-        weekone::chinese_font(&cc.egui_ctx);
+        fonts::set(&cc.egui_ctx, "en");
         if let Some(r) = &cc.wgpu_render_state {
             let _ = map::WINDOW_FORMAT.set(r.target_format);
         }
@@ -92,9 +93,10 @@ impl App {
         app
     }
 
-    fn set_lang(&mut self, code: &str) {
+    fn set_lang(&mut self, ctx: &egui::Context, code: &str) {
         let Some(b) = &self.backend else { return };
         self.lang = code.to_string();
+        fonts::set(ctx, code);
         self.texts = Texts(match b.json(&format!("/api/lang?l={}", backend::enc(code))) {
             Ok(serde_json::Value::Object(m)) => m.into_iter().filter_map(|(k, v)| Some((k, v.as_str()?.to_string()))).collect(),
             _ => HashMap::new(),
@@ -179,7 +181,7 @@ impl eframe::App for App {
             });
         });
         if let Some(code) = lang {
-            self.set_lang(&code);
+            self.set_lang(ui.ctx(), &code);
         }
         let b = self.backend.as_ref().unwrap();
         if self.names.is_none() {
