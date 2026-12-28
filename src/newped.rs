@@ -537,10 +537,11 @@ fn installed(xml: &str) -> Result<String> {
     pack_installed(xml, PACK, "peds", "the game's install.dat already has a pack of peds made with vicerpf: uninstall that mod first, and make all your peds in one folder")
 }
 
-/// `installed` for the pack `pack`, one or two letters. `what` is in the names of its three items, and `taken` is the
+/// `installed` for the pack `pack`, one letter. `what` is in the names of its three items, and `taken` is the
 /// error when they are there already.
 pub(crate) fn pack_installed(xml: &str, pack: &str, what: &str, taken: &'static str) -> Result<String> {
-    ensure!((1..=2).contains(&pack.len()), "{pack}: a pack's name is one or two letters"); // its paths have to fit in 15
+    // with two letters the folder's path has 15 characters, and the game's own files never hold more than 14 in place
+    ensure!(pack.len() == 1, "{pack}: a pack's name is one letter");
     let zero = "0".repeat(32);
     // a short text in 16 bytes: its length is in the last one
     let short = |s: &str| {
@@ -1620,6 +1621,7 @@ mod tests {
             assert!(out["patches"][2]["add"].as_str().unwrap().contains(&asked), "{pack}");
             assert!(pack_texts(pack, &[], &[])[1].1.contains(&format!("<nameHash>{pack}</nameHash>")));
         }
+        assert!(pack_installed(xml, "sq", "map", "taken").unwrap_err().to_string().contains("one letter"));
         assert!(installed(&xml.replace("0x00000001", &new[2])).unwrap_err().to_string().contains("already"));
         assert!(installed(&xml.replace("0xAEE74B7D", "0x1")).unwrap_err().to_string().contains("another make"));
         assert!(installed(&xml.replace("n=\"1\"", "n=\"2\"")).unwrap_err().to_string().contains("another make"));

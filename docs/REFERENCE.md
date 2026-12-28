@@ -1516,7 +1516,8 @@ in how the game is told to load the `.ztyp`.
 4. Copy it to `rpf/pack/<name>/<name>.rpf` in the mods folder. `mod install` can't carry a whole new pack yet.
 5. Add three pairs to the mount table (`appdata0.rpf/install.dat`): copy the three of a stock pack, give each a key of
    its own and change the fields FORMAT.md names under "Which archives the game mounts". Then add the keys to one
-   install set.
+   install set. Write the names and paths as plain text, not as `hex="1"`: vicerpf then stores a path of 15 characters
+   or more the way the game's own files do.
 
 Ship step 5 as a patch, `appdata0.rpf/install.dat.patch.json`, and not as a whole `install.dat.xml`. Two mods that each
 give the whole file can't both win, but two patches can each add a pack:
@@ -1546,7 +1547,7 @@ One pack added this way was in the game (LARP). Three such mods together were on
 | Install set | `0xAEE74B7D`, where `core_restofworld` is | `0xC1FA30C2` |
 | Group in the pack's pair | 0 | `GROUP_DEFAULT` |
 | The `.ztyp` | made with `--like` from an entry that has the `DLC_ITYP_REQUEST` tag, such as `am_cvar.ztyp` in `am_cvar_metadata.rpf`. No line for it in a change set | a second change set in the group `INIT_LEVEL_WITH_MAP_UNLOADED_PRE`, with one line for the file: `$(target)/data/<name>.ityp`, type `DLC_ITYP_REQUEST` |
-| A pack that can't be mounted | nothing happens, and the prop is missing | the game stops |
+| A pack that can't be mounted | the game takes the whole set back, its own packs too, and can stop while it does | the game stops |
 
 Start with the first one, it's how the game's own prop packs do it. A `.ztyp` with neither the tag nor the line doesn't
 work for a prop that no map places: the game loads it and lets it go again before you can see the prop. A type file that a

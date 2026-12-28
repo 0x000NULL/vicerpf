@@ -521,7 +521,8 @@ change set names them:
 - Not every nested archive is in a change set: `textures.rpf/textures/ui/ui_pausemenu.rpf` is in none of them.
 
 The mount table is `appdata0.rpf/install.dat`, PSO data. A pack has three pairs in its map, each under a key of its own.
-The texts are 16 bytes: the text, zeros, and 0x80 plus the length in the last byte.
+The texts are 16 bytes: the text, zeros, and 0x80 plus the length in the last byte. In the game's file that holds up to 14
+characters. A longer text is in a block of characters, and the 16 bytes point to it.
 
 - Type `_0x6D94E06E`, the folder: `_0xDC79CE51` is the device (`v_GC:/`), `_0x5B183DDC` the path (`%ROOT%/pack/v/`).
 - Type `_0x80AA47E6`, the archive: device `v:/`, path `v_GC:/v.rpf`.
@@ -533,7 +534,8 @@ these.
 
 An install set (type `_0x720F3999`) lists such keys in `_0xB0A4DA95`, and the game mounts a set at a time: 0xC1FA30C2 when it
 starts (0x141DAC680), 0xAEE74B7D when a session starts (0x1421B7716). A failed mount in the first one stops the game
-(`int3` at 0x141DAC734), one in the second is silent. In the second set the group is 0, as in `core_restofworld`, and
+(`int3` at 0x141DAC734). After one in the second the game takes the whole set back, its own packs too, and that can stop
+it as well. In the second set the group is 0, as in `core_restofworld`, and
 the GROUP_DEFAULT change set runs all the same. Seen in the game: a pack of our own in each of the two sets, each with an
 archive of its own named in its change set, and a prop from it. Adding an archive inside one of the game's top archives and
 naming it in a change set there (a `.patch.json` that adds an `<Item>`) has not been seen to draw.
