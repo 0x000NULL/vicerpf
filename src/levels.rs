@@ -3,8 +3,9 @@
 //! goes along with the spot of the old nearest level that is closest to it.
 //!
 //! That fits an edit that bends, scales or moves the model. It can't fit one that gives the triangles to another shape, as
-//! `fit` does: there what lay side by side goes anywhere, and the lower level comes out as a tangle. So the result is
-//! measured: whether the middle of a lower triangle goes where its corners go, and how far the two levels are apart.
+//! `fit` does: there what lay side by side goes anywhere, and the lower level comes out as a tangle (`fitlevels` is for
+//! those). So the result is measured: whether the middle of a lower triangle goes where its corners go, and how far the two
+//! levels are apart.
 
 use crate::model::Geometry;
 use std::collections::HashMap;
@@ -417,8 +418,13 @@ impl<'a> Edit<'a> {
     }
 }
 
+/// How far two surfaces are apart: what one has and the other doesn't shows, whichever of the two it is.
+pub(crate) fn between(a: &[[V; 3]], b: &[[V; 3]]) -> f64 {
+    far(a, b, &Tree::new(b, |_| [0; 2])).max(far(b, a, &Tree::new(a, |_| [0; 2])))
+}
+
 /// The vertices that a triangle uses.
-fn used(g: &Geometry) -> Vec<bool> {
+pub(crate) fn used(g: &Geometry) -> Vec<bool> {
     let mut l = vec![false; g.positions.len()];
     g.indices.iter().for_each(|&i| l[i as usize] = true);
     l

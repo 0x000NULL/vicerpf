@@ -23,6 +23,7 @@ mod dav;
 mod decompile;
 mod face;
 mod faceshape;
+mod fitlevels;
 mod foreign;
 mod farthin;
 mod freespace;

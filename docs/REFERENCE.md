@@ -880,8 +880,11 @@ UTF-8. A refusal names the file and says what to give instead.
   of your model, where the triangles left over fold away. A corner with no normal (an OBJ without `vn`) gets its
   triangle's face normal. The donor needs at least as many free triangles as
   your model has (it says how many it can give). Copy the packed entry under a new name and give it an
-  archetype to make a new prop (see `mod pack --loose` under Mods). Limits: the collision stays the donor's, far away
-  the donor's lower levels of detail still show (`mod pack` says so in a note), and a model with hollows can show a folded triangle.
+  archetype to make a new prop (see `mod pack --loose` under Mods). When the glb goes back in, the lower levels of
+  detail in the same entry get your model too. One with room for fewer triangles gets a simpler version of it, at
+  most 3% of its size away. This was not tried in the game yet. Limits: the collision stays the donor's, a model with hollows can
+  show a folded triangle, and a lower level stays the donor's where it has no part with the material your model is
+  on, or no room for a version that still looks like your model. `mod pack` says in a note which level that is and why. Another donor can help.
   If a file is at `-o` already, `fit` leaves it as it is and exits 1. `--overwrite` writes over it.
 - `<entry>.glb`, an animation clip (`.zcd`) or dictionary (`.zad`, not tried in the game yet): the glTF
   animation named after the clip (as `convert --clip` adds it to a ped's glb), and `2#<clip>` and so on if it

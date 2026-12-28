@@ -800,9 +800,11 @@ fn carry_down(out: &mut Vec<u8>, data: &[u8], virt: usize, ds: &[Drawable], plac
         }
         let Some(edit) = crate::levels::Edit::new(&d.geometries, &now) else { continue };
         let near = geos.iter().map(|g| g.1).collect();
+        // a file that `fit` made has no bones
+        let placed = if d.geometries.iter().all(|g| g.joints.is_empty()) { crate::fitlevels::Placed::find(&d.geometries, &now) } else { None };
         for level in 1..4 {
             let mut some = false;
-            if let Err(why) = carry_level(out, data, virt, d, *at, level, &edit, &near, &users, edited, &mut some) {
+            if let Err(why) = carry_level(out, data, virt, d, *at, level, &edit, placed.as_ref(), &near, &users, edited, &mut some) {
                 notes.push(if some {
                     format!("level of detail {} of the model shows this edit only in the parts it has in common with the nearest level, so it looks wrong from farther away: {why:#}", level + 1)
                 } else {
@@ -866,10 +868,10 @@ fn shares(users: &BTreeMap<usize, BTreeSet<usize>>, near: &BTreeSet<usize>, g: u
 /// Takes one lower level along. Its parts that have the vertices of the nearest level, `near`, show the edit already: they
 /// only get their bounds. `some`: whether one of those was changed.
 #[allow(clippy::too_many_arguments)]
-fn carry_level(out: &mut Vec<u8>, data: &[u8], virt: usize, d: &Drawable, at: usize, level: usize, edit: &crate::levels::Edit, near: &BTreeSet<usize>, users: &BTreeMap<usize, BTreeSet<usize>>, edited: &mut BTreeMap<usize, BTreeMap<usize, Box3>>, some: &mut bool) -> Result<()> {
+fn carry_level(out: &mut Vec<u8>, data: &[u8], virt: usize, d: &Drawable, at: usize, level: usize, edit: &crate::levels::Edit, placed: Option<&crate::fitlevels::Placed>, near: &BTreeSet<usize>, users: &BTreeMap<usize, BTreeSet<usize>>, edited: &mut BTreeMap<usize, BTreeMap<usize, Box3>>, some: &mut bool) -> Result<()> {
     let r = R { d: data, virt };
     let (own, old) = read_level(&r, d, at, level)?;
-    let mut given = Vec::with_capacity(own.len());
+    let (mut given, mut others) = (Vec::with_capacity(own.len()), false);
     for (&(m, i, g), b) in own.iter().zip(&old) {
         let a = model::Geometry { joints: b.joints.clone(), weights: b.weights.clone(), ..model::geometry(&R { d: out, virt }, g, b.shader)? };
         let shared = shares(users, near, g);
@@ -879,6 +881,7 @@ fn carry_level(out: &mut Vec<u8>, data: &[u8], virt: usize, d: &Drawable, at: us
                 return Ok(());
             }
             *some = true;
+            others |= !near.contains(&g);
             if a.positions != b.positions {
                 if !near.contains(&g) {
                     widen(out, &r, g, &b.positions, &a.positions)?;
@@ -888,11 +891,19 @@ fn carry_level(out: &mut Vec<u8>, data: &[u8], virt: usize, d: &Drawable, at: us
         }
         given.push(shared.then_some(a));
     }
+    // a model that `fit` placed is in some of the triangles: others of the same vertices are not the model's
+    ensure!(placed.is_none() || !others, "it draws the nearest level's vertices as other triangles, and those are not your model's");
     if given.iter().all(Option::is_some) {
         return Ok(());
     }
-    let (new, fit) = edit.carry(&old, &given);
-    ensure!(fit.good(), "the edit makes another shape of it");
+    let new = match placed {
+        Some(p) => p.put_into(&old, &given)?,
+        None => {
+            let (new, fit) = edit.carry(&old, &given);
+            ensure!(fit.good(), "the edit makes another shape of it");
+            new
+        }
+    };
     let mut trial = out.clone();
     let mut boxes = Vec::new();
     for (((&(m, i, g), was), now), _) in own.iter().zip(&old).zip(&new).zip(&given).filter(|x| x.1.is_none()) {
@@ -1042,7 +1053,13 @@ pub struct Corner {
 /// normal (an OBJ with no `vn`, a glb with no NORMAL) gets its triangle's face normal.
 pub fn model_triangles(b: &[u8]) -> Result<Vec<[Corner; 3]>> {
     let mut tris = read_model(b)?;
-    for t in &mut tris {
+    face_normals(&mut tris);
+    Ok(tris)
+}
+
+/// Gives each corner without a normal the one of its triangle's face.
+pub(crate) fn face_normals(tris: &mut [[Corner; 3]]) {
+    for t in tris {
         let (a, b, c) = (t[0].pos, t[1].pos, t[2].pos);
         let (u, v) = ([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
         let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
@@ -1056,7 +1073,6 @@ pub fn model_triangles(b: &[u8]) -> Result<Vec<[Corner; 3]>> {
             }
         }
     }
-    Ok(tris)
 }
 
 fn read_model(b: &[u8]) -> Result<Vec<[Corner; 3]>> {
@@ -1127,8 +1143,8 @@ fn read_model(b: &[u8]) -> Result<Vec<[Corner; 3]>> {
 /// many of the donor's triangles were taken, of how many it could give.
 ///
 /// shortcut: a left-over triangle that reaches two placed corners lies between them and the centre, inside a convex
-/// model but possibly showing through a hollow in one that is not; the donor's lower levels of detail are not in
-/// the file, so far away the donor still shows. A mesh of its own (another vertex count) is the later step.
+/// model but possibly showing through a hollow in one that is not. The donor's lower levels of detail are not in
+/// the file: `apply` puts the model into them (`fitlevels`). A mesh of its own (another vertex count) is the later step.
 pub fn fit(donor: &[u8], model: &[[Corner; 3]]) -> Result<(Vec<u8>, usize, usize)> {
     ensure!(!model.is_empty(), "the model has no triangles");
     let mut g = Gltf::parse(donor)?;
@@ -1159,14 +1175,7 @@ pub fn fit(donor: &[u8], model: &[[Corner; 3]]) -> Result<(Vec<u8>, usize, usize
     // in each primitive, the triangles that share no corner, first come first taken
     let mut best: Option<(usize, Vec<[usize; 3]>)> = None;
     for (k, &(_, _, _, ind)) in prims.iter().enumerate() {
-        let idx: Vec<usize> = g.accessor(ind)?.0.into_iter().map(|i| i as usize).collect();
-        let (mut used, mut free) = (BTreeSet::new(), Vec::new());
-        for t in idx.chunks_exact(3) {
-            if t[0] != t[1] && t[1] != t[2] && t[0] != t[2] && t.iter().all(|i| !used.contains(i)) {
-                used.extend(t.iter().copied());
-                free.push([t[0], t[1], t[2]]);
-            }
-        }
+        let free = crate::fitlevels::free(g.accessor(ind)?.0.into_iter().map(|i| i as usize));
         if best.as_ref().is_none_or(|b| free.len() > b.1.len()) {
             best = Some((k, free));
         }
@@ -2137,6 +2146,105 @@ pub(crate) mod tests {
         println!("geometries: {kinds:?}"); println!("{done} models edited and read back; {counted} meshlets with values (and {unset} without), {small} with a radius under half their box's longest side; {words_ok} of {words} first words are (triangles - 1) << 7 | (vertices - 1); {boxes_left} drawable boxes left as they were; {lost} drawables not found again by the reader (a lower level of detail it took for a drawable); not taken: {skipped:#?}");
         assert!(done > 0 && skipped.is_empty(), "{skipped:#?}");
         assert!(small * 100_000 <= counted, "{small} radii smaller than their vertices need, of {counted}");
+    }
+
+    /// A model that `fit` puts into the donor is in its second level too, and nothing of the donor is left there.
+    #[test]
+    fn a_placed_model_is_in_the_lower_level() {
+        let (d, virt) = two_levels();
+        let model = model_triangles(b"v 0 0 0\nv 2 0 0\nv 2 0 -1\nvt 0.25 0.5\nvt 0.5 0.5\nvt 0.5 0.75\nf 1/1 2/2 3/3\n").unwrap();
+        let (glb, used, could) = fit(&glb_of(&d, virt, |_| {}), &model).unwrap();
+        assert_eq!((used, could), (1, 1));
+        let (out, notes) = apply_noted(&d, virt, &glb).unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        let r = R { d: &out, virt };
+        for level in 0..2 {
+            let m = crate::carwrite::model_list(&r, 0, level).unwrap().unwrap()[0];
+            let g = model::geometry(&r, r.v(r.v(m + 8).unwrap()).unwrap(), 0).unwrap();
+            let near = |a: [f32; 3], b: [f32; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 2e-3);
+            for (c, &i) in model[0].iter().zip(&g.indices[..3]) {
+                let (i, uv) = (i as usize, g.uvs.as_ref().unwrap()[i as usize]);
+                assert!(near(g.positions[i], c.pos), "level {level}: {:?} for {:?}", g.positions[i], c.pos);
+                assert!(near(g.normals[i], c.normal), "level {level}: {:?} for {:?}", g.normals[i], c.normal);
+                assert!((0..2).all(|k| (uv[k] - c.uv[k]).abs() < 2e-3), "level {level}: {uv:?} for {:?}", c.uv);
+            }
+            // the fourth vertex is folded away into the middle, and the model's box holds the new shape
+            assert!(near(g.positions[3], [1.0, 0.5, 0.0]), "level {level}: {:?}", g.positions[3]);
+            let f = |k: usize| r.f32(r.v(m + 0x18).unwrap() + 4 * k).unwrap();
+            assert!(near([f(0), f(1), f(2)], [0.0, 0.0, 0.0]) && near([f(4), f(5), f(6)], [2.0, 1.0, 0.0]), "level {level}");
+        }
+    }
+
+    /// What `fit`'s models look like in the lower levels of the game's props: how many levels take a ball and a box, and
+    /// why others don't.
+    #[test]
+    #[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
+    fn placed_models_are_in_the_lower_levels() {
+        let Some((dir, mut ctx)) = crate::tests::game() else { return };
+        ctx.names = vicerpf_core::names::Names::load(vicerpf_core::names::Names::default_path()).unwrap();
+        let step: usize = std::env::var("VICERPF_STEP").ok().and_then(|s| s.parse().ok()).unwrap_or(40);
+        let ball = |n: usize| -> Vec<[Corner; 3]> {
+            let at = |i: usize, j: usize| {
+                let (a, b) = (std::f32::consts::TAU * (i % n) as f32 / n as f32, std::f32::consts::PI * j as f32 / (n / 2) as f32);
+                let normal = [a.cos() * b.sin(), a.sin() * b.sin(), if j == 0 { 1.0 } else if 2 * j == n { -1.0 } else { b.cos() }];
+                Corner { pos: normal, normal, uv: [0.0; 2] }
+            };
+            let square = |i, j| [[at(i, j), at(i, j + 1), at(i + 1, j + 1)], [at(i, j), at(i + 1, j + 1), at(i + 1, j)]];
+            let flat = |t: &[Corner; 3]| (0..3).all(|k| (0..3).any(|c| (t[k].pos[c] - t[(k + 1) % 3].pos[c]).abs() > 1e-5));
+            (0..n).flat_map(|i| (0..n / 2).flat_map(move |j| square(i, j))).filter(flat).collect()
+        };
+        let cube = model_triangles(CUBE_OBJ.as_bytes()).unwrap();
+        let models = [("box, 12", cube), ("ball, 80", ball(10)), ("ball, 360", ball(20)), ("ball, 1520", ball(40))];
+        let mut tally = BTreeMap::<(&str, String), (usize, String)>::new();
+        let (mut seen, mut slow, mut wrong) = (0, (std::time::Duration::ZERO, String::new()), Vec::new());
+        for a in ctx.archives(&dir).unwrap() {
+            for e in a.entries.iter().filter(|e| e.ty.is_some_and(|t| [2, 3, 4].contains(&t)) && e.virt > 0 && e.size < 8 << 20 && e.cipher.is_none()) {
+                seen += 1;
+                if seen % step != 0 {
+                    continue;
+                }
+                let (d, virt) = (a.read(&ctx.exe, e).unwrap(), e.virt as usize);
+                let Ok(ds) = model::drawables(&d, virt) else { continue };
+                let places = model::locate(&d, virt).unwrap();
+                let r = R { d: &d, virt };
+                let levels: usize = places.iter().filter(|p| !places.iter().any(|q| q.0 + 0x10 == p.0)).map(|p| (1..4).filter(|l| crate::carwrite::model_list(&r, p.0, *l).ok().flatten().is_some_and(|m| !m.is_empty())).count()).sum();
+                if levels == 0 {
+                    continue;
+                }
+                let Ok(donor) = model::glb("t", &ds, &mut |_| None) else { continue };
+                for (name, m) in &models {
+                    let from = std::time::Instant::now();
+                    let mut count = |what: String| { let t = tally.entry((name, what)).or_insert((0, ctx.name(e))); t.0 += 1; };
+                    let glb = match fit(&donor, m) { Ok(g) => g.0, Err(_) => { count("- the donor can't take it".into()); continue } };
+                    match apply_noted(&d, virt, &glb) {
+                        Err(why) => count(format!("- not written: {}", format!("{why:#}").chars().filter(|c| !c.is_ascii_digit()).collect::<String>())),
+                        Ok((out, notes)) => {
+                            // read back: each level that has no note is laid out as `fit` does it, with the model or with nothing
+                            let mut right = 0;
+                            for (dr, (at, _)) in ds.iter().zip(&places).filter(|p| !places.iter().any(|q| q.0 + 0x10 == p.1 .0)) {
+                                for l in 1..4 {
+                                    let Ok((_, was)) = read_level(&r, dr, *at, l) else { continue };
+                                    let (_, now) = read_level(&R { d: &out, virt }, dr, *at, l).unwrap();
+                                    right += (!was.is_empty() && crate::fitlevels::Placed::find_near(&was, &now, 0.1).is_some_and(|p| p.is_like(m))) as usize;
+                                }
+                            }
+                            if right + notes.len() != levels {
+                                wrong.push(format!("{name} {}: {right} right, {} notes, {levels} levels", ctx.name(e), notes.len()));
+                            }
+                            (notes.len()..levels).for_each(|_| count("a level with the model".into()));
+                            notes.iter().for_each(|n| count(n.split_once(": ").unwrap().1.chars().filter(|c| !c.is_ascii_digit()).collect()));
+                        }
+                    }
+                    if from.elapsed() > slow.0 {
+                        slow = (from.elapsed(), format!("{name} {}", ctx.name(e)));
+                    }
+                }
+            }
+        }
+        tally.iter().for_each(|((name, what), (n, at))| println!("{name:12} {n:6} {what} ({at})"));
+        println!("the slowest: {slow:?}; not as they should be: {} {:#?}", wrong.len(), &wrong[..wrong.len().min(30)]);
+        assert!(wrong.is_empty());
+        assert!(tally.keys().any(|k| k.1 == "a level with the model"));
     }
 
     /// How well the lower levels follow some edits, by entry: the numbers behind `levels::Fit::good`.
