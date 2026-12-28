@@ -22,11 +22,13 @@
 //! /api/job-log?id=&from=; POST /api/stage?p=&as= (body: the file), /api/unstage?f=, /api/loader (copy it from beside the program, or the file
 //! in the body), /api/build?name=&version=&author=&description=, /api/install?name=[&force=1] (body: a mod's zip;
 //! 409 with {error, want, have} for a mod of another game version, which force=1 installs), /api/uninstall?name=, /api/order?name=&to=,
+//! (&closed=1 with install and uninstall, from the Player page: refused while a game is open),
+//! /api/switch (the Player page: turns one mod of its list on or off), /api/page (keeps which page the window was on),
 //! /api/names (GET: how far the name list is; POST /api/names/show: use the one on the disk now),
 //! /api/job?kind=[&other=], /api/job-stop?id=, /api/launcher?id=[&folder=][&ask=1] (VODKA's folder: this one, or asked for).
 //! A mod made for GTA V (gta5add.rs): POST /api/gta5/new, /api/gta5/file?set=&path= (body: a dropped file), /api/gta5/find?set=,
 //! /api/gta5/add?set=[&replace=1] (body: what to add, as JSON), /api/gta5/cancel?set=, /api/gta5/undo?set=; GET /api/gta5/state?set=.
-//! What changes the mods folder (/api/loader, build, install, uninstall, order, gta5/add, the jobs redeploy and live) takes &root=, the
+//! What changes the mods folder (/api/loader, build, install, uninstall, switch, order, gta5/add, the jobs redeploy and live) takes &root=, the
 //! mods folder the page showed, and is refused when the launcher was changed since (`App::same_mods_root`).
 //!
 //! Only this page may call the API: the page is served with a token made at start, every /api/ request carries it
@@ -884,12 +886,13 @@ impl App<'_> {
 
     /// `mod install` of the zip that is `len` bytes of `r`, called `name` in the person's own folder: written to a temporary
     /// file first, however long it takes, then installed by one request at a time. A mod it does not take is the caller's error, with every word of the reason.
-    fn install(&self, r: &mut impl Read, len: u64, shown: Option<&str>, name: &str, force: bool) -> Result<Reply> {
+    fn install(&self, r: &mut impl Read, len: u64, shown: Option<&str>, name: &str, force: bool, closed: bool) -> Result<Reply> {
         let (_gone, zip) = receive(r, len, name, vicerpf_core::temp::folder("install"))?;
         let _held = self.install.lock().unwrap_or_else(|e| e.into_inner());
         self.not_closing()?;
         self.launcher_known()?;
         let root = self.same_mods_root(shown)?;
+        only_closed(closed)?;
         match mods::install_zip(self.ctx(), &self.game, &root, &zip, force) {
             Ok(i) => {
                 let notes: Vec<String> = i.notes.into_iter().map(crate::no_temp).collect();
@@ -904,8 +907,10 @@ impl App<'_> {
         // read once: the list and the folder named with it are the same launcher's
         let root = self.mods_root();
         let list: Vec<Value> = mods::manifests(&root)?.iter().map(|m| json!({ "name": m["name"], "version": m["version"], "author": m["author"], "description": m["description"], "build": m["build"], "files": m["files"].as_array().map_or(0, Vec::len) })).collect();
+        // for the Player page: the ones that are off too, and what ViceHook loads
+        let all: Vec<Value> = mods::off::all(&root)?.iter().map(|(m, on)| json!({ "kind": "archive", "id": m["name"], "name": m["name"], "version": m["version"], "author": m["author"], "description": m["description"], "on": on })).chain(crate::plugins::list(&root)).collect();
         let live = self.jobs.lock().unwrap().iter().any(|j| j.kind == "live" && j.running());
-        Ok(json!({ "root": root, "mods": list, "live": live, "leftover": mods::leftover_note(&root)?, "leftovers": mods::leftover_paths(&root)? }))
+        Ok(json!({ "root": root, "all": all, "mods": list, "live": live, "leftover": mods::leftover_note(&root)?, "leftovers": mods::leftover_paths(&root)? }))
     }
 
     /// `mods` after a change, with what the change warned of. A note that begins with one of `leftovers` says what `leftover` does:
@@ -1204,10 +1209,28 @@ impl App<'_> {
     }
 
     /// `mod uninstall`: the mod and its archives go, the others are rebuilt.
-    fn uninstall(&self, shown: Option<&str>, name: &str) -> Result<Value> {
+    fn uninstall(&self, shown: Option<&str>, name: &str, closed: bool) -> Result<Value> {
         let _held = self.install.lock().unwrap_or_else(|e| e.into_inner());
         self.not_closing()?;
+        only_closed(closed)?;
         let notes = crate::newped::uninstall(self.ctx(), &self.game, &self.same_mods_root(shown)?, name)?;
+        self.mods_after(notes)
+    }
+
+    /// Turns the mod `id` of the Player page's list on or off, with every game closed.
+    fn switch(&self, shown: Option<&str>, kind: &str, id: &str, on: bool) -> Result<Value> {
+        // a file beside the archives does not wait for a rebuild, which can take minutes
+        static PLUGINS: Mutex<()> = Mutex::new(());
+        let of = if kind == "archive" { &*self.install } else { &PLUGINS };
+        let _held = of.lock().unwrap_or_else(|e| e.into_inner());
+        self.not_closing()?;
+        let root = self.same_mods_root(shown)?;
+        only_closed(true)?;
+        let notes = match kind {
+            "archive" if on => crate::newped::turn_on(self.ctx(), &self.game, &root, id)?,
+            "archive" => crate::newped::turn_off(self.ctx(), &self.game, &root, id)?,
+            _ => crate::plugins::turn(&root, kind, id, on).map_err(refused)?.into_iter().map(|o| format!("{} is off now: only one menu is on at a time.", o.trim_end_matches(".asi"))).collect(),
+        };
         self.mods_after(notes)
     }
 
@@ -1248,7 +1271,11 @@ impl App<'_> {
         let root = q.get("root").map(String::as_str);
         let i = || q.get("i").and_then(|i| i.parse().ok()).context("i: a number");
         match (method, target.split('?').next().unwrap_or("")) {
-            ("GET", "/") => Ok(Reply { status: "200 OK", kind: "text/html; charset=utf-8", body: self.page.as_bytes().to_vec(), name: None }),
+            ("GET", "/") => Ok(Reply { status: "200 OK", kind: "text/html; charset=utf-8", body: self.page.replace("__PAGE__", self.launcher.read().unwrap_or_else(|e| e.into_inner()).page()).into_bytes(), name: None }),
+            ("POST", "/api/page") => {
+                self.launcher.read().unwrap_or_else(|e| e.into_inner()).keep_page(p)?;
+                ok_json(json!(p))
+            }
             ("GET", "/api/ls") => ok_json(self.ls(p)?),
             ("GET", "/api/find") => ok_json(self.find(q.get("q").map(String::as_str).unwrap_or(""))),
             ("GET", "/api/info") => ok_json(self.info(p)?),
@@ -1291,7 +1318,11 @@ impl App<'_> {
             ("POST", "/api/stage") => ok_json(self.stage(p, q.get("as").map(String::as_str).unwrap_or(""), body)?),
             ("POST", "/api/entity") => ok_json(self.entity(p, &q)?),
             ("POST", "/api/unstage") => ok_json(self.unstage(q.get("f").map(String::as_str).unwrap_or(""))?),
-            ("POST", "/api/uninstall") => ok_json(self.uninstall(root, q.get("name").map(String::as_str).unwrap_or(""))?),
+            ("POST", "/api/switch") => {
+                let f = |k: &str| q.get(k).map_or("", String::as_str);
+                ok_json(self.switch(root, f("kind"), f("id"), f("on") == "1")?)
+            }
+            ("POST", "/api/uninstall") => ok_json(self.uninstall(root, q.get("name").map(String::as_str).unwrap_or(""), q.contains_key("closed"))?),
             ("POST", "/api/build") => {
                 let f = |k: &str| q.get(k).map(String::as_str).unwrap_or("");
                 ok_json(self.build(root, f("name"), f("version"), f("author"), f("description"))?)
@@ -1361,7 +1392,7 @@ impl App<'_> {
                 // not read into memory: a mod's zip can be larger than that
                 None if method == "POST" && target.split('?').next() == Some("/api/install") => {
                     let q = query(&target);
-                    self.install(&mut r, len as u64, q.get("root").map(String::as_str), q.get("name").map_or("mod.zip", String::as_str), q.get("force").is_some_and(|f| f == "1"))
+                    self.install(&mut r, len as u64, q.get("root").map(String::as_str), q.get("name").map_or("mod.zip", String::as_str), q.get("force").is_some_and(|f| f == "1"), q.contains_key("closed"))
                 }
                 None if method == "POST" && target.split('?').next() == Some("/api/gta5/file") => {
                     let q = query(&target);
@@ -1492,6 +1523,15 @@ impl std::fmt::Display for Refused {
     }
 }
 impl std::error::Error for Refused {}
+
+fn refused(e: anyhow::Error) -> anyhow::Error {
+    anyhow::Error::new(Refused(format!("{e:#}")))
+}
+
+/// Refuses a change of the mods folder that is `asked` for only with every game closed while one is open.
+fn only_closed(asked: bool) -> Result<()> {
+    if asked { crate::plugins::no_game_open().map_err(refused) } else { Ok(()) }
+}
 
 /// Whether a job of this kind makes the name list. Only one of them runs at a time.
 pub(crate) fn names_job(kind: &str) -> bool {
@@ -3083,7 +3123,7 @@ mod tests {
         let own = |files: Value| json!({ "name": "x", "build": "1.0.2.1", "files": files }).to_string();
         let send = |force: bool| {
             let zip = std::fs::read(&z).unwrap();
-            app.install(&mut &zip[..], zip.len() as u64, f.root.to_str(), "sent.zip", force).unwrap()
+            app.install(&mut &zip[..], zip.len() as u64, f.root.to_str(), "sent.zip", force, false).unwrap()
         };
         let hello = ("a.rpf/hello.txt", &b"evil"[..]);
         for p in f.hostile() {
@@ -3768,6 +3808,46 @@ mod tests {
         assert_eq!(build(""), json!([]));
     }
 
+    /// The Player page's list has every mod with its switch, and the switch does what `mod off` and `mod on` do.
+    #[test]
+    fn the_player_page_lists_and_switches_every_mod() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = vicerpf_core::temp::folder("player").unwrap();
+        let root = dir.join("mods");
+        let mut app = window(&ctx, &dir, false, &|_| None);
+        app.launcher = std::sync::RwLock::new(Launcher::open(Some(root.clone()), None, Some(dir.join("gui-launcher.txt")), &|_| None).unwrap());
+        app.game = mods::tests::game(&ctx, &dir);
+        for m in ["m1", "m2"] {
+            mods::install(&ctx, &app.game, &root, &mods::tests::a_mod(&dir, m, &[("b.rpf/lang.json", br#"{"0x7C407083": "Edit"}"#)]), false).unwrap();
+        }
+        std::fs::write(root.join("Horn.asi"), b"MZ").unwrap();
+        let on = || get(&app, "/api/mods")["all"].as_array().unwrap().iter().map(|m| format!("{} {} {}", m["kind"].as_str().unwrap(), m["name"].as_str().unwrap(), m["on"])).collect::<Vec<_>>();
+        assert_eq!(on(), ["archive m1 true", "archive m2 true", "asi Horn true"]);
+        // (a game that is open on this PC refuses it, and says so)
+        if crate::plugins::no_game_open().is_ok() {
+            for (what, now) in [
+                ("kind=archive&id=m1&on=0", ["archive m1 false", "archive m2 true", "asi Horn true"]),
+                ("kind=asi&id=Horn.asi&on=0", ["archive m1 false", "archive m2 true", "asi Horn false"]),
+                ("kind=archive&id=m1&on=1", ["archive m1 true", "archive m2 true", "asi Horn false"]),
+                ("kind=asi&id=Horn.asi&on=1", ["archive m1 true", "archive m2 true", "asi Horn true"]),
+            ] {
+                let (status, body) = post(&app, &format!("/api/switch?{what}"), Some(&root), b"");
+                assert_eq!(status, "200 OK", "{what}: {body}");
+                assert_eq!(on(), now, "{what}");
+            }
+            for what in ["kind=asi&id=..%2Fx.asi&on=0", "kind=x&id=m1&on=0", "kind=archive&id=m9&on=0", "kind=asi&id=None.asi&on=0"] {
+                assert_ne!(post(&app, &format!("/api/switch?{what}"), Some(&root), b"").0, "200 OK", "{what}");
+            }
+        }
+        // the page it opens on
+        app.page = PAGE.into();
+        let opens = || String::from_utf8(app.route("GET", "/", b"").unwrap().body).unwrap();
+        assert!(opens().contains("<body data-page=\"player\">"));
+        assert_eq!(post(&app, "/api/page?p=files", None, b"").0, "200 OK");
+        assert!(opens().contains("<body data-page=\"files\">"));
+        assert_ne!(post(&app, "/api/page?p=x", None, b"").0, "200 OK");
+    }
+
     /// An archive of a removed mod that could not be deleted: the list names it, and the next change clears it.
     #[test]
     fn the_page_hears_of_a_leftover_archive() {
@@ -3866,7 +3946,7 @@ mod tests {
         let list = get(&app, "/api/mods");
         assert_eq!((&list["root"], &list["mods"][0]["name"]), (&json!(victory), &json!("my-mod")));
         app.launcher.write().unwrap().pick(mods::Layer::Larp, None, &env).unwrap();
-        let all = ["/api/uninstall?name=my-mod", "/api/order?name=my-mod&to=1", "/api/build?name=my-mod", "/api/loader?", "/api/job?kind=redeploy", "/api/job?kind=live"];
+        let all = ["/api/uninstall?name=my-mod", "/api/switch?kind=archive&id=my-mod&on=0", "/api/order?name=my-mod&to=1", "/api/build?name=my-mod", "/api/loader?", "/api/job?kind=redeploy", "/api/job?kind=live"];
         for what in all {
             // a page that names no folder is as good as one that names another
             for shown in [Some(victory.as_path()), None] {

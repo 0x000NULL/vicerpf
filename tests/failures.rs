@@ -157,6 +157,32 @@ fn fit_needs_overwrite_for_a_file_that_is_there() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// `fit` makes the folders of its new file, as the other commands do.
+#[test]
+fn fit_makes_the_folder_it_writes_to() {
+    let d = scratch("fit-folder");
+    let s = |n: &str| d.join(n).to_string_lossy().into_owned();
+    // one triangle: three corners, then its three indices
+    let mut bin: Vec<u8> = [0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0].iter().flat_map(|f| f.to_le_bytes()).collect();
+    bin.extend([0u16, 1, 2, 0].iter().flat_map(|i| i.to_le_bytes()));
+    let mut doc = br#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1}]}],"buffers":[{"byteLength":44}],"bufferViews":[{"buffer":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":6}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},{"bufferView":1,"componentType":5123,"count":3,"type":"SCALAR"}]}"#.to_vec();
+    doc.resize(doc.len().next_multiple_of(4), b' ');
+    let mut glb = b"glTF".to_vec();
+    for n in [2, 28 + doc.len() + bin.len(), doc.len()] {
+        glb.extend((n as u32).to_le_bytes());
+    }
+    glb.extend([b"JSON", &doc[..]].concat());
+    glb.extend((bin.len() as u32).to_le_bytes());
+    glb.extend([b"BIN\0", &bin[..]].concat());
+    std::fs::write(s("donor.glb"), glb).unwrap();
+    std::fs::write(s("model.obj"), "v 0 0 0\nv 2 0 0\nv 0 2 0\nf 1 2 3\n").unwrap();
+    let out = d.join("mod").join("some.rpf").join("prop.zdr.glb");
+    let (code, err) = run(&["fit", &s("donor.glb"), &s("model.obj"), "-o", &out.to_string_lossy()]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.is_file());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// With VICERPF_GAME_DIR: `--like` and `--textures` on add, and `repack --only` with `--like`: the new archive's id is
 /// name64 of its file's name, and --like with no added file of that type is an error.
 #[test]

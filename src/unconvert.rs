@@ -138,7 +138,7 @@ pub fn entry(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
             }
             let data = crate::fragment::apply(data, virt as usize, &edits).with_context(|| name.to_string())?;
             match files.iter().find(|f| f.0 == ".glb") {
-                Some((_, p)) => crate::modeledit::apply(&data, virt as usize, &read(p)?).with_context(|| format!("{name}: {}", p.display())),
+                Some((_, p)) => model(name, &data, virt, p),
                 None => Ok(data),
             }
         }
@@ -175,7 +175,7 @@ pub fn entry(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
             crate::menu::from_swf(data, &read(p)?).with_context(|| format!("{name}: {}", p.display()))
         }
         [(m, p)] if m == ".glb" && ["dr", "dd", "ft"].iter().any(|x| name.ends_with(&platform.ext(x))) && virt > 0 => {
-            crate::modeledit::apply(data, virt as usize, &read(p)?).with_context(|| format!("{name}: {}", p.display()))
+            model(name, data, virt, p)
         }
         [(m, p)] if m == ".glb" && ["cd", "ad"].iter().any(|x| name.ends_with(&platform.ext(x))) && virt > 0 => {
             // the glTF animation `convert --clip` named after the clip, edited, back into the clip's values
@@ -278,6 +278,14 @@ fn replace_streams(data: &[u8], name: &str, files: &[(String, PathBuf)], read: i
         Some((x, (_, p))) => x.context(p.display().to_string()),
         None => err,
     })
+}
+
+/// The edited model at `p` in the entry, with a note for what does not follow the edit.
+fn model(name: &str, data: &[u8], virt: u64, p: &Path) -> Result<Vec<u8>> {
+    let glb = std::fs::read(p).with_context(|| format!("reading {}", p.display()))?;
+    let (out, notes) = crate::modeledit::apply_noted(data, virt as usize, &glb).with_context(|| format!("{name}: {}", p.display()))?;
+    notes.iter().for_each(|n| eprintln!("note: {name}: {n}"));
+    Ok(out)
 }
 
 #[cfg(test)]

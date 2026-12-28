@@ -80,6 +80,9 @@ const FAR: f32 = 50.0;
 /// A model may have this many square metres of floor with nothing under them. With more it counts as one you fall through
 /// when they are over half of its floor.
 const BARE: f32 = 20.0;
+/// A map too large to look through gets its spot to go to from a square of this many metres, and so many are tried.
+const PART: f32 = 100.0;
+const PARTS: usize = 4;
 
 /// The sizes the game's own pictures of props have.
 const SIZES: [(u32, u32); 12] = [
@@ -229,6 +232,8 @@ struct Mod {
     types: HashMap<u32, Archetype>,
     /// files that do not read, with why
     broken: Vec<(String, String)>,
+    /// the collision files that `--skip` leaves out
+    skipped: Vec<String>,
     counts: [usize; 5],
 }
 
@@ -236,12 +241,20 @@ impl Mod {
     fn read(folder: &Path, skip: &[String]) -> Result<Mod> {
         let mut files = modpack::files(folder).with_context(|| folder.display().to_string())?;
         files.sort();
+        let mut skipped = Vec::new();
         for s in skip.iter().map(|s| s.to_lowercase()) {
             let n = files.len();
-            files.retain(|(rel, _)| !rel.to_lowercase().split('/').any(|p| p == s));
+            files.retain(|(rel, _)| {
+                let low = rel.to_lowercase();
+                let out = low.split('/').any(|p| p == s);
+                if out && low.ends_with(".ybn") {
+                    skipped.push(low.rsplit('/').next().unwrap_or(&low).to_string());
+                }
+                !out
+            });
             ensure!(files.len() < n, "--skip {s}: {} has no folder or file of that name", folder.display());
         }
-        let mut m = Mod::default();
+        let mut m = Mod { skipped, ..Mod::default() };
         let mut packed = 0;
         for (rel, path) in files {
             let low = rel.to_lowercase();
@@ -835,7 +848,10 @@ fn floors(m: &Mod, stands: &[Stand], spot: &Spot, props: &BTreeMap<u32, Vec<Piec
 
 /// The map as the rooms are looked for in. `unseen` is what is left out of the props, such as glass.
 fn shape(stands: &[Stand], spot: &Spot, props: &BTreeMap<u32, Vec<Piece>>, unseen: &HashMap<u32, Vec<Face>>, held: &[Face], around: Box3) -> Result<Shape> {
-    let mut out = Shape::new(around);
+    fill(Shape::new(around), stands, spot, props, unseen, held)
+}
+
+fn fill(mut out: Shape, stands: &[Stand], spot: &Spot, props: &BTreeMap<u32, Vec<Piece>>, unseen: &HashMap<u32, Vec<Face>>, held: &[Face]) -> Result<Shape> {
     stood_on(stands, spot, props, held, |f| out.hold(f))?;
     for s in stands {
         for f in props.get(&s.model).into_iter().flatten().flat_map(|p| &p.faces) {
@@ -846,6 +862,24 @@ fn shape(stands: &[Stand], spot: &Spot, props: &BTreeMap<u32, Vec<Piece>>, unsee
         }
     }
     Ok(out)
+}
+
+/// A spot on the floor of a map that is too large to look through: the parts of it that show the most are tried on their own.
+fn go_in_part(stands: &[Stand], spot: &Spot, props: &BTreeMap<u32, Vec<Piece>>, unseen: &HashMap<u32, Vec<Face>>, held: &[Face], around: Box3) -> Option<[f32; 3]> {
+    let mut parts: HashMap<[i32; 2], usize> = HashMap::new();
+    for s in stands {
+        for f in props.get(&s.model).into_iter().flatten().flat_map(|p| &p.faces) {
+            let p = put(s, spot, f[0]);
+            *parts.entry([p[0], p[1]].map(|v| (v / PART).floor() as i32)).or_default() += 1;
+        }
+    }
+    let mut l: Vec<_> = parts.into_iter().map(|(c, n)| (std::cmp::Reverse(n), c)).collect();
+    l.sort_unstable();
+    l.iter().take(PARTS).find_map(|(_, c)| {
+        let [x, y] = c.map(|v| v as f32 * PART);
+        let part = Shape::part(([x, y, around.0[2]], [x + PART, y + PART, around.1[2]]));
+        fill(part, stands, spot, props, unseen, held).ok()?.rooms().go()
+    })
 }
 
 /// Whether so much of the ground shows nothing that a player sees it: 20 square metres, and a twentieth of it.
@@ -1407,6 +1441,9 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Added> {
     refuse.extend(falls);
     notes.extend(refuse.iter().map(|r| if r.why == Why::TooFar { r.text.clone() } else { format!("{FALLS}{}", r.text) }));
     notes.extend(gap);
+    if !m.skipped.is_empty() && floor.iter().any(|f| f.size[1] >= 1.0) {
+        notes.push(format!("--skip leaves out this collision, which can be what those floors stood on: {}", some(&m.skipped)));
+    }
 
     // the archives
     let open = |a: &str| Ok::<_, anyhow::Error>(ctx.open(&format!("{}/{a}", game.display()))?.0);
@@ -1450,7 +1487,7 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Added> {
         }
         Err(e) => {
             notes.push(format!("its rooms were not looked for, so some can be dark: {e:#}"));
-            None
+            e.is::<TooLarge>().then(|| go_in_part(&stands, &spot, &props, &unseen, &held, b)).flatten()
         }
     };
     // next to a plain surface a little is left on the tops of walls
@@ -2020,6 +2057,27 @@ mod tests {
     }
 
     #[test]
+    fn a_large_map_gets_its_spot_from_the_part_with_the_most_in_it() {
+        let model = joaat("floor");
+        let at = |x: f32| Stand { model, archetype: model, position: [x, 50.0, 2.0], rotation: [0.0, 0.0, 0.0, 1.0], scale: [1.0; 2], lod: 60.0 };
+        let mut props = BTreeMap::from([(model, vec![a_floor()])]);
+        let spot = Spot { from: [0.0; 3], at: [0.0; 3], turn: 0.0 };
+        // one far off, and three together
+        let stands = [at(-5000.0), at(30.0), at(40.0), at(50.0)];
+        let around = ([-5005.0, 45.0, 2.0], [55.0, 55.0, 2.0]);
+        let held = |x: f32| a_floor().faces.into_iter().map(move |f| f.map(|v| [v[0] + x, v[1] + 50.0, 2.0]));
+        let go = |props: &_, held: &[Face]| go_in_part(&stands, &spot, props, &HashMap::new(), held, around);
+        let all: Vec<Face> = [-5000.0, 30.0, 40.0, 50.0].into_iter().flat_map(held).collect();
+        let [x, y, z] = go(&props, &all).unwrap();
+        assert!((26.0..=54.0).contains(&x) && (46.0..=54.0).contains(&y) && z == 3.0, "{x} {y} {z}");
+        // with nothing to stand on there, the next part is tried
+        assert!(go(&props, &all[..2]).unwrap()[0] < -4990.0);
+        assert_eq!(go(&props, &[]), None);
+        props.clear();
+        assert_eq!(go(&props, &all), None);
+    }
+
+    #[test]
     fn a_floor_is_looked_for_where_the_model_stands() {
         let m = a_mod(&["floor"], Vec::new(), Vec::new());
         let model = joaat("floor");
@@ -2105,6 +2163,9 @@ mod tests {
         }
         assert!(Mod::read(&d, &["strea".into()]).is_err());
         assert_eq!(Mod::read(&d, &["Wall.ydr".into(), "a.ymap".into()]).unwrap().counts, [0, 1, 1, 0, 1]);
+        // only collision is kept in mind, by its name
+        assert_eq!(Mod::read(&d, &["WALL.ybn".into(), "wall.ytd".into()]).unwrap().skipped, ["wall.ybn"]);
+        assert_eq!(Mod::read(&d, &["wall.ytd".into()]).unwrap().skipped, [""; 0]);
         let m = Mod::read(&d, &[]).unwrap();
         assert_eq!((m.maps.len(), m.models.len(), m.collision.len(), m.textures.len(), m.others.len(), m.broken.len()), (1, 1, 1, 1, 1, 1));
         assert_eq!(stands(&m, &mut Left::new()).unwrap().0.len(), 1);

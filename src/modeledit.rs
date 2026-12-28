@@ -9,11 +9,13 @@
 //! - normals, in the slot's own format (the octahedral 32-bit form, the three 10-bit fields, floats);
 //! - the first set of texture coordinates (16-bit integers, 8192 a texture, or floats);
 //! - the bounds: the model's boxes, the drawable's box and sphere, and each meshlet's radius (widened by
-//!   what its vertices moved).
+//!   what its vertices moved);
+//! - the lower levels of detail, which the file doesn't have: they go along with the nearest one (`levels`), and one
+//!   that the edit doesn't fit stays as the entry has it.
 //!
 //! What is refused, with what to do: a changed number of vertices or triangles (the topology), a missing
-//! or an added mesh, another material, another skeleton. Bone numbers and weights, tangents, colours and
-//! the lower levels of detail are left as the entry has them. Only a tangent in the normal's own word turns
+//! or an added mesh, another material, another skeleton. Bone numbers and weights, tangents and
+//! colours are left as the entry has them. Only a tangent in the normal's own word turns
 //! with the normal.
 //!
 //! shortcut: a meshlet's other culling values (its centre and its cone) are not known (docs/FORMAT.md,
@@ -697,8 +699,14 @@ fn put_box(out: &mut [u8], at: usize, lo: [f32; 3], hi: [f32; 3], w: [f32; 2]) {
     }
 }
 
-/// The glb `glb` written into the drawable resource `data` (virtual block `virt` bytes).
+#[cfg(test)]
 pub fn apply(data: &[u8], virt: usize, glb: &[u8]) -> Result<Vec<u8>> {
+    apply_noted(data, virt, glb).map(|x| x.0)
+}
+
+/// The glb `glb` written into the drawable resource `data` (virtual block `virt` bytes), and a line for each lower level
+/// of detail that does not show the edit.
+pub fn apply_noted(data: &[u8], virt: usize, glb: &[u8]) -> Result<(Vec<u8>, Vec<String>)> {
     let ds = model::drawables(data, virt)?;
     ensure!(!ds.is_empty(), "the entry has no drawable");
     let places = model::locate(data, virt)?;
@@ -767,8 +775,148 @@ pub fn apply(data: &[u8], virt: usize, glb: &[u8]) -> Result<Vec<u8>> {
             edited.entry(model_at).or_default().insert(local, bounds(&now));
         }
     }
+    let notes = carry_down(&mut out, data, virt, &ds, &places, &mut edited)?;
     update_bounds(&mut out, data, virt, &places, &edited)?;
-    Ok(out)
+    Ok((out, notes))
+}
+
+/// Takes the lower levels of detail along with the nearest one, so that the edit shows from far away too. A level the
+/// file edits itself stays as it says, and so does one that the edit doesn't fit: a line for each of those.
+fn carry_down(out: &mut Vec<u8>, data: &[u8], virt: usize, ds: &[Drawable], places: &[(usize, Vec<(usize, usize)>)], edited: &mut BTreeMap<usize, BTreeMap<usize, Box3>>) -> Result<Vec<String>> {
+    let (r, mut notes) = (R { d: data, virt }, Vec::new());
+    let geometry = |d: &[u8], shader: usize, g: usize| model::geometry(&R { d, virt }, g, shader);
+    let users = vertex_users(&r, places)?;
+    for (d, (at, geos)) in ds.iter().zip(places) {
+        // the third level of the drawable before it, not one of its own
+        if places.iter().any(|(p, _)| p + 0x10 == *at) || (1..4).all(|l| r.v(at + 0x50 + 8 * l).is_none()) {
+            continue;
+        }
+        let mut now = Vec::with_capacity(geos.len());
+        for (old, &(_, g)) in d.geometries.iter().zip(geos) {
+            now.push(model::Geometry { joints: Vec::new(), weights: Vec::new(), ..geometry(out, old.shader, g)? });
+        }
+        if !d.geometries.iter().zip(&now).any(|(a, b)| differ(a, b)) {
+            continue;
+        }
+        let Some(edit) = crate::levels::Edit::new(&d.geometries, &now) else { continue };
+        let near = geos.iter().map(|g| g.1).collect();
+        for level in 1..4 {
+            let mut some = false;
+            if let Err(why) = carry_level(out, data, virt, d, *at, level, &edit, &near, &users, edited, &mut some) {
+                notes.push(if some {
+                    format!("level of detail {} of the model shows this edit only in the parts it has in common with the nearest level, so it looks wrong from farther away: {why:#}", level + 1)
+                } else {
+                    format!("level of detail {} of the model stays as the game has it, so it doesn't show this edit from farther away: {why:#}", level + 1)
+                });
+            }
+        }
+    }
+    Ok(notes)
+}
+
+/// The geometries that use each vertex buffer's data, by where that is.
+fn vertex_users(r: &R, places: &[(usize, Vec<(usize, usize)>)]) -> Result<BTreeMap<usize, BTreeSet<usize>>> {
+    let mut users = BTreeMap::<usize, BTreeSet<usize>>::new();
+    for ((at, _), level) in places.iter().flat_map(|p| (0..4).map(move |l| (p, l))) {
+        for m in crate::carwrite::model_list(r, *at, level).ok().flatten().unwrap_or_default() {
+            for i in 0..r.u16(m + 0x36)? as usize {
+                let g = r.v(m + 8).and_then(|ga| r.v(ga + 8 * i));
+                if let Some((g, vd)) = g.and_then(|g| Some((g, r.p(r.v(g + 8)? + 0x18)?))) {
+                    users.entry(vd).or_default().insert(g);
+                }
+            }
+        }
+    }
+    Ok(users)
+}
+
+/// Whether what a glb can change is different.
+fn differ(a: &model::Geometry, b: &model::Geometry) -> bool {
+    use crate::levels::same;
+    let uvs = |a: &Option<Vec<[f32; 2]>>, b: &Option<Vec<[f32; 2]>>| a.is_some() == b.is_some() && a.iter().zip(b).all(|(a, b)| same(a, b));
+    !(same(&a.positions, &b.positions) && same(&a.normals, &b.normals) && uvs(&a.uvs, &b.uvs) && a.more_uvs.len() == b.more_uvs.len() && a.more_uvs.iter().zip(&b.more_uvs).all(|(a, b)| uvs(a, b)))
+}
+
+/// A lower level of the drawable at `at`: for each geometry its model, its number in it and where it is, and the geometry
+/// with the bones it follows (none where they can't be read).
+type Level = (Vec<(usize, usize, usize)>, Vec<model::Geometry>);
+
+fn read_level(r: &R, d: &Drawable, at: usize, level: usize) -> Result<Level> {
+    let (mut own, mut geos, mut bones) = (Vec::new(), Vec::new(), d.bones.clone());
+    for m in crate::carwrite::model_list(r, at, level)?.into_iter().flatten() {
+        let (ga, map) = (r.v(m + 8).context("model without geometries")?, r.v(m + 0x20));
+        for i in 0..r.u16(m + 0x36)? as usize {
+            let g = r.v(ga + 8 * i).context("geometry pointer")?;
+            let mut geo = model::geometry(r, g, map.map_or(Ok(0), |s| r.u16(s + 2 * i))? as usize)?;
+            if model::bind(r, m, &mut bones, &mut geo).is_err() {
+                (geo.joints, geo.weights) = (Vec::new(), Vec::new());
+            }
+            own.push((m, i, g));
+            geos.push(geo);
+        }
+    }
+    Ok((own, geos))
+}
+
+/// Whether the geometry `g` of a lower level has the vertices of one of the nearest level's, `near`.
+fn shares(users: &BTreeMap<usize, BTreeSet<usize>>, near: &BTreeSet<usize>, g: usize) -> bool {
+    users.values().any(|u| u.contains(&g) && u.iter().any(|g| near.contains(g)))
+}
+
+/// Takes one lower level along. Its parts that have the vertices of the nearest level, `near`, show the edit already: they
+/// only get their bounds. `some`: whether one of those was changed.
+#[allow(clippy::too_many_arguments)]
+fn carry_level(out: &mut Vec<u8>, data: &[u8], virt: usize, d: &Drawable, at: usize, level: usize, edit: &crate::levels::Edit, near: &BTreeSet<usize>, users: &BTreeMap<usize, BTreeSet<usize>>, edited: &mut BTreeMap<usize, BTreeMap<usize, Box3>>, some: &mut bool) -> Result<()> {
+    let r = R { d: data, virt };
+    let (own, old) = read_level(&r, d, at, level)?;
+    let mut given = Vec::with_capacity(own.len());
+    for (&(m, i, g), b) in own.iter().zip(&old) {
+        let a = model::Geometry { joints: b.joints.clone(), weights: b.weights.clone(), ..model::geometry(&R { d: out, virt }, g, b.shader)? };
+        let shared = shares(users, near, g);
+        if differ(&a, b) {
+            // the third level can be in the file as a drawable of its own: it stays as the file says
+            if !shared {
+                return Ok(());
+            }
+            *some = true;
+            if a.positions != b.positions {
+                if !near.contains(&g) {
+                    widen(out, &r, g, &b.positions, &a.positions)?;
+                }
+                edited.entry(m).or_default().insert(i, bounds(&a.positions));
+            }
+        }
+        given.push(shared.then_some(a));
+    }
+    if given.iter().all(Option::is_some) {
+        return Ok(());
+    }
+    let (new, fit) = edit.carry(&old, &given);
+    ensure!(fit.good(), "the edit makes another shape of it");
+    let mut trial = out.clone();
+    let mut boxes = Vec::new();
+    for (((&(m, i, g), was), now), _) in own.iter().zip(&old).zip(&new).zip(&given).filter(|x| x.1.is_none()) {
+        let vb = r.v(g + 8).context("no vertex buffer")?;
+        let (vd, decl) = (r.p(vb + 0x18).context("vertex data not in the physical block")?, r.v(vb + 0x40).context("no vertex declaration")?);
+        ensure!(users.get(&vd).is_some_and(|u| u.len() == 1), "it shares its vertices with another part");
+        let moved = write_positions(&mut trial, &r, vb, vd, decl, &was.positions, &now.positions)?;
+        write_normals(&mut trial, &r, vd, decl, &was.normals, &now.normals)?;
+        for (set, (a, b)) in std::iter::once((&was.uvs, &now.uvs)).chain(was.more_uvs.iter().zip(&now.more_uvs)).enumerate() {
+            if let (Some(a), Some(b)) = (a, b) {
+                write_uvs(&mut trial, &r, vd, decl, set, a, b)?;
+            }
+        }
+        if moved {
+            let got = model::positions(&R { d: &trial, virt }, vd, decl, was.positions.len())?;
+            widen(&mut trial, &r, g, &was.positions, &got)?;
+            boxes.push((m, i, bounds(&got)));
+        }
+    }
+    *out = trial;
+    for (m, i, b) in boxes {
+        edited.entry(m).or_default().insert(i, b);
+    }
+    Ok(())
 }
 
 /// The boxes of the models that were edited (`edited`: per model, the new box of each edited geometry by its place
@@ -926,6 +1074,7 @@ fn read_model(b: &[u8]) -> Result<Vec<[Corner; 3]>> {
         return Ok(out);
     }
     let text = std::str::from_utf8(b).context("neither a glTF binary nor an OBJ text file")?;
+    let text = text.trim_start_matches('\u{feff}'); // some Windows programs write this mark first, and the line after it would not be read
     let (mut v, mut vt, mut vn, mut out) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let nums = |w: &mut std::str::SplitWhitespace, n: usize, line: usize| -> Result<Vec<f32>> {
         let x: Vec<f32> = w.take(n).map(str::parse).collect::<std::result::Result<_, _>>().with_context(|| format!("OBJ line {line}: a number does not read"))?;
@@ -1355,6 +1504,14 @@ pub(crate) mod tests {
         Gltf { doc, bin }.to_glb().unwrap()
     }
 
+    #[test]
+    fn an_obj_with_a_byte_order_mark_keeps_its_first_corner() {
+        let at = |b: &[u8]| -> Vec<[[f32; 3]; 3]> { model_triangles(b).unwrap().iter().map(|t| t.map(|c| c.pos)).collect() };
+        let plain = at(CUBE_OBJ.as_bytes());
+        assert_eq!(plain.len(), 12);
+        assert_eq!(at(format!("\u{feff}{CUBE_OBJ}").as_bytes()), plain);
+    }
+
     /// The cube's 12 triangles land on the donor's first 12, corner for corner; every other vertex sits at the
     /// cube's centre, so every triangle stays inside the cube's box.
     #[test]
@@ -1458,6 +1615,158 @@ pub(crate) mod tests {
         // nothing else changed: the bytes outside the vertex data, the meshlet radius and the bounds
         let diff: Vec<usize> = (0..d.len()).filter(|&i| d[i] != out[i]).collect();
         assert!(diff.iter().all(|&i| (0x20..0x50).contains(&i) || (0x400..0x440).contains(&i) || (virt..virt + 0x100).contains(&i) || (md..md + 2).contains(&i)), "{diff:x?}");
+    }
+
+    /// `fixture` with a second level of detail: the same mesh again, with vertices and boxes of its own.
+    fn two_levels() -> (Vec<u8>, usize) {
+        const MORE: usize = 0x1C0;
+        let (one, virt) = fixture();
+        let mut d = one[..virt].to_vec();
+        d.extend_from_slice(&[0; MORE]);
+        d.extend_from_slice(&one[virt..]);
+        d.extend_from_slice(&one[virt..]);
+        // the model list to the end of the meshlets' buffer: 0x100 to 0x240, now at 0x440 too; the box at 0x5A0
+        let (by, phys) = (virt - 0x100, (one.len() - virt) as u64);
+        let part = one[0x100..0x240].to_vec();
+        put(&mut d, virt, &part);
+        let box_ = one[0x400..0x440].to_vec();
+        put(&mut d, 0x5A0, &box_);
+        let v = |o: usize| (0x5000_0000 + o as u64).to_le_bytes();
+        for o in [0x100, 0x110, 0x128, 0x158, 0x168, 0x1A0, 0x210] {
+            let to = u64::from_le_bytes(one[o..o + 8].try_into().unwrap()) as usize - 0x5000_0000;
+            put(&mut d, o + by, &v(to + by));
+        }
+        put(&mut d, 0x138 + by, &v(0x5A0));
+        put(&mut d, 0x1D8 + by, &(0x6000_0000 + phys).to_le_bytes());
+        put(&mut d, 0x238 + by, &(0x6000_0000 + phys + 0x100).to_le_bytes());
+        put(&mut d, 0x58, &v(virt));
+        (d, virt + MORE)
+    }
+
+    /// An edit of the nearest level goes into the second one too, with its box; an unedited file changes neither.
+    #[test]
+    fn a_lower_level_goes_along() {
+        let (d, virt) = two_levels();
+        assert_eq!(apply(&d, virt, &glb_of(&d, virt, |_| {})).unwrap(), d);
+        let glb = glb_of(&d, virt, |ds| {
+            let g = &mut ds[0].geometries[0];
+            g.positions.iter_mut().for_each(|p| p[2] = p[2] * 3.0 + 1.0);
+            g.uvs.as_mut().unwrap().iter_mut().for_each(|uv| uv[0] += 0.25);
+        });
+        let out = apply(&d, virt, &glb).unwrap();
+        let level = |l: usize| {
+            let r = R { d: &out, virt };
+            let m = crate::carwrite::model_list(&r, 0, l).unwrap().unwrap()[0];
+            (model::geometry(&r, r.v(r.v(m + 8).unwrap()).unwrap(), 0).unwrap(), (0..8).map(|k| r.f32(r.v(m + 0x18).unwrap() + 4 * k).unwrap()).collect::<Vec<_>>())
+        };
+        let (near, far) = (level(0), level(1));
+        assert_ne!(near.0.positions, model::drawables(&d, virt).unwrap()[0].geometries[0].positions);
+        for (a, b) in near.0.positions.iter().zip(&far.0.positions) {
+            assert!((0..3).all(|k| (a[k] - b[k]).abs() < 1e-3), "{a:?} {b:?}");
+        }
+        for (a, b) in near.0.uvs.unwrap().iter().zip(&far.0.uvs.unwrap()) {
+            assert!((0..2).all(|k| (a[k] - b[k]).abs() < 1e-3), "{a:?} {b:?}");
+        }
+        assert!(near.1.iter().zip(&far.1).all(|(a, b)| (a - b).abs() < 1e-3), "{:?} {:?}", near.1, far.1);
+    }
+
+    /// `two_levels` with two parts in the second level: one draws the nearest level's vertices, with meshlets of its own,
+    /// and one has vertices of its own. A third one that draws the second one's vertices is there, and the model leaves it out.
+    fn shared_level() -> (Vec<u8>, usize) {
+        const MORE: usize = 0x260;
+        let (two, virt) = two_levels();
+        let mut d = two[..virt].to_vec();
+        d.extend_from_slice(&[0; MORE]);
+        d.extend_from_slice(&two[virt..]);
+        d.extend_from_slice(&two[virt + 0x180..]);
+        let v = |o: usize| (0x5000_0000 + o as u64).to_le_bytes();
+        let p = |o: u64| (0x6000_0000 + o).to_le_bytes();
+        // the second level's geometry to its meshlets' buffer, 0x4A0 to 0x580, now at 0x600 and 0x780 too
+        for by in [0x160, 0x2E0] {
+            put(&mut d, 0x4A0 + by, &two[0x4A0..0x580]);
+            for o in [0x4A8, 0x4E0, 0x550] {
+                let to = u64::from_le_bytes(two[o..o + 8].try_into().unwrap()) as usize - 0x5000_0000;
+                put(&mut d, o + by, &v(to + by));
+            }
+            put(&mut d, 0x518 + by, &p(0x300));
+            put(&mut d, 0x578 + by, &p(0x400));
+        }
+        put(&mut d, 0x518, &p(0)); // the first part's vertices are the nearest level's
+        // the model: its two geometries (and the third) and the boxes, its own and one for each
+        put(&mut d, 0x6E0, &v(0x4A0));
+        put(&mut d, 0x6E8, &v(0x600));
+        put(&mut d, 0x6F0, &v(0x780));
+        put(&mut d, 0x468, &v(0x6E0));
+        put(&mut d, 0x470, &2u16.to_le_bytes());
+        put(&mut d, 0x496, &2u16.to_le_bytes());
+        put(&mut d, 0x478, &v(0x700));
+        for k in 0..4 {
+            put(&mut d, 0x700 + 0x20 * k, &two[0x5A0..0x5C0]);
+        }
+        (d, virt + MORE)
+    }
+
+    /// A part of a lower level that draws the nearest level's vertices shows the edit with them: it gets its boxes, and the
+    /// part beside it its vertices. Where that part can't follow, a line says that the level shows half of the edit.
+    #[test]
+    fn a_lower_level_that_shares_vertices_goes_along() {
+        let (d, virt) = shared_level();
+        let low = |d: &[u8]| read_level(&R { d, virt }, &model::drawables(d, virt).unwrap()[0], 0, 1).unwrap().1;
+        let boxes = |d: &[u8]| (0..3).map(|k| (0..8).map(|i| R { d, virt }.f32(0x700 + 0x20 * k + 4 * i).unwrap()).collect::<Vec<_>>()).collect::<Vec<_>>();
+        let radius = |d: &[u8], part: usize| half::f16::from_bits(u16::from_le_bytes(d[virt + 0x180 * part + 0x10E..][..2].try_into().unwrap())).to_f32();
+        assert_eq!(low(&d).len(), 2);
+        assert_eq!(apply(&d, virt, &glb_of(&d, virt, |_| {})).unwrap(), d);
+        let is = |b: &[f32], g: &model::Geometry| {
+            let (lo, hi) = bounds(&g.positions);
+            (0..3).all(|k| (b[k] - lo[k]).abs() < 1e-3 && (b[4 + k] - hi[k]).abs() < 1e-3)
+        };
+
+        let glb = glb_of(&d, virt, |ds| ds[0].geometries[0].positions.iter_mut().for_each(|p| p[2] = p[2] * 3.0 + 1.0));
+        let (out, notes) = apply_noted(&d, virt, &glb).unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        for (was, now) in low(&d).iter().zip(&low(&out)) {
+            for (a, b) in was.positions.iter().zip(&now.positions) {
+                assert!((a[2] * 3.0 + 1.0 - b[2]).abs() < 1e-3, "{a:?} {b:?}");
+            }
+            assert!(boxes(&out).iter().all(|b| is(b, now)), "{:?}", boxes(&out));
+        }
+        // the nearest level's meshlets, the sharing part's and the other's grew once each, by the same
+        assert!(radius(&out, 0) > radius(&d, 0));
+        assert_eq!([radius(&out, 1), radius(&out, 2)], [radius(&out, 0); 2]);
+
+        // with the third part, the second one's vertices aren't its own any more
+        let mut d = d;
+        put(&mut d, 0x470, &3u16.to_le_bytes());
+        put(&mut d, 0x496, &3u16.to_le_bytes());
+        let (out, notes) = apply_noted(&d, virt, &glb).unwrap();
+        assert!(notes.len() == 1 && notes[0].contains("only in the parts it has in common") && notes[0].ends_with("it shares its vertices with another part"), "{notes:?}");
+        assert_eq!(out[virt + 0x300..], d[virt + 0x300..]);
+        let (was, now) = (boxes(&d), boxes(&out));
+        assert!(is(&now[1], &low(&out)[0]) && !is(&was[1], &low(&out)[0]) && now[2] == was[2], "{now:?}");
+    }
+
+    /// A UV set of packed bits that read as NaN, as the game's buses have it, doesn't hold a lower level back, and its own
+    /// bits stay.
+    #[test]
+    fn a_lower_level_with_packed_bits_goes_along() {
+        let (mut d, virt) = two_levels();
+        put(&mut d, 0x240 + 4 * 33, &0xD0u32.to_le_bytes());
+        (d[0x240 + 0xD0 + 33], d[0x240 + 0x104 + 33]) = (8, 0x10);
+        let far = virt + (d.len() - virt) / 2;
+        for i in 0..8 {
+            for block in [virt, far] {
+                put(&mut d, block + 0xD0 + 4 * i, &(0xFFC0_0000u32 + i as u32).to_le_bytes());
+            }
+        }
+        let low = |d: &[u8]| read_level(&R { d, virt }, &model::drawables(d, virt).unwrap()[0], 0, 1).unwrap().1.remove(0);
+        assert!(low(&d).more_uvs[4].as_ref().unwrap()[3][1].is_nan());
+        let glb = glb_of(&d, virt, |ds| ds[0].geometries[0].positions.iter_mut().for_each(|p| p[2] = p[2] * 3.0 + 1.0));
+        let (out, notes) = apply_noted(&d, virt, &glb).unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        for (a, b) in low(&d).positions.iter().zip(&low(&out).positions) {
+            assert!((a[2] * 3.0 + 1.0 - b[2]).abs() < 1e-3, "{a:?} {b:?}");
+        }
+        assert_eq!(out[far + 0xD0..far + 0xF0], d[far + 0xD0..far + 0xF0]);
     }
 
     /// The other UV sets go back into their own streams: one changed point changes its own bytes and no others, a set
@@ -1828,6 +2137,112 @@ pub(crate) mod tests {
         println!("geometries: {kinds:?}"); println!("{done} models edited and read back; {counted} meshlets with values (and {unset} without), {small} with a radius under half their box's longest side; {words_ok} of {words} first words are (triangles - 1) << 7 | (vertices - 1); {boxes_left} drawable boxes left as they were; {lost} drawables not found again by the reader (a lower level of detail it took for a drawable); not taken: {skipped:#?}");
         assert!(done > 0 && skipped.is_empty(), "{skipped:#?}");
         assert!(small * 100_000 <= counted, "{small} radii smaller than their vertices need, of {counted}");
+    }
+
+    /// How well the lower levels follow some edits, by entry: the numbers behind `levels::Fit::good`.
+    #[test]
+    #[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
+    fn the_lower_levels_follow_an_edit() {
+        let Some((dir, mut ctx)) = crate::tests::game() else { return };
+        ctx.names = vicerpf_core::names::Names::load(vicerpf_core::names::Names::default_path()).unwrap();
+        let step: usize = std::env::var("VICERPF_STEP").ok().and_then(|s| s.parse().ok()).unwrap_or(40);
+        // a vertex, its number, the model's size and the number of its geometry
+        type Move = fn([f32; 3], usize, f32, usize) -> [f32; 3];
+        let edits: [(&str, Move); 9] = [
+            ("taller", |p, _, _, _| [p[0], p[1], 3.0 * p[2]]),
+            ("larger", |p, _, _, _| p.map(|c| 2.0 * c)),
+            ("bent", |p, _, s, _| [p[0] + p[2] * p[2] / s, p[1], p[2]]),
+            ("dent", |p, _, s, _| [p[0], p[1], p[2] + 0.1 * s * (-(p[0] * p[0] + p[1] * p[1]) * 16.0 / (s * s)).exp()]),
+            ("ball", |p, i, s, _| { let (a, z) = (i as f32 * 2.4, (i * 7919 % 1000) as f32 / 500.0 - 1.0); let _ = p; let c = (1.0 - z * z).sqrt(); [a.cos() * c * s / 3.0, a.sin() * c * s / 3.0, z * s / 3.0] }),
+            // triangles apart from each other all over a ball, and the rest in its middle, as `fit` does it
+            ("fit", |_, i, s, _| { let k = i / 3; if k % 4 != 0 { return [0.0; 3]; } let (a, z) = (k as f32 * 2.4, (k * 7919 % 1000) as f32 / 500.0 - 1.0); let c = (1.0 - z * z).sqrt(); [a.cos() * c * s / 3.0 + (i % 3) as f32 * 0.02 * s, a.sin() * c * s / 3.0, z * s / 3.0 + (i % 2) as f32 * 0.02 * s] }),
+            ("heap", |_, i, s, _| { let f = |k: usize| ((i * k % 1009) as f32 / 1009.0 - 0.5) * s / 2.0; [f(7919), f(104_729), f(1_299_709)] }),
+            // one part put out of sight
+            ("down", |p, _, _, g| if g == 0 { [p[0], p[1], p[2] - 1000.0] } else { p }),
+            ("point", |p, _, _, g| if g == 0 { [0.0; 3] } else { p }),
+        ];
+        let mut all = BTreeMap::<&str, Vec<(f64, crate::levels::Fit, String)>>::new();
+        let (mut common, mut own_shared) = ([0; 3], 0);
+        let mut kept_edges = BTreeMap::<&str, Vec<(f64, String)>>::new();
+        let edge = |of: &[model::Geometry]| {
+            let far = |a: [f32; 3], b: [f32; 3]| (0..3).map(|k| (a[k] as f64 - b[k] as f64).powi(2)).sum::<f64>().sqrt();
+            of.iter().flat_map(|g| g.indices.chunks_exact(3).flat_map(|t| [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])]).map(|(a, b)| far(g.positions[a as usize], g.positions[b as usize]))).fold(0.0, f64::max)
+        };
+        let (mut seen, mut bad, mut slow) = (0, 0, (std::time::Duration::ZERO, String::new()));
+        for a in ctx.archives(&dir).unwrap() {
+            for e in a.entries.iter().filter(|e| e.ty.is_some_and(|t| [2, 3, 4].contains(&t)) && e.virt > 0 && e.size < 8 << 20 && e.cipher.is_none()) {
+                seen += 1;
+                if seen % step != 0 {
+                    continue;
+                }
+                let (d, virt) = (a.read(&ctx.exe, e).unwrap(), e.virt as usize);
+                let (Ok(ds), Ok(places)) = (model::drawables(&d, virt), model::locate(&d, virt)) else { continue };
+                let r = R { d: &d, virt };
+                let users = vertex_users(&r, &places).unwrap();
+                for (dr, (at, geos)) in ds.iter().zip(&places) {
+                    if places.iter().any(|p| p.0 + 0x10 == *at) || dr.geometries.is_empty() || (1..4).all(|l| r.v(at + 0x50 + 8 * l).is_none()) {
+                        continue;
+                    }
+                    let every: Vec<[f32; 3]> = dr.geometries.iter().flat_map(|g| g.positions.clone()).collect();
+                    let (lo, hi) = bounds(&every);
+                    let size = (0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f32>().sqrt();
+                    for level in 1..4 {
+                        let Ok((own, low)) = read_level(&r, dr, *at, level) else { bad += 1; continue };
+                        if low.is_empty() {
+                            continue;
+                        }
+                        let near: BTreeSet<usize> = geos.iter().map(|g| g.1).collect();
+                        let n = own.iter().filter(|o| shares(&users, &near, o.2)).count();
+                        common[if n == 0 { 0 } else if n == own.len() { 1 } else { 2 }] += 1;
+                        if own.iter().any(|o| !shares(&users, &near, o.2) && users.values().any(|u| u.contains(&o.2) && u.len() > 1)) {
+                            own_shared += 1;
+                        }
+                        for (name, edit) in &edits {
+                            let mut new = dr.geometries.clone();
+                            let mut i = 0;
+                            for (g, p) in new.iter_mut().enumerate().flat_map(|(g, geo)| geo.positions.iter_mut().map(move |p| (g, p))) {
+                                (*p, i) = (edit(*p, i, size, g), i + 1);
+                            }
+                            let from = std::time::Instant::now();
+                            let Some(ed) = crate::levels::Edit::new(&dr.geometries, &new) else { continue };
+                            let (got, fit) = ed.carry(&low, &[]);
+                            if fit.good() {
+                                let (a, b) = (edge(&new), edge(&got));
+                                kept_edges.entry(name).or_default().push((b / a.max(edge(&low)).max(1e-9), format!("{b:.2} m, nearest {a:.2} m, before {:.2} m, {fit:?} {} level {level}", edge(&low), ctx.name(e))));
+                            }
+                            if from.elapsed() > slow.0 {
+                                slow = (from.elapsed(), ctx.name(e));
+                            }
+                            // what is left when twice the old distance is taken off, by the size
+                            all.entry(name).or_default().push(((fit.after - 2.0 * fit.before) / fit.size, fit, format!("{} 0x{at:x} level {level}", ctx.name(e))));
+                        }
+                    }
+                }
+            }
+        }
+        println!("levels that can't be read: {bad}; the slowest: {slow:?}");
+        println!("levels with vertices of the nearest one: no part {}, every part {}, some parts {}; with a part whose vertices another lower part has too: {own_shared}", common[0], common[1], common[2]);
+        for (name, mut l) in kept_edges {
+            l.sort_by(|a, b| b.0.total_cmp(&a.0));
+            println!("{name:8} longest edge of a kept level by the longest of the nearest level or of the old one: half {:.2} 1% over {:.2}", l[l.len() / 2].0, l[l.len() / 100].0);
+            l.iter().take(3).for_each(|x| println!("    {:.2} {}", x.0, x.1));
+        }
+        for (name, mut l) in all {
+            l.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let at = |q: f64| l[((l.len() - 1) as f64 * q) as usize].0;
+            let mut torn: Vec<f64> = l.iter().map(|x| x.1.torn / x.1.size).collect();
+            torn.sort_by(f64::total_cmp);
+            let t = |q: f64| torn[((torn.len() - 1) as f64 * q) as usize];
+            let mut worst: Vec<f64> = l.iter().map(|x| x.1.worst / x.1.size).collect();
+            worst.sort_by(f64::total_cmp);
+            let w = |q: f64| worst[((worst.len() - 1) as f64 * q) as usize];
+            println!("{name:8} worst triangle, by size: 10% {:.4} half {:.4} 90% {:.4} 95% {:.4} 98% {:.4} 99% {:.4} most {:.4}", w(0.1), w(0.5), w(0.9), w(0.95), w(0.98), w(0.99), w(1.0));
+            println!("{name:8} torn, by size: least {:.4} 1% {:.4} 10% {:.4} half {:.4} 90% {:.4} 99% {:.4} most {:.4}", t(0.0), t(0.01), t(0.1), t(0.5), t(0.9), t(0.99), t(1.0));
+            println!("{name:8} {} levels, {} good; over twice the old distance, by size: 1% {:.4} 10% {:.4} half {:.4} 90% {:.4} 99% {:.4} most {:.4}", l.len(), l.iter().filter(|x| x.1.good()).count(), at(0.01), at(0.1), at(0.5), at(0.9), at(0.99), at(1.0));
+            for x in l.iter().rev().take(4).chain(l.iter().take(2)) {
+                println!("    {:.4} {:?} {}", x.0, x.1, x.2);
+            }
+        }
     }
 
     /// A glb from another program (VICERPF_GLB, for the entry whose name holds VICERPF_ENTRY; with VICERPF_OUT the

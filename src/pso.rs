@@ -46,6 +46,18 @@ use std::fmt::Write as _;
 use std::rc::Rc;
 use vicerpf_core::hash::joaat;
 
+/// A text of 15 characters was to be put in place, where the game's files keep at most 14.
+#[derive(Debug)]
+pub(crate) struct FifteenInPlace(String);
+
+impl std::fmt::Display for FifteenInPlace {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for FifteenInPlace {}
+
 #[derive(Clone, Copy)]
 struct Member {
     name: u32,
@@ -1074,25 +1086,35 @@ impl<'a> Doc<'a> {
     }
 
     /// What `text` makes of a value of type 68 whose bytes are `cur`; `hex`: marked as hex. Up to 14 bytes go in place
-    /// and longer ones to the block of characters, as in the game's files, where 15 bytes are never in place.
+    /// and longer ones to the block of characters, as in the game's files, where 15 bytes are never in place: their
+    /// length is then where the closing zero has to be.
     fn new_text(&self, text: &str, hex: bool, cur: &[u8]) -> Result<NewText> {
         // text laid out over lines by an editor; else spaces are the text's own, as many of the game's have them
         let t = if text.contains('\n') { text.trim() } else { text };
-        let set = |b: Vec<u8>| if b == cur { NewText::Same } else { NewText::Bytes(b) };
+        let set = |b: Vec<u8>| {
+            if b == cur {
+                return Ok(NewText::Same);
+            }
+            if b[15] == 0x8F {
+                let how = if hex { " and take hex=\"1\" away" } else { "" };
+                bail!(FifteenInPlace(format!("{t:?}: these are the bytes of a text of 15 characters ({:?}), one too many to be kept this way: write the text itself{how}", String::from_utf8_lossy(&b[..15]))));
+            }
+            Ok(NewText::Bytes(b))
+        };
         if hex {
             let b = hex16(t.trim()).with_context(|| format!("{t:?}: 32 hex digits expected (to write text, take hex=\"1\" away)"))?;
             // unedited: `leaf` has checked it
             if b != cur {
                 self.string(&b)?;
             }
-            return Ok(set(b));
+            return set(b);
         }
         if self.string(cur)?.as_deref() == Some(t) {
             return Ok(NewText::Same);
         }
         // the 16 bytes as hex, as a patch made for an earlier build sets them
         if let Some(b) = hex16(t).filter(|b| matches!(self.string(b), Ok(Some(_)))) {
-            return Ok(set(b));
+            return set(b);
         }
         if let Some(c) = t.chars().find(|&c| unshowable(c)) {
             bail!("{t:?}: a text can not hold the character U+{:04X}", c as u32);
@@ -1101,7 +1123,7 @@ impl<'a> Doc<'a> {
             let mut b = vec![0; 16];
             b[..t.len()].copy_from_slice(t.as_bytes());
             b[15] = 0x80 | t.len() as u8;
-            return Ok(set(b));
+            return set(b);
         }
         ensure!(t.len() < 0xFFFF, "a text of {} bytes: at most 65,534 fit", t.len());
         // the block its characters are in now, else the first block of characters
@@ -3616,6 +3638,22 @@ pub(crate) mod tests {
         let x = plain_xml(&d);
         let y = x.replacen("<_0x00000061>base_game/vehicleinfo", &format!("<_0x00000061 hex=\"1\">{}", hex(&short("vrcar1"))), 1);
         assert_eq!(plain_xml(&apply(&d, 0, &y).unwrap()), x.replacen(">base_game/vehicleinfo<", ">vrcar1<", 1));
+    }
+
+    /// The bytes of 15 characters in place are refused, marked as hex or not. The same text is taken, and so is hex of 14.
+    #[test]
+    fn hex_of_15_characters_in_place_is_refused() {
+        let d = texts();
+        let x = plain_xml(&d);
+        let one = |tag: &str, t: &str| apply(&d, 0, &x.replacen("<_0x00000061>base_game/vehicleinfo<", &format!("<_0x00000061{tag}>{t}<"), 1));
+        let hex = |t: &str| [&[t.as_bytes(), &[0; 15][t.len()..]].concat()[..], &[0x80 | t.len() as u8]].concat().iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let (path, fits) = ("%ROOT%/pack/sq/", "%ROOT%/pack/q/");
+        for (tag, how) in [(" hex=\"1\"", "take hex=\"1\" away"), ("", "write the text itself")] {
+            let e = format!("{:#}", one(tag, &hex(path)).unwrap_err());
+            assert!(e.contains(path) && e.contains(how), "{e}");
+            assert_eq!(block(&one(tag, &hex(fits)).unwrap(), 0, 3)[..16], short(fits));
+        }
+        assert_eq!(block(&one("", path).unwrap(), 0, 3)[..16], far(2, CHARS.len() as u64, 15));
     }
 
     #[test]

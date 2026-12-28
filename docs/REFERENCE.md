@@ -179,7 +179,26 @@ requests, not other programs of the same user. `--serve` only serves it, for any
 new change then, finishes the one it is making to the installed mods (for up to 15 minutes, then it stops it), removes its
 temporary files and exits.
 
-The window asks once which launcher you play with: VIctory, larp, darner or VODKA. It asks in the Changes panel, and
+At the top left you pick the page: **Player** or **Files**. The window opens on Player the first time, and after that on
+the page you were on last. **Files** has the tree, the search and the previews. **Player** has one list of the mods in your mods folder, each
+with a switch:
+
+- Archive mods, which vicerpf installed. The switch does what `mod off` and `mod on` do (below), and **Uninstall** what
+  `mod uninstall` does. You press Uninstall twice.
+- `.asi` files. Off renames the file to `<name>.asi.off`, which ViceHook doesn't load. A file that ends in
+  `.asi.disabled` shows as off too. ViceMenu and Kerosene use the same keys, so turning one on turns the other off. Loaders
+  that only run other mods, such as ViceLua, are not in the list.
+- Lua mods of ViceLua, the folders in `scripts` with a `main.lua`. The switch writes to `ViceMenu.ini`, the same as the
+  switch under Mods in ViceMenu. Luau, JavaScript and .NET mods are not in the list.
+
+Only archive mods have an Uninstall button. To remove an `.asi` mod, delete its file from the mods folder. To remove a Lua
+mod, delete its folder in `scripts`. The page names the mods folder under the list.
+
+Close the game first. While a launcher or the game is open on the PC, the switches, **Uninstall** and **Install a mod...** on this page change nothing and say
+which program is open. A mod that ViceHook left
+out after a crash shows as off, and you turn it on again in ViceMenu, under Mods. **Install a mod...** takes a mod's `.zip`, and so does dropping one on the page.
+
+The window asks once which launcher you play with: VIctory, larp, darner or VODKA. It asks on the Player page and in the Changes panel, and
 at the latest before Build and install, Live or the mod loader's buttons put anything into a mods folder. Those wait
 until you pick. Until then the list under Installed mods is of VIctory's folder. If there are mods in it already, the
 order buttons, Uninstall and Redeploy work on that folder. If there are none, and no archive is left from an earlier change, Redeploy does nothing. The pick is kept in `gui-launcher.txt` beside the name list, and Change under Installed mods
@@ -845,9 +864,13 @@ UTF-8. A refusal names the file and says what to give instead.
   added, another material, another skeleton or a moved bone is refused, and the message says what to do.
   Keep the number and the order of a mesh's UV maps, or only the first: a file with one of the others gone is refused.
   Not written: bone numbers and weights, tangents, colours, a UV set the entry does not have, a set that
-  holds packed bits and no coordinates (`TEXCOORD_5` of the cars checked), the lower
-  levels of detail and a fragment's collision, so a part with a normal map may light wrongly where you
-  changed its UVs. A changed normal turns the tangent with it in a model that keeps both in one word (most props).
+  holds packed bits and no coordinates (`TEXCOORD_5` of the cars checked) and a fragment's collision, so a
+  part with a normal map may light wrongly where you changed its UVs. A changed normal turns the tangent with it
+  in a model that keeps both in one word (most props).
+  The lower levels of detail in the same entry, which the game draws from farther away, are not in the glb. They
+  follow your edit by themselves, each vertex with the closest spot of the nearest level. A level that would come
+  out as another shape stays the game's own, and a note says which one. This was not tried in the game yet.
+  Other entries of the same thing (`_hi`, `_mid`, `_batchlod`) don't follow: edit each one.
   A skinned mesh (one that follows bones) takes its vertices, not its object's matrix, as glTF says. A meshlet's radius grows by what its vertices moved; its centre and cone are not known,
   so a part pulled far out may be culled early at the screen's edge. Textures stay: use `<entry>.ztd/<texture>.png`.
   A vehicle's wheels in the same glb are other entries and are skipped.
@@ -858,7 +881,7 @@ UTF-8. A refusal names the file and says what to give instead.
   triangle's face normal. The donor needs at least as many free triangles as
   your model has (it says how many it can give). Copy the packed entry under a new name and give it an
   archetype to make a new prop (see `mod pack --loose` under Mods). Limits: the collision stays the donor's, far away
-  the donor's lower levels of detail still show, and a model with hollows can show a folded triangle.
+  the donor's lower levels of detail still show (`mod pack` says so in a note), and a model with hollows can show a folded triangle.
   If a file is at `-o` already, `fit` leaves it as it is and exits 1. `--overwrite` writes over it.
 - `<entry>.glb`, an animation clip (`.zcd`) or dictionary (`.zad`, not tried in the game yet): the glTF
   animation named after the clip (as `convert --clip` adds it to a ped's glb), and `2#<clip>` and so on if it
@@ -1949,9 +1972,10 @@ vicerpf gta5 addon-map "C:\Mods\my place" --game "C:\Games\GTA6" --name my_place
   more than 50 m past its models.
 - The last lines have a spot to go to, in whole metres: open floor of the map near its largest room, with nothing of
   the map above it. Without such floor it is on the mod's ground, which can be plain grey. When only a roof is open,
-  it is on the roof. There is no line when the command finds no such spot. With `--json` it is `go`, three numbers or
+  it is on the roof. There is no line when the command finds no such spot. On a map too large to look for its
+  rooms, only the four parts of 100 m by 100 m that show the most are looked at. With `--json` it is `go`, three numbers or
   null, and `lamps_in_rooms` says how many of the `lamps` are not at a light of the mod. The spot was tried in the
-  game with two houses. Both times the player stood outside, by the house.
+  game with two houses, not on a map that large. Both times the player stood outside, by the house.
 - With `--json`, `refuse` lists each reason the window would not add the map. Every one has a `why` and the `text`:
   `unreadable` and `not_near` have the `file` that is left out, `too_far` has the `file` and how many metres it is
   `past` the models, `bare_floor` has the `models`, each with its `name`, `all` its square metres of floor and how
@@ -2432,6 +2456,8 @@ vicerpf mod install D:\Games\GTA6 mymod     # into VIctory's mods folder (--laye
 vicerpf mod install D:\Games\GTA6 mymod.zip # the same from a zip
 vicerpf mod list    --game D:\Games\GTA6    # load order; entries changed by more than one
 vicerpf mod order   D:\Games\GTA6 my-mod 1  # 1 = first, lowest priority
+vicerpf mod off     D:\Games\GTA6 my-mod    # out of the game, but its files are kept
+vicerpf mod on      D:\Games\GTA6 my-mod    # back in, at its old place in the load order
 vicerpf mod uninstall D:\Games\GTA6 my-mod
 vicerpf mod redeploy  D:\Games\GTA6         # after a game update
 ```
@@ -2449,6 +2475,13 @@ An install that would break one of these is refused, and the message names both 
 other-labels conflict"). A new mod goes after the mods it loads after, even when its `order` asks for an
 earlier place. `mod uninstall` won't remove a mod another one requires, and `mod order` won't move a mod to
 the wrong side of one it names.
+
+`mod off` rebuilds the archives without that mod, and `mod on` rebuilds them with it. While it is off, its files are in
+`<mods>\vicerpf\off\<name>`, and a pack that came with it (peds, a converted map) is there too. `mod list` shows it with
+`off` in place of a number. Two mods whose packs have the same place can both be installed when only one of them is on.
+`mod off` won't turn off a mod that another one requires, and `mod on` won't turn on a mod while one it requires is off. If either fails, nothing
+has changed. `mod uninstall` takes out a mod that is off too, and installing a new version of it turns it on. vicerpf 0.17.0 and older don't know a mod that is
+off: they don't list it, but they leave its files alone.
 
 `vicerpf mod zip <mod folder>` writes the folder as one zip, `<name>-<version>.zip`, with the manifest at its
 top, to share it. `mod install` takes that zip. A zip of that name that is there is replaced.

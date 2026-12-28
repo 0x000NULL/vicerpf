@@ -1893,8 +1893,9 @@ reader do not settle. The code is src/fxdb.rs; `convert` writes `<entry>.json`.
   parameter table (u32 size, bytes), a block (u32 size, bytes), u32 W, W & 0xFFFFFF descriptor groups
   (u32 size and a group, or 0x80000000 and the u32 key of a shared group), and the names block (u32
   size, NUL-separated technique and pass names).
-- Technique (u32): bits 0-14 the name's offset in the names block, bit 15 a flag (a model variant
-  [guess]), bits 16-23 the first pass, bits 24-31 the pass count.
+- Technique (u32): bits 0-14 the name's offset in the names block, bits 15-23 the first pass, bits 24-31 the
+  pass count. Read so, the techniques' passes follow each other from the first to the last in every effect of
+  both files (`fxdb::tests::both_fxdb_entries_read`).
 - Pass (24 bytes): bytes 0-5 the 1-based place in the effect's stage list for VS, PS, GS, the two empty
   stages and CS (0 none); 6-8 indexes into state tables 1-3, used when byte 10 has bit 0, 1 or 2; 14-15
   the name's offset; 18-21 up to four descriptor groups (0xFF none). State tables 1-3 are rasterizer,
@@ -2802,7 +2803,7 @@ of type 0x10 takes texts of up to 14 bytes, and a longer one is refused. A text 
 UTF-8 is shown with `hex="1"`, and so is every text of the older form (type 200), whose layout is not known. XML
 from 0.9.9 shows every text, and a list of them, as hex, with the digits of all the bytes up to the next member. It
 still applies, and so does a patch that sets or expects that hex. The changed file has to read back. Hex with a bad
-length, or with a reference that is outside the file's blocks, is refused. Hex of characters that aren't UTF-8 or that
+length, with 15 bytes in place, or with a reference that is outside the file's blocks, is refused. Hex of characters that aren't UTF-8 or that
 XML can't hold goes in as it is, and stays hex.
 
 Type 66 is a u64 reference to a text of UTF-8 bytes in a block of type 0x10, with a zero after it. The low 20 bits

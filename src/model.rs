@@ -57,6 +57,7 @@ pub struct Geometry {
     pub weights: Vec<[u8; 8]>,
 }
 
+#[derive(Clone)]
 pub struct Bone {
     /// The name the entry gives; empty for a bone a model names by hash alone.
     pub name: String,
@@ -311,7 +312,7 @@ pub(crate) fn skeleton(r: &R, s: usize) -> Result<Vec<Bone>> {
 /// there when +0x31 has bit 2 and neither bit 4 nor 5 (0x05 and 0x0D: the parts of peds); with bit
 /// 4 the pointer leads to something else, and with bit 5 alone it is null. A hash the skeleton
 /// lacks (a ped's skeleton is in another entry) becomes a bone without a place.
-fn bind(r: &R, m: usize, bones: &mut Vec<Bone>, g: &mut Geometry) -> Result<()> {
+pub(crate) fn bind(r: &R, m: usize, bones: &mut Vec<Bone>, g: &mut Geometry) -> Result<()> {
     let list = match r.d.get(m + 0x31) {
         Some(f) if f & 0x34 == 4 => r.v(m + 0x28),
         _ => None,

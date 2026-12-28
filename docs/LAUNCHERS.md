@@ -54,7 +54,8 @@ game's package: `data.rpf/data/lang/american_final.rpf/global.zldbmt.json`, `dat
    vicerpf mod list --mods "<mods folder>" --json
    ```
 
-   One object per mod: `{"name", "version", "build", "files", "order"}`. After the mods come one line for each entry
+   One object per mod: `{"name", "version", "build", "files", "order"}`. A mod that is off has `"off": true` and no
+   `order`. After the mods come one line for each entry
    that more than one mod changes, `{"conflict": <entry>, "mods": [...], "wins": <name>, "outcome": <text>}`, and,
    with `--game`, one `{"clash": <entry>, "mod": <name>, "or_loader_mod": <name>, "wins": <name>}` for each entry a
    mod of `or_loader.dll` also changes. A mod of `or_loader.dll` that vicerpf can't read gets the line
@@ -63,7 +64,8 @@ game's package: `data.rpf/data/lang/american_final.rpf/global.zldbmt.json`, `dat
    are still in the folder because the game had them open, and the game still reads them. `note` says how to clear them.
    A line with no `name` is not a mod.
 6. Remove a mod with `vicerpf mod uninstall "<game folder>" <name> --mods "<mods folder>"`, move one with
-   `mod order`, and after a game update rebuild everything with `mod redeploy`.
+   `mod order`, turn one off or on again with `mod off` and `mod on` (the same arguments as `mod uninstall`), and after a
+   game update rebuild everything with `mod redeploy`.
    Close the game first. If it has an archive of the removed mod open, `mod uninstall` still ends with 0, warns on
    stderr and leaves that archive. The next `mod` command that changes the folder deletes it, if it is still the same
    file. A file of your own put there since then stays. If a mod goes into that same archive, your file is kept beside it
