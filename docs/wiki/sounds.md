@@ -30,7 +30,7 @@ ffmpeg -i in.wav -c:a libopus -frame_duration 20 out.opus
 
 ## Packs that have to keep their size
 
-The game loads some packs whole, like `hud.awc`. Those can't get bigger. Use a `.wav`, `.ogg`, `.flac` or `.mp3` that's as long as the old sound or shorter, and vicerpf fits it to the old size. A longer sound is refused, and the message says so.
+The game loads some packs whole, like `hud.awc`. Those can't get bigger. Use a `.wav`, `.ogg`, `.flac` or `.mp3` that's as long as the old sound or shorter, and vicerpf fits it to the old size. A longer sound is refused, and the message says so. We haven't tried a sound fitted this way in the game yet.
 
 In versions up to 0.17.0, a sound of the same length can be refused too. An `.opus` file goes in as it is, so it's also refused when its size differs. For both, make the `.opus` file yourself, as long as the game's sound and with a fixed bitrate:
 

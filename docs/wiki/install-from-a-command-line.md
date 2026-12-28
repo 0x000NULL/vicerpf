@@ -35,6 +35,8 @@ The name for `uninstall` is the one `list` shows. Put it in quotes when it has a
 |---|---|
 | `vicerpf mod install` | Installs a mod from a zip or a folder. If you have an older version of it, the new one takes its place. |
 | `vicerpf mod list` | Shows your mods in load order, and what more than one of them changes. With `--game` and your game folder it also says if the game was updated since. |
+| `vicerpf mod off` | Turns a mod off and keeps its files, so you don't need its zip to turn it on again. Since next. |
+| `vicerpf mod on` | Turns a mod on again, in the place it had in the load order. Since next. |
 | `vicerpf mod uninstall` | Removes a mod and makes the archives it was in again, without it. |
 | `vicerpf mod redeploy` | Makes all your mods again from the game as it is now. Use it after a game update. |
 

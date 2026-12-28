@@ -1731,6 +1731,50 @@
     }
    ]
   },
+  "mod off": {
+   "since": "next",
+   "about": "Turn an installed mod off: the game starts without it, and vicerpf keeps its files",
+   "usage": "vicerpf mod off [OPTIONS] <GAME> <NAME>",
+   "arguments": [
+    {
+     "name": "<GAME>",
+     "text": "The game folder"
+    },
+    {
+     "name": "<NAME>",
+     "text": ""
+    }
+   ],
+   "options": [
+    {
+     "name": "--mods <MODS>",
+     "text": "",
+     "since": "next"
+    }
+   ]
+  },
+  "mod on": {
+   "since": "next",
+   "about": "Turn a mod on again that is off, in the place it had in the load order",
+   "usage": "vicerpf mod on [OPTIONS] <GAME> <NAME>",
+   "arguments": [
+    {
+     "name": "<GAME>",
+     "text": "The game folder"
+    },
+    {
+     "name": "<NAME>",
+     "text": ""
+    }
+   ],
+   "options": [
+    {
+     "name": "--mods <MODS>",
+     "text": "",
+     "since": "next"
+    }
+   ]
+  },
   "mod list": {
    "since": "0.3.0",
    "about": "The installed mods in load order (later ones win), and the entries more than one changes",
