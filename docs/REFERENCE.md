@@ -246,7 +246,8 @@ carry the loader; it is built and released, with its proof of origin, in its own
 **Native app.** `vicerpf-app [<game folder>]` (app/, on egui) is a second window, still being built. The WebView
 window above is the one in the release zips, and new features go there. The app starts `vicerpf gui <game folder>
 --serve --stop-on-stdin-close --ask-launcher` as its backend and calls the same local API, so vicerpf reads the package and the app only
-draws. If you close the app while the installed mods change, vicerpf finishes that and then ends.
+draws. If you close the app while the installed mods change, the window says so and goes when that is done. After 5 seconds you can
+close it again: then vicerpf finishes on its own (see `--stop-on-stdin-close` above).
 
 **First run.** Started with no folder, it asks for the game folder (**Browse…** picks it) and keeps it for the next
 start (`app.json` in the vicerpf data folder). With no name list yet, it offers to build one in the background: from

@@ -198,6 +198,7 @@
   "{name} was not installed.": "{name} was not installed.",
   "{name} was not installed: {why}": "{name} was not installed: {why}",
   "Not installed, only a .zip is: {names}": "Not installed, only a .zip is: {names}",
+  "This can take some minutes. Don't start the game until it is done. If you close the window again, vicerpf goes on without it.": "This can take some minutes. Don't start the game until it is done. If you close the window again, vicerpf goes on without it.",
   "vicerpf is finishing the change to your mods. This window closes when it is done.": "vicerpf is finishing the change to your mods. This window closes when it is done.",
   "{n} entities in {files} map files": "{n} entities in {files} map files",
   "{n} entries mention it (as text, joaat or name64):": "{n} entries mention it (as text, joaat or name64):",

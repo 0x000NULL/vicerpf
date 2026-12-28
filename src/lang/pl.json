@@ -198,6 +198,7 @@
   "{name} was not installed.": "Nie zainstalowano {name}.",
   "{name} was not installed: {why}": "Nie zainstalowano {name}: {why}",
   "Not installed, only a .zip is: {names}": "Nie zainstalowano, instalowane są tylko pliki .zip: {names}",
+  "This can take some minutes. Don't start the game until it is done. If you close the window again, vicerpf goes on without it.": "To może potrwać kilka minut. Nie uruchamiaj gry, dopóki się nie skończy. Jeśli zamkniesz okno jeszcze raz, vicerpf dokończy bez niego.",
   "vicerpf is finishing the change to your mods. This window closes when it is done.": "vicerpf kończy zmianę w twoich modach. To okno zamknie się, gdy skończy.",
   "{n} entities in {files} map files": "{n} encji w {files} plikach map",
   "{n} entries mention it (as text, joaat or name64):": "{n} wpisów o tym wspomina (jako tekst, joaat lub name64):",

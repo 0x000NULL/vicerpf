@@ -30,6 +30,11 @@ use eframe::egui;
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// How long after a click on the window's X the window says why it is still open, and from when on another click closes it anyway.
+const SAYS: Duration = Duration::from_millis(400);
+const AGAIN: Duration = Duration::from_secs(5);
 
 #[derive(PartialEq, Clone, Copy)]
 enum Tab {
@@ -70,6 +75,8 @@ struct App {
     /// the game folder was kept for the next start
     saved: bool,
     names: names::NamesLine,
+    /// when the window's X was clicked
+    closing: Option<Instant>,
 }
 
 impl App {
@@ -89,7 +96,7 @@ impl App {
                 Ok("tools") => Tab::Tools,
                 Ok("world") => Tab::World,
                 _ => Tab::Browse,
-            }, texts: Texts::default(), langs: Vec::new(), lang: "en".into(), browse: Default::default(), sound: Default::default(), map: Default::default(), changes: Default::default(), tools: Default::default(), world: Default::default(), goto: std::env::var("VICERPF_APP_OPEN").ok(), saved: false, names: Default::default() };
+            }, texts: Texts::default(), langs: Vec::new(), lang: "en".into(), browse: Default::default(), sound: Default::default(), map: Default::default(), changes: Default::default(), tools: Default::default(), world: Default::default(), goto: std::env::var("VICERPF_APP_OPEN").ok(), saved: false, names: Default::default(), closing: None };
         if let Some(g) = game {
             app.backend = Some(Backend::start(&g));
         }
@@ -126,14 +133,47 @@ impl App {
 }
 
 impl eframe::App for App {
+    // also called while the window is minimized
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.closes(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.draw(ui);
     }
 }
 
 impl App {
+    /// The window's X. The server finishes the change it is making to the mods, and the window stays open until then to say so. Clicked
+    /// again after `AGAIN`, the window goes and the server finishes alone. The app never stops it.
+    fn closes(&mut self, ctx: &egui::Context) {
+        let asked = ctx.input(|i| i.viewport().close_requested());
+        if asked && self.closing.is_none() {
+            self.closing = Some(Instant::now());
+        }
+        let Some(since) = self.closing else { return };
+        let ended = self.backend.as_mut().is_none_or(Backend::close);
+        if !asked && ended {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if asked && !ended && since.elapsed() < AGAIN {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+        ctx.request_repaint_after(Duration::from_millis(50));
+    }
+
     fn draw(&mut self, ui: &mut egui::Ui) {
         let state = self.backend.as_ref().map(Backend::state);
+        // a server that still reads the archives changes nothing and ends at once
+        if let (Some(since), Some(State::Ready)) = (self.closing.filter(|c| c.elapsed() >= SAYS), &state) {
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.spinner();
+                ui.label(self.texts.t("vicerpf is finishing the change to your mods. This window closes when it is done."));
+                if since.elapsed() >= AGAIN {
+                    ui.label(self.texts.t("This can take some minutes. Don't start the game until it is done. If you close the window again, vicerpf goes on without it."));
+                }
+            });
+            return;
+        }
         match state {
             None => {
                 egui::CentralPanel::default().show(ui, |ui| self.choose_game(ui));
@@ -144,7 +184,7 @@ impl App {
                     ui.spinner();
                     ui.label(format!("{} {}", self.texts.t("Reading the archives:"), line));
                 });
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+                ui.ctx().request_repaint_after(Duration::from_millis(200));
                 return;
             }
             Some(State::Failed(why)) => {

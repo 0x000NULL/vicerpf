@@ -8,7 +8,8 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// How long closing waits for the server to end. A longer change goes on after the app is gone.
+/// How long the app waits for a server it is done with, without the window's X (another game folder is opened). A longer change goes on
+/// after that.
 const CLOSE_WAIT: Duration = Duration::from_secs(3);
 
 /// Where the backend is: starting (its last line of output), ready, or failed (why).
@@ -111,6 +112,15 @@ impl Backend {
     #[cfg(test)]
     pub fn at(url: String) -> Backend {
         Backend { child: None, wait: CLOSE_WAIT, shared: Arc::new(Mutex::new((State::Ready, Some((url, "0".into()))))) }
+    }
+
+    /// Closes the server's stdin: it takes no new change, finishes the one it is making to the mods, and ends. True once it has ended.
+    /// The app does not wait for it after this.
+    pub fn close(&mut self) -> bool {
+        self.wait = Duration::ZERO;
+        let Some(c) = &mut self.child else { return true };
+        drop(c.stdin.take());
+        !matches!(c.try_wait(), Ok(None))
     }
 
     pub fn state(&self) -> State {
@@ -277,6 +287,105 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One frame of the window: whether its X was clicked, then what it shows and whether it closes or stays.
+    fn frame(app: &mut crate::App, ctx: &eframe::egui::Context, x: bool) -> (Vec<String>, Vec<eframe::egui::ViewportCommand>) {
+        use eframe::egui;
+        fn texts(s: &egui::Shape, out: &mut Vec<String>) {
+            match s {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+                _ => {}
+            }
+        }
+        let mut raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), ..Default::default() };
+        if x {
+            raw.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+        }
+        let mut o = ctx.run_ui(raw, |ui| {
+            app.closes(ui.ctx());
+            app.draw(ui);
+        });
+        o.textures_delta.clear(); // nothing draws them here
+        let mut shown = Vec::new();
+        o.shapes.iter().for_each(|s| texts(&s.shape, &mut shown));
+        let mut does = o.viewport_output.remove(&egui::ViewportId::ROOT).map(|v| v.commands).unwrap_or_default();
+        does.retain(|c| matches!(c, egui::ViewportCommand::Close | egui::ViewportCommand::CancelClose));
+        (shown, does)
+    }
+
+    /// The window's X while the mods are changed: the window stays and says why, and goes when the server has ended. Clicked again later,
+    /// it goes at once, and the server still finishes.
+    #[test]
+    fn the_window_says_why_it_is_still_open() {
+        use eframe::egui::ViewportCommand::{CancelClose, Close};
+        let dir = std::env::temp_dir().join(format!("vicerpf-app-x-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // a server that is not through with its change until the file `go` is there (or a minute is over)
+        let (name, text) = if cfg!(windows) {
+            ("server.bat", "@echo off\r\necho vicerpf gui at http://127.0.0.1:1/ (x)\r\necho token 00\r\nfindstr \"^^\" >nul\r\nfor /l %%i in (1,1,60) do if not exist \"%~2\\go\" ping -n 2 127.0.0.1 >nul\r\necho x> \"%~2\\finished\"\r\n")
+        } else {
+            ("server.sh", "#!/bin/sh\necho 'vicerpf gui at http://127.0.0.1:1/ (x)'\necho token 00\ncat >/dev/null\ni=0\nwhile [ ! -e \"$2/go\" ] && [ $i -lt 60 ]; do sleep 1; i=$((i+1)); done\necho x > \"$2/finished\"\n")
+        };
+        let (server, go, finished) = (dir.join(name), dir.join("go"), dir.join("finished"));
+        std::fs::write(&server, text).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&server, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let until = |what: &str, ok: &mut dyn FnMut() -> bool| {
+            let start = Instant::now();
+            while !ok() {
+                assert!(start.elapsed() < Duration::from_secs(30), "{what}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        const FINISHING: &str = "vicerpf is finishing the change to your mods. This window closes when it is done.";
+        let says = |shown: &[String], text: &str| shown.iter().any(|t| t.starts_with(text));
+        for again in [false, true] {
+            let (_, _) = (std::fs::remove_file(&go), std::fs::remove_file(&finished));
+            let (mut app, ctx) = (crate::App::start(None), eframe::egui::Context::default());
+            // or the test would write the app's settings
+            app.saved = true;
+            // this server answers no call, so nothing that a frame waits for may be asked
+            (app.langs, app.tab) = (vec![("en".into(), "English".into(), false)], crate::Tab::Tools);
+            app.backend = Some(Backend::start_with(&server, &dir, Duration::from_secs(60)));
+            until("the server did not start", &mut || matches!(app.backend.as_ref().unwrap().state(), State::Ready));
+            let (shown, does) = frame(&mut app, &ctx, false);
+            assert!(!says(&shown, FINISHING) && does.is_empty(), "{shown:?} {does:?}");
+            assert_eq!(frame(&mut app, &ctx, true).1, [CancelClose]);
+            // a server that ends soon needs no words
+            assert!(!says(&frame(&mut app, &ctx, false).0, FINISHING));
+            until("the window does not say why it stays", &mut || {
+                let (shown, does) = frame(&mut app, &ctx, false);
+                assert!(does.is_empty(), "{does:?}");
+                says(&shown, FINISHING)
+            });
+            // a second click soon after the first, a double click too, changes nothing
+            let (shown, does) = frame(&mut app, &ctx, true);
+            assert!(!says(&shown, "This can take some minutes.") && does == [CancelClose], "{shown:?} {does:?}");
+            if again {
+                app.closing = Instant::now().checked_sub(crate::AGAIN);
+                let (shown, does) = frame(&mut app, &ctx, false);
+                assert!(says(&shown, FINISHING) && says(&shown, "This can take some minutes.") && does.is_empty(), "{shown:?} {does:?}");
+                assert!(frame(&mut app, &ctx, true).1.is_empty(), "the window was kept open");
+                // the app is gone at once
+                let start = Instant::now();
+                drop(app);
+                assert!(start.elapsed() < Duration::from_secs(20) && !finished.exists());
+                std::fs::write(&go, "").unwrap();
+            } else {
+                std::fs::write(&go, "").unwrap();
+                until("the window stays open", &mut || frame(&mut app, &ctx, false).1 == [Close]);
+                assert!(finished.exists());
+                // that close is not held back
+                assert!(frame(&mut app, &ctx, true).1.is_empty());
+            }
+            until("the server was stopped before it finished", &mut || finished.exists());
+        }
+        // with no server there is nothing to wait for
+        let mut app = crate::App::start(None);
+        assert!(frame(&mut app, &eframe::egui::Context::default(), true).1.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

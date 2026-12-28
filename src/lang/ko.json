@@ -198,6 +198,7 @@
   "{name} was not installed.": "{name}을(를) 설치하지 않았습니다.",
   "{name} was not installed: {why}": "{name}을(를) 설치하지 않았습니다: {why}",
   "Not installed, only a .zip is: {names}": "설치하지 않음(.zip만 설치됩니다): {names}",
+  "This can take some minutes. Don't start the game until it is done. If you close the window again, vicerpf goes on without it.": "몇 분 걸릴 수 있습니다. 끝날 때까지 게임을 시작하지 마세요. 창을 다시 닫으면 vicerpf가 창 없이 계속합니다.",
   "vicerpf is finishing the change to your mods. This window closes when it is done.": "vicerpf가 모드 변경을 마무리하고 있습니다. 끝나면 이 창이 닫힙니다.",
   "{n} entities in {files} map files": "맵 파일 {files}개에 엔티티 {n}개",
   "{n} entries mention it (as text, joaat or name64):": "{n}개 항목이 언급합니다(텍스트, joaat 또는 name64):",
