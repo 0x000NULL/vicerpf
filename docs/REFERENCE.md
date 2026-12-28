@@ -1734,7 +1734,8 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   folder, like `stream`, `mod check` gives errors.
 - A body in place of the stock car has not been tried in the game yet. The bodies driven there were on new cars, next
   to the stock ones.
-- `mod pack` writes the whole 76 GB `levels.rpf` again for it. With `--loose` it writes only the three files, but the car
+- `mod install` writes a copy of the one archive the car is in (see "Archives in levels.rpf" under Mods). `mod pack` writes the
+  whole 76 GB `levels.rpf` again for it. With `--loose` it writes only the three files, but the car
   may be black that way. A converted prop was.
 - The donor is `banshee`, `zion2`, `feroci` or `boxville`. Without `--donor` a car with rear doors goes on the feroci, the
   only one of these with rear doors that open. Any other car goes on the banshee or the zion2, whichever has the closer
@@ -1832,8 +1833,9 @@ list from its row in the archive, and a loose model has no row.
 - Triangles without an area are left out. The command lists them, and also the diffuse textures, normal maps, collision,
   lights, vertex colours and other texture coordinates it left out. It does not list other textures (such as specular
   maps), bones or the lower levels of the `.ydr`. Those are left out too.
-- Pack it with `vicerpf mod pack <game folder> mymod -o <folder>`. For a prop in `levels.rpf` that writes the whole 76 GB
-  archive again. With `--loose` it writes only `stream/<prop>.zdr`, which the mod loader reads, but expect the prop to be
+- Install it with `vicerpf mod install`. For a prop in `levels.rpf` that writes a copy of the one archive the prop is in
+  (see "Archives in levels.rpf" under Mods). `vicerpf mod pack <game folder> mymod -o <folder>` writes the whole 76 GB archive
+  again. With `--loose` it writes only `stream/<prop>.zdr`, which the mod loader reads, but expect the prop to be
   black that way.
 
 `vicerpf gta5 addon-ped <ped mod> --game <game folder> -o my_peds` turns a GTA V add-on ped into one more ped of
@@ -2609,6 +2611,37 @@ dropped. The conflict report says which. Two `.xml` files for one entry are an e
 `.glb` or `.swf` files, two `.json` files for one animation network or frame filter file, two
 `.opus` or `.wav` files for one sound in one mod's folder (an old and a new `NNN_hash` name of one stream) and a
 whole file for an archive together with files that go inside it. Uninstalling the last mod leaves nothing behind.
+
+**Archives in levels.rpf.** `levels.rpf` is 76 GB and holds 2,050 smaller archives with the map's props, buildings and cars. For a mod that changes files
+in one of them, `mod install` doesn't rebuild `levels.rpf`:
+
+- It puts a copy of that one archive, with the mods' changes in it, in `script.rpf` as `vicerpf/addon/<its name>.rpf`. Half
+  of these archives are under 11 MB. The biggest is 1.3 GB.
+- Then it changes the one line in a list of `common.rpf` that names the game's own archive, so the game opens the copy.
+  `levels.rpf` stays as it is.
+- Two mods that change the same archive share one copy. When you uninstall one, the copy is built again with only the
+  other's changes. When no mod changes it any more, the copy goes away.
+
+Some changes still go into a copy of the whole `levels.rpf`, and `mod install` says so when that happens. That needs 76 GB of
+free disk. It happens for:
+
+- the 21 archives that no list in `common.rpf` names, and the 28 files that lie in `levels.rpf` itself
+- an archive whose line a mod or a game update has changed, or that is named more than once
+- a mod that replaces, removes or renames a whole archive, or names it by its hash
+- two archives with the same file name in different folders
+
+The other archives of the same mods still get their small copies.
+
+`mod pack` always writes the whole `levels.rpf`, and so does `mod live` into a folder without installed mods. Mods that an
+older vicerpf installed move to the small way at the next `mod install`, `mod uninstall` or `mod redeploy`. The 76 GB copy
+is removed from the mods folder then, unless a mod still needs it. Don't use an older vicerpf on that mods folder
+afterwards. If you did, run `mod redeploy` with this version.
+
+`mod live` can write a saved file into a copy while the game runs. If you save the list in `common.rpf` that names the
+copy, it asks you to start `mod live` again.
+
+Tried in the game with larp: one prop, one building and one car. Not tried with VODKA. Those were edited models. Added files
+and edited map data in a copy were not tried.
 
 Windows does not let vicerpf delete an archive that the game has open. The archive then stays, and the game still reads
 it. The command warns you and names the file, and `mod list` names it until it is gone. Close the game and run
