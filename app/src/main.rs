@@ -210,6 +210,9 @@ impl eframe::App for App {
                 });
             });
         }
+        if self.tab != Tab::Changes {
+            self.changes.left();
+        }
         let (gone, left) = self.changes.removed();
         for f in gone {
             self.browse.removed(b, &self.texts, &f, left);

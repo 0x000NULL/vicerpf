@@ -966,6 +966,9 @@ enum Cmd {
         /// With --serve: end when standard input closes, after a change to the mods that is under way is through
         #[arg(long, requires = "serve")]
         stop_on_stdin_close: bool,
+        /// With --serve: the program that starts it asks for the launcher, so nothing goes into a mods folder before one is picked
+        #[arg(long, requires = "serve")]
+        ask_launcher: bool,
     },
     /// Mods for the mod loader (vicerpf_mods.dll, github.com/0x000NULL/vicerpf-modloader)
     Mod {
@@ -1904,7 +1907,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Mod { cmd: ModCmd::Live { game, src, out, stop_on_stdin_close } } => {
             live::live(&ctx, &game, &src, out.as_deref(), cli.exe.as_deref(), stop_on_stdin_close)
         }
-        Cmd::Gui { dir, work, mods, browser, serve, stop_on_stdin_close } => gui::run(&ctx, &dir, &exe_path, names_path, std::env::args_os().len() == 1, work, mods, if serve { gui::Open::No { until_stdin_closes: stop_on_stdin_close } } else if browser { gui::Open::Browser } else { gui::Open::Window }),
+        Cmd::Gui { dir, work, mods, browser, serve, stop_on_stdin_close, ask_launcher } => gui::run(&ctx, &dir, &exe_path, names_path, std::env::args_os().len() == 1, work, mods, if serve { gui::Open::No { until_stdin_closes: stop_on_stdin_close, asks: ask_launcher } } else if browser { gui::Open::Browser } else { gui::Open::Window }),
         Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } | ModCmd::Loader { .. } | ModCmd::Zip { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } | Cmd::Names { cmd: NamesCmd::Export { .. } } => unreachable!(),
         Cmd::Tui { path, out, overwrite: _ } => tui::run(&ctx, &exe_path, &path, &out),
         Cmd::Grep { path, pattern, ignore_case, max_mb } => {
@@ -4233,11 +4236,13 @@ mod tests {
         assert_eq!(at(Path::new(""), "data/ttdb/ui/s.ttpf", "out"), Path::new("out"));
     }
 
-    /// The window has no input to watch, so the flag needs `--serve`.
+    /// The window has no input to watch and asks for the launcher itself, so both flags need `--serve`.
     #[test]
     fn only_a_server_stops_when_its_input_closes() {
-        assert!(Cli::try_parse_from(["vicerpf", "gui", "G", "--serve", "--stop-on-stdin-close"]).is_ok());
-        assert!(Cli::try_parse_from(["vicerpf", "gui", "G", "--stop-on-stdin-close"]).is_err());
+        for flag in ["--stop-on-stdin-close", "--ask-launcher"] {
+            assert!(Cli::try_parse_from(["vicerpf", "gui", "G", "--serve", flag]).is_ok(), "{flag}");
+            assert!(Cli::try_parse_from(["vicerpf", "gui", "G", flag]).is_err(), "{flag}");
+        }
     }
 
     /// Both commands that make a ped can put it in the mods folder too, and `--mods` says which one, so it needs `--install`.

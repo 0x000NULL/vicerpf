@@ -1,12 +1,15 @@
 //! Changes: the staged files, building and installing a mod from them, the installed mods (order, uninstall), the
-//! mod loader. As the old window's Changes panel (/api/staged, /api/unstage, /api/build, /api/mods, /api/order,
-//! /api/uninstall, /api/loader), plus Check, Live and Redeploy all (/api/job, /api/jobs, /api/job-log, /api/job-stop).
+//! mod loader, and the launcher whose mods folder they go to. As the old window's Changes panel (/api/staged, /api/unstage,
+//! /api/build, /api/mods, /api/order, /api/uninstall, /api/loader, /api/launcher), plus Check, Live and Redeploy all (/api/job,
+//! /api/jobs, /api/job-log, /api/job-stop). A change names the mods folder shown here (`root`), so the server refuses it when
+//! the launcher was changed since.
 //! Every call that can take a while runs on a worker thread and answers through a channel read each frame.
 
 use crate::backend::{enc, Api, Backend};
 use crate::Texts;
 use eframe::egui;
 use serde_json::Value;
+use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -34,6 +37,58 @@ struct LoaderInfo {
     warning: Option<String>,
     beside: bool,
     root: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Choice {
+    id: String,
+    name: String,
+    /// its mods folder; None where it is not known (VODKA before its folder was given)
+    root: Option<String>,
+    found: bool,
+}
+
+/// The launcher the mods go to. `root` is the folder shown even when nothing is chosen.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct LauncherInfo {
+    id: String,
+    name: String,
+    root: String,
+    chosen: bool,
+    /// set when vicerpf was started: not changed here
+    fixed: bool,
+    choices: Vec<Choice>,
+}
+
+/// A change of a mods folder: nothing of it is sent before a launcher is chosen.
+#[derive(Clone, Debug, PartialEq)]
+enum Act {
+    /// the build's address, without the folder
+    Build(String),
+    Live,
+    /// the loader: downloaded or copied, or this file
+    Loader(Option<PathBuf>),
+    // these are about the mods in the list that was shown
+    Redeploy,
+    Uninstall(String),
+    /// the mod, its new place, and how many there are
+    Order(String, usize, usize),
+}
+
+impl Act {
+    /// Whether it is about the mods in the list, so it is only meant for the folder that list is of.
+    fn of_the_list(&self) -> bool {
+        matches!(self, Act::Redeploy | Act::Uninstall(_) | Act::Order(..))
+    }
+}
+
+/// A change that was clicked with no launcher chosen.
+struct Waiting {
+    act: Act,
+    /// the folder the list was of
+    listed: String,
+    /// the folder that was picked for it
+    picked: Option<String>,
 }
 
 fn text(v: &Value, k: &str) -> String {
@@ -65,6 +120,12 @@ fn parse_loader(v: &Value) -> LoaderInfo {
     LoaderInfo { warning: v["warning"].as_str().map(String::from), beside: v["beside"].as_bool().unwrap_or(false), root: text(v, "root") }
 }
 
+/// /api/launcher: the launcher, and the ones to pick from.
+fn parse_launcher(v: &Value) -> LauncherInfo {
+    let choices = v["choices"].as_array().into_iter().flatten().map(|c| Choice { id: text(c, "id"), name: text(c, "name"), root: c["root"].as_str().map(String::from), found: c["found"].as_bool().unwrap_or(false) }).collect();
+    LauncherInfo { id: text(v, "id"), name: text(v, "name"), root: text(v, "root"), chosen: v["chosen"].as_bool().unwrap_or(false), fixed: v["fixed"].as_bool().unwrap_or(false), choices }
+}
+
 /// The entry a staged file belongs to, as Browse names it: a text edit is `entry.xml`, a texture `entry/name.png`.
 fn entry_of(staged: &str) -> String {
     let f = staged.trim_start_matches('/');
@@ -78,6 +139,9 @@ enum Msg {
     Removed(String, Vec<String>),
     Mods(ModsInfo),
     Loader(LoaderInfo),
+    Launcher(LauncherInfo),
+    /// a launcher was picked here
+    Picked(LauncherInfo),
     /// a line for the status row, and whether it is good news
     Note(String, bool),
     /// a job was started
@@ -139,6 +203,15 @@ pub struct ChangesView {
     busy: usize,
     /// the staged files removed here that Browse has not heard of
     removed: Vec<String>,
+    /// None until it was read
+    launcher: Option<LauncherInfo>,
+    /// Change was clicked: the question shows although a launcher is chosen
+    asking: bool,
+    waiting: Option<Waiting>,
+    /// the question has just come up: brought into view once
+    show_question: bool,
+    /// asks for a folder, with this title: the system's dialog, or a test's answer
+    pick_folder: Box<dyn FnMut(&str) -> Option<PathBuf>>,
     last_ui: Option<Instant>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
@@ -147,7 +220,7 @@ pub struct ChangesView {
 impl Default for ChangesView {
     fn default() -> Self {
         let (tx, rx) = channel();
-        ChangesView { staged: Vec::new(), mods: ModsInfo::default(), loader: LoaderInfo::default(), name: "my-mod".into(), version: String::new(), author: String::new(), description: String::new(), note: None, job: None, busy: 0, removed: Vec::new(), last_ui: None, tx, rx }
+        ChangesView { staged: Vec::new(), mods: ModsInfo::default(), loader: LoaderInfo::default(), name: "my-mod".into(), version: String::new(), author: String::new(), description: String::new(), note: None, job: None, busy: 0, removed: Vec::new(), launcher: None, asking: false, waiting: None, show_question: false, pick_folder: Box::new(|title| rfd::FileDialog::new().set_title(title).pick_folder()), last_ui: None, tx, rx }
     }
 }
 
@@ -158,8 +231,9 @@ fn get(api: &Api, path: &str, tx: &Sender<Msg>, f: impl FnOnce(Value) -> Msg) {
     }
 }
 
-/// Reads the staged files, the installed mods and the loader again.
+/// Reads the staged files, the launcher, the installed mods and the loader again.
 fn refresh(api: &Api, tx: &Sender<Msg>) {
+    get(api, "/api/launcher", tx, |v| Msg::Launcher(parse_launcher(&v)));
     get(api, "/api/staged", tx, |v| Msg::Staged(parse_staged(&v)));
     get(api, "/api/mods", tx, |v| Msg::Mods(parse_mods(&v)));
     get(api, "/api/loader", tx, |v| Msg::Loader(parse_loader(&v)));
@@ -184,8 +258,10 @@ impl ChangesView {
         });
     }
 
-    fn start_job(&mut self, ctx: &egui::Context, b: &Backend, kind: &'static str) {
-        self.work(ctx, b, move |api, tx| match api.post(&format!("/api/job?kind={kind}"), &[]) {
+    /// `root`: the mods folder shown, for a job that changes it.
+    fn start_job(&mut self, ctx: &egui::Context, b: &Backend, kind: &'static str, root: Option<&str>) {
+        let q = format!("/api/job?kind={kind}{}", root.map(|r| format!("&root={}", enc(r))).unwrap_or_default());
+        self.work(ctx, b, move |api, tx| match api.post(&q, &[]) {
             Ok(r) => {
                 if let Some(id) = r["id"].as_u64() {
                     let _ = tx.send(Msg::Job(id as usize, kind.to_string()));
@@ -193,8 +269,122 @@ impl ChangesView {
                 std::thread::sleep(Duration::from_millis(500));
                 refresh(api, tx);
             }
-            Err(e) => drop(tx.send(Msg::Note(e, false))),
+            Err(e) => {
+                let _ = tx.send(Msg::Note(e, false));
+                // the launcher may have been changed somewhere else
+                refresh(api, tx);
+            }
         });
+    }
+
+    /// Does `act` in the mods folder shown, or asks for the launcher first and goes on after the pick.
+    fn go(&mut self, ctx: &egui::Context, b: &Backend, t: &Texts, act: Act) {
+        match &self.launcher {
+            None => {
+                self.note = Some((t.t("The launcher could not be read, so nothing was done.").to_string(), false));
+                self.work(ctx, b, refresh);
+            }
+            Some(l) if !l.chosen => {
+                self.waiting = Some(Waiting { act, listed: self.mods.root.clone(), picked: None });
+                self.show_question = true;
+            }
+            Some(l) => {
+                let root = match &act {
+                    Act::Loader(_) => &self.loader.root,
+                    a if a.of_the_list() => &self.mods.root,
+                    _ => &l.root,
+                };
+                let root = root.clone();
+                self.run(ctx, b, t, act, &root);
+            }
+        }
+    }
+
+    /// Sends `act` for the mods folder `root`.
+    fn run(&mut self, ctx: &egui::Context, b: &Backend, t: &Texts, act: Act, root: &str) {
+        let at = format!("root={}", enc(root));
+        match act {
+            Act::Live => self.start_job(ctx, b, "live", Some(root)),
+            Act::Redeploy => self.start_job(ctx, b, "redeploy", Some(root)),
+            Act::Build(q) => {
+                let loader_text = t.t("The game opens it only with the mod loader (vicerpf_mods.dll), which is not in that folder yet: copy it there; then start the game as usual.").to_string();
+                let ok_text = t.t("Installed").to_string();
+                self.work(ctx, b, move |api, tx| {
+                    match api.post(&format!("{q}&{at}"), &[]) {
+                        Ok(r) => {
+                            let warn = if r["warning"].is_null() { String::new() } else { format!(" {loader_text}") };
+                            let _ = tx.send(Msg::Note(format!("{ok_text} {} - {}.{warn}", text(&r, "installed"), text(&r, "mods")), warn.is_empty()));
+                        }
+                        Err(e) => drop(tx.send(Msg::Note(e, false))),
+                    }
+                    refresh(api, tx);
+                });
+            }
+            Act::Uninstall(_) | Act::Order(..) => {
+                let (done, bad) = (if matches!(act, Act::Uninstall(_)) { t.t("Uninstalled") } else { t.t("is now") }.to_string(), t.t("Not done:").to_string());
+                self.work(ctx, b, move |api, tx| {
+                    let (q, said) = match &act {
+                        Act::Order(name, to, n) => (format!("/api/order?name={}&to={to}&{at}", enc(name)), format!("{name} {done} {to} / {n}.")),
+                        Act::Uninstall(name) => (format!("/api/uninstall?name={}&{at}", enc(name)), format!("{done} {name}.")),
+                        _ => return,
+                    };
+                    let note = match api.post(&q, &[]) {
+                        Ok(v) => {
+                            let (said, ok) = with_notes(said, &v);
+                            Msg::Note(said, ok)
+                        }
+                        Err(e) => Msg::Note(format!("{bad} {e}"), false),
+                    };
+                    let _ = tx.send(note);
+                    refresh(api, tx);
+                });
+            }
+            Act::Loader(file) => {
+                let (failed, copied) = (t.t("Copy failed:").to_string(), t.t("Mod loader copied.").to_string());
+                self.work(ctx, b, move |api, tx| {
+                    let bytes = match &file {
+                        Some(p) => match std::fs::read(p) {
+                            Ok(d) => d,
+                            Err(e) => return drop(tx.send(Msg::Note(format!("{failed} {e}"), false))),
+                        },
+                        None => Vec::new(),
+                    };
+                    match api.post(&format!("/api/loader?{at}"), &bytes) {
+                        Ok(_) => drop(tx.send(Msg::Note(copied, true))),
+                        Err(e) => drop(tx.send(Msg::Note(format!("{failed} {e}"), false))),
+                    }
+                    refresh(api, tx);
+                });
+            }
+        }
+    }
+
+    /// Picks the launcher `c`. VODKA is wherever it was unpacked: its folder is asked for, and again when it is picked again.
+    fn pick(&mut self, ctx: &egui::Context, b: &Backend, t: &Texts, c: &Choice) {
+        let mut q = format!("/api/launcher?id={}", enc(&c.id));
+        if c.id == "vodka" && (c.root.is_none() || self.launcher.as_ref().is_some_and(|l| l.id == "vodka")) {
+            let folder = (self.pick_folder)(t.t("Choose the folder VODKA is in (the one with vodka.exe)"));
+            let Some(folder) = folder else { return };
+            q += &format!("&folder={}", enc(&folder.to_string_lossy()));
+        }
+        let (into, unsaved, bad) = (t.t("Mods go into {folder}.").to_string(), t.t("It could not be saved, so vicerpf asks again next time: {why}").to_string(), t.t("Not changed:").to_string());
+        self.work(ctx, b, move |api, tx| {
+            match api.post(&q, &[]) {
+                Ok(v) => {
+                    let l = parse_launcher(&v);
+                    let why = v["unsaved"].as_str().map(|w| format!(" {}", unsaved.replace("{why}", w)));
+                    let _ = tx.send(Msg::Note(format!("{}{}", into.replace("{folder}", &l.root), why.as_deref().unwrap_or("")), why.is_none()));
+                    let _ = tx.send(Msg::Picked(l));
+                }
+                Err(e) => drop(tx.send(Msg::Note(format!("{bad} {e}"), false))),
+            }
+            refresh(api, tx);
+        });
+    }
+
+    /// Another tab is shown: the question is over, and what waited for it is not done later.
+    pub fn left(&mut self) {
+        (self.asking, self.waiting) = (false, None);
     }
 
     fn drain(&mut self) {
@@ -207,6 +397,13 @@ impl ChangesView {
                 }
                 Msg::Mods(m) => self.mods = m,
                 Msg::Loader(l) => self.loader = l,
+                Msg::Launcher(l) => self.launcher = Some(l),
+                Msg::Picked(l) => {
+                    // a mod of the list that was shown is not looked for in another folder
+                    self.waiting = self.waiting.take().filter(|w| !w.act.of_the_list() || w.listed == l.root).map(|w| Waiting { picked: Some(l.root.clone()), ..w });
+                    self.asking = false;
+                    self.launcher = Some(l);
+                }
                 Msg::Note(n, ok) => self.note = Some((n, ok)),
                 Msg::Job(id, kind) => self.job = Some(Job { id, kind, log: Vec::new(), next: 0, running: true, ended: None, lost: None, polling: false, last_poll: Instant::now() - Duration::from_secs(5) }),
                 Msg::NoLog(id, why) => {
@@ -250,6 +447,12 @@ impl ChangesView {
         if away {
             self.work(&ctx, b, refresh);
         }
+        // picked, and everything here read again: on with what waited for it
+        if self.busy == 0 {
+            if let Some(Waiting { act, picked: Some(root), .. }) = self.waiting.take_if(|w| w.picked.is_some()) {
+                self.run(&ctx, b, t, act, &root);
+            }
+        }
         // the running job's log, once a second
         let poll = self.job.as_mut().filter(|j| j.running && !j.polling && j.last_poll.elapsed() >= Duration::from_secs(1)).map(|j| {
             j.polling = true;
@@ -283,6 +486,7 @@ impl ChangesView {
                 let c = if *ok { egui::Color32::from_rgb(90, 190, 110) } else { egui::Color32::from_rgb(230, 100, 90) };
                 ui.colored_label(c, n);
             }
+            self.launcher_ui(ui, &ctx, b, t);
             self.loader_ui(ui, &ctx, b, t);
             ui.separator();
 
@@ -317,23 +521,12 @@ impl ChangesView {
             });
             ui.horizontal(|ui| {
                 if ui.add_enabled(idle, egui::Button::new(t.t("Check"))).on_hover_text(t.t("Read every staged file as mod check does, without building")).clicked() {
-                    self.start_job(&ctx, b, "mod-check");
+                    self.start_job(&ctx, b, "mod-check", None);
                 }
                 let build = ui.add_enabled(idle && !self.staged.is_empty(), egui::Button::new(if idle { t.t("Build and install") } else { t.t("Working…") }));
                 if build.clicked() {
                     let q = format!("/api/build?name={}&version={}&author={}&description={}", enc(self.name.trim()), enc(self.version.trim()), enc(self.author.trim()), enc(self.description.trim()));
-                    let loader_text = t.t("The game opens it only with the mod loader (vicerpf_mods.dll), which is not in that folder yet: copy it there; then start the game as usual.").to_string();
-                    let ok_text = t.t("Installed").to_string();
-                    self.work(&ctx, b, move |api, tx| {
-                        match api.post(&q, &[]) {
-                            Ok(r) => {
-                                let warn = if r["warning"].is_null() { String::new() } else { format!(" {loader_text}") };
-                                let _ = tx.send(Msg::Note(format!("{ok_text} {} - {}.{warn}", text(&r, "installed"), text(&r, "mods")), warn.is_empty()));
-                            }
-                            Err(e) => drop(tx.send(Msg::Note(e, false))),
-                        }
-                        refresh(api, tx);
-                    });
+                    self.go(&ctx, b, t, Act::Build(q));
                 }
                 let live_label = if self.mods.live { t.t("Live: on") } else { t.t("Live: off") };
                 if ui.add_enabled(idle, egui::Button::new(live_label)).on_hover_text(t.t("Keep the staged files in step with the running game: an edit that keeps an entry's size is written into the rebuilt archives at once (mod live)")).clicked() {
@@ -351,30 +544,33 @@ impl ChangesView {
                             refresh(api, tx);
                         });
                     } else {
-                        self.start_job(&ctx, b, "live");
+                        self.go(&ctx, b, t, Act::Live);
                     }
                 }
             });
 
             ui.separator();
             ui.heading(t.t("Installed mods"));
-            ui.weak(format!("{} {}", t.t("In"), self.mods.root));
+            // no folder is the player's before the pick: only named when mods are in it already
+            if !self.mods.mods.is_empty() || self.launcher.as_ref().is_some_and(|l| l.chosen) {
+                ui.weak(format!("{} {}", t.t("In"), self.mods.root));
+            }
             let n = self.mods.mods.len();
-            let mut act: Option<(bool, String, usize)> = None; // (uninstall?, name, new place)
+            let mut act = None;
             for (i, m) in self.mods.mods.iter().enumerate() {
                 ui.horizontal(|ui| {
                     if ui.add_enabled(idle && i > 0, egui::Button::new("↑")).on_hover_text(t.t("Earlier in the load order (a later mod wins where two change the same thing)")).clicked() {
-                        act = Some((false, m.name.clone(), i));
+                        act = Some(Act::Order(m.name.clone(), i, n));
                     }
                     if ui.add_enabled(idle && i + 1 < n, egui::Button::new("↓")).on_hover_text(t.t("Later in the load order")).clicked() {
-                        act = Some((false, m.name.clone(), i + 2));
+                        act = Some(Act::Order(m.name.clone(), i + 2, n));
                     }
                     let by = if m.author.is_empty() { String::new() } else { format!(" {} {}", t.t("by"), m.author) };
                     let files = if m.files == 1 { t.t("file") } else { t.t("files") };
                     let build = if m.build.is_empty() { "?" } else { &m.build };
                     ui.label(format!("{} {}{by} · {} {files} · {} {build}", m.name, m.version, m.files, t.t("game"))).on_hover_text(&m.description);
                     if ui.add_enabled(idle, egui::Button::new(t.t("Uninstall"))).on_hover_text(t.t("Remove this mod and rebuild the others")).clicked() {
-                        act = Some((true, m.name.clone(), 0));
+                        act = Some(Act::Uninstall(m.name.clone()));
                     }
                 });
             }
@@ -384,24 +580,12 @@ impl ChangesView {
             if let Some(l) = &self.mods.leftover {
                 ui.colored_label(egui::Color32::from_rgb(230, 180, 70), l);
             }
-            if let Some((uninstall, name, to)) = act {
-                let (done, bad) = (if uninstall { t.t("Uninstalled") } else { t.t("is now") }.to_string(), t.t("Not done:").to_string());
-                self.work(&ctx, b, move |api, tx| {
-                    let q = if uninstall { format!("/api/uninstall?name={}", enc(&name)) } else { format!("/api/order?name={}&to={to}", enc(&name)) };
-                    let note = match api.post(&q, &[]) {
-                        Ok(v) => {
-                            let (said, ok) = with_notes(if uninstall { format!("{done} {name}.") } else { format!("{name} {done} {to} / {n}.") }, &v);
-                            Msg::Note(said, ok)
-                        }
-                        Err(e) => Msg::Note(format!("{bad} {e}"), false),
-                    };
-                    let _ = tx.send(note);
-                    refresh(api, tx);
-                });
+            if let Some(act) = act {
+                self.go(&ctx, b, t, act);
             }
             ui.add_space(4.0);
             if ui.add_enabled(idle && (!self.mods.mods.is_empty() || self.mods.leftover.is_some()), egui::Button::new(t.t("Redeploy all"))).on_hover_text(t.t("Rebuild every installed mod's archives from the game as it is now (after a game update)")).clicked() {
-                self.start_job(&ctx, b, "redeploy");
+                self.go(&ctx, b, t, Act::Redeploy);
             }
 
             if let Some(j) = &self.job {
@@ -420,44 +604,73 @@ impl ChangesView {
         });
     }
 
+    /// The launcher the mods go to with a way to change it, or the question which one it is.
+    fn launcher_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, b: &Backend, t: &Texts) {
+        let Some(l) = self.launcher.clone() else { return };
+        let idle = self.busy == 0;
+        if l.chosen && !self.asking && self.waiting.is_none() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("{} {}", t.t("Launcher:"), l.name).trim_end());
+                ui.weak(&l.root);
+                if !l.fixed && ui.add_enabled(idle, egui::Button::new(t.t("Change"))).on_hover_text(t.t("Pick another launcher")).clicked() {
+                    self.asking = true;
+                }
+            });
+            return;
+        }
+        let mut picked = None;
+        let r = ui.group(|ui| {
+            ui.strong(t.t("Which launcher do you play with?"));
+            ui.weak(t.t("Your mods go into its mods folder. You can change it here later."));
+            ui.horizontal_wrapped(|ui| {
+                for c in &l.choices {
+                    let hint = match &c.root {
+                        Some(r) if c.found => r.clone(),
+                        _ if c.id == "vodka" => t.t("It asks for the folder with vodka.exe").to_string(),
+                        Some(r) => t.t("Not found in {folder}").replace("{folder}", r.strip_suffix("mods").unwrap_or(r).trim_end_matches(['/', '\\'])),
+                        None => t.t("Not found").to_string(),
+                    };
+                    let name = if c.found { format!("{} {}", c.name, t.t("(found)")) } else { c.name.clone() };
+                    if ui.add_enabled(idle, egui::Button::new(name)).on_hover_text(hint).clicked() {
+                        picked = Some(c.clone());
+                    }
+                }
+                if (l.chosen || self.waiting.is_some()) && ui.add_enabled(idle, egui::Button::new(t.t("Cancel"))).clicked() {
+                    self.left();
+                }
+            });
+        });
+        if std::mem::take(&mut self.show_question) {
+            r.response.scroll_to_me(Some(egui::Align::Center));
+        }
+        if let Some(c) = picked {
+            self.pick(ctx, b, t, &c);
+        }
+    }
+
     /// The loader's warning, with the way to fix it.
     fn loader_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, b: &Backend, t: &Texts) {
+        // with no launcher chosen it would name a folder the person may not play from
+        if !self.launcher.as_ref().is_some_and(|l| l.chosen) {
+            return;
+        }
         let Some(w) = self.loader.warning.clone() else { return };
         let beside = self.loader.beside;
         let msg = if beside { w } else { t.t("The mod loader (vicerpf_mods.dll) is not in {folder}: without it the game does not use your mods. Download gets the release vicerpf names from github.com/0x000NULL/vicerpf-modloader and checks its SHA-256, or choose a loader file you have.").replace("{folder}", &self.loader.root) };
         ui.colored_label(egui::Color32::from_rgb(230, 180, 70), format!("{} {msg}", t.t("Warning:")));
         let idle = self.busy == 0;
-        let failed = t.t("Copy failed:").to_string();
-        let copied = t.t("Mod loader copied.").to_string();
         ui.horizontal(|ui| {
-            let go = |this: &mut Self, body: Option<std::path::PathBuf>| {
-                let (failed, copied) = (failed.clone(), copied.clone());
-                this.work(ctx, b, move |api, tx| {
-                    let bytes = match &body {
-                        Some(p) => match std::fs::read(p) {
-                            Ok(d) => d,
-                            Err(e) => return drop(tx.send(Msg::Note(format!("{failed} {e}"), false))),
-                        },
-                        None => Vec::new(),
-                    };
-                    match api.post("/api/loader", &bytes) {
-                        Ok(_) => drop(tx.send(Msg::Note(copied, true))),
-                        Err(e) => drop(tx.send(Msg::Note(format!("{failed} {e}"), false))),
-                    }
-                    refresh(api, tx);
-                });
-            };
             if beside {
                 if ui.add_enabled(idle, egui::Button::new(t.t("Copy the mod loader here"))).clicked() {
-                    go(self, None);
+                    self.go(ctx, b, t, Act::Loader(None));
                 }
             } else {
                 if ui.add_enabled(idle, egui::Button::new(t.t("Download the mod loader"))).clicked() {
-                    go(self, None);
+                    self.go(ctx, b, t, Act::Loader(None));
                 }
                 if ui.add_enabled(idle, egui::Button::new(t.t("Choose vicerpf_mods.dll…"))).clicked() {
                     if let Some(p) = rfd::FileDialog::new().add_filter("dll", &["dll"]).pick_file() {
-                        go(self, Some(p));
+                        self.go(ctx, b, t, Act::Loader(Some(p)));
                     }
                 }
             }
@@ -510,6 +723,232 @@ mod tests {
         }
     }
 
+    /// The texts drawn, and where.
+    fn texts_of(s: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+        match s {
+            egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.visual_bounding_rect())),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| texts_of(s, out)),
+            _ => {}
+        }
+    }
+
+    const VICTORY: &str = "C:/a \u{fc}/victory/mods";
+    const LARP: &str = "C:/a \u{fc}/larp/mods";
+    const ASKS: &str = "Which launcher do you play with?";
+
+    /// What the test's server answers with.
+    struct Fake {
+        launcher: Value,
+        /// why a change is refused, and the launcher from then on
+        refuse: Option<(&'static str, Value)>,
+        beside: bool,
+        /// every POST, without the token
+        posts: Vec<String>,
+    }
+
+    /// /api/launcher's answer for the launcher `id` with the mods folder `root`; no `id`: nothing chosen.
+    fn launcher(id: Option<&str>, root: &str) -> Value {
+        json!({ "id": id, "name": id, "root": root, "chosen": id.is_some(), "fixed": false, "choices": [
+            { "id": "victory", "name": "victory", "root": VICTORY, "found": true }, { "id": "larp", "name": "larp", "root": LARP, "found": true },
+            { "id": "darner", "name": "darner", "root": "C:/darner/mods", "found": false }, { "id": "vodka", "name": "vodka", "root": null, "found": false }] })
+    }
+
+    /// The tab with a server behind it, drawn with no window and clicked with egui's own events.
+    struct Tab {
+        view: ChangesView,
+        texts: Texts,
+        ctx: egui::Context,
+        backend: Backend,
+        fake: std::sync::Arc<std::sync::Mutex<Fake>>,
+    }
+
+    impl Tab {
+        fn new(launcher_now: Value) -> Tab {
+            use std::io::{BufRead, BufReader, Write};
+            let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let backend = Backend::at(format!("http://{}", server.local_addr().unwrap()));
+            let fake = std::sync::Arc::new(std::sync::Mutex::new(Fake { launcher: launcher_now, refuse: None, beside: true, posts: Vec::new() }));
+            let state = fake.clone();
+            std::thread::spawn(move || {
+                for s in server.incoming() {
+                    let mut s = s.unwrap();
+                    let mut head = BufReader::new(&s).lines().map_while(Result::ok).take_while(|l| !l.is_empty());
+                    let first = head.next().unwrap_or_default();
+                    head.for_each(drop);
+                    let mut f = state.lock().unwrap();
+                    let path = first.split(' ').nth(1).unwrap_or_default().replace("&t=0", "").replace("?t=0", "");
+                    let root = f.launcher["root"].clone();
+                    let (mut code, mut body) = ("200 OK", json!({ "notes": [], "installed": "m", "mods": root }).to_string());
+                    if first.starts_with("POST ") {
+                        f.posts.push(path.clone());
+                        if let Some((why, then)) = f.refuse.take() {
+                            (code, body, f.launcher) = ("400 Bad Request", why.to_string(), then);
+                        } else if let Some(q) = path.strip_prefix("/api/launcher?id=") {
+                            f.launcher = match q {
+                                "victory" => launcher(Some(q), VICTORY),
+                                "larp" => launcher(Some(q), LARP),
+                                _ => launcher(Some("vodka"), "C:/v/mods"),
+                            };
+                            body = f.launcher.to_string();
+                        }
+                    } else {
+                        body = match path.as_str() {
+                            "/api/launcher" => f.launcher.clone(),
+                            "/api/staged" => json!(["a.rpf/b.bin"]),
+                            "/api/mods" => json!({ "root": root, "live": false, "mods": [{ "name": "one", "files": 1 }, { "name": "two", "files": 1 }] }),
+                            "/api/loader" => json!({ "warning": "no loader", "beside": f.beside, "root": root }),
+                            _ => json!({}),
+                        }
+                        .to_string();
+                    }
+                    drop(f);
+                    let _ = write!(s, "HTTP/1.1 {code}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                }
+            });
+            let mut view = ChangesView::default();
+            view.pick_folder = Box::new(|_| panic!("a folder was asked for"));
+            let mut tab = Tab { view, texts: Texts::default(), ctx: egui::Context::default(), backend, fake };
+            tab.settle();
+            tab
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
+            let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 1400.0))), events, ..Default::default() };
+            let mut o = self.ctx.run_ui(raw, |ui| self.view.ui(ui, &self.backend, &self.texts, &mut None));
+            o.textures_delta.clear(); // nothing draws them here
+            let mut now = Vec::new();
+            o.shapes.iter().for_each(|s| texts_of(&s.shape, &mut now));
+            now
+        }
+
+        /// Draws until every answer has come: what is shown then.
+        fn settle(&mut self) -> Vec<String> {
+            for _ in 0..1500 {
+                self.frame(vec![]);
+                if self.view.busy == 0 && self.view.launcher.is_some() {
+                    self.frame(vec![]);
+                    if self.view.busy == 0 {
+                        return self.frame(vec![]).into_iter().map(|(t, _)| t).collect();
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("the answers did not come");
+        }
+
+        /// Clicks the first `label` there is: what is shown when it is done.
+        fn click(&mut self, label: &str) -> Vec<String> {
+            self.settle();
+            let shown = self.frame(vec![]);
+            let at = shown.iter().find(|(t, _)| t == label).unwrap_or_else(|| panic!("{label:?} is not shown: {shown:?}")).1.center();
+            let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            self.frame(vec![egui::Event::PointerMoved(at)]);
+            self.frame(vec![button(true)]);
+            self.frame(vec![button(false)]);
+            self.frame(vec![egui::Event::PointerGone]);
+            self.settle()
+        }
+
+        fn posts(&self) -> Vec<String> {
+            std::mem::take(&mut self.fake.lock().unwrap().posts)
+        }
+    }
+
+    /// With no launcher chosen the tab asks, names no folder for the loader and sends no change. After the pick it goes on.
+    #[test]
+    fn a_change_waits_for_the_launcher() {
+        let has = |shown: &[String], what: &str| shown.iter().any(|t| t.contains(what));
+        // a good pick: which one and its folder, no question
+        let mut tab = Tab::new(launcher(Some("larp"), LARP));
+        let shown = tab.settle();
+        assert!(has(&shown, "Launcher: larp") && shown.contains(&LARP.to_string()) && has(&shown, "no loader") && !has(&shown, ASKS), "{shown:?}");
+        // none, or one whose folder is gone, which the server gives in the same words
+        let mut tab = Tab::new(launcher(None, VICTORY));
+        let shown = tab.settle();
+        assert!(has(&shown, ASKS) && has(&shown, "larp (found)") && shown.contains(&"darner".to_string()), "{shown:?}");
+        assert!(!has(&shown, "Launcher:") && !has(&shown, "no loader") && !shown.contains(&"Cancel".to_string()), "{shown:?}");
+        for what in ["Build and install", "Live: off", "Redeploy all", "Uninstall", "\u{2193}"] {
+            let shown = tab.click(what);
+            assert!(has(&shown, ASKS) && shown.contains(&"Cancel".to_string()), "{what}: {shown:?}");
+            assert_eq!(tab.posts(), [""; 0], "{what}");
+        }
+        // cancelled, or another tab shown: the pick that comes later does not do it
+        tab.click("Cancel");
+        tab.click("Build and install");
+        tab.view.left();
+        tab.click("larp (found)");
+        assert_eq!(tab.posts(), ["/api/launcher?id=larp"]);
+        let shown = tab.settle();
+        assert!(has(&shown, "Launcher: larp") && has(&shown, &format!("Mods go into {LARP}.")) && !has(&shown, ASKS), "{shown:?}");
+        // picked while it waits: it goes on, into the folder of that pick
+        let mut tab = Tab::new(launcher(None, VICTORY));
+        tab.click("Build and install");
+        tab.click("larp (found)");
+        assert_eq!(tab.posts(), ["/api/launcher?id=larp".to_string(), format!("/api/build?name=my-mod&version=&author=&description=&root={}", enc(LARP))]);
+        // a mod of the list shown is only touched when the folder picked is the list's
+        for (pick, folder, goes_on) in [("larp (found)", "larp", false), ("victory (found)", "victory", true)] {
+            let mut tab = Tab::new(launcher(None, VICTORY));
+            tab.click("Uninstall");
+            tab.click(pick);
+            let mut want = vec![format!("/api/launcher?id={folder}")];
+            if goes_on {
+                want.push(format!("/api/uninstall?name=one&root={}", enc(VICTORY)));
+            }
+            assert_eq!(tab.posts(), want);
+        }
+    }
+
+    /// Each change names the folder that is shown, so the server can refuse it when the launcher was changed. Then the tab says so
+    /// and shows what is there now: another folder, or the question when the picked one is gone.
+    #[test]
+    fn every_change_names_the_folder_shown() {
+        let mut tab = Tab::new(launcher(Some("larp"), LARP));
+        let root = format!("root={}", enc(LARP));
+        for (what, sent) in [
+            ("Build and install", "/api/build?name=my-mod&version=&author=&description=&"),
+            ("Live: off", "/api/job?kind=live&"),
+            ("Redeploy all", "/api/job?kind=redeploy&"),
+            ("Uninstall", "/api/uninstall?name=one&"),
+            ("\u{2193}", "/api/order?name=one&to=2&"),
+            ("Copy the mod loader here", "/api/loader?"),
+        ] {
+            tab.click(what);
+            assert_eq!(tab.posts(), [format!("{sent}{root}")], "{what}");
+        }
+        tab.fake.lock().unwrap().beside = false;
+        tab.view.launcher = None;
+        tab.view.last_ui = None;
+        tab.click("Download the mod loader");
+        assert_eq!(tab.posts(), [format!("/api/loader?{root}")]);
+        const CHANGED: &str = "The launcher was changed, so nothing was done. Look at the list again.";
+        for what in ["Build and install", "Live: off", "Uninstall", "Download the mod loader"] {
+            for (then, shows) in [(launcher(Some("victory"), VICTORY), "Launcher: victory"), (launcher(None, VICTORY), ASKS)] {
+                let mut tab = Tab::new(launcher(Some("larp"), LARP));
+                tab.fake.lock().unwrap().beside = false;
+                tab.view.last_ui = None;
+                tab.settle();
+                tab.fake.lock().unwrap().refuse = Some((CHANGED, then));
+                let shown = tab.click(what);
+                assert_eq!(tab.posts().len(), 1, "{what}");
+                assert!(shown.iter().any(|t| t.contains(CHANGED)) && shown.iter().any(|t| t == shows), "{what}: {shown:?}");
+            }
+        }
+    }
+
+    /// VODKA's folder is asked for here. With none chosen nothing is sent, and what waits goes on waiting.
+    #[test]
+    fn vodka_with_no_folder_chosen_sends_nothing() {
+        let mut tab = Tab::new(launcher(None, VICTORY));
+        tab.click("Build and install");
+        tab.view.pick_folder = Box::new(|_| None);
+        let shown = tab.click("vodka");
+        assert_eq!(tab.posts(), [""; 0]);
+        assert!(shown.iter().any(|t| t == ASKS));
+        tab.view.pick_folder = Box::new(|_| Some("C:/v \u{fc}".into()));
+        tab.click("vodka");
+        assert_eq!(tab.posts(), [format!("/api/launcher?id=vodka&folder={}", enc("C:/v \u{fc}")), format!("/api/build?name=my-mod&version=&author=&description=&root={}", enc("C:/v/mods"))]);
+    }
+
     #[test]
     fn a_staged_file_names_the_entry_to_show() {
         assert_eq!(entry_of("a.rpf/b/c.xml"), "/a.rpf/b/c");
@@ -544,13 +983,6 @@ mod tests {
                 let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
             }
         });
-        fn texts_of(s: &egui::Shape, out: &mut Vec<String>) {
-            match s {
-                egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
-                egui::Shape::Vec(v) => v.iter().for_each(|s| texts_of(s, out)),
-                _ => {}
-            }
-        }
         let (mut v, texts, ctx) = (ChangesView::default(), Texts::default(), egui::Context::default());
         v.tx.send(Msg::Job(7, "redeploy".into())).unwrap();
         let mut drawn = Vec::new();
@@ -560,7 +992,7 @@ mod tests {
             o.textures_delta.clear(); // nothing draws them here
             let mut now = Vec::new();
             o.shapes.iter().for_each(|s| texts_of(&s.shape, &mut now));
-            for t in now.into_iter().filter(|t| t.starts_with("redeploy: ") || t == "it broke") {
+            for t in now.into_iter().map(|(t, _)| t).filter(|t| t.starts_with("redeploy: ") || t == "it broke") {
                 if !drawn.contains(&t) {
                     drawn.push(t);
                 }

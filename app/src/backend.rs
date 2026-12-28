@@ -51,7 +51,7 @@ impl Backend {
     fn start_with(program: &Path, game: &Path, wait: Duration) -> Backend {
         let shared = Arc::new(Mutex::new((State::Starting("starting vicerpf".into()), None)));
         let mut cmd = Command::new(program);
-        cmd.arg("gui").arg(game).args(["--serve", "--stop-on-stdin-close"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.arg("gui").arg(game).args(["--serve", "--stop-on-stdin-close", "--ask-launcher"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         // for checks: a mods folder of its own, so building and installing touch no real one
         if let Some(m) = std::env::var_os("VICERPF_APP_MODS") {
             cmd.arg("--mods").arg(m);
@@ -216,9 +216,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         // a server that waits for its stdin to close, then needs about a second more
         let (name, text) = if cfg!(windows) {
-            ("server.bat", "@echo off\r\necho vicerpf gui at http://127.0.0.1:1/ (x)\r\necho token 00\r\nfindstr \"^^\" >nul\r\nping -n 2 127.0.0.1 >nul\r\necho %4> \"%~2\\finished\"\r\n")
+            ("server.bat", "@echo off\r\necho vicerpf gui at http://127.0.0.1:1/ (x)\r\necho token 00\r\nfindstr \"^^\" >nul\r\nping -n 2 127.0.0.1 >nul\r\necho %4 %5> \"%~2\\finished\"\r\n")
         } else {
-            ("server.sh", "#!/bin/sh\necho 'vicerpf gui at http://127.0.0.1:1/ (x)'\necho token 00\ncat >/dev/null\nsleep 1\necho \"$4\" > \"$2/finished\"\n")
+            ("server.sh", "#!/bin/sh\necho 'vicerpf gui at http://127.0.0.1:1/ (x)'\necho token 00\ncat >/dev/null\nsleep 1\necho \"$4 $5\" > \"$2/finished\"\n")
         };
         let (server, finished) = (dir.join(name), dir.join("finished"));
         std::fs::write(&server, text).unwrap();
@@ -236,7 +236,7 @@ mod tests {
             drop(b);
             assert_eq!(finished.exists(), done);
             let start = Instant::now();
-            while !std::fs::read_to_string(&finished).is_ok_and(|t| t.trim() == "--stop-on-stdin-close") {
+            while !std::fs::read_to_string(&finished).is_ok_and(|t| t.trim() == "--stop-on-stdin-close --ask-launcher") {
                 assert!(start.elapsed() < Duration::from_secs(30), "the server was stopped before it finished");
                 std::thread::sleep(Duration::from_millis(10));
             }
