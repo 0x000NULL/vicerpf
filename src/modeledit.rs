@@ -1670,6 +1670,81 @@ pub(crate) mod tests {
         assert!(near.1.iter().zip(&far.1).all(|(a, b)| (a - b).abs() < 1e-3), "{:?} {:?}", near.1, far.1);
     }
 
+    /// `two_levels` with two parts in the second level: one draws the nearest level's vertices, with meshlets of its own,
+    /// and one has vertices of its own. A third one that draws the second one's vertices is there, and the model leaves it out.
+    fn shared_level() -> (Vec<u8>, usize) {
+        const MORE: usize = 0x260;
+        let (two, virt) = two_levels();
+        let mut d = two[..virt].to_vec();
+        d.extend_from_slice(&[0; MORE]);
+        d.extend_from_slice(&two[virt..]);
+        d.extend_from_slice(&two[virt + 0x180..]);
+        let v = |o: usize| (0x5000_0000 + o as u64).to_le_bytes();
+        let p = |o: u64| (0x6000_0000 + o).to_le_bytes();
+        // the second level's geometry to its meshlets' buffer, 0x4A0 to 0x580, now at 0x600 and 0x780 too
+        for by in [0x160, 0x2E0] {
+            put(&mut d, 0x4A0 + by, &two[0x4A0..0x580]);
+            for o in [0x4A8, 0x4E0, 0x550] {
+                let to = u64::from_le_bytes(two[o..o + 8].try_into().unwrap()) as usize - 0x5000_0000;
+                put(&mut d, o + by, &v(to + by));
+            }
+            put(&mut d, 0x518 + by, &p(0x300));
+            put(&mut d, 0x578 + by, &p(0x400));
+        }
+        put(&mut d, 0x518, &p(0)); // the first part's vertices are the nearest level's
+        // the model: its two geometries (and the third) and the boxes, its own and one for each
+        put(&mut d, 0x6E0, &v(0x4A0));
+        put(&mut d, 0x6E8, &v(0x600));
+        put(&mut d, 0x6F0, &v(0x780));
+        put(&mut d, 0x468, &v(0x6E0));
+        put(&mut d, 0x470, &2u16.to_le_bytes());
+        put(&mut d, 0x496, &2u16.to_le_bytes());
+        put(&mut d, 0x478, &v(0x700));
+        for k in 0..4 {
+            put(&mut d, 0x700 + 0x20 * k, &two[0x5A0..0x5C0]);
+        }
+        (d, virt + MORE)
+    }
+
+    /// A part of a lower level that draws the nearest level's vertices shows the edit with them: it gets its boxes, and the
+    /// part beside it its vertices. Where that part can't follow, a line says that the level shows half of the edit.
+    #[test]
+    fn a_lower_level_that_shares_vertices_goes_along() {
+        let (d, virt) = shared_level();
+        let low = |d: &[u8]| read_level(&R { d, virt }, &model::drawables(d, virt).unwrap()[0], 0, 1).unwrap().1;
+        let boxes = |d: &[u8]| (0..3).map(|k| (0..8).map(|i| R { d, virt }.f32(0x700 + 0x20 * k + 4 * i).unwrap()).collect::<Vec<_>>()).collect::<Vec<_>>();
+        let radius = |d: &[u8], part: usize| half::f16::from_bits(u16::from_le_bytes(d[virt + 0x180 * part + 0x10E..][..2].try_into().unwrap())).to_f32();
+        assert_eq!(low(&d).len(), 2);
+        assert_eq!(apply(&d, virt, &glb_of(&d, virt, |_| {})).unwrap(), d);
+        let is = |b: &[f32], g: &model::Geometry| {
+            let (lo, hi) = bounds(&g.positions);
+            (0..3).all(|k| (b[k] - lo[k]).abs() < 1e-3 && (b[4 + k] - hi[k]).abs() < 1e-3)
+        };
+
+        let glb = glb_of(&d, virt, |ds| ds[0].geometries[0].positions.iter_mut().for_each(|p| p[2] = p[2] * 3.0 + 1.0));
+        let (out, notes) = apply_noted(&d, virt, &glb).unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        for (was, now) in low(&d).iter().zip(&low(&out)) {
+            for (a, b) in was.positions.iter().zip(&now.positions) {
+                assert!((a[2] * 3.0 + 1.0 - b[2]).abs() < 1e-3, "{a:?} {b:?}");
+            }
+            assert!(boxes(&out).iter().all(|b| is(b, now)), "{:?}", boxes(&out));
+        }
+        // the nearest level's meshlets, the sharing part's and the other's grew once each, by the same
+        assert!(radius(&out, 0) > radius(&d, 0));
+        assert_eq!([radius(&out, 1), radius(&out, 2)], [radius(&out, 0); 2]);
+
+        // with the third part, the second one's vertices aren't its own any more
+        let mut d = d;
+        put(&mut d, 0x470, &3u16.to_le_bytes());
+        put(&mut d, 0x496, &3u16.to_le_bytes());
+        let (out, notes) = apply_noted(&d, virt, &glb).unwrap();
+        assert!(notes.len() == 1 && notes[0].contains("only in the parts it has in common") && notes[0].ends_with("it shares its vertices with another part"), "{notes:?}");
+        assert_eq!(out[virt + 0x300..], d[virt + 0x300..]);
+        let (was, now) = (boxes(&d), boxes(&out));
+        assert!(is(&now[1], &low(&out)[0]) && !is(&was[1], &low(&out)[0]) && now[2] == was[2], "{now:?}");
+    }
+
     /// A UV set of packed bits that read as NaN, as the game's buses have it, doesn't hold a lower level back, and its own
     /// bits stay.
     #[test]
