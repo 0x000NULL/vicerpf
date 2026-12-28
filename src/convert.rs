@@ -457,13 +457,7 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
             let bytes = if pcm {
                 awc::wav(s)?
             } else if wav {
-                // Opus decoded at 48 kHz, its pre-skip left out, to the samples the header gives
-                let ch = if s.packets.first().is_some_and(|p| p[0] & 4 != 0) { 2 } else { 1 };
-                let pcm = crate::sound::decode_opus(&s.packets, ch)?;
-                let skip = (awc::PRE_SKIP as usize * ch).min(pcm.len());
-                let end = s.samples.map_or(pcm.len(), |k| (skip + k as usize * ch).min(pcm.len()));
-                let samples = pcm[skip..end].iter().map(|&v| v as f32 / 32768.0).collect();
-                crate::sound::wav16(&crate::sound::Pcm { samples, channels: ch, rate: 48_000 })
+                crate::sound::wav16(&crate::sound::of_stream(s)?)
             } else {
                 awc::ogg_opus(s)?
             };

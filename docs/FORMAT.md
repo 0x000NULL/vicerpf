@@ -4003,9 +4003,11 @@ count of 69,285 here did not say what it counted).
   files of more than 4,095 streams.
 - Tag: u64 = `type << 56 | size << 28 | offset`. 0x55 data, 0x76 sound format, 0x48 music format, 0xA3
   seek table, 0x36 peaks, 0xBD markers (rare).
-- Sound format (0x76, 32 bytes): u32 samples, u32 loop start (-1: none) at +0x04, u16 rate (48000) at
-  +0x08, s16 headroom, u32 samples again at +0x0C (the sound's length; 0x02 and 0x05 below have another first count), u16 the first
-  peak at +0x1A, u8 codec at +0x1C, u8 1 at +0x1D. The u16 at +0x16 repeats the loop start (0xFFFF for
+- Sound format (0x76, 32 bytes): u32 samples over all channels, u32 loop start (-1: none) at +0x04, u16 rate (48000) at
+  +0x08, s16 headroom, u32 samples of one channel at +0x0C (the sound's length; 0x02 and 0x05 below have another first count), u16 the first
+  peak at +0x1A, u8 codec at +0x1C, u8 channels at +0x1D. In all 1,833,438 Opus sounds
+  the first count is the second times that byte, which is the channels its packets have (20,387 are stereo; the ignored test
+  `awc::tests::every_opus_sound_counts_as_we_write_it`). The u16 at +0x16 repeats the loop start (0xFFFF for
   none) in the 17 PCM sounds of vehicles.horns.awc (two with a loop start, 7011 and 3937; the others none).
 - Codec 0x0B is Opus. The data is pages of 2 KiB: u16 length and an Opus packet, repeated until a zero
   length or a packet that does not fit (20 ms CELT fullband frames seen). The packets decode to 312
@@ -4062,7 +4064,7 @@ count of 69,285 here did not say what it counted).
   the byte of +0x0D to +0x1D, which it sets to 1 when it is 0 or 0x10); where the game then picks a decoder
   by that byte was not found.
 - Seek table (0xA3) of a sound: a u32 for each page, the page's first sample, then the last packet's
-  first sample. Peaks (0x36): a u16 for each 4096 samples after the first, `floor(samples / 4096) - 1`
+  first sample, both counted over all channels (twice the sample of one channel in a stereo sound). Peaks (0x36): a u16 for each 4096 samples after the first, `floor(samples / 4096) - 1`
   of them (a sound with none has no 0x36 tag; 4 PCM sounds of three packs have it, with 13 values). For a PCM sound a value is about twice the largest
   absolute sample of the 4,096 after the first block: vicerpf's measure is within 2 of 65,535 of the
   stored 13 (equal in 8); the game's own is not known.
@@ -4111,7 +4113,8 @@ data; the two sample counts and the rate of the format header follow the file, a
 the u16 at +0x16) that the new length does not reach becomes none (0xFFFFFFFF, 0xFFFF), and the peaks
 (0x36) are measured again (none left when the length gives none: the tag stays with no bytes, as a
 header cannot lose a tag; not tried in the game). A sound of codec 0x02 or 0x05 is not replaced: only its own file, not edited, is taken. An Ogg
-Opus file's packets go into new pages with a new seek table; the format's two sample counts are updated;
+Opus file's packets go into new pages with a new seek table; the format's two sample counts are updated
+(vicerpf up to 0.17.0 wrote a stereo sound's first count and seek table at half);
 the peaks are measured again from the decoded sound. So are the loudness records (0xB2, `{u32 sample, f32
 level}`): one for each 400 ms window from every 4,800th sample that fits, `(samples - 19200) / 4800 + 1` of
 them (as 401 of 403 speech sounds in issue #14's banks have; one at 0 for a shorter sound). A level is

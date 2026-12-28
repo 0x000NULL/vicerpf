@@ -167,6 +167,8 @@ pub struct Report {
     /// sound banks whose size changed, for the check against the audio bank table (awc::listed): hash, old and
     /// new size, path
     banks: Vec<(u32, usize, usize, String)>,
+    /// the audio bank table of the archive being written, when it has one, for the banks inside it
+    table: Option<Vec<u8>>,
     /// an archive was rebuilt, not written in place (a nested one too): its signature no longer holds
     rebuilt: bool,
     /// the mod folders that the files come from (`folders`): a mod's whole file for an entry goes before its own edits of it
@@ -544,6 +546,13 @@ fn added_name(ctx: &Ctx, rel: &str) -> (u64, Option<u8>, Option<u32>) {
     }
 }
 
+/// The audio bank table (`awc::listed`), when `a` is the archive that has it (audio.rpf).
+fn bank_table(ctx: &Ctx, a: &Archive) -> Result<Option<Vec<u8>>> {
+    let Some(e) = a.entries.iter().find(|e| ctx.name(e) == "core.metadata.rpf") else { return Ok(None) };
+    let inner = a.nested(&ctx.exe, e, &ctx.name(e))?;
+    inner.entries.iter().find(|e| e.name == crate::awc::BANK_TABLE).map(|t| inner.read(&ctx.exe, t)).transpose()
+}
+
 /// `a` with `files` (paths relative to it, in the order the mods load) put in, into `out` (none: only
 /// checked). A raw file and converted edits of one entry follow that order: edits after the raw file are
 /// applied to it, a raw file after edits replaces them. In one mod the raw file goes first, whatever the names are.
@@ -701,7 +710,16 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
                 continue;
             }
         };
-        match unconvert::entry(&ctx.plugins, ctx.exe.platform, &base, &name, virt, &files) {
+        let mut made = unconvert::entry(&ctx.plugins, ctx.exe.platform, &base, &name, virt, &files);
+        // a bank the game loads whole keeps its size: its sounds are made again to fit the ones they replace. One that
+        // still changes is refused with the others, once this archive's level is done
+        if let (Some(table), Ok(b)) = (&r.table, &made) {
+            let pack = a.label.rsplit('/').next().unwrap_or_default();
+            if base.starts_with(b"ADAT") && b.len() as u64 != e.size && crate::awc::listed(table, crate::awc::bank_hash(pack, &name), e.size as usize) > 0 {
+                made = unconvert::entry_sized(&ctx.plugins, ctx.exe.platform, &base, &name, virt, &files, true);
+            }
+        }
+        match made {
             // what is written must read as what it is (verify --deep's reading)
             Ok(bytes) => {
                 // a sound added to a pack, as an added texture: a misspelt name adds one too
@@ -744,6 +762,11 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
         }
     }
     let mut n = changes.len() + edits.delete.len() + edits.rename.len();
+    // read before the banks inside are written. One that does not read is an error below, if a bank's size changes
+    let outer = r.table.clone();
+    if !nested.is_empty() {
+        r.table = bank_table(ctx, a).ok().flatten().or(r.table.take());
+    }
     for (i, files) in nested {
         let e = &a.entries[i];
         let inner = a.nested(&ctx.exe, e, &ctx.name(e))?;
@@ -751,14 +774,14 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
         n += rebuild(ctx, &inner, files, out.is_some().then_some(&mut bytes as &mut dyn std::io::Write), r)?;
         changes.push((format!("{}/{}", a.label, ctx.name(e)), write::Change { virt: None, name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: true }));
     }
+    r.table = outer;
     // a bank the game loads whole keeps its size (awc::listed): refused here, before this archive is written
-    if let Some(e) = a.entries.iter().find(|e| ctx.name(e) == "core.metadata.rpf").filter(|_| !r.banks.is_empty()) {
-        let inner = a.nested(&ctx.exe, e, &ctx.name(e))?;
-        if let Some(t) = inner.entries.iter().find(|e| e.name == crate::awc::BANK_TABLE) {
-            let table = inner.read(&ctx.exe, t)?;
+    // (the table of an archive around this one too: a loose build has only this one)
+    if !r.banks.is_empty() {
+        if let Some(table) = bank_table(ctx, a)?.or_else(|| r.table.clone()) {
             for (h, old, new, path) in std::mem::take(&mut r.banks) {
                 if crate::awc::listed(&table, h, old) > 0 {
-                    r.errors.push(format!("{path}: the game loads this bank whole, at the {old} bytes its audio metadata gives, so its size cannot change (it would be {new}): add a sound to a streamed bank, one the metadata does not list, or keep each sound's length"));
+                    r.errors.push(format!("{path}: the game loads this bank whole, at the {old} bytes its audio metadata gives, so its size cannot change (it would be {new}): make each sound as long as the one it replaces, or shorter, and give it as a .wav, which vicerpf fits to the old size (an .opus goes in as it is), or add the sound to a streamed bank, one the metadata does not list"));
                 }
             }
         }
@@ -962,7 +985,7 @@ fn loose_from(ctx: &Ctx, game: &Path, list: &[(String, PathBuf)], work: &Path, o
     // "nothing to pack"
     let others = !written.is_empty() || !alone.is_empty();
     if !alone.is_empty() {
-        pack_files(ctx, &stand_in, alone, &alone_out)?;
+        pack_files_from(ctx, &stand_in, alone, &alone_out, false, Some(game))?;
     }
     if others && whole.iter().all(|(rel, _)| archive_parts(game, rel).is_none()) {
         print_warnings(&Report { warnings: plan(game, whole).1, ..Report::default() });
@@ -1222,7 +1245,12 @@ pub fn pack_files(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &P
 
 /// `pack_files`, new contents in stored chunks when `stored` (`Report::stored`).
 pub fn pack_files_with(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, stored: bool) -> Result<Vec<String>> {
-    let built = build(ctx, game, files, out, stored, Dest::Given(out))?;
+    pack_files_from(ctx, game, files, out, stored, None)
+}
+
+/// `pack_files_with`; `real` as in `build_from`.
+fn pack_files_from(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, stored: bool, real: Option<&Path>) -> Result<Vec<String>> {
+    let built = build_from(ctx, game, files, out, stored, Dest::Given(out), false, real)?;
     // (held until the old archives are gone)
     let _lock = match pack_lock(out).and_then(|l| bring_back(&built).map(|()| l)) {
         Ok(l) => l,
@@ -1538,6 +1566,13 @@ pub fn build(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, 
 /// `build`; with `small` the files that go into the game's car lists go into a copy of them (`COPY`). A `NoLine` error
 /// says that this can't be done, and then nothing was written.
 pub fn build_as(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, stored: bool, goes: Dest, small: bool) -> Result<Vec<Built>> {
+    build_from(ctx, game, files, out, stored, goes, small, None)
+}
+
+/// `build_as`; `real` is the game folder when `game` stands in for it with nested archives taken out (`loose_from`): the
+/// audio bank table is in the archive around them, so it's read from there.
+#[allow(clippy::too_many_arguments)]
+fn build_from(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, stored: bool, goes: Dest, small: bool, real: Option<&Path>) -> Result<Vec<Built>> {
     let folders = folders(&files);
     let (mut plan, left) = plan(game, files);
     ensure!(!plan.is_empty(), NOTHING);
@@ -1566,6 +1601,9 @@ pub fn build_as(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Pat
                 continue;
             }
             let a = Archive::open(&ctx.exe, &archive)?;
+            if let Some((real, k)) = real.zip(rel.to_ascii_lowercase().find(".rpf/")) {
+                r.table = bank_table(ctx, &Archive::open(&ctx.exe, &real.join(&rel[..k + 4]))?)?;
+            }
             let mut more = 0;
             if with_cars && key == SCRIPT {
                 let (n, copy) = car_copy(ctx, game, std::mem::take(&mut cars), stored, &folders)?;
@@ -4161,6 +4199,76 @@ pub(crate) mod tests {
         let mut r = Report::default();
         store(&src, "data/ttdb/s.ttpf", files(), None, &mut r).unwrap();
         assert!(r.errors.len() == 1 && r.errors[0].starts_with("data/ttdb/s.ttpf: ") && r.errors[0].contains("8 GiB"), "{:?}", r.errors);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A bank the game loads whole takes another sound of the old one's length, or a shorter one, at its own size. An
+    /// added sound, and an .opus file of another size, are refused. A bank the table doesn't list may change size.
+    #[test]
+    fn a_bank_the_game_loads_whole_keeps_its_size() {
+        use crate::sound::{of_stream, tests::opus_bank, wav16, Pcm};
+        let mut ctx = ctx();
+        ["core.metadata.rpf", "sfx/core.test.rpf", "bank.awc", "streamed.awc"].iter().for_each(|n| {
+            ctx.names.add(n);
+        });
+        let dir = std::env::temp_dir().join(format!("vicerpf-loadedbank-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cols = [(COL_LOC, 24), (COL_NAME, 8)];
+        let (bank, s) = opus_bank(1, 72_000, 60);
+        archive(&ctx, &dir.join("pack.rpf"), &cols, vec![("bank.awc", None, bank.clone()), ("streamed.awc", None, bank.clone())]);
+        // the bank table: one record, laid out as the game's
+        let table: Vec<u8> = [0, 0, crate::awc::bank_hash("core.test.rpf", "bank.awc"), bank.len() as u32, 0, 2048, 7, 4].iter().flat_map(|v: &u32| v.to_le_bytes()).collect();
+        write::empty_archive(&dir.join("start.rpf"), &cols);
+        let row = write::Change { virt: None, name: crate::awc::BANK_TABLE, hash32: None, ty: None, bytes: table, raw: false };
+        write::rebuild(&ctx.exe, &Archive::open(&ctx.exe, &dir.join("start.rpf")).unwrap(), vec![row], &mut std::fs::File::create(dir.join("meta.rpf")).unwrap()).unwrap();
+        let read = |n: &str| std::fs::read(dir.join(n)).unwrap();
+        archive(&ctx, &dir.join("audio.rpf"), &cols, vec![("core.metadata.rpf", Some(0), read("meta.rpf")), ("sfx/core.test.rpf", Some(0), read("pack.rpf"))]);
+        let a = Archive::open(&ctx.exe, &dir.join("audio.rpf")).unwrap();
+
+        let own = of_stream(&s).unwrap();
+        let sound = |n: usize| wav16(&Pcm { samples: own.samples.iter().cycle().take(n).map(|v| v * 0.5).collect(), channels: 1, rate: 48_000 });
+        // the errors, and the size the bank has in what is written
+        let put = |bank: &str, file: &str, bytes: Vec<u8>| {
+            let p = dir.join(file);
+            std::fs::write(&p, bytes).unwrap();
+            let (mut r, mut out) = (Report::default(), Vec::new());
+            rebuild(&ctx, &a, vec![(["sfx", "core.test.rpf", bank, file].map(String::from).to_vec(), p)], Some(&mut out), &mut r).unwrap();
+            assert!(r.table.is_none());
+            if !r.errors.is_empty() {
+                return Err(r.errors.join("; "));
+            }
+            std::fs::write(dir.join("out.rpf"), out).unwrap();
+            let (b, e) = ctx.open(&format!("{}/out.rpf/sfx/core.test.rpf/{bank}", dir.display())).unwrap();
+            Ok(b.read(&ctx.exe, &e.unwrap()).unwrap())
+        };
+        let name = format!("000_{:08x}.wav", s.hash);
+        for n in [72_000, 40_000] {
+            let new = put("bank.awc", &name, sound(n)).unwrap();
+            assert!(new.len() == bank.len() && new != bank, "{n} samples");
+        }
+        let streamed = put("streamed.awc", &name, sound(72_000)).unwrap();
+        assert!(streamed.len() > bank.len(), "at the encoder's own bitrate: {} and {}", streamed.len(), bank.len());
+        let err = put("bank.awc", "new_beep.wav", sound(72_000)).unwrap_err();
+        assert!(err.contains("the game loads this bank whole") && err.contains("give it as a .wav"), "{err}");
+        // an .opus file goes in as it is
+        let big = crate::sound::ogg_opus(&crate::sound::decode(&sound(72_000)).unwrap()).unwrap();
+        let err = put("bank.awc", &name.replace(".wav", ".opus"), big).unwrap_err();
+        assert!(err.contains(&format!("at the {} bytes", bank.len())), "{err}");
+        // --loose builds the archive in audio.rpf on its own: the table still holds
+        let at = dir.join("mod/audio.rpf/sfx/core.test.rpf/bank.awc");
+        std::fs::create_dir_all(&at).unwrap();
+        let loose = |ext: &str| {
+            std::fs::copy(dir.join(name.replace(".wav", ext)), at.join(name.replace(".wav", ext))).unwrap();
+            let r = pack_loose(&ctx, &dir, &dir.join("mod"), &dir.join("loose"));
+            std::fs::remove_file(at.join(name.replace(".wav", ext))).unwrap();
+            r.map_err(|e| format!("{e:#}"))
+        };
+        assert_eq!(loose(".wav").unwrap(), ["audio/sfx/core.test.rpf"]);
+        let (b, e) = ctx.open(&format!("{}/loose/audio/sfx/core.test.rpf/bank.awc", dir.display())).unwrap();
+        let new = b.read(&ctx.exe, &e.unwrap()).unwrap();
+        assert!(new.len() == bank.len() && new != bank);
+        let err = loose(".opus").unwrap_err();
+        assert!(err.contains("the game loads this bank whole"), "{err}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

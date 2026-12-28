@@ -38,6 +38,6 @@ A file called `new_<name>.wav` adds a sound to the pack. The game only plays it 
 
 ## Limits
 
-- Some packs are loaded whole and can't get bigger: 746 of 5,125. A longer or new sound in one of those is refused, and the message says so. Use a sound that's as long or shorter.
+- Some packs are loaded whole and can't get bigger: 746 of 5,125. A longer or new sound in one of those is refused, and the message says so. Use a sound that's as long or shorter, as a `.wav`. vicerpf then fits it to the old size. An `.opus` file goes in as it is, so it's refused when its size differs.
 - 1,818 engine sounds come out as `.xma`, and 227 reverbs as `.wav`. That's since 0.15.0. You can't replace them yet. ffmpeg turns an `.xma` into a `.wav`: `ffmpeg -i sound.xma sound.wav`.
 - A change in `audio.rpf` makes a copy of that whole archive, which is about 28.5 GB. Check your free space first. [Loose files](loose-files.md) can avoid that.
