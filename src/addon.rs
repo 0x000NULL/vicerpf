@@ -57,6 +57,14 @@ const KINDS: &[Kind] = &[
     ("swankness", "SWANKNESS_", "_0x8D95C69D", &["0", "1", "2", "3", "4", "5"]),
 ];
 const MAKE: &str = "_0x3DB8DF3E";
+/// The makes that GTA VI has a name to show for, by GTA V's word for each.
+const MAKES: &[&str] = &[
+    "ALBANY", "ANNIS", "BENEFAC", "BENEFACTOR", "BF", "BOLLOKAN", "BRAVADO", "BRUTE", "BUCKINGHAM", "CANIS", "CHARIOT", "CHEVAL",
+    "CLASSIQUE", "COIL", "DECLASSE", "DEWBAUCH", "DINKA", "DUNDREAR", "ENUS", "FATHOM", "GALLIVAN", "GROTTI", "HIJAK", "HVY",
+    "IMPONTE", "INVERTO", "JACKSHEEPE", "JOBUILT", "KARIN", "LAMPADA", "LCC", "MAIBATSU", "MAMMOTH", "MTL", "NAGASAKI", "OBEY",
+    "OCELOT", "OVERFLOD", "PEGASSI", "PFISTER", "PRINCIPE", "PROGEN", "SCHYSTER", "SHITZU", "STANLEY", "TRUFFADE", "UBERMACH",
+    "VAPID", "VULCAR", "VYSSER", "WEENY", "WESTERN", "WILLARD", "ZIRCONIU",
+];
 /// A folding roof's animation, the name "NULL" on a car without one.
 const ROOF_ANIMATION: [&str; 2] = ["_0x73611F13", "_0x71050BD3"];
 /// Fields the new car gets its own names in, or that are read on their own.
@@ -216,10 +224,13 @@ fn values(car: &Vehicle, info: &[u8], donor: &str) -> Result<Values> {
         }
     }
     let make = car.text("vehicleMakeName");
-    if donors_make != Some(joaat(make)) {
+    if MAKES.iter().any(|m| m.eq_ignore_ascii_case(make)) {
+        v.done.push(("vehicleMakeName".into(), make.into()));
+        v.record.push((MAKE.into(), format!("0x{:08X}", joaat(make))));
+    } else if donors_make != Some(joaat(make)) {
         v.record.push((MAKE.into(), "0x00000000".into()));
         if !make.is_empty() {
-            v.left.push(("vehicleMakeName".into(), format!("{make} is not {donor}'s make, so the car has none")));
+            v.left.push(("vehicleMakeName".into(), format!("GTA VI has no make {make}, so the car has none")));
         }
     }
     let (hex, unknown) = flags(&donors_flags, car.text("flags"))?;
@@ -735,14 +746,26 @@ mod tests {
     }
 
     #[test]
-    fn a_car_of_another_make_has_none() {
+    fn a_car_keeps_a_make_the_game_has_and_no_other() {
         let donor = lent(&[]);
         let none = (MAKE.to_string(), "0x00000000".to_string());
         let of = |make: &str| read(&START.replace("MAKER", make), &donor).unwrap();
         assert!(!of("maker").record.contains(&none), "a make is the same in any case");
-        let v = of("ELSE");
-        assert!(v.record.contains(&none));
-        assert_eq!(v.left, pairs(&[("vehicleMakeName", "ELSE is not fast's make, so the car has none")]));
+        for make in ["OBEY", "Obey"] {
+            let v = of(make);
+            assert_eq!((v.done, v.left), (pairs(&[("vehicleMakeName", make)]), Vec::new()));
+            assert_eq!(v.record.iter().filter(|r| r.0 == MAKE).collect::<Vec<_>>(), [&(MAKE.to_string(), "0xC1F2E09D".to_string())]);
+            let own = Own { record: v.record, ..Own::default() };
+            let p = newcar::package(&donor, "vrnew", "New", Some(&own)).unwrap();
+            let info = p.files.iter().find(|f| f.0.ends_with("vrnew/vehicleinfo.zmt")).unwrap().1;
+            assert_eq!(fields_of(info, "vrnew")[MAKE], "0xC1F2E09D");
+        }
+        // a car's name is no make, also when the game has a text for it
+        for make in ["ELSE", "EMPEROR"] {
+            let v = of(make);
+            assert!(v.record.contains(&none) && v.done.is_empty());
+            assert_eq!(v.left, pairs(&[("vehicleMakeName", &format!("GTA VI has no make {make}, so the car has none"))]));
+        }
         let v = of("");
         assert!(v.record.contains(&none) && v.left.is_empty());
     }
@@ -1122,6 +1145,20 @@ mod tests {
 
     fn own_of(s: &Source, donor: &Donor) -> (Own, Values, Option<gta5::Handling>) {
         own(s, donor, "vrnew", None).unwrap()
+    }
+
+    /// The game's own texts have a name for every make a new car can keep. Nothing is written.
+    #[test]
+    #[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
+    fn every_make_has_a_text_in_the_game() {
+        let Some((root, ctx)) = crate::tests::game() else { return };
+        let texts: Vec<_> = crate::lang::tables(&ctx, &root, "american").unwrap().into_values().flatten().collect();
+        let start = |s: &str| s.to_uppercase().replace('Ü', "U").replace('Ö', "O").chars().take(2).collect::<String>();
+        for m in MAKES {
+            let t = &texts.iter().find(|t| t.0 == joaat(m)).unwrap_or_else(|| panic!("{m} has no text")).1;
+            println!("{m}: {t}");
+            assert_eq!(start(t), start(m), "{m}");
+        }
     }
 
     /// Every field `gta5 handling` writes, on a copy of every car of the game: each is in the changed file or named as left out.
