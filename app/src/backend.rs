@@ -278,14 +278,12 @@ pub(crate) mod tests {
             ("server.sh", "#!/bin/sh\necho 'vicerpf gui at http://127.0.0.1:1/ (x)'\necho token 00\ncat >/dev/null\nsleep 1\necho \"$4 $5\" > \"$2/finished\"\n")
         };
         let (server, finished) = (dir.join(name), dir.join("finished"));
-        std::fs::write(&server, text).unwrap();
-        #[cfg(unix)]
-        std::fs::set_permissions(&server, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        script(&server, text);
         for (wait, done) in [(Duration::from_secs(60), true), (Duration::from_millis(50), false)] {
             let _ = std::fs::remove_file(&finished);
             let b = Backend::start_with(&server, &dir, wait);
             let start = Instant::now();
-            while !matches!(b.state(), State::Ready) {
+            while !ready(&b) {
                 assert!(start.elapsed() < Duration::from_secs(30), "the server did not start");
                 std::thread::sleep(Duration::from_millis(10));
             }
@@ -299,6 +297,26 @@ pub(crate) mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Writes a program for a test. Another one writes it, not this process: a program that another test starts meanwhile would have the
+    /// open file too, and Linux starts no file that is open for writing.
+    fn script(file: &Path, text: &str) {
+        if cfg!(windows) {
+            return std::fs::write(file, text).unwrap();
+        }
+        let mut sh = Command::new("sh").args(["-c", "cat > \"$0\" && chmod 755 \"$0\""]).arg(file).stdin(Stdio::piped()).spawn().unwrap();
+        std::io::Write::write_all(&mut sh.stdin.take().unwrap(), text.as_bytes()).unwrap();
+        assert!(sh.wait().unwrap().success());
+    }
+
+    /// Whether a test's server is ready: one that could not be started ends the test with the reason.
+    fn ready(b: &Backend) -> bool {
+        match b.state() {
+            State::Ready => true,
+            State::Starting(_) => false,
+            State::Failed(why) => panic!("the server did not start: {why}"),
+        }
     }
 
     /// One frame of the window: whether its X was clicked, then what it shows and whether it closes or stays.
@@ -341,9 +359,7 @@ pub(crate) mod tests {
             ("server.sh", "#!/bin/sh\necho 'vicerpf gui at http://127.0.0.1:1/ (x)'\necho token 00\ncat >/dev/null\ni=0\nwhile [ ! -e \"$2/go\" ] && [ $i -lt 60 ]; do sleep 1; i=$((i+1)); done\necho x > \"$2/finished\"\n")
         };
         let (server, go, finished) = (dir.join(name), dir.join("go"), dir.join("finished"));
-        std::fs::write(&server, text).unwrap();
-        #[cfg(unix)]
-        std::fs::set_permissions(&server, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        script(&server, text);
         let until = |what: &str, ok: &mut dyn FnMut() -> bool| {
             let start = Instant::now();
             while !ok() {
@@ -361,7 +377,7 @@ pub(crate) mod tests {
             // this server answers no call, so nothing that a frame waits for may be asked
             (app.langs, app.tab) = (vec![("en".into(), "English".into(), false)], crate::Tab::Tools);
             app.backend = Some(Backend::start_with(&server, &dir, Duration::from_secs(60)));
-            until("the server did not start", &mut || matches!(app.backend.as_ref().unwrap().state(), State::Ready));
+            until("the server did not start", &mut || ready(app.backend.as_ref().unwrap()));
             let (shown, does) = frame(&mut app, &ctx, false);
             assert!(!says(&shown, FINISHING) && does.is_empty(), "{shown:?} {does:?}");
             assert_eq!(frame(&mut app, &ctx, true).1, [CancelClose]);
