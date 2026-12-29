@@ -503,6 +503,7 @@ impl ChangesView {
                 }.to_string();
                 let (bad, changes) = (t.t("Not done:").to_string(), act.changes());
                 let key = changes.as_ref().map(|c| c.0.clone());
+                let uninstall = matches!(act, Act::Uninstall(_));
                 let begun = self.work(ctx, b, move |api, tx| {
                     let (q, said) = match &act {
                         Act::Order(name, to, n) => (format!("/api/order?closed=1&name={}&to={to}&{at}", enc(name)), format!("{name} {done} {to} / {n}.")),
@@ -523,6 +524,10 @@ impl ChangesView {
                         let _ = tx.send(Msg::Changed(key));
                     }
                 });
+                if begun && uninstall {
+                    // else "Installed {name}" would still stand there when that mod is gone
+                    self.zips.retain(|z| !matches!(z.at, At::Done(_, How::Good | How::Warned)));
+                }
                 if begun {
                     self.changing.extend(changes);
                 }
@@ -1986,6 +1991,23 @@ mod tests {
         tab.hold(false);
         assert!(tab.settle().contains(&"Uninstalled one.".to_string()));
         assert_eq!(tab.posts(), [format!("/api/uninstall?closed=1&name=one&root={}", enc(LARP))]);
+    }
+
+    /// "Installed one" goes when a mod is uninstalled, not when one is switched off. A zip that was not installed stays, to try it again.
+    #[test]
+    fn uninstall_takes_the_installed_line_away() {
+        let mut tab = Tab::player(launcher(Some("larp"), LARP));
+        tab.settle();
+        for (name, how) in [("Installed one.", How::Good), ("Installed two. A note", How::Warned), ("c.zip was not installed: no space left", How::Bad)] {
+            tab.view.zips.push(Zip { path: PathBuf::from("c.zip"), root: LARP.into(), at: At::Done(name.into(), how), force: false });
+        }
+        tab.switch("Fly camera");
+        assert_eq!(tab.settle().iter().filter(|t| t.starts_with("Installed ")).count(), 2);
+        tab.click("Uninstall");
+        tab.view.sure.as_mut().unwrap().1 = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
+        let shown = tab.click("Uninstall it?");
+        assert!(shown.contains(&"Uninstalled one.".to_string()), "{shown:?}");
+        assert!(!shown.iter().any(|t| t.starts_with("Installed ")) && shown.contains(&"Try again".to_string()), "{shown:?}");
     }
 
     /// With the keyboard: Space on a switch, and after the change the keyboard is on that switch again.
