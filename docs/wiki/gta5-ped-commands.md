@@ -193,10 +193,9 @@ my_peds was installed already, version 1.0.0. Version 1.0.0 replaced it.
 
 ```bat
 vicerpf mod uninstall "D:\Games\GTA6" my_peds --mods "%LOCALAPPDATA%\larp\mods"
-rmdir /s "%LOCALAPPDATA%\larp\mods\rpf\pack\q"
 ```
 
-The first line prints `uninstalled my_peds`. It leaves `rpf\pack\q\q.rpf`, so the second line deletes that folder. The name is the one of your `-o` folder, not the ped's.
+It prints `uninstalled my_peds`, and the pack goes out with it. The name is the one of your `-o` folder, not the ped's.
 
 ### Errors
 

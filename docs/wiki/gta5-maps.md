@@ -111,7 +111,7 @@ my_place is in my_place: 14 new props, placed 42 times, 11 pictures, 1 collision
   left out: 93 things of 52 models that are GTA V's own and not in the mod
   left out: 88 triangles of glass, decals and other see-through parts
 ...
-Put it in the game in two steps, with the game closed:
+Put it in the game with the game closed: vicerpf mod install "D:\Games\GTA6" "my_place\package"
 ```
 
 Read these lines before you go on:
@@ -168,23 +168,15 @@ Those models are Rockstar's, not the mod author's and not yours. Keep a map with
 
 ## 4. Put it in the game
 
-Close the game first. There are two parts, and the map needs both.
+Close the game first. If another converted map is in, [take that out](#take-it-out-again) first. Only one can be in the game at a time.
 
-1. Look in your mods folder. To open it, paste `%LOCALAPPDATA%\larp\mods` in the address bar of File Explorer and press Enter. If it has a folder `rpf\pack\v`, another converted map is in. [Take that out](#take-it-out-again) first, or the new one takes its place.
-2. Copy the map itself. Run this in the vicerpf folder:
+```bat
+vicerpf mod install "D:\Games\GTA6" my_place\package --mods "%LOCALAPPDATA%\larp\mods"
+```
 
-   ```bat
-   xcopy /E /I my_place\own\rpf "%LOCALAPPDATA%\larp\mods\rpf"
-   ```
+You should see a few warnings that say `no such texture, so it is added`. That is right for a new map. The last line is `installed my_place` and its place in the load order.
 
-   You should see `1 File(s) copied`. You should now have the file `rpf\pack\v\v.rpf` in your mods folder. You can also copy the `rpf` folder in File Explorer.
-3. Install the other part. It tells the game about the map and has its pictures:
-
-   ```bat
-   vicerpf mod install "D:\Games\GTA6" my_place\package --mods "%LOCALAPPDATA%\larp\mods"
-   ```
-
-   You should see a few warnings that say `no such texture, so it is added`. That is right for a new map. The last line is `installed my_place` and its place in the load order.
+The map itself is in the folder `own`, beside `package`. The command puts it in your mods folder too, as `rpf\pack\v\v.rpf`. Keep the two folders together. vicerpf 0.17.1 and older put in only `package`. With those you also have to copy `my_place\own\rpf` into your mods folder.
 
 It makes copies of two of the game's files in your mods folder, 35 MB together. Your game folder isn't changed.
 
@@ -203,15 +195,13 @@ GTA VI's own light doesn't reach into an interior. Since 0.12.0, the command han
 
 ## Take it out again
 
-Close the game. Take out both parts, in this order:
+Close the game and uninstall the mod:
 
-1. Uninstall the mod:
+```bat
+vicerpf mod uninstall "D:\Games\GTA6" my_place --mods "%LOCALAPPDATA%\larp\mods"
+```
 
-   ```bat
-   vicerpf mod uninstall "D:\Games\GTA6" my_place --mods "%LOCALAPPDATA%\larp\mods"
-   ```
-
-2. Delete the folder `rpf\pack\v` in your mods folder. `mod uninstall` doesn't do that, because you copied it there yourself. Leave the rest of `rpf` alone, your other mods are in it.
+The map goes out with it. If the folder `rpf\pack\v` is still in your mods folder, you copied it there yourself with an older vicerpf. Delete it. Leave the rest of `rpf` alone, your other mods are in it.
 
 To move the map, take it out, convert it again with another `--at`, and put the new one in.
 
@@ -235,7 +225,7 @@ In the game:
 | You see | What to do |
 |---|---|
 | The game stops when it starts | Get mod loader v0.2.6 or newer, as in [Get ready](#get-ready). One older than v0.2.6 can't open the map. |
-| Nothing is there | Check that both parts are in. `vicerpf mod list --mods "%LOCALAPPDATA%\larp\mods"` has to show the map, and `rpf\pack\v\v.rpf` has to be in the same mods folder. |
+| Nothing is there | Check that the map is in. `vicerpf mod list --mods "%LOCALAPPDATA%\larp\mods"` has to show the map, and `rpf\pack\v\v.rpf` has to be in the same mods folder. |
 | You fall through the floor | The mod has no collision for it, or you left it out with `--skip`. Look for a line with `WARNING:` in what the command printed. |
 | You walk through a wall or a door | The model has no collision that the game uses. The command names those models. |
 | The ground is plain grey | The mod has the ground to walk on but doesn't bring how it looks. It's most likely with a mod that only changes the buildings. |

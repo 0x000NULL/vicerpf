@@ -240,7 +240,7 @@ warning has **Download the mod loader**, which downloads the loader release this
 [vicerpf-modloader](https://github.com/0x000NULL/vicerpf-modloader) and writes it only when its SHA-256 is the one
 built into vicerpf, and **Choose vicerpf_mods.dll...**, which copies a file you choose (a file that is not the
 loader is refused). `vicerpf mod loader [--mods <folder>]` does the same from a terminal: it asks before it
-downloads (`--yes` doesn't ask), and `--from <file>` takes a loader you have. From 0.4.0 the release zips do not
+downloads (`--yes` doesn't ask), and `--from <file>` takes a loader you have, and refuses any other file. From 0.4.0 the release zips do not
 carry the loader; it is built and released, with its proof of origin, in its own repository.
 
 **Native app.** `vicerpf-app [<game folder>]` (app/, on egui) is a second window, still being built. The WebView
@@ -1599,8 +1599,7 @@ moves with the same animations, and the donor's outfits.
 `--install` on `ped copy` does steps 2 and 3 in one go. The install stops, and changes nothing, when the mods folder has
 peds that the new folder lacks: the new pack would take their place. Make all your peds in one folder. It also stops when
 `pack\q\q.rpf` in the mods folder is not the pack that came with the installed mod. Move that file away if you don't need
-its peds. By hand it's two steps: copy the folder `my_peds\own\rpf` into your mods folder, then run
-`vicerpf mod install "C:\Games\GTA6" my_peds\package`.
+its peds. `vicerpf mod install "C:\Games\GTA6" my_peds\package` puts both in too.
 
 Without more options the ped looks like its donor. `--picture my_ped.png` gives it a picture of its own on the donor's
 body: a PNG of 1024x1024, opaque. `--body DIR` with `--picture` gives it a body of its own too. DIR has the donor's
@@ -1625,7 +1624,7 @@ has to wear one piece for its whole body, or the command says so and writes noth
 - All your peds are one pack. Mods with other packs fit next to it.
 - The game has places for 3,500 peds and uses 2,714 of them, so there is room for 786 more. That comes from the game's
   files. The most that were made in one pack so far is 33.
-- To take the peds out, run `vicerpf mod uninstall` first, then delete `pack\q` from the mods folder.
+- To take the peds out, run `vicerpf mod uninstall`. The pack goes out with the mod.
 
 ## GTA V mods
 
@@ -1947,9 +1946,8 @@ vicerpf gta5 addon-map "C:\Mods\my place" --game "C:\Games\GTA6" --name my_place
 2. Pick a spot with room for it, and run the command. `--at` is where it goes, and `--turn` turns it, in degrees. The
    point of the GTA V map that lands there is the middle of the map at its lowest height, or the one you give with
    `--from`.
-3. Close the game and copy the folder `my_place\own\rpf` into your mods folder. If that has a `pack\v` from another map,
-   stop: the new one would take its place.
-4. Run `vicerpf mod install "C:\Games\GTA6" my_place\package`.
+3. Close the game and run `vicerpf mod install "C:\Games\GTA6" my_place\package`. It puts in the pack from `my_place\own`
+   too. If another converted map is in, it stops and names it.
 
 - It needs mod loader v0.2.6 or newer. With an older one the game stops at start.
 - The command prints the box the map fills in GTA VI, and all that it left out.
@@ -2530,6 +2528,17 @@ off: they don't list it, but they leave its files alone.
 
 `vicerpf mod zip <mod folder>` writes the folder as one zip, `<name>-<version>.zip`, with the manifest at its
 top, to share it. `mod install` takes that zip. A zip of that name that is there is replaced.
+
+**A mod with a pack.** New peds and converted maps come with an archive of their own, the pack. It is in the folder `own`, in
+the mod folder or beside it when the mod folder is called `package`: `own/rpf/pack/q/q.rpf` for peds and
+`own/rpf/pack/v/v.rpf` for a map. `mod install` puts it at the same path in the mods folder, a new version replaces it, and
+`mod uninstall` takes it out. It all happens in one change, so if a step fails, both are as they were.
+The manifest's `"pack"` is the SHA-256 of the pack. `mod init` writes it, and `mod zip` puts the pack in the zip.
+
+`mod install` refuses a mod, and `mod check` has an error for it, when its pack is missing, is another one than the manifest says,
+or comes with other files in `own/rpf`. With `--mods` the check also has an error when another mod has its pack in the same
+place, or when a file is there that is not from an installed mod. `mod install` never replaces that one. vicerpf 0.17.1 and
+older left the pack out and still said `installed`. `mod list` says so when an installed mod's pack is not there.
 
 Next to ragetools' or_loader.dll: both loaders can sit in one mods folder, and both take the game's file
 opens. or_loader serves the mods in the game's own `mods` folder through the game's file functions, so where

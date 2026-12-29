@@ -106,8 +106,8 @@ A map made this way has GTA V's own models and pictures in it. It's for your own
 
 | File | What it is |
 |---|---|
-| `own\rpf\pack\v\v.rpf` | The pack with the props, the maps and the collision. Copy `own\rpf` into the mods folder. |
-| `package` | A mod folder for `mod install`, with the pictures and the line that tells the game about the pack. |
+| `own\rpf\pack\v\v.rpf` | The pack with the props, the maps and the collision. `mod install` puts it in the mods folder. |
+| `package` | The mod folder to give to `mod install`, with the pictures and the line that tells the game about the pack. |
 
 The pack is always called `v`, so one map can be in the game at a time. `mod install` rebuilds two files for the package: `appdata0.rpf`, 9 KB, and the prop textures in `ttdb_props.ttpf`, 35 MB. It needs [mod loader](mod-loader.md) v0.2.6 or newer. With an older one the game stops at start.
 

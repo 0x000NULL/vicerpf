@@ -6,7 +6,7 @@
 //! instead of stopping at the first. A texture store (`data/ttdb/**/*.ttpf`, a loose file) is written
 //! again the same way, from `<store>.ttpf/<texture>.png` or `.dds` (src/ttpf.rs).
 
-use crate::{texttable, ttpf, unconvert, Ctx};
+use crate::{mods::own, texttable, ttpf, unconvert, Ctx};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -2001,10 +2001,11 @@ fn check_as(ctx: &Ctx, game: &Path, src: &Path, name: Option<(&str, &str)>, mods
     // another tool's package: checked as the mod folder `mod install` makes of it
     if crate::foreign::kind(src).is_some() {
         let tmp = vicerpf_core::temp::folder("foreign-check")?;
-        let r = crate::foreign::convert(ctx, game, src, name, &tmp.join("mod"), &mut Vec::new()).and_then(|d| check_report(ctx, game, &d, mods)).map(clean);
+        let r = crate::foreign::convert(ctx, game, src, name, &tmp.join("mod"), &mut Vec::new());
+        let r = r.and_then(|d| check_own(ctx, game, &d, name, true, mods)?.with_context(|| format!("{} holds no files", src.display()))).map(clean);
         return found(r);
     }
-    match check_own(ctx, game, src, mods).transpose() {
+    match check_own(ctx, game, src, name, false, mods).transpose() {
         Some(r) => found(r),
         None => bail!("{} holds no files", src.display()),
     }
@@ -2019,8 +2020,22 @@ fn found(r: Result<(usize, Report)>) -> Result<(usize, Report)> {
     }
 }
 
-/// `check_as` of a mod folder of vicerpf's own. None when there is nothing in it.
-fn check_own(ctx: &Ctx, game: &Path, src: &Path, mods: Option<&Path>) -> Result<Option<(usize, Report)>> {
+/// Why `mod install` would refuse the mod folder `src` with the manifest `m`, apart from its files: for the pack that comes with
+/// it (`mods::own`) and, with the mods folder `mods`, for what is in there.
+fn cannot_go_in(game: &Path, src: &Path, m: &serde_json::Value, name: Option<(&str, &str)>, made: bool, mods: Option<&Path>) -> Result<Option<String>> {
+    let pack = match if made { Ok(None) } else { own::find(src, own::beside(src, name)) } {
+        Err(e) if crate::held(&e) => return Err(e),
+        Err(e) => return Ok(Some(format!("{e:#}"))),
+        Ok(p) => p,
+    };
+    match mods {
+        Some(root) => crate::mods::refusal(game, root, src, pack.as_ref(), made, name.is_some()),
+        None => Ok(own::wrong(m, pack.as_ref(), &[])),
+    }
+}
+
+/// `check_as` of a mod folder of vicerpf's own. None when there is nothing in it. `made`: another tool's package was made into it.
+fn check_own(ctx: &Ctx, game: &Path, src: &Path, name: Option<(&str, &str)>, made: bool, mods: Option<&Path>) -> Result<Option<(usize, Report)>> {
     // the name and the paths `mod install` would refuse are refused here too
     if let Ok(m) = crate::mods::manifest_json(src) {
         m["name"].as_str().map_or(Ok(()), crate::mods::check_name)?;
@@ -2029,12 +2044,16 @@ fn check_own(ctx: &Ctx, game: &Path, src: &Path, mods: Option<&Path>) -> Result<
     let mut r = Report::default();
     // what `mod install` refuses the manifest for
     if src.join(crate::mods::MANIFEST).is_file() {
-        r.errors.extend(crate::mods::manifest(src).err().map(|e| format!("{e:#}")));
+        match crate::mods::manifest(src) {
+            Err(e) => r.errors.push(format!("{e:#}")),
+            Ok(m) => r.errors.extend(cannot_go_in(game, src, &m, name, made, mods)?),
+        }
     }
     let list = match mod_files(src, &mut r.warnings) {
         Err(_) if !r.errors.is_empty() => Vec::new(),
         list => list?,
     };
+    own::not_the_pack(&mut r.warnings);
     if list.is_empty() {
         if !r.errors.is_empty() {
             return Ok(Some((0, r)));

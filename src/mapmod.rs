@@ -1603,9 +1603,7 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Added> {
         }
         left.iter().for_each(|(why, n)| println!("  left out: {n} {why}"));
         notes.iter().for_each(|n| println!("  {n}"));
-        println!("Put it in the game in two steps, with the game closed:");
-        println!("  1. copy the folder {} into your mods folder. If that has a pack{}{PACK} from another map, stop: the new one would take its place", out.join("own").join("rpf").display(), std::path::MAIN_SEPARATOR);
-        println!("  2. vicerpf mod install \"{}\" \"{}\"", game.display(), out.join("package").display());
+        println!("Put it in the game with the game closed: vicerpf mod install \"{}\" \"{}\"", game.display(), out.join("package").display());
     }
     Ok(Added { refuse, go, lacks: Lacks { lost: !lost.is_empty(), unseen: unseen_much.map(|m| m[1]), plain: bare.filter(|b| much([b[0], covered])).map(|_| covered) } })
 }
