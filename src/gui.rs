@@ -2720,6 +2720,25 @@ mod tests {
         assert_eq!(std::fs::read(app.work.join(&paths[0][1..])).unwrap(), a_map(8));
     }
 
+    /// The page hears how its last add went: vicerpf stays one more round after it, for the answer to go out.
+    #[test]
+    fn closing_leaves_time_for_the_answer_of_an_add() {
+        for _ in 0..3 {
+            let c = Changes::default();
+            let adding = c.adding.lock().unwrap();
+            let closing = c.clone();
+            let t = std::thread::spawn(move || {
+                drop(finish(&closing, &|| false));
+                Instant::now()
+            });
+            std::thread::sleep(Duration::from_millis(250));
+            let through = Instant::now();
+            drop(adding);
+            let stayed = t.join().unwrap() - through;
+            assert!(stayed >= Duration::from_millis(100), "{stayed:?}");
+        }
+    }
+
     #[test]
     fn a_read_only_staged_file_is_replaced() {
         let d = vicerpf_core::temp::folder("read-only").unwrap();

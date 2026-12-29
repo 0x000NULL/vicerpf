@@ -1,6 +1,6 @@
 [package]
 name = "vicerpf-app"
-version = "0.0.1"
+version = "0.0.0" # not used: the app has the version of ../Cargo.toml (build.rs)
 edition = "2021"
 description = "vicerpf's native window, on egui"
 license = "MIT"

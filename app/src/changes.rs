@@ -646,7 +646,7 @@ impl ChangesView {
         let s = |k: &str| t.t(k).to_string();
         let texts = ZipTexts {
             installed: s("Installed {name}."),
-            needs_loader: s("The game still needs the mod loader before it opens it: see the top of this panel."),
+            needs_loader: s("The game still needs the mod loader before it opens it: see the top of this page."),
             start: s("Start the game as usual."),
             warning: s("Warning:"),
             not_installed: s("{name} was not installed: {why}"),
@@ -805,7 +805,7 @@ impl ChangesView {
                 ui.colored_label(how.color(), n);
             }
             self.launcher_ui(ui, &ctx, b, t, false);
-            self.loader_ui(ui, &ctx, b, t);
+            self.loader_ui(ui, &ctx, b, t, true);
             self.zips_ui(ui, t, false);
             ui.separator();
 
@@ -1051,15 +1051,19 @@ impl ChangesView {
     }
 
     /// The loader's warning, with the way to fix it.
-    pub(crate) fn loader_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, b: &Backend, t: &Texts) {
+    pub(crate) fn loader_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, b: &Backend, t: &Texts, needed: bool) {
         // with no launcher chosen it would name a folder the person may not play from
         if !self.launcher.as_ref().is_some_and(|l| l.chosen) {
             return;
         }
         let Some(w) = self.loader.warning.clone() else { return };
         let beside = self.loader.beside;
-        let msg = if beside { w } else { t.t("The mod loader (vicerpf_mods.dll) is not in {folder}: without it the game does not use your mods. Download gets the release vicerpf names from github.com/0x000NULL/vicerpf-modloader and checks its SHA-256, or choose a loader file you have.").replace("{folder}", &self.loader.root) };
-        ui.colored_label(egui::Color32::from_rgb(230, 180, 70), format!("{} {msg}", t.t("Warning:")));
+        if needed {
+            let msg = if beside { w } else { t.t("The mod loader (vicerpf_mods.dll) is not in {folder}: without it the game does not use your mods. Download gets the release vicerpf names from github.com/0x000NULL/vicerpf-modloader and checks its SHA-256, or choose a loader file you have.").replace("{folder}", &self.loader.root) };
+            ui.colored_label(egui::Color32::from_rgb(230, 180, 70), format!("{} {msg}", t.t("Warning:")));
+        } else {
+            ui.weak(t.t("Archive mods need the mod loader (vicerpf_mods.dll). It is not in {folder} yet.").replace("{folder}", &self.loader.root));
+        }
         let idle = self.busy == 0;
         ui.horizontal(|ui| {
             if beside {
@@ -1514,7 +1518,7 @@ mod tests {
         let shown = tab.click("Install a mod...");
         assert_eq!(tab.posts(), [sent("a.ZIP", LARP, false)]);
         assert!(shown.iter().any(|t| t.starts_with("gone.zip was not installed: ")), "{shown:?}");
-        assert!(shown.contains(&"Installed m. The game still needs the mod loader before it opens it: see the top of this panel.\nWarning: old loader\na note".to_string()), "{shown:?}");
+        assert!(shown.contains(&"Installed m. The game still needs the mod loader before it opens it: see the top of this page.\nWarning: old loader\na note".to_string()), "{shown:?}");
         assert!(!shown.iter().any(|t| t.contains("read me.txt") || t.contains("as usual")), "{shown:?}");
         assert_eq!(tab.view.zips.iter().map(|z| matches!(z.at, At::Done(_, How::Good))).collect::<Vec<_>>(), [false, false]);
         std::fs::remove_dir_all(gone.parent().unwrap()).unwrap();
@@ -1830,11 +1834,13 @@ mod tests {
         // the Changes tab says which ones it does not list
         tab.player = false;
         assert!(tab.settle().contains(&"Off: t\u{fc} o. The Player tab turns them on.".to_string()));
-        // with no archive mod nobody needs the loader
+        // with no archive mod the loader is no warning, but it can be had
         let mut tab = Tab::player(launcher(Some("larp"), LARP));
         tab.fake.lock().unwrap().all.as_array_mut().unwrap().drain(..4);
         tab.view.last_ui = None;
         let shown = tab.settle();
+        let quiet = format!("Archive mods need the mod loader (vicerpf_mods.dll). It is not in {LARP} yet.");
+        assert!(shown.contains(&quiet) && shown.contains(&"Copy the mod loader here".to_string()) && !shown.iter().any(|t| t.contains("Warning:")), "{shown:?}");
         assert!(!shown.iter().any(|t| t.contains("no loader") || t.contains(".asi mod") || t.contains("archive mod")) && shown.contains(&"Fly camera".to_string()), "{shown:?}");
     }
 
@@ -1846,6 +1852,10 @@ mod tests {
         tab.player = true;
         let shown = tab.settle();
         assert!(shown.contains(&"No mods yet.".to_string()) && !shown.contains(&PICK.to_string()), "{shown:?}");
+        // a new player finds the loader before the first mod
+        tab.posts();
+        tab.click("Copy the mod loader here");
+        assert_eq!(tab.posts().len(), 1);
         (tab.view.mods, tab.view.launcher) = Default::default();
         tab.view.last_ui = None;
         let shown = tab.now();
@@ -1857,7 +1867,7 @@ mod tests {
         let mut tab = Tab::player(launcher(None, VICTORY));
         let shown = tab.settle();
         assert!(shown.contains(&PICK.to_string()) && shown.contains(&ASKS.to_string()), "{shown:?}");
-        assert!(!shown.iter().any(|t| t == "one" || t == "No mods yet." || t.contains("no loader") || t.contains(VICTORY)), "{shown:?}");
+        assert!(!shown.iter().any(|t| t == "one" || t == "No mods yet." || t.contains("loader") || t.contains(VICTORY)), "{shown:?}");
         assert!(!shown.iter().any(|t| ["archive mod", "Close the game", "To remove"].iter().any(|n| t.contains(n))), "{shown:?}");
     }
 

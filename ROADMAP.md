@@ -20,7 +20,7 @@ game. The docs say what hasn't been tried there yet.
 - Converted GTA V mods that look right: tail lamps, plates, doors and the colours of small parts. The known issues in
   the [release notes](https://github.com/0x000NULL/vicerpf/releases) have the list.
 - More of the GTA V maps people download. Most are still refused.
-- The native app in `app/` as a download. It has a map where you move, copy and delete things with buttons.
+- The native app in place of the other window. It's in the zip as a preview, `vicerpf-app`, and a few things are still missing.
 
 ## Later
 

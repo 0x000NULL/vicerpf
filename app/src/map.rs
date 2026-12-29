@@ -899,7 +899,7 @@ mod tests {
                         }
                         self.1.ui(ui, &self.0, &self.2)
                     }
-                    crate::backend::State::Failed(w) => panic!("{w}"),
+                    crate::backend::State::Failed(w) | crate::backend::State::Unfit(w) => panic!("{w}"),
                     crate::backend::State::Starting(_) => ui.ctx().request_repaint_after(std::time::Duration::from_millis(100)),
                 });
             }

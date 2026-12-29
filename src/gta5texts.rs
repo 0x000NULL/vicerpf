@@ -35,7 +35,7 @@ pub const MAN: &str = "a man";
 pub const WOMAN: &str = "a woman";
 /// The title of a file with the handling of many cars. It has a translation, but isn't in `all`: a mod can be called "Old cars".
 pub const MANY_CARS: &str = "{n} cars";
-pub const TRUCK: &str = "Boats, planes, trucks and trailers can't be converted yet.";
+pub const TRUCK: &str = "Only cars, vans and motorbikes can be converted so far.";
 pub const REPLACES_CAR: &str = "It only has parts of a GTA V car, not a whole car.";
 pub const REPLACES_MODEL: &str = "It changes a building or object that's already in GTA V. Only mods that add a new one work.";
 pub const WEAPON: &str = "Weapons can't be converted yet.";

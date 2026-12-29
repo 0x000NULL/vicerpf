@@ -33,6 +33,11 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - run: cargo build --release --target ${{ matrix.target }}
+      # the native app (app/, a workspace of its own) goes into the same archive; it plays sound through ALSA on Linux
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - run: cargo build --release --manifest-path app/Cargo.toml --target ${{ matrix.target }}
+      - run: python3 tools/licenses.py ${{ matrix.target }} LICENSES.md Cargo.toml app/Cargo.toml
       # Windows builds are signed with Azure Artifact Signing once the repo variable ARTIFACT_SIGNING_ACCOUNT is set
       # (with the variables ARTIFACT_SIGNING_ENDPOINT and ARTIFACT_SIGNING_PROFILE and the secrets AZURE_CLIENT_ID,
       # AZURE_TENANT_ID and AZURE_SUBSCRIPTION_ID); until then they go out unsigned, as before
@@ -48,29 +53,33 @@ jobs:
           endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
           signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
           certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
-          files: ${{ github.workspace }}\target\${{ matrix.target }}\release\vicerpf.exe
+          files: |
+            ${{ github.workspace }}\target\${{ matrix.target }}\release\vicerpf.exe
+            ${{ github.workspace }}\app\target\${{ matrix.target }}\release\vicerpf-app.exe
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
       - if: contains(matrix.target, 'windows') && vars.ARTIFACT_SIGNING_ACCOUNT != ''
         shell: pwsh
         run: |
-          $s = Get-AuthenticodeSignature "target\${{ matrix.target }}\release\vicerpf.exe"
-          if ($s.Status -ne 'Valid') { throw "vicerpf.exe is not signed: $($s.Status) $($s.StatusMessage)" }
-          "signed by $($s.SignerCertificate.Subject)"
+          foreach ($f in "target\${{ matrix.target }}\release\vicerpf.exe", "app\target\${{ matrix.target }}\release\vicerpf-app.exe") {
+            $s = Get-AuthenticodeSignature $f
+            if ($s.Status -ne 'Valid') { throw "$f is not signed: $($s.Status) $($s.StatusMessage)" }
+            "$f is signed by $($s.SignerCertificate.Subject)"
+          }
       - name: package
         shell: bash
         run: |
           dir=vicerpf-${GITHUB_REF_NAME}-${{ matrix.name }}
           mkdir "$dir"
           mkdir "$dir/docs"
-          cp README.md LICENSE THIRD_PARTY_NOTICES.md "$dir"/
+          cp README.md LICENSE THIRD_PARTY_NOTICES.md LICENSES.md "$dir"/
           cp docs/REFERENCE.md "$dir"/docs/
           if [[ "${{ matrix.target }}" == *windows* ]]; then
-            cp target/${{ matrix.target }}/release/vicerpf.exe "$dir"/
+            cp target/${{ matrix.target }}/release/vicerpf.exe app/target/${{ matrix.target }}/release/vicerpf-app.exe "$dir"/
             7z a "$dir.zip" "$dir" > /dev/null
           else
-            cp target/${{ matrix.target }}/release/vicerpf "$dir"/
+            cp target/${{ matrix.target }}/release/vicerpf app/target/${{ matrix.target }}/release/vicerpf-app "$dir"/
             tar czf "$dir.tar.gz" "$dir"
           fi
       - uses: actions/upload-artifact@v4

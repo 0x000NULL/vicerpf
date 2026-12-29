@@ -243,11 +243,21 @@ loader is refused). `vicerpf mod loader [--mods <folder>]` does the same from a 
 downloads (`--yes` doesn't ask), and `--from <file>` takes a loader you have, and refuses any other file. From 0.4.0 the release zips do not
 carry the loader; it is built and released, with its proof of origin, in its own repository.
 
-**Native app.** `vicerpf-app [<game folder>]` (app/, on egui) is a second window, still being built. The WebView
-window above is the one in the release zips, and new features go there. The app starts `vicerpf gui <game folder>
+**Native app (a preview, since next).** `vicerpf-app [<game folder>]` (app/, on egui) is a second window, in the same zip. The WebView
+window above stays the one that `vicerpf gui` and a double click on `vicerpf.exe` open, and `vicerpf-app.exe` opens this one. It can do
+most of what the other window can. What it can't do yet:
+
+- the search box on top of the files (it's under **Tools**), and finding a texture by its hash
+- a filter for the textures of one dictionary or store
+- dropping a file on one texture or one sound, saving a sound, and replacing one sound (textures have a **Replace…** button)
+- dragging a file out of the window (use **Extract**)
+
+Keep both files from one zip in one folder. The app starts only the `vicerpf` beside it, and only when it's the same version. If it isn't,
+the app says so and changes nothing. It starts `vicerpf gui <game folder>
 --serve --stop-on-stdin-close --ask-launcher` as its backend and calls the same local API, so vicerpf reads the package and the app only
 draws. If you close the app while the installed mods change, the window says so and goes when that is done. After 5 seconds you can
 close it again: then vicerpf finishes on its own (see `--stop-on-stdin-close` above).
+It needs a working graphics driver. Without one it says so and names the other window, which works without.
 
 **First run.** Started with no folder, it asks for the game folder (**Browse…** picks it) and keeps it for the next
 start (`app.json` in the vicerpf data folder). With no name list yet, it offers to build one in the background: from
