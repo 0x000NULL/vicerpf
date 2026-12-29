@@ -54,6 +54,7 @@ use std::time::{Duration, Instant};
 
 #[path = "gta5add.rs"]
 mod gta5add;
+pub(crate) use gta5add::{convert, Convert};
 
 const PAGE: &str = include_str!("gui.html");
 
@@ -3038,6 +3039,11 @@ mod tests {
         assert_eq!(crate::no_temp(format!("{}: no file", made.display())), "the mod: no file");
         assert_eq!(crate::no_temp(format!("{}", tmp("vicerpf-foreign-12-1").join("mod-patch0.json").display())), "mod-patch0.json");
         assert_eq!(crate::no_temp(format!("{}", tmp("vicerpf-zip-12-1").join("mod").join("x").display())), Path::new("mod").join("x").display().to_string());
+        // a GTA V mod that `gta5 convert` has a copy of
+        let copy = tmp("vicerpf-convert-12-1").join("in");
+        assert_eq!(crate::no_temp(format!("reading {}", copy.join("car.zip").join("a.yft").display())), format!("reading {}", Path::new("car.zip").join("a.yft").display()));
+        assert_eq!(crate::no_temp(format!("reading {}", copy.display())), "reading the mod");
+        assert_eq!(crate::no_temp(tmp("vicerpf-convert-12-1").join("into").display().to_string()), "into");
         assert_eq!(crate::no_temp("conflict: a/b".into()), "conflict: a/b");
     }
 

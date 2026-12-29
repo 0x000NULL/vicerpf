@@ -1652,6 +1652,34 @@ It doesn't read encrypted archives. Take the files out with the tool you use for
 are in. An archive inside a mod that can't be read is left out with a warning, and the rest of the mod is read. If the
 rest has no model or texture, the command stops with that error.
 
+`vicerpf gta5 convert <mod> --game <game folder> -o <new folder>` takes a mod as you downloaded it and makes everything in it
+that can come over: cars, vans, motorbikes, peds, a map or handling. It works like the window's button, but it installs
+nothing. You get the folders and put them in the game yourself.
+
+```
+vicerpf gta5 convert "C:\Downloads\my car.rar" --game "C:\Games\GTA6" -o converted
+vicerpf mod install "C:\Games\GTA6" converted\my_car
+```
+
+- It takes a `.zip`, `.rar`, `.7z`, `.oiv`, a `.rpf` that isn't encrypted, or a folder. To read a `.rar` or `.7z` it needs
+  the `tar` that Windows 11 has. If that can't read it, unpack it yourself and give the folder. When a car's files are
+  loose, give the folder they are in.
+- Each car, map and handling gets a folder of its own in the `-o` folder, and all peds go in `gta5_peds`, because the game takes
+  one mod with peds. After each one it prints what was left out and the command that puts it in the game.
+- A name that the game or your mods folder has already gets a number behind it, like `my_car_2`. `--mods` says which mods
+  folder that is.
+- `--pick my_car` makes only that one. Give it once for each one you want. A name the mod doesn't have stops it, and the
+  error lists the ones it has.
+- For one thing alone, `--name` gives it a name, and `--to` says which car or ped of the game it's built on. Handling goes
+  on the car of the same name or a car like it, and `--to` picks another one. A car also takes `--shown`, the name players
+  see, and `--colour`.
+- A map goes on an open lawn at -2426.2, -5771.2, 3.12. `--at x,y,z` puts it in another place, `--turn` turns it and
+  `--no-lamps` leaves out the lamps. If you could fall through it, the command says so after it's made.
+- If one of them can't be made, its folder goes and the others stay. The command ends with an error then.
+- `--json` prints one object a line: what each converter says, then one with `made` and `failed`.
+
+The commands below do one kind each and have more options. The map one also takes files of your own GTA V.
+
 `vicerpf gta5 handling handling.meta --game <game folder> -o <mod folder>` converts every car of a GTA V handling.meta
 that GTA VI has too. With `--to banshee` in place of `--game` it puts one car's handling on the GTA VI car you name.
 Both write a patch of `data.rpf/data/vehiclehandling.zmt` into the mod folder.

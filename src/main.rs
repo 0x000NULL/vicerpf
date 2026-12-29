@@ -335,6 +335,46 @@ enum Gta5Cmd {
         #[arg(long, requires = "install")]
         mods: Option<PathBuf>,
     },
+    /// A GTA V mod as you downloaded it, made into mods for GTA VI: vicerpf finds the cars, peds, map or handling in it and makes
+    /// a folder for each. Cars and peds come in under names of their own, and handling changes the cars the game has
+    Convert {
+        /// The mod: a .zip, .rar, .7z, .oiv or .rpf, or a folder. A car's files have to be in one folder
+        #[arg(value_name = "MOD")]
+        from: PathBuf,
+        /// Which one of the mod, by the name the command lists; can be given more than once (default: all of them)
+        #[arg(long)]
+        pick: Vec<String>,
+        /// What of the game to build it on: a car, or a ped (default: the best fit)
+        #[arg(long)]
+        to: Option<String>,
+        /// Its name in the game: a to z, 0 to 9 and _, up to 15 for a car and 24 for the rest (default: its name in the mod)
+        #[arg(long)]
+        name: Option<String>,
+        /// The name players see, for a car
+        #[arg(long)]
+        shown: Option<String>,
+        /// A car's body colour, as RRGGBB (default: the game car's)
+        #[arg(long, value_parser = addon::colour)]
+        colour: Option<u32>,
+        /// Where a map goes: x,y,z (default: an open lawn)
+        #[arg(long, value_parser = place::spot, allow_hyphen_values = true)]
+        at: Option<[f32; 3]>,
+        /// Degrees to turn a map, anticlockwise seen from above
+        #[arg(long, value_parser = place::degrees, allow_hyphen_values = true)]
+        turn: Option<f32>,
+        /// Hang no lamps in a map
+        #[arg(long)]
+        no_lamps: bool,
+        /// The game folder
+        #[arg(long)]
+        game: PathBuf,
+        /// The folder to write them in: a new one, or an empty one
+        #[arg(short, long)]
+        out: PathBuf,
+        /// Your mods folder: the new names keep clear of what is in it (default: the --layer's, as for `mod install`)
+        #[arg(long)]
+        mods: Option<PathBuf>,
+    },
     /// A GTA V map mod as one more place in GTA VI: its models under names of their own, its collision and its maps, in one
     /// pack at a spot you choose. No model of the game changes
     AddonMap {
@@ -1418,7 +1458,7 @@ fn desktop_folder() -> Option<PathBuf> {
 }
 
 /// `text` with no path into the temporary folders a mod goes through (`vicerpf_core::temp::folder`: a zip sent to the window, a zip
-/// unpacked, another tool's package), which are gone when a person reads it: a file in one is named as it is in the mod.
+/// unpacked, another tool's package, a GTA V mod to convert), which are gone when a person reads it: a file in one is named as it is in the mod.
 pub(crate) fn no_temp(text: String) -> String {
     let start = std::env::temp_dir().join("vicerpf-").display().to_string();
     let mut parts = text.split(start.as_str());
@@ -1432,14 +1472,19 @@ pub(crate) fn no_temp(text: String) -> String {
             !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()) && random.bytes().all(|b| b.is_ascii_hexdigit())
         };
         let of_a_mod = |k: &&str| name.strip_prefix(*k).and_then(|r| r.strip_prefix('-')).is_some_and(numbers);
-        let Some(kind) = ["install", "check", "zip", "check-zip", "foreign", "foreign-check", "window"].into_iter().find(of_a_mod) else {
+        let Some(kind) = ["install", "check", "zip", "check-zip", "foreign", "foreign-check", "window", "convert"].into_iter().find(of_a_mod) else {
             out.push_str(&start);
             out.push_str(p);
             continue;
         };
-        // a package of another tool is made into a mod folder one level down, `mod`
-        let inside = match inside.strip_prefix(['/', '\\']).and_then(|p| p.strip_prefix("mod")) {
-            Some(rest) if kind.starts_with("foreign") && !rest.starts_with(|c| in_name(c) || c == '.' || c == '_') => rest,
+        // a package of another tool is made into a mod folder one level down, `mod`, and a GTA V mod is copied into `in`
+        let own = match kind {
+            "foreign" | "foreign-check" => Some("mod"),
+            "convert" => Some("in"),
+            _ => None,
+        };
+        let inside = match own.and_then(|o| inside.strip_prefix(['/', '\\'])?.strip_prefix(o)) {
+            Some(rest) if !rest.starts_with(|c| in_name(c) || c == '.' || c == '_') => rest,
             _ => inside,
         };
         match inside.strip_prefix(['/', '\\']) {
@@ -1696,7 +1741,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Mod { cmd: ModCmd::Pack { game, .. } | ModCmd::Install { game, .. } | ModCmd::Uninstall { game, .. } | ModCmd::Off { game, .. } | ModCmd::On { game, .. } | ModCmd::Order { game, .. } | ModCmd::Redeploy { game, .. } | ModCmd::Check { game, .. } | ModCmd::Reads { game, .. } | ModCmd::Live { game, .. } } => game.clone(),
         Cmd::Gta5 { cmd: Gta5Cmd::Prop { game, .. } } => game.clone(),
         Cmd::Lang { cmd: LangCmd::Export { game, .. } | LangCmd::Import { game, .. } } => game.clone(),
-        Cmd::Car { cmd: CarCmd::Copy { game, .. } } | Cmd::Gta5 { cmd: Gta5Cmd::Addon { game, .. } | Gta5Cmd::AddonPed { game, .. } | Gta5Cmd::AddonMap { game, .. } } => game.clone(),
+        Cmd::Car { cmd: CarCmd::Copy { game, .. } } | Cmd::Gta5 { cmd: Gta5Cmd::Addon { game, .. } | Gta5Cmd::AddonPed { game, .. } | Gta5Cmd::AddonMap { game, .. } | Gta5Cmd::Convert { game, .. } } => game.clone(),
         Cmd::Ped { cmd: PedCmd::Copy { game, .. } | PedCmd::Install { game, .. } } => game.clone(),
         Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } | ModCmd::Loader { .. } | ModCmd::Zip { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } | Cmd::Names { cmd: NamesCmd::Export { .. } } => unreachable!(),
         Cmd::Gta5 { cmd: Gta5Cmd::Handling { game: Some(game), .. } } => game.clone(),
@@ -1729,8 +1774,12 @@ fn run(cli: Cli) -> Result<()> {
         }
         Cmd::Gta5 { cmd: Gta5Cmd::Addon { dir, to, body, car, name, shown, colour, game, out, mods } } => {
             let root = installed(&mods)?;
-            let ask = addon::Ask { dir: &dir, to: &to, body: body.as_deref(), car: car.as_deref(), name: name.as_deref(), shown: shown.as_deref(), colour, installed: root.as_deref(), out: &out };
+            let ask = addon::Ask { dir: &dir, ours: false, to: &to, body: body.as_deref(), car: car.as_deref(), name: name.as_deref(), shown: shown.as_deref(), colour, installed: root.as_deref(), out: &out };
             addon::run(&ctx, &game, &ask).map(drop)
+        }
+        Cmd::Gta5 { cmd: Gta5Cmd::Convert { from, pick, to, name, shown, colour, at, turn, no_lamps, game, out, mods } } => {
+            let root = installed(&mods)?;
+            gui::convert(&ctx, &gui::Convert { from: &from, game: &game, out: &out, pick: &pick, to: to.as_deref(), name: name.as_deref(), shown: shown.as_deref(), colour, at, turn, no_lamps, installed: root.as_deref() })
         }
         Cmd::Ls { path, recursive, long } => {
             let (a, _) = ctx.open(&path)?;
