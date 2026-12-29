@@ -110,6 +110,8 @@ struct App<'a> {
     showing: Mutex<()>,
     /// held while a staged file is written. No other lock is taken under it
     staging: Arc<Mutex<()>>,
+    /// held while a GTA V mod is added or taken out, all of it (gta5add.rs). `install` is taken under it, never the other way round
+    adding: Arc<Mutex<()>>,
     /// set once this program is to end: no new change of the mods starts
     closing: Arc<AtomicBool>,
     /// songs by the snake_case forms of their titles, from credits.tsv in the data folder (`credits`)
@@ -1093,7 +1095,7 @@ impl App<'_> {
     }
 
     fn changes(&self) -> Changes {
-        Changes { install: self.install.clone(), staging: self.staging.clone(), jobs: self.jobs.clone(), closing: self.closing.clone() }
+        Changes { install: self.install.clone(), adding: self.adding.clone(), staging: self.staging.clone(), jobs: self.jobs.clone(), closing: self.closing.clone() }
     }
 
     fn not_closing(&self) -> Result<()> {
@@ -1868,7 +1870,7 @@ pub fn run(ctx: &Ctx, game: &Path, exe: &Path, names: Option<PathBuf>, first: bo
     let port = listener.local_addr()?.port();
     let token = new_token();
     let page = PAGE.replace("__TOKEN__", &token);
-    let app = App { ctx, game: game.to_path_buf(), exe: exe.to_path_buf(), names, jobs: Default::default(), tree, work, launcher: std::sync::RwLock::new(launcher), asks, vodka_dialog: !serves || !asks, dict, cache: Mutex::new(Vec::new()), stores, store: Mutex::new(None), hashes: OnceLock::new(), port, token, page, install: Default::default(), showing: Default::default(), fresh: OnceLock::new(), staging: Default::default(), closing: Default::default(), credits: credits(), gta5: Default::default() };
+    let app = App { ctx, game: game.to_path_buf(), exe: exe.to_path_buf(), names, jobs: Default::default(), tree, work, launcher: std::sync::RwLock::new(launcher), asks, vodka_dialog: !serves || !asks, dict, cache: Mutex::new(Vec::new()), stores, store: Mutex::new(None), hashes: OnceLock::new(), port, token, page, install: Default::default(), showing: Default::default(), fresh: OnceLock::new(), staging: Default::default(), adding: Default::default(), closing: Default::default(), credits: credits(), gta5: Default::default() };
     let _ = changes.set(app.changes());
     if first && (app.ctx.names.len() == 0 || app.list_path().is_some_and(|p| p.is_file() && Names::part(&p).is_some())) {
         // the window works without it, and says why there are no names
@@ -2001,6 +2003,7 @@ fn window_icon() -> Option<tao::window::Icon> {
 #[derive(Clone, Default)]
 struct Changes {
     install: Arc<Mutex<()>>,
+    adding: Arc<Mutex<()>>,
     staging: Arc<Mutex<()>>,
     jobs: Arc<Mutex<Vec<Arc<Job>>>>,
     closing: Arc<AtomicBool>,
@@ -2014,15 +2017,19 @@ fn changing(jobs: &[Arc<Job>]) -> bool {
 /// Waits until nothing changes the installed mods and no staged file is being written, for this program to end.
 /// Gives both locks: while they are kept, no other change starts. `mod live` puts the archives back without its edits when it is
 /// stopped, which needs the mods folder: it is stopped only after an install is through. One that was started since is stopped too. Once `give_up` says so, the command that is
-/// still changing them is cut off. An install that hangs keeps its lock then, and ends with this program.
+/// still changing them is cut off. An install that hangs keeps its lock then, and ends with this program. A GTA V mod that is being added is
+/// waited for first, without the install lock, which it needs.
 fn finish<'a>(c: &'a Changes, give_up: &dyn Fn() -> bool) -> (Option<std::sync::MutexGuard<'a, ()>>, std::sync::MutexGuard<'a, Vec<Arc<Job>>>) {
     use std::sync::TryLockError::{Poisoned, WouldBlock};
     c.closing.store(true, Ordering::SeqCst);
     // it changes no mods, and leaves the old list or none: the next start makes it
     let list_jobs = |list: &[Arc<Job>]| list.iter().filter(|j| names_job(&j.kind) && j.running()).for_each(|j| j.cut_off());
-    let mut held = None;
+    let (mut held, mut added) = (None, false);
     loop {
-        if held.is_none() {
+        let adding = matches!(c.adding.try_lock(), Err(WouldBlock));
+        // one more round after it: its answer is still on its way out
+        let adds = std::mem::replace(&mut added, adding) || adding;
+        if held.is_none() && !adding {
             held = match c.install.try_lock() {
                 Ok(g) => Some(g),
                 Err(Poisoned(e)) => Some(e.into_inner()),
@@ -2032,7 +2039,7 @@ fn finish<'a>(c: &'a Changes, give_up: &dyn Fn() -> bool) -> (Option<std::sync::
         let list = c.jobs.lock().unwrap_or_else(|e| e.into_inner());
         // not kept: a stage that comes later sees that this closes
         let staging = matches!(c.staging.try_lock(), Err(WouldBlock));
-        if held.is_some() && !staging && !changing(&list) {
+        if held.is_some() && !adds && !staging && !changing(&list) {
             list_jobs(&list);
             return (held, list);
         }
@@ -2414,7 +2421,7 @@ mod tests {
         let zip = std::fs::read(&z).unwrap();
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
-        let app = App { ctx: &ctx, game, exe: PathBuf::new(), names: None, jobs: Default::default(), tree: Tree::from_archives(&ctx, Vec::new()), work: dir.0.join("work"), launcher: std::sync::RwLock::new(Launcher::open(Some(root.clone()), None, None, &|_| None).unwrap()), asks: true, vodka_dialog: true, dict: HashMap::new(), cache: Mutex::new(Vec::new()), stores: Vec::new(), store: Mutex::new(None), hashes: OnceLock::new(), port, token: "t0".into(), page: String::new(), install: Default::default(), showing: Default::default(), fresh: OnceLock::new(), staging: Default::default(), closing: Default::default(), credits: HashMap::new(), gta5: Default::default() };
+        let app = App { ctx: &ctx, game, exe: PathBuf::new(), names: None, jobs: Default::default(), tree: Tree::from_archives(&ctx, Vec::new()), work: dir.0.join("work"), launcher: std::sync::RwLock::new(Launcher::open(Some(root.clone()), None, None, &|_| None).unwrap()), asks: true, vodka_dialog: true, dict: HashMap::new(), cache: Mutex::new(Vec::new()), stores: Vec::new(), store: Mutex::new(None), hashes: OnceLock::new(), port, token: "t0".into(), page: String::new(), install: Default::default(), showing: Default::default(), fresh: OnceLock::new(), staging: Default::default(), adding: Default::default(), closing: Default::default(), credits: HashMap::new(), gta5: Default::default() };
         let hex = |p: &Path| p.to_str().unwrap().bytes().map(|b| format!("%{b:02X}")).collect::<String>();
         let (shown, other) = (format!("&root={}", hex(&root)), format!("&root={}", hex(&dir.0.join("other"))));
         // the answer to a request that declares the whole zip and sends `body`, and how `handle` ended. `ends`: nothing more is sent
@@ -3194,6 +3201,7 @@ mod tests {
             page: String::new(),
             install: Default::default(), showing: Default::default(), fresh: OnceLock::new(),
             staging: Default::default(),
+            adding: Default::default(),
             closing: Default::default(),
             credits: HashMap::new(),
             gta5: Default::default(),

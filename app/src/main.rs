@@ -482,6 +482,7 @@ pub(crate) mod tests {
         crate::tools::JOBS.iter().for_each(|j| more("tools.rs", &[j.0, j.2]));
         more("browse.rs", &[Textures, Table, Xml, Model, Audio, Text, Binary].map(crate::browse::kind_name));
         more("src/gui.rs", &["texture store", "compiled game data (PSIN)", "menu or HUD layout (RBF0)", "game data (PSO resource)"]);
+        more("src/gta5texts.rs", &[crate::changes::gta5::say::MANY_CARS]);
         more("src/gta5texts.rs", &crate::changes::gta5::say::all().collect::<Vec<_>>());
         let missing: Vec<_> = texts.iter().filter(|t| en["texts"][&t.1].is_null()).collect();
         assert!(missing.is_empty(), "not in src/lang/en.json: {missing:?}");

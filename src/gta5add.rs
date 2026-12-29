@@ -14,6 +14,7 @@ use crate::unpack::{self, Unpacked};
 use crate::{addon, carbody, gta5, handling, newcar, newped, ydd};
 use std::collections::BTreeSet;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::AtomicU64;
 use std::sync::MutexGuard;
 use vicerpf_core::names::Names;
 
@@ -51,7 +52,12 @@ struct Set {
     state: Mutex<Value>,
     items: Mutex<Vec<Item>>,
     busy: AtomicBool,
-    stop: AtomicBool,
+    /// the number of the add that works, and that of the one to stop. The native app gives them, from 1 on, because its Cancel can
+    /// be here before the add is
+    run: AtomicU64,
+    stop: AtomicU64,
+    /// the program is to end (`App::closing`)
+    closing: Arc<AtomicBool>,
     /// what is in a mods folder now, for Undo
     added: Mutex<Vec<(PathBuf, Added)>>,
     downloads: Mutex<Option<PathBuf>>,
@@ -221,8 +227,23 @@ impl Set {
         Some(Fail { title: Some(say::OLD_MAP), why: fill(say::COPY_IN, &[("folder", &at.display().to_string())]), ..Fail::default() })
     }
 
+    /// Whether Cancel was pressed for the add that works.
+    fn unwanted(&self) -> bool {
+        self.stop.load(Ordering::SeqCst) == self.run.load(Ordering::SeqCst)
+    }
+
+    /// Ends an add that isn't through: Cancel was pressed, or the program is to end.
     fn cancelled(&self) -> Result<()> {
-        ensure!(!self.stop.load(Ordering::SeqCst), Cancelled);
+        ensure!(!self.unwanted() && !self.closing.load(Ordering::SeqCst), Cancelled);
+        Ok(())
+    }
+
+    /// The same once thing `i` of `of` is in. After the last one all of it is in, and it stays when only the program is to end.
+    fn go_on(&self, i: usize, of: usize) -> Result<()> {
+        if i < of {
+            return self.cancelled();
+        }
+        ensure!(!self.unwanted(), Cancelled);
         Ok(())
     }
 }
@@ -531,6 +552,7 @@ impl App<'_> {
     /// The routes under /api/gta5/ but /file, whose body `handle` gives to `g5_file`.
     pub(super) fn g5_route(&self, method: &str, what: &str, q: &HashMap<String, String>, body: &[u8]) -> Result<Reply> {
         let set = q.get("set").map_or("", String::as_str);
+        let run = q.get("run").and_then(|r| r.parse::<u64>().ok());
         ok_json(match (method, what) {
             ("POST", "new") => self.g5_new()?,
             ("POST", "find") => self.g5_find(set)?,
@@ -544,11 +566,11 @@ impl App<'_> {
                     peds: &peds,
                     downloads: downloads.as_deref(),
                 };
-                self.g5_add(set, q.get("root").map(String::as_str), q.get("replace").is_some_and(|r| r == "1"), body, &tools)?
+                self.g5_add(set, q.get("root").map(String::as_str), q.get("replace").is_some_and(|r| r == "1"), run, body, &tools)?
             }
             ("POST", "cancel") => {
                 if let Some(s) = self.g5_get(set) {
-                    s.stop.store(true, Ordering::SeqCst);
+                    s.stop.store(run.unwrap_or_else(|| s.run.load(Ordering::SeqCst)), Ordering::SeqCst);
                 }
                 json!({})
             }
@@ -569,7 +591,7 @@ impl App<'_> {
         ensure!(!now.as_ref().is_some_and(|s| s.busy.load(Ordering::SeqCst)), Refused(say::BUSY.into()));
         let dir = vicerpf_core::temp::folder("window")?.keep();
         let id = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        *now = Some(Arc::new(Set { state: Mutex::new(json!({ "at": "reading", "set": id })), items: Mutex::default(), busy: AtomicBool::new(false), stop: AtomicBool::new(false), added: Mutex::default(), downloads: Mutex::default(), spare: Mutex::default(), id: id.clone(), dir }));
+        *now = Some(Arc::new(Set { state: Mutex::new(json!({ "at": "reading", "set": id })), items: Mutex::default(), busy: AtomicBool::new(false), run: AtomicU64::new(0), stop: AtomicU64::new(0), closing: self.closing.clone(), added: Mutex::default(), downloads: Mutex::default(), spare: Mutex::default(), id: id.clone(), dir }));
         Ok(json!({ "set": id }))
     }
 
@@ -638,14 +660,19 @@ impl App<'_> {
         v
     }
 
-    /// Adds what `body` asks for to the mods folder the page showed: all of it or nothing.
-    pub(super) fn g5_add(&self, id: &str, shown: Option<&str>, replace: bool, body: &[u8], tools: &Tools) -> Result<Value> {
+    /// Adds what `body` asks for to the mods folder the page showed: all of it or nothing. `run` is its number, when it has one.
+    pub(super) fn g5_add(&self, id: &str, shown: Option<&str>, replace: bool, run: Option<u64>, body: &[u8], tools: &Tools) -> Result<Value> {
         let Some(set) = self.g5_get(id) else { return Ok(start()) };
         let _busy = set.take()?;
         if !matches!(set.at().as_str(), "found" | "failed") || !held(&set.added).is_empty() {
             return Ok(set.state());
         }
-        set.stop.store(false, Ordering::SeqCst);
+        let _adding = held(&self.adding);
+        self.not_closing()?;
+        if run.is_none() {
+            set.stop.store(0, Ordering::SeqCst);
+        }
+        set.run.store(run.unwrap_or(u64::MAX), Ordering::SeqCst);
         *held(&set.downloads) = tools.downloads.map(Path::to_path_buf);
         let mut end = safe(|| self.g5_all(&set, shown, replace, body, tools)).unwrap_or_else(|e| said(&e));
         // what could not be taken out again: Try again does that first
@@ -725,7 +752,7 @@ impl App<'_> {
                 kept.push(keep(&dir, tools.downloads, &w.name).map_err(|e| eprintln!("warning: {} was not kept: {e:#}", w.name)).ok());
             }
             // the last thing can't be stopped while it goes in, so it comes out
-            set.cancelled()
+            set.go_on(i + 1, of)
         });
         if let Err(e) = done {
             if let Err(also) = safe(|| self.g5_back(ctx, set)) {
@@ -804,7 +831,7 @@ impl App<'_> {
         }
         step.on(3, None)?;
         let _held = held(&self.install);
-        self.not_closing()?;
+        step.set.cancelled()?;
         self.launcher_known()?;
         ensure!(self.same_mods_root(shown)? == root, Refused(say::LAUNCHER_CHANGED.into()));
         closed(root)?;
@@ -941,7 +968,8 @@ impl App<'_> {
             // cancelled or failed before anything was in, or taken out already
             return Ok(if set.at() == "done" { set.say(start()) } else { set.state() });
         }
-        set.stop.store(false, Ordering::SeqCst);
+        let _adding = held(&self.adding);
+        self.not_closing()?;
         let out = safe(|| {
             added.iter().try_for_each(|(root, _)| closed(root))?;
             let own = if added.iter().any(|a| matches!(a.1, Added::Ped { .. })) { self.g5_names(&|_| Ok(()))? } else { None };
@@ -1063,9 +1091,14 @@ mod tests {
     }
 
     fn add(app: &App, f: &Field, id: &str, replace: bool, body: Value, make: Maker) -> Value {
+        add_as(app, f, id, replace, None, body, make).unwrap()
+    }
+
+    /// The add with the number `run`.
+    fn add_as(app: &App, f: &Field, id: &str, replace: bool, run: Option<u64>, body: Value, make: Maker) -> Result<Value> {
         let peds = f.dir.join("peds");
         let make = |_: &Ctx, d: &Path, _: &Path, w: &Want| make(d, w);
-        app.g5_add(id, f.root.to_str(), replace, body.to_string().as_bytes(), &tools(&|| bail!("no internet"), &make, &peds)).unwrap()
+        app.g5_add(id, f.root.to_str(), replace, run, body.to_string().as_bytes(), &tools(&|| bail!("no internet"), &make, &peds))
     }
 
     const HELLO: &[(&str, &[u8])] = &[("a.rpf/hello.txt", b"new")];
@@ -1262,6 +1295,84 @@ mod tests {
         end(app, &f);
     }
 
+    /// The native app's Cancel can be here before the add it is for: it stops that one, and no other.
+    #[test]
+    fn a_cancel_that_comes_first_counts() {
+        let f = stage("g5first");
+        let app = open(&f);
+        let was = snapshot(&f.root);
+        let one = || json!([{ "n": 0 }]);
+        let cancel = |id: &str, run: &str| assert_eq!(post(&app, &format!("/api/gta5/cancel?set={id}{run}"), None, b"").0, "200 OK");
+        let id = found(&app, &cars(&["coolcar"]));
+        cancel(&id, "&run=1");
+        assert_eq!(add_as(&app, &f, &id, false, Some(1), one(), &never).unwrap()["at"], "start");
+        assert_eq!(snapshot(&f.root), was);
+        // while it works, by its number
+        let id = found(&app, &cars(&["coolcar"]));
+        let v = add_as(&app, &f, &id, false, Some(2), one(), &|d, w| {
+            cancel(&id, "&run=2");
+            a_car(d, w, HELLO)
+        });
+        assert_eq!(v.unwrap()["at"], "start");
+        assert_eq!(snapshot(&f.root), was);
+        // one that was for the add before this one
+        let id = found(&app, &cars(&["coolcar"]));
+        assert_eq!(add_as(&app, &f, &id, false, Some(3), one(), &|_, _| bail!("no good")).unwrap()["at"], "failed");
+        cancel(&id, "&run=3");
+        assert_eq!(add_as(&app, &f, &id, false, Some(4), one(), &|d, w| a_car(d, w, HELLO)).unwrap()["at"], "done");
+        // the window's page has no numbers: its Cancel is for what works then
+        let id = found(&app, &cars(&["onecar"]));
+        cancel(&id, "");
+        assert_eq!(add(&app, &f, &id, false, one(), &|d, w| a_car(d, w, HELLO))["at"], "done");
+        end(app, &f);
+    }
+
+    /// vicerpf is closed while it adds: it ends only after the add, which leaves the mods folder as it was. When all of it is in already,
+    /// it stays. After that nothing is added or taken out any more.
+    #[test]
+    fn closing_waits_for_an_add_and_leaves_nothing() {
+        let f = stage("g5close");
+        let app = open(&f);
+        let was = snapshot(&f.root);
+        let id = found(&app, &cars(&["onecar", "twocar"]));
+        let (say, ended) = std::sync::mpsc::channel();
+        let v = add(&app, &f, &id, false, json!([{ "n": 0 }, { "n": 1 }]), &|d, w| {
+            if w.name == "twocar" {
+                assert_eq!(installed(&f), ["first", "onecar"]);
+                let (c, say) = (app.changes(), say.clone());
+                std::thread::spawn(move || {
+                    drop(finish(&c, &|| false));
+                    say.send(()).unwrap();
+                });
+                assert!(ended.recv_timeout(Duration::from_millis(500)).is_err(), "it ended during an add");
+                // one that hangs is not waited for longer than the limit
+                drop(finish(&app.changes(), &|| true));
+            }
+            a_car(d, w, HELLO)
+        });
+        assert_eq!(v["at"], "start", "{v}");
+        assert_eq!(snapshot(&f.root), was);
+        ended.recv_timeout(Duration::from_secs(10)).expect("still waiting after the add");
+
+        let set = app.g5_get(&id).unwrap();
+        assert!(set.cancelled().is_err() && set.go_on(1, 2).is_err() && set.go_on(2, 2).is_ok());
+        set.stop.store(set.run.load(Ordering::SeqCst), Ordering::SeqCst);
+        assert!(set.go_on(2, 2).is_err());
+
+        app.closing.store(false, Ordering::SeqCst);
+        let id = found(&app, &cars(&["coolcar"]));
+        let one = || json!([{ "n": 0 }]);
+        let refused = |r: Result<Value>| assert_eq!(r.unwrap_err().downcast_ref::<Refused>().unwrap().0, say::CLOSING);
+        app.closing.store(true, Ordering::SeqCst);
+        refused(add_as(&app, &f, &id, false, None, one(), &never));
+        app.closing.store(false, Ordering::SeqCst);
+        assert_eq!(add(&app, &f, &id, false, one(), &|d, w| a_car(d, w, HELLO))["at"], "done");
+        app.closing.store(true, Ordering::SeqCst);
+        refused(app.g5_undo(&id));
+        assert_eq!(installed(&f), ["first", "coolcar"]);
+        end(app, &f);
+    }
+
     /// A map.zip gives the mod the name "map", and what is made of it goes to the folder with that name.
     #[test]
     fn no_name_is_the_folder_of_a_maps_files() {
@@ -1376,7 +1487,7 @@ mod tests {
         let dir = app.g5_get(&id).unwrap().dir.clone();
         let peds = f.dir.join("peds");
         let make = |_: &Ctx, d: &Path, _: &Path, w: &Want| blocked(d, w);
-        let v = app.g5_add(&id, f.root.to_str(), true, next.to_string().as_bytes(), &Tools { downloads: None, ..tools(&|| bail!("no internet"), &make, &peds) }).unwrap();
+        let v = app.g5_add(&id, f.root.to_str(), true, None, next.to_string().as_bytes(), &Tools { downloads: None, ..tools(&|| bail!("no internet"), &make, &peds) }).unwrap();
         assert_eq!(v["why"], json!(format!("Press Try again to put it back. There's a copy in {}.", dir.join("old-0").display())), "{v}");
         app.g5_new().unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("old-0/v.rpf")).unwrap(), "the pack of big_hall");
@@ -1497,7 +1608,7 @@ mod tests {
         let app = open(&f);
         let dll = f.root.join("vicerpf_mods.dll");
         let make = |_: &Ctx, d: &Path, _: &Path, w: &Want| a_car(d, w, HELLO);
-        let press = |id: &str, fetch: &dyn Fn() -> Result<Vec<u8>>| app.g5_add(id, f.root.to_str(), false, br#"[{"n":0}]"#, &tools(fetch, &make, &f.dir)).unwrap();
+        let press = |id: &str, fetch: &dyn Fn() -> Result<Vec<u8>>| app.g5_add(id, f.root.to_str(), false, None, br#"[{"n":0}]"#, &tools(fetch, &make, &f.dir)).unwrap();
         for before in [None, Some(loader(false))] {
             match &before {
                 Some(b) => std::fs::write(&dll, b).unwrap(),
@@ -1548,7 +1659,7 @@ mod tests {
         let was = snapshot(&f.root);
         let press = |app: &App, shown: Option<&str>| {
             let id = found(app, &cars(&["coolcar"]));
-            let v = app.g5_add(&id, shown, false, br#"[{"n":0}]"#, &tools(&|| bail!("no internet"), &make, &f.dir)).unwrap();
+            let v = app.g5_add(&id, shown, false, None, br#"[{"n":0}]"#, &tools(&|| bail!("no internet"), &make, &f.dir)).unwrap();
             assert_eq!(v["at"], "failed", "{v}");
             v["why"].as_str().unwrap().to_string()
         };

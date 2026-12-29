@@ -13,12 +13,22 @@ const VICEMENU: &str = "https://vicehook.com";
 const WIKI: &str = "https://vicehook.com/vicerpf/wiki/gta5-window.html";
 /// How often the state is asked for while the server works.
 const EVERY: Duration = Duration::from_millis(400);
+/// Said about a mod that is dropped while there is another one.
+const BUSY: &str = "One moment, vicerpf is still busy with the mod before this one.";
 /// How long a button says "Copied".
 const COPIED: Duration = Duration::from_secs(2);
 
 /// What the server said, in the person's language. A sentence that isn't known stays as it is.
 fn own(said: &str, t: &Texts) -> String {
     say::all().find_map(|text| Some((text, say::values(text, said)?))).map_or_else(|| said.to_string(), |(text, with)| say::fill(t.t(text), &with))
+}
+
+/// The title of a mod. The one of a file with the handling of many cars is a count of them, so it is said in the person's language.
+fn titled(title: &str, t: &Texts) -> String {
+    match say::values(say::MANY_CARS, title) {
+        Some(n) if n[0].1.parse::<u32>().is_ok() => say::fill(t.t(say::MANY_CARS), &n),
+        _ => title.to_string(),
+    }
 }
 
 /// The numbers of a spot, x y z with spaces or commas between them.
@@ -137,7 +147,7 @@ impl Item {
             "map" => t.t("It's a map: {title}"),
             _ => t.t("It's a handling file: {title}"),
         }
-        .replace("{title}", &self.title)
+        .replace("{title}", &titled(&self.title, t))
     }
 
     /// What it is, beside its title in a list.
@@ -262,6 +272,8 @@ pub(crate) struct Gta5View {
     pick_files: Box<dyn FnMut() -> Vec<PathBuf>>,
     /// opens a page of ours in the browser
     browse: Box<dyn FnMut(&'static str)>,
+    /// how many adds were begun. The server gets the number, so a Cancel stops the one it is for, also when it is there first
+    adds: u64,
     /// how many looks were begun: what an older one says is not for this page any more
     run: u64,
     tx: Sender<(u64, News)>,
@@ -273,7 +285,7 @@ impl Default for Gta5View {
         let (tx, rx) = channel();
         const KINDS: [&str; 13] = ["zip", "rar", "7z", "oiv", "rpf", "yft", "ydd", "ydr", "ytd", "ymap", "ytyp", "ybn", "meta"];
         let pick_files = Box::new(|| rfd::FileDialog::new().add_filter("GTA V", &KINDS).pick_files().unwrap_or_default());
-        Gta5View { open: false, at: At::Start, set: String::new(), items: Vec::new(), given: Vec::new(), files: Vec::new(), note: None, undoing: false, news: false, picked: false, copied: None, left_out: None, closing: false, pick_files, browse: Box::new(open_page), run: 0, tx, rx }
+        Gta5View { open: false, at: At::Start, set: String::new(), items: Vec::new(), given: Vec::new(), files: Vec::new(), note: None, undoing: false, news: false, picked: false, copied: None, left_out: None, closing: false, pick_files, browse: Box::new(open_page), adds: 0, run: 0, tx, rx }
     }
 }
 
@@ -404,8 +416,8 @@ impl Gta5View {
     }
 
     /// The titles of what is added.
-    fn titles(&self) -> String {
-        self.picks().map(|i| i.title.as_str()).collect::<Vec<_>>().join(", ")
+    fn titles(&self, t: &Texts) -> String {
+        self.picks().map(|i| titled(&i.title, t)).collect::<Vec<_>>().join(", ")
     }
 
     /// A mod was dropped or picked. One at a time: while there is another one it is refused.
@@ -415,7 +427,7 @@ impl Gta5View {
         }
         self.open = true;
         if self.works() || matches!(self.at, At::Reading(_)) || !self.given.is_empty() {
-            self.note = Some(t.t("One moment, vicerpf is still busy with the mod before this one.").to_string());
+            self.note = Some(t.t(BUSY).to_string());
             return;
         }
         (self.note, self.given) = (None, files);
@@ -458,8 +470,8 @@ impl Gta5View {
             ui.heading(t.t("There are {n} mods in this file").replace("{n}", &self.items.len().to_string()));
             for (at, i) in self.items.iter_mut().enumerate() {
                 let label = match &i.why {
-                    Some(why) => format!("{}: {}", i.title, own(why, t)),
-                    None => format!("{} ({})", i.title, i.what(t)),
+                    Some(why) => format!("{}: {}", titled(&i.title, t), own(why, t)),
+                    None => format!("{} ({})", titled(&i.title, t), i.what(t)),
                 };
                 // there is room for one map
                 if ui.add_enabled(i.why.is_none(), egui::Checkbox::new(&mut i.on, label)).changed() && i.on && i.is("map") {
@@ -475,7 +487,7 @@ impl Gta5View {
         for i in self.items.iter_mut().filter(|i| i.on && i.why.is_none()) {
             ui.add_space(4.0);
             if many {
-                ui.strong(&i.title);
+                ui.strong(titled(&i.title, t));
             }
             if !i.is("map") && !i.is("handling") {
                 wrapped(ui, t.t("It will be called {name}.").replace("{name}", &i.named()));
@@ -506,7 +518,7 @@ impl Gta5View {
         let many = self.items.len() > 1;
         for i in self.items.iter_mut().filter(|i| i.on && i.why.is_none()) {
             if many {
-                ui.strong(&i.title);
+                ui.strong(titled(&i.title, t));
             }
             let car = ["car", "van", "bike"].contains(&i.kind.as_str());
             // its id is the thing's own: ticking another one doesn't move the keyboard to other fields
@@ -562,12 +574,12 @@ impl Gta5View {
     fn done_ui(&mut self, ui: &mut egui::Ui, t: &Texts, added: &[Added], menu: bool, kept: &[Option<String>]) {
         let (handling, rest): (Vec<_>, Vec<_>) = added.iter().partition(|a| a.kind == "handling");
         let names = added.iter().map(|a| match a.kind.as_str() {
-            "map" => &a.title,
-            "handling" if a.base.is_empty() => &a.title,
-            "handling" => &a.base,
-            _ => &a.name,
+            "map" => a.title.clone(),
+            "handling" if a.base.is_empty() => titled(&a.title, t),
+            "handling" => a.base.clone(),
+            _ => a.name.clone(),
         });
-        let names = names.cloned().collect::<Vec<_>>().join(", ");
+        let names = names.collect::<Vec<_>>().join(", ");
         let head = match added {
             [one] if one.kind == "handling" && !one.base.is_empty() => t.t("Done. The {base} has the new handling.").replace("{base}", &one.base),
             _ if rest.is_empty() => t.t("Done. {names} have the new handling.").replace("{names}", &names),
@@ -647,6 +659,8 @@ impl ChangesView {
         let (ours, rest): (Vec<_>, Vec<_>) = files.iter().cloned().partition(|p| zip(p) && for_gta_vi(p));
         if !ours.is_empty() && !rest.iter().any(zip) {
             self.dropped(files);
+            // the list of the Player tab says how that goes, not the page
+            self.gta5.open = false;
             return false;
         }
         if !ours.is_empty() {
@@ -665,7 +679,7 @@ impl ChangesView {
     pub(crate) fn gta5_button(&mut self, ui: &mut egui::Ui, t: &Texts) {
         ui.horizontal_wrapped(|ui| {
             let label = match &self.gta5.at {
-                At::Working { name, .. } => t.t("Adding {name}...").replace("{name}", name),
+                At::Working { name, .. } => t.t("Adding {name}...").replace("{name}", &titled(name, t)),
                 At::Reading(name) => t.t("Looking at {file}...").replace("{file}", name),
                 _ => t.t("Add a GTA V mod...").to_string(),
             };
@@ -715,6 +729,10 @@ impl ChangesView {
             }
             let mut zips = Vec::new();
             let g = &mut self.gta5;
+            let works = matches!(&news, News::State(v) if v["at"] == "working");
+            if !works && g.note.as_deref() == Some(t.t(BUSY)) {
+                g.note = None;
+            }
             match news {
                 News::State(v) => {
                     let at = At::read(&v);
@@ -732,13 +750,13 @@ impl ChangesView {
                         g.left_out = match &at {
                             At::Done { .. } => None,
                             At::Failed { title: Some(title), why, .. } => Some(format!("{} {}", own(title, t), own(why, t))),
-                            At::Failed { why, .. } => Some(t.t("{name} was not installed: {why}").replace("{name}", &g.titles()).replace("{why}", &own(why, t))),
+                            At::Failed { why, .. } => Some(t.t("{name} was not installed: {why}").replace("{name}", &g.titles(t)).replace("{why}", &own(why, t))),
                             _ if g.undoing => None,
-                            _ => Some(t.t("{name} was not installed.").replace("{name}", &g.titles())),
+                            _ => Some(t.t("{name} was not installed.").replace("{name}", &g.titles(t))),
                         };
                     }
                     if std::mem::take(&mut g.undoing) && at == At::Start {
-                        self.note = Some((format!("{} {}.", t.t("Uninstalled"), g.titles()), How::Good));
+                        self.note = Some((format!("{} {}.", t.t("Uninstalled"), g.titles(t)), How::Good));
                     }
                     (g.open, g.news) = (g.open || at != At::Start, at != At::Start);
                     g.at = at;
@@ -827,7 +845,8 @@ impl ChangesView {
             Click::Cancel => {
                 let Ok(api) = b.api() else { return };
                 // the work ends by itself then. When the server can't be asked the work goes on, and its end is shown
-                std::thread::spawn(move || drop(api.post(&format!("/api/gta5/cancel?set={set}"), &[])));
+                let q = format!("/api/gta5/cancel?set={set}&run={}", self.gta5.adds);
+                std::thread::spawn(move || drop(api.post(&q, &[])));
             }
             Click::Undo => {
                 self.note = None;
@@ -839,7 +858,8 @@ impl ChangesView {
                 let Some(first) = self.gta5.picks().next().map(|i| i.title.clone()) else { return };
                 let of = items.len() as u64;
                 self.note = None;
-                let q = format!("/api/gta5/add?set={set}&root={}{}", enc(&root), if replace { "&replace=1" } else { "" });
+                self.gta5.adds += 1;
+                let q = format!("/api/gta5/add?set={set}&run={}&root={}{}", self.gta5.adds, enc(&root), if replace { "&replace=1" } else { "" });
                 if self.gta5_work(ctx, b, q, Value::from(items).to_string().into_bytes(), false) {
                     self.gta5.at = At::Working { name: first, i: 1, of, step: 0, note: None };
                 }
@@ -900,7 +920,7 @@ impl ChangesView {
                 }
             }
             At::Working { name, i, of, step, note } => {
-                ui.add(egui::Label::new(egui::RichText::new(t.t("Adding {name}...").replace("{name}", name)).heading()).wrap());
+                ui.add(egui::Label::new(egui::RichText::new(t.t("Adding {name}...").replace("{name}", &titled(name, t))).heading()).wrap());
                 if *of > 1 {
                     ui.weak(t.t("{i} of {n}").replace("{i}", &i.to_string()).replace("{n}", &of.to_string()));
                 }
@@ -1072,8 +1092,9 @@ mod tests {
     const FIND: &str = "/api/gta5/find?set=s%201";
     const UNDO: &str = "/api/gta5/undo?set=s%201";
 
-    fn add_path(replace: bool) -> String {
-        format!("/api/gta5/add?set=s%201&root={}{}", enc(LARP), if replace { "&replace=1" } else { "" })
+    /// The add with the number `run`.
+    fn add_path(run: u32, replace: bool) -> String {
+        format!("/api/gta5/add?set=s%201&run={run}&root={}{}", enc(LARP), if replace { "&replace=1" } else { "" })
     }
 
     /// One car from the drop to the end: what is asked, what is sent, how far it is and how it ended.
@@ -1112,7 +1133,7 @@ mod tests {
         let shown = until(&mut tab, "how far it is", |_, s| has(s, say::NAMES));
         assert!(["Adding Cool Car...", "Mod loader", "Convert", "Check", "Install", "Cancel"].iter().all(|t| has(&shown, t)) && !has(&shown, "1 of 1"), "{shown:?}");
         assert!(tab.view.sending() && tab.view.busy == 1);
-        assert_eq!(tab.posts(), [add_path(false)]);
+        assert_eq!(tab.posts(), [add_path(1, false)]);
         let sent: Value = serde_json::from_str(&tab.bodies()[0]).unwrap();
         assert_eq!(sent, json!([{ "n": 0, "name": "my_car", "shown": "Mine", "base": "feroci", "colour": "#0102ff", "turn": 0, "lamps": true, "keep": true, "at": null }]));
         // a second one is refused with a line, and nothing of it is sent
@@ -1157,7 +1178,7 @@ mod tests {
         assert_eq!(tab.posts(), ["/api/launcher?id=larp"]);
         ends(&tab, [ok(done(&[added("car", "coolcar", "banshee", &[], Value::Null)], true))]);
         let shown = press_and_rest(&mut tab, "Add to GTA VI");
-        assert_eq!(tab.posts(), [add_path(false)]);
+        assert_eq!(tab.posts(), [add_path(1, false)]);
         assert!(has(&shown, "With ViceMenu: F4, Spawn, Spawn by name or key.") && !has(&shown, "vicehook.com"), "{shown:?}");
         let mut only = launcher(None, LARP);
         only["choices"][0]["found"] = json!(false);
@@ -1207,7 +1228,7 @@ mod tests {
         tab.view.gta5.items[2].spot = " 1, 2.5 -3 ".into();
         ends(&tab, [ok(done(&[added("car", "coolcar", "banshee", &[say::GRIP], Value::Null), added("map", "two", "", &[say::GRIP], json!("1 3 -3"))], true)), ok(json!({ "at": "start", "set": "s 1" }))]);
         let shown = press_and_rest(&mut tab, "Add 2 to GTA VI");
-        assert_eq!(tab.posts(), [add_path(false)]);
+        assert_eq!(tab.posts(), [add_path(1, false)]);
         let sent: Value = serde_json::from_str(&tab.bodies()[0]).unwrap();
         assert_eq!(sent.as_array().unwrap().iter().map(|i| (i["n"].clone(), i["at"].clone(), i["colour"].clone())).collect::<Vec<_>>(), [(json!(0), json!(null), json!("#c81e1e")), (json!(2), json!("1, 2.5 -3"), json!(null))]);
         for t in ["Done. coolcar, The two are in GTA VI.", "Go to The two at this spot:", "1 3 -3", "With ViceMenu: F4, Teleport, Places, Go to coordinates."] {
@@ -1253,7 +1274,7 @@ mod tests {
         assert!(has(&shown, say::GENERIC) && has(&shown, "Copy the details") && !has(&shown, "it broke"), "{shown:?}");
         let shown = press_and_rest(&mut tab, "Try again");
         assert!(has(&shown, say::NOT_OUT) && has(&shown, say::LEFT_IN), "{shown:?}");
-        assert_eq!(tab.posts(), [add_path(false), add_path(true), add_path(false)]);
+        assert_eq!(tab.posts(), [add_path(1, false), add_path(2, true), add_path(3, false)]);
         let shown = press_and_rest(&mut tab, "Try again");
         assert!(has(&shown, say::NOT_OUT) && has(&shown, say::CLOSE), "{shown:?}");
         let shown = press_and_rest(&mut tab, "Try again");
@@ -1288,7 +1309,7 @@ mod tests {
             sent.borrow().len() == 2
         });
         sent.borrow_mut().sort();
-        assert_eq!(*sent.borrow(), [add_path(false), "/api/gta5/cancel?set=s%201".to_string()]);
+        assert_eq!(*sent.borrow(), [add_path(1, false), "/api/gta5/cancel?set=s%201&run=1".to_string()]);
         assert!(tab.view.gta5.works());
         // only its answer ends it: the state can still be the one from before it began
         tab.fake.lock().unwrap().gta5.state = a_car();
@@ -1298,8 +1319,14 @@ mod tests {
             assert!(tab.view.gta5.works());
             std::thread::sleep(Duration::from_millis(20));
         }
+        // another one is refused while it works. That isn't said any more once it has ended
+        tab.view.take(vec!["other.zip".into()], &tab.texts);
+        let state = json!({ "at": "working", "name": "Cool Car", "i": 1, "of": 1, "step": 2 });
+        tab.view.gta5.tx.send((tab.view.gta5.run, News::State(state))).unwrap();
+        assert!(has(&tab.now(), BUSY));
         tab.hold(false);
         let shown = rest(&mut tab);
+        assert!(!has(&shown, BUSY), "{shown:?}");
         assert!(has(&shown, "Drop a GTA V mod here") && !shown.iter().any(|t| t.starts_with("Uninstalled")), "{shown:?}");
     }
 
@@ -1356,6 +1383,11 @@ mod tests {
         tab.view.take(vec![f[2].clone()], &tab.texts);
         let shown = rest(&mut tab);
         assert!(has(&shown, "This mod is made for GTA VI already. Drop its .zip to install it."), "{shown:?}");
+        // the page is open: the list, which says how it goes, is shown in its place
+        tab.posts();
+        assert!(tab.view.gta5.open && !tab.view.take(vec![f[0].clone()], &tab.texts) && !tab.view.gta5.open);
+        tab.settle();
+        assert_eq!(tab.posts(), [install("ours.zip")]);
         // both at once: each goes its own way
         tab.posts();
         tab.fake.lock().unwrap().gta5.find = a_car();
@@ -1488,6 +1520,14 @@ mod tests {
         for (s, ok) in [("1 2 3", true), (" -1.5,2, 3 ", true), ("1 2", false), ("1 2 3 4", false), ("1 2 x", false), ("1 2 nan", false), ("", false)] {
             assert_eq!(is_spot(s), ok, "{s}");
         }
+        // a file with the handling of many cars is called by their number, and a mod by its own name
+        let t = Texts([(say::MANY_CARS.to_string(), "{n} Autos".to_string())].into());
+        assert_eq!(["12 cars", "Old cars", "12 cars!", "cars"].map(|s| titled(s, &t)), ["12 Autos", "Old cars", "12 cars!", "cars"]);
+        let many = json!([{ "n": 0, "kind": "handling", "title": "12 cars", "name": "handling", "secs": 10 }]);
+        let i = Item::read(&many[0]);
+        assert_eq!(i.heading(&t), "It's a handling file: 12 Autos");
+        let g = Gta5View { items: vec![i], ..Default::default() };
+        assert_eq!(g.titles(&t), "12 Autos");
         let secs = |secs| Item { secs, ..Default::default() }.about(&Texts::default());
         assert_eq!([0, 18, 49, 50, 61].map(secs), ["Takes about 10 seconds.", "Takes about 20 seconds.", "Takes about 50 seconds.", "Takes about 1 min.", "Takes about 2 min."]);
         // no color chosen: the one of the game's car

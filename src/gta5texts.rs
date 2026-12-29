@@ -33,7 +33,7 @@ pub const BUSY: &str = "The installed mods are being changed right now. Wait unt
 pub const PLACE: &str = "an open lawn";
 pub const MAN: &str = "a man";
 pub const WOMAN: &str = "a woman";
-/// The title of a file with the handling of many cars. Not in `all`: a mod can be called "Old cars".
+/// The title of a file with the handling of many cars. It has a translation, but isn't in `all`: a mod can be called "Old cars".
 pub const MANY_CARS: &str = "{n} cars";
 pub const TRUCK: &str = "Boats, planes, trucks and trailers can't be converted yet.";
 pub const REPLACES_CAR: &str = "It only has parts of a GTA V car, not a whole car.";
@@ -74,7 +74,6 @@ pub const PARTS_OF: &str = "The wheels, sound and tuning parts are those of the 
 pub const DRIVES_LIKE: &str = "It drives like the {car}. A handling file in the mod isn't used.";
 pub const SIZE: &str = "Its body is {n}% of its own size, so that its wheels fit the {car}'s.";
 pub const HOLES: &str = "Its body has more triangles than fit. {n}% of them are left out, so it can have holes.";
-// these two can still change, so they have no translation yet
 pub const LAMPS: &str = "The tail lamps stay dark or glow weakly at night.";
 pub const REAR_DOORS: &str = "The rear doors of a 4-door car don't open.";
 
@@ -131,6 +130,8 @@ pub fn all() -> impl Iterator<Item = &'static str> {
         DRIVES_LIKE,
         SIZE,
         HOLES,
+        LAMPS,
+        REAR_DOORS,
     ]
     .into_iter()
     .chain(PED)
@@ -198,6 +199,10 @@ mod tests {
             let first = all().find_map(|t| Some((t, values(t, &said)?)));
             assert_eq!(first, Some((text, with)));
         }
+        // every sentence of this file is one of them
+        let own = include_str!("gta5texts.rs").lines().filter_map(|l| l.strip_prefix("pub const ")?.split_once(": &str = \"")?.1.strip_suffix("\";"));
+        let left: Vec<&str> = own.filter(|t| !all().any(|a| a == *t)).collect();
+        assert_eq!(left, [MANY_CARS]);
         assert_eq!(all().find(|t| values(t, "Something else.").is_some()), None);
         assert_eq!(values(MAP_IN, "You have a converted map in already: a. Only one fits. b. Only one fits."), Some(vec![("name", "a. Only one fits. b")]));
     }
