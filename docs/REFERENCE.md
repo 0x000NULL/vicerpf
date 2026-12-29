@@ -1649,6 +1649,20 @@ they stayed stock: speed cap, turn cap, upshift, gears, first gear, grip and whe
 brake bias and three suspension values are converted too, but were not read back in the game. The banshee is the only
 car that was looked at in the game. A whole file, and a guess, were only checked in the packed file.
 
+Driven under larp (2026-12-29), on the banshee, with one converted file and without it. The file had less brake force, a
+smaller steering lock and a higher `fInitialDriveMaxFlatVel` than the game's own values. All three changes went the way the
+file says, and the buffalo, which the file does not change, drove the same both times:
+
+| | Game's own values | With the file |
+|---|---|---|
+| Full stop from about 12 m/s | 3.9 to 4.3 m | 27.4 to 28.4 m |
+| Full left turn at 11.5 to 12.7 m/s, median of six | 5.6 degrees per metre | 2.6 degrees per metre |
+| Top speed the game estimates | 66.9 m/s | 86.7 m/s |
+
+This is one file on one car. It shows which way the car changes, not that the size is right: the stop got longer and the top
+speed went up less than we had calculated, and we do not know why. It also does not show which value made the car turn
+wider. Nothing was compared with how the car drives in GTA V, and the grip curve isn't converted, so expect a difference.
+
 ```
 vicerpf gta5 handling handling.meta --game <game folder> -o mymod
 vicerpf mod check <game folder> mymod
