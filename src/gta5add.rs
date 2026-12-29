@@ -8,6 +8,7 @@
 use super::*;
 use crate::carbody::Came;
 use crate::gta5mod::{self, Found, From as Source, Item};
+use crate::gta5texts::{self as say, fill};
 use crate::mapmod::{self, Lacks};
 use crate::unpack::{self, Unpacked};
 use crate::{addon, carbody, gta5, handling, newcar, newped, ydd};
@@ -19,13 +20,6 @@ use vicerpf_core::names::Names;
 /// The converted map's pack in the mods folder. There is room for one.
 const PACK: &str = crate::mapmod::IN_MODS;
 const PEDS: &str = "gta5_peds";
-const GENERIC: &str = "Something went wrong, and nothing was changed.";
-const LOADER: &str = "The mod loader couldn't be downloaded. Check your internet, then press Try again.";
-const CLOSE: &str = "Close the game, then press Try again.";
-const NAMES: &str = "The names of the game's files aren't ready yet. They are made once, in the background.";
-const LEFT_IN: &str = "Something went wrong. Look at Changes to see what is installed.";
-const NOT_OUT: &str = "It was not taken out.";
-const OLD_MAP: &str = "Your old map isn't back yet.";
 const GB: u64 = 1 << 30;
 
 fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -174,16 +168,16 @@ fn said(e: &anyhow::Error) -> Value {
     let (title, why, details, replace) = if let Some(f) = e.downcast_ref::<Fail>() {
         (f.title, f.why.clone(), f.details.clone(), f.replace)
     } else if crate::held(e) {
-        (None, CLOSE.to_string(), all(), false)
+        (None, say::CLOSE.to_string(), all(), false)
     } else if let Some(r) = e.downcast_ref::<Refused>() {
         (None, r.0.clone(), None, false)
     } else if e.is::<mapmod::OnlyStock>() {
-        (None, crate::gta5mod::MOVES.to_string(), all(), false)
+        (None, say::MOVES.to_string(), all(), false)
     } else if e.is::<crate::groundcut::TooLarge>() {
         // the details name an option of the command, which the window doesn't have
-        (None, "This map is too large, so it can't be added.".to_string(), None, false)
+        (None, say::TOO_LARGE.to_string(), None, false)
     } else {
-        (None, GENERIC.to_string(), all(), false)
+        (None, say::GENERIC.to_string(), all(), false)
     };
     json!({ "at": "failed", "title": title, "why": why, "details": details, "replace": replace, "undo": false })
 }
@@ -198,7 +192,7 @@ impl Drop for Busy<'_> {
 
 impl Set {
     fn take(&self) -> Result<Busy<'_>> {
-        ensure!(!self.busy.swap(true, Ordering::SeqCst), Refused(BUSY.into()));
+        ensure!(!self.busy.swap(true, Ordering::SeqCst), Refused(say::BUSY.into()));
         Ok(Busy(self))
     }
 
@@ -224,7 +218,7 @@ impl Set {
         })?;
         let mut spare = held(&self.spare);
         let at = spare.get_or_insert_with(|| keep(&dir, held(&self.downloads).as_deref(), name.as_deref().unwrap_or("v.rpf")).unwrap_or(dir));
-        Some(Fail { title: Some(OLD_MAP), why: format!("Press Try again to put it back. There's a copy in {}.", at.display()), ..Fail::default() })
+        Some(Fail { title: Some(say::OLD_MAP), why: fill(say::COPY_IN, &[("folder", &at.display().to_string())]), ..Fail::default() })
     }
 
     fn cancelled(&self) -> Result<()> {
@@ -256,7 +250,7 @@ fn closed(root: &Path) -> Result<()> {
     if std::fs::metadata(&dll).map_or(true, |m| m.permissions().readonly()) {
         return Ok(());
     }
-    std::fs::OpenOptions::new().write(true).open(&dll).map(drop).map_err(|e| fail(CLOSE, Some(format!("{}: {e}", dll.display()))))
+    std::fs::OpenOptions::new().write(true).open(&dll).map(drop).map_err(|e| fail(say::CLOSE, Some(format!("{}: {e}", dll.display()))))
 }
 
 /// The free space where `p` is or will be.
@@ -286,7 +280,7 @@ fn drive(p: &Path) -> String {
 
 /// Why there is no room for `need` GB on the drive `on`, which has `have` bytes free.
 fn no_room(on: &str, need: u64, have: Option<u64>) -> Option<String> {
-    have.filter(|h| *h < need * GB).map(|h| format!("Drive {on} needs {need} GB free, it has {}.", if h < GB { "less than 1 GB".into() } else { format!("{} GB", h / GB) }))
+    have.filter(|h| *h < need * GB).map(|h| fill(if h < GB { say::LITTLE_ROOM } else { say::ROOM }, &[("drive", on), ("need", &need.to_string()), ("have", &(h / GB).to_string())]))
 }
 
 fn room_for(root: &Path, wants: &[Want]) -> Result<()> {
@@ -352,17 +346,19 @@ fn is_map(m: &Value) -> bool {
 /// What was chosen on the page for `item`. What isn't a value it can have is the one the finder gave.
 fn want(item: &Item, a: &Value) -> Result<Want> {
     let vehicle = matches!(item.from, Source::Vehicle { .. });
+    // an empty one is chosen too: the car keeps the color it has in the game
+    let own = a["colour"].as_str().is_some_and(|c| c.trim().is_empty());
     let text = |k: &str| a[k].as_str().map(str::trim).filter(|t| !t.is_empty());
     let number = |v: &Value| v.as_f64().or_else(|| v.as_str()?.trim().parse().ok()).filter(|n| n.is_finite()).map(|n| n as f32);
-    let name = text("name").map(|n| gta5mod::plain(n, if vehicle { 15 } else { 24 })).filter(|n| !n.is_empty() && (!vehicle || newcar::check_name(n).is_ok()));
+    let name = text("name").map(|n| say::plain(n, item.most())).filter(|n| !n.is_empty() && (!vehicle || newcar::check_name(n).is_ok()));
     let base = text("base").filter(|b| matches!(item.from, Source::Handling { .. }) || item.bases.contains(b));
     let spot: Vec<f32> = text("at").unwrap_or(gta5mod::PLACE_AT).split(|c: char| c.is_whitespace() || c == ',').filter(|t| !t.is_empty()).map(|t| t.parse().unwrap_or(f32::NAN)).collect();
-    let at = <[f32; 3]>::try_from(spot).ok().filter(|p| p.iter().all(|v| v.is_finite())).ok_or_else(|| fail("The spot needs three numbers: x y z.", None))?;
+    let at = <[f32; 3]>::try_from(spot).ok().filter(|p| p.iter().all(|v| v.is_finite())).ok_or_else(|| fail(say::SPOT, None))?;
     Ok(Want {
         name: name.unwrap_or_else(|| item.name.clone()),
         shown: text("shown").map_or_else(|| item.shown.clone(), |s| s.chars().take(60).collect()),
         base: base.map_or_else(|| item.base.clone(), String::from),
-        colour: text("colour").or(item.colour).and_then(|c| addon::colour(c).ok()),
+        colour: text("colour").or(item.colour.filter(|_| !own)).and_then(|c| addon::colour(c).ok()),
         turn: number(&a["turn"]).unwrap_or(0.0),
         lamps: a["lamps"].as_bool().unwrap_or(true),
         keep: a["keep"].as_bool().unwrap_or(false),
@@ -374,43 +370,39 @@ fn want(item: &Item, a: &Value) -> Result<Want> {
 /// What is known not to be as in GTA V, for the page's last screen. `came` is how a car's body came over, `lacks`
 /// what a map has too little of.
 fn differs(w: &Want, came: Option<Came>, lacks: Lacks) -> Vec<String> {
-    let say = |all: &[&str]| all.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let own = |all: &[&str]| all.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let percent = |part: f64| format!("{:.0}", part * 100.0);
     match w.item.kind {
-        "ped" => say(&["No hats or glasses.", "One set of clothes, and it can't be changed.", "The voice and behavior are those of the GTA VI ped.", "Hair can look rough or have small gaps.", "After a game update you have to add it again."]),
+        "ped" => own(&say::PED),
         "map" => {
-            let mut out = say(&[
-                "Glass, leaves, railings and other see-through parts are left out, so windows are open holes.",
-                "Doors don't open, and there is no sound or water.",
-                "Things from GTA V itself that the mod only points to are missing.",
-            ]);
-            if let Some(m) = lacks.unseen {
-                out.push(format!("You can walk on about {:.0} square metres of this map where nothing is drawn, so buildings can seem to float above GTA VI's ground there. It's most likely with a mod that only changes the buildings.", (m / 10.0).round() * 10.0));
-            }
-            if let Some(m) = lacks.plain {
-                out.push(format!("About {:.0} square metres of this map's ground are plain grey, because the mod doesn't bring how it looks. It's most likely with a mod that only changes the buildings.", (m / 10.0).round() * 10.0));
-            }
+            let about = |text, m: f32| fill(text, &[("n", &format!("{:.0}", (m / 10.0).round() * 10.0))]);
+            let mut out = own(&say::MAP);
+            out.extend(lacks.unseen.map(|m| about(say::MAP_UNSEEN, m)));
+            out.extend(lacks.plain.map(|m| about(say::MAP_PLAIN, m)));
             if lacks.lost {
-                out.push("This map has collision that vicerpf couldn't place, so you may fall through a floor or walk through a wall.".into());
+                out.push(say::MAP_LOST.into());
             }
             out
         }
-        "handling" => say(&["Grip isn't carried over in full."]),
+        "handling" => own(&[say::GRIP]),
         kind => {
-            let mut out = say(&["The mod's own textures, badges and liveries don't come along. The car gets one plain color."]);
-            out.push(format!("The wheels, sound and tuning parts are those of the {}.", w.base));
+            let car = ("car", w.base.as_str());
+            let mut out = vec![say::PLAIN_COLOR.into(), fill(say::PARTS_OF, &[car])];
             if matches!(w.item.from, Source::Vehicle { meta: None, .. }) {
-                out.push(format!("It drives like the {}. A handling file in the mod isn't used.", w.base));
+                out.push(fill(say::DRIVES_LIKE, &[car]));
             }
             // a little is hard to see
             if let Some(c) = came.filter(|c| (c.size - 1.0).abs() > 0.15) {
-                out.push(format!("Its body is {:.0}% of its own size, so that its wheels fit the {}'s.", c.size * 100.0, w.base));
+                out.push(fill(say::SIZE, &[("n", &percent(c.size)), car]));
             }
             if let Some(c) = came.filter(|c| c.lost >= 0.01) {
-                out.push(format!("Its body has more triangles than fit. {:.0}% of them are left out, so it can have holes.", c.lost * 100.0));
+                out.push(fill(say::HOLES, &[("n", &percent(c.lost))]));
             }
-            out.push("The tail lamps stay dark or glow weakly at night.".into());
-            if kind != "bike" && w.base != carbody::FOUR_DOORS {
-                out.push("The rear doors of a 4-door car don't open.".into());
+            if kind != "bike" {
+                out.push(say::LAMPS.into());
+                if w.base != carbody::FOUR_DOORS {
+                    out.push(say::REAR_DOORS.into());
+                }
             }
             out
         }
@@ -510,7 +502,7 @@ fn make(ctx: &Ctx, game: &Path, dir: &Path, root: &Path, w: &Want, peds: &Path) 
             // GTA V's ground under the map would lie over the whole place
             let far = refuse.iter().find(|r| r.why == mapmod::Why::TooFar);
             if let Some(r) = far.or(refuse.first()) {
-                let why = if far.is_some() { "This map's ground or walls reach far past its models, so it can't be added." } else { "You could fall through this map, so it can't be added." };
+                let why = if far.is_some() { say::GROUND_FAR } else { say::FALL_THROUGH };
                 return Err(fail(why, Some(r.text.clone())));
             }
             Ok(Made { package: out.join("package"), pack: Some(out.join("own").join(PACK)), dir: out, name: w.name.clone(), came: None, go, lacks, _gone: None })
@@ -528,7 +520,7 @@ fn make(ctx: &Ctx, game: &Path, dir: &Path, root: &Path, w: &Want, peds: &Path) 
             if kept.exists() {
                 copy_dir(&kept, &copy)?;
             }
-            let to = if w.base == "a woman" { "a_f_y_aa_genpop_casual_mixed_mid_00" } else { "cs_ricardo_diaz" };
+            let to = if w.base == say::WOMAN { "a_f_y_aa_genpop_casual_mixed_mid_00" } else { "cs_ricardo_diaz" };
             ydd::addon(ctx, &ydd::Addon { install: None, ped: &dir.join("in"), pick: Some(at), all: false, to: Some(to), name: Some(&w.name), wear: &[], yft: None, ytd: None, game, out: &copy })?;
             Ok(Made { package: copy.join("package"), dir: copy, pack: None, name: w.name.clone(), came: None, go: None, lacks: Lacks::default(), _gone: Some(gone) })
         }
@@ -574,7 +566,7 @@ impl App<'_> {
     /// A new set in the place of the last one, whose files go.
     pub(super) fn g5_new(&self) -> Result<Value> {
         let mut now = held(&self.gta5.now);
-        ensure!(!now.as_ref().is_some_and(|s| s.busy.load(Ordering::SeqCst)), Refused(BUSY.into()));
+        ensure!(!now.as_ref().is_some_and(|s| s.busy.load(Ordering::SeqCst)), Refused(say::BUSY.into()));
         let dir = vicerpf_core::temp::folder("window")?.keep();
         let id = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
         *now = Some(Arc::new(Set { state: Mutex::new(json!({ "at": "reading", "set": id })), items: Mutex::default(), busy: AtomicBool::new(false), stop: AtomicBool::new(false), added: Mutex::default(), downloads: Mutex::default(), spare: Mutex::default(), id: id.clone(), dir }));
@@ -610,7 +602,7 @@ impl App<'_> {
             let room = |bytes: u64| no_room(&drive(&dir), bytes.div_ceil(GB) + 1, free_space(&dir));
             // the folder is not there when nothing was sent
             Ok(match dir.is_dir().then(|| unpack::all(&dir, &set.dir.join("unpack"), &room)).transpose()? {
-                Some(Unpacked::Unsafe) => Found::No(gta5mod::DAMAGED.into()),
+                Some(Unpacked::Unsafe) => Found::No(say::DAMAGED.into()),
                 Some(Unpacked::NoRoom(why)) => Found::No(why),
                 Some(Unpacked::Fine) | None => gta5mod::find(&dir)?,
             })
@@ -680,7 +672,7 @@ impl App<'_> {
         let root = self.same_mods_root(shown)?;
         closed(&root)?;
         let maps = wants.iter().filter(|w| w.item.kind == "map").count();
-        ensure!(maps < 2, Fail { why: "Only one map fits. Untick the others.".into(), ..Fail::default() });
+        ensure!(maps < 2, Fail { why: say::ONE_MAP.into(), ..Fail::default() });
         if maps == 1 && !replace {
             if let Some(name) = in_the_way(&root)? {
                 return Err(one_map(&name));
@@ -713,7 +705,7 @@ impl App<'_> {
             let vehicle = matches!(w.item.from, Source::Vehicle { .. });
             let asked = std::mem::take(&mut w.name);
             for _ in 0..10 {
-                let name = gta5mod::free(&asked, if vehicle { 15 } else { 24 }, &mut taken);
+                let name = gta5mod::free(&asked, w.item.most(), &mut taken);
                 if !vehicle || !(tools.cars)(ctx, &name)? {
                     w.name = name;
                     break;
@@ -737,7 +729,7 @@ impl App<'_> {
         if let Err(e) = done {
             if let Err(also) = safe(|| self.g5_back(ctx, set)) {
                 let both = format!("{}\nTaking it out again: {}", crate::explain(&e), crate::explain(&also));
-                let left = set.old_map().unwrap_or_else(|| Fail { why: LEFT_IN.into(), ..Fail::default() });
+                let left = set.old_map().unwrap_or_else(|| Fail { why: say::LEFT_IN.into(), ..Fail::default() });
                 return Err(Fail { details: Some(crate::no_temp(both)), ..left }.into());
             }
             return Err(e);
@@ -763,7 +755,7 @@ impl App<'_> {
             }
             anyhow::Ok(())
         };
-        put().map_err(|e| if crate::held(&e) || e.is::<Refused>() { e } else { fail(LOADER, Some(crate::explain(&e))) })
+        put().map_err(|e| if crate::held(&e) || e.is::<Refused>() { e } else { fail(say::LOADER, Some(crate::explain(&e))) })
     }
 
     /// The game with the names of its files, when the window opened without them. The list is made if there is none.
@@ -774,7 +766,7 @@ impl App<'_> {
         let load = || Names::load(self.names.clone().or_else(Names::default_path));
         let mut names = load()?;
         if names.len() == 0 {
-            on(Some(NAMES))?;
+            on(Some(say::NAMES))?;
             // the window's own start of it counts too
             let running = || held(&self.jobs).iter().find(|j| crate::gui::names_job(&j.kind) && j.running()).cloned();
             let (job, mine) = match self.start_job("names-build-quick", None, None) {
@@ -785,7 +777,7 @@ impl App<'_> {
             let there = || self.list_path().and_then(|p| Names::stamp(&p)).is_some_and(|s| s.0 > 0);
             while job.running() && !there() {
                 std::thread::sleep(Duration::from_millis(400));
-                let far = held(&job.log).iter().skip(1).last().map_or_else(|| NAMES.to_string(), |l| format!("{NAMES} {l}"));
+                let far = held(&job.log).iter().skip(1).last().map_or_else(|| say::NAMES.to_string(), |l| fill(say::NAMES_AT, &[("line", l)]));
                 if let Err(e) = on(Some(&far)) {
                     if mine {
                         job.stop();
@@ -807,13 +799,13 @@ impl App<'_> {
         step.on(2, None)?;
         let (_, report) = modpack::check_report(ctx, &self.game, &made.package, Some(root))?;
         if !report.errors.is_empty() {
-            return Err(fail(GENERIC, Some(crate::no_temp(report.errors.join("\n")))));
+            return Err(fail(say::GENERIC, Some(crate::no_temp(report.errors.join("\n")))));
         }
         step.on(3, None)?;
         let _held = held(&self.install);
         self.not_closing()?;
         self.launcher_known()?;
-        ensure!(self.same_mods_root(shown)? == root, Refused("The launcher was changed. Press Try again.".into()));
+        ensure!(self.same_mods_root(shown)? == root, Refused(say::LAUNCHER_CHANGED.into()));
         closed(root)?;
         let mut dir = made.dir.clone();
         let put = |a| held(&step.set.added).push((root.to_path_buf(), a));
@@ -958,9 +950,9 @@ impl App<'_> {
             Ok(()) => start(),
             Err(e) => {
                 let mut v = said(&e);
-                v["title"] = json!(NOT_OUT);
-                if v["why"] == GENERIC {
-                    v["why"] = json!(LEFT_IN);
+                v["title"] = json!(say::NOT_OUT);
+                if v["why"] == say::GENERIC {
+                    v["why"] = json!(say::LEFT_IN);
                 }
                 if let Some(f) = set.old_map() {
                     (v["title"], v["why"]) = (json!(f.title), json!(f.why));
@@ -991,7 +983,7 @@ fn in_the_way(root: &Path) -> Result<Option<String>> {
 }
 
 fn one_map(name: &str) -> anyhow::Error {
-    Fail { why: format!("You have a converted map in already: {name}. Only one fits."), replace: true, ..Fail::default() }.into()
+    Fail { why: fill(say::MAP_IN, &[("name", name)]), replace: true, ..Fail::default() }.into()
 }
 
 #[cfg(test)]
@@ -1215,7 +1207,7 @@ mod tests {
         ];
         for (what, make) in fails {
             let v = add(&app, &f, &id, false, json!([{ "n": 0 }]), make);
-            assert_eq!((&v["at"], &v["why"], &v["undo"], &v["replace"]), (&json!("failed"), &json!(GENERIC), &json!(false), &json!(false)), "{what}: {v}");
+            assert_eq!((&v["at"], &v["why"], &v["undo"], &v["replace"]), (&json!("failed"), &json!(say::GENERIC), &json!(false), &json!(false)), "{what}: {v}");
             assert!(v["details"].as_str().unwrap().contains(what), "{what}: {v}");
             if f.root.join("rpf/b.rpf").exists() {
                 unblock(&f);
@@ -1272,8 +1264,8 @@ mod tests {
     /// A map.zip gives the mod the name "map", and what is made of it goes to the folder with that name.
     #[test]
     fn no_name_is_the_folder_of_a_maps_files() {
-        assert_eq!(gta5mod::plain("map.zip", 24), "map");
-        assert_ne!(gta5mod::plain(MAP_FILES, 24), MAP_FILES);
+        assert_eq!(say::plain("map.zip", 24), "map");
+        assert_ne!(say::plain(MAP_FILES, 24), MAP_FILES);
     }
 
     /// There is room for one map. Another one takes its place only when asked to, and Undo brings the first one back.
@@ -1322,8 +1314,8 @@ mod tests {
         // this one has ground that shows nothing ground that is plain and collision that is left out, which are three lines more
         let more = v["added"][0]["differs"].as_array().unwrap();
         assert_eq!((&more[..usual.len()], more.len()), (&usual[..], usual.len() + 3));
-        assert_eq!(more[usual.len()], "You can walk on about 2340 square metres of this map where nothing is drawn, so buildings can seem to float above GTA VI's ground there. It's most likely with a mod that only changes the buildings.");
-        assert_eq!(more[usual.len() + 1], "About 1260 square metres of this map's ground are plain grey, because the mod doesn't bring how it looks. It's most likely with a mod that only changes the buildings.");
+        assert_eq!(more[usual.len()], "You can walk on about 2340 square meters of this map where nothing is drawn, so buildings can seem to float above GTA VI's ground there. It's most likely with a mod that only changes the buildings.");
+        assert_eq!(more[usual.len() + 1], "About 1260 square meters of this map's ground are plain gray, because the mod doesn't bring how it looks. It's most likely with a mod that only changes the buildings.");
         assert_eq!(more[usual.len() + 2], "This map has collision that vicerpf couldn't place, so you may fall through a floor or walk through a wall.");
         app.g5_undo(&id).unwrap();
         assert_eq!(snapshot(&f.root), one);
@@ -1366,13 +1358,13 @@ mod tests {
         let v = add(&app, &f, &id, true, next.clone(), &blocked);
         let copy = f.dir.join("big_hall for GTA VI");
         let says = json!(format!("Press Try again to put it back. There's a copy in {}.", copy.display()));
-        assert_eq!((&v["at"], &v["title"], &v["why"], &v["undo"], &v["replace"]), (&json!("failed"), &json!(OLD_MAP), &says, &json!(true), &json!(false)), "{v}");
+        assert_eq!((&v["at"], &v["title"], &v["why"], &v["undo"], &v["replace"]), (&json!("failed"), &json!(say::OLD_MAP), &says, &json!(true), &json!(false)), "{v}");
         assert_eq!(installed(&f), ["first"]);
         assert_eq!(std::fs::read_to_string(copy.join("v.rpf")).unwrap(), "the pack of big_hall");
         assert!(copy.join("package/vicerpf-mod.json").is_file());
         // still not, and there is no second copy
         let v = app.g5_undo(&id).unwrap();
-        assert_eq!((&v["at"], &v["title"], &v["why"], &v["undo"]), (&json!("failed"), &json!(OLD_MAP), &says, &json!(true)), "{v}");
+        assert_eq!((&v["at"], &v["title"], &v["why"], &v["undo"]), (&json!("failed"), &json!(say::OLD_MAP), &says, &json!(true)), "{v}");
         assert!(!f.dir.join("big_hall for GTA VI (2)").exists());
         std::fs::remove_dir(&stop).unwrap();
         assert_eq!(app.g5_undo(&id).unwrap()["at"], "start");
@@ -1468,7 +1460,7 @@ mod tests {
         // Undo makes the pack again, and this one is none: it says so, and all stays
         let (was, folder) = (snapshot(&f.root), snapshot(&kept));
         let v = app.g5_undo(&id).unwrap();
-        assert_eq!((&v["at"], &v["title"], &v["why"], &v["undo"]), (&json!("failed"), &json!(NOT_OUT), &json!(LEFT_IN), &json!(true)), "{v}");
+        assert_eq!((&v["at"], &v["title"], &v["why"], &v["undo"]), (&json!("failed"), &json!(say::NOT_OUT), &json!(say::LEFT_IN), &json!(true)), "{v}");
         assert!(snapshot(&f.root) == was && snapshot(&kept) == folder);
         let beside: Vec<_> = std::fs::read_dir(kept.parent().unwrap()).unwrap().flatten().map(|d| d.file_name()).collect();
         assert_eq!(beside, [PEDS], "nothing is left beside it");
@@ -1513,7 +1505,7 @@ mod tests {
             let id = found(&app, &cars(&["coolcar"]));
             let was = snapshot(&f.root);
             let v = press(&id, &|| bail!("no internet"));
-            assert_eq!((&v["at"], &v["why"]), (&json!("failed"), &json!(LOADER)), "{v}");
+            assert_eq!((&v["at"], &v["why"]), (&json!("failed"), &json!(say::LOADER)), "{v}");
             assert!(v["details"].as_str().unwrap().contains("no internet"));
             assert_eq!(snapshot(&f.root), was);
             assert_eq!(press(&id, &|| Ok(loader(true)))["at"], "done");
@@ -1534,13 +1526,13 @@ mod tests {
         let id = found(&app, &cars(&["coolcar"]));
         let was = snapshot(&f.root);
         let runs = hold();
-        assert_eq!(add(&app, &f, &id, false, json!([{ "n": 0 }]), &never)["why"], CLOSE);
+        assert_eq!(add(&app, &f, &id, false, json!([{ "n": 0 }]), &never)["why"], say::CLOSE);
         drop(runs);
         assert_eq!(snapshot(&f.root), was);
         assert_eq!(add(&app, &f, &id, false, json!([{ "n": 0 }]), &|d, w| a_car(d, w, HELLO))["at"], "done");
         let runs = hold();
         let v = app.g5_undo(&id).unwrap();
-        assert_eq!((&v["title"], &v["why"], &v["undo"]), (&json!(NOT_OUT), &json!(CLOSE), &json!(true)), "{v}");
+        assert_eq!((&v["title"], &v["why"], &v["undo"]), (&json!(say::NOT_OUT), &json!(say::CLOSE), &json!(true)), "{v}");
         assert_eq!(installed(&f), ["first", "coolcar"]);
         drop(runs);
         assert_eq!(app.g5_undo(&id).unwrap()["at"], "start");
@@ -1607,7 +1599,7 @@ mod tests {
         assert_eq!(add(&app, &f, &id, false, json!([{ "n": 0 }]), &|d, w| a_car(d, w, HELLO))["at"], "done");
         let bad = crate::unpack::tests::a_7z(&[("../x.txt", b'0', b"x")]).unwrap();
         let v = dropped(&app, &vec![("a.7z", bad)]).1;
-        assert_eq!((&v["at"], &v["why"]), (&json!("no"), &json!(gta5mod::DAMAGED)));
+        assert_eq!((&v["at"], &v["why"]), (&json!("no"), &json!(say::DAMAGED)));
         end(app, &f);
     }
 
@@ -1636,6 +1628,12 @@ mod tests {
             differs(&want(&car, &json!({ "base": base })).unwrap(), None, Lacks::default()).iter().any(|l| l == "The rear doors of a 4-door car don't open.")
         };
         assert_eq!(["banshee", "feroci", "boxville"].map(shut), [true, false, true]);
+        // a bike has no rear doors, and its lamps aren't talked about
+        let mut bike = item(Source::Vehicle { meta: None, handling: None, yft: String::new(), hi: None, model: "bike".into() });
+        assert!(whole.iter().any(|l| l == say::LAMPS));
+        bike.kind = "bike";
+        let bike = differs(&want(&bike, &json!({})).unwrap(), None, Lacks::default());
+        assert_eq!(bike, [say::PLAIN_COLOR, "The wheels, sound and tuning parts are those of the banshee.", "It drives like the banshee. A handling file in the mod isn't used."]);
     }
 
     #[test]
@@ -1644,6 +1642,11 @@ mod tests {
         let w = want(&car, &json!({})).unwrap();
         assert_eq!((w.name.as_str(), w.shown.as_str(), w.base.as_str(), w.turn, w.lamps, w.keep, w.at), ("cool", "Cool", "banshee", 0.0, true, false, [-2426.2, -5771.2, 3.12]));
         assert!(w.colour.is_some());
+        // no color at all is the one the car has in the game
+        for none in ["", " "] {
+            assert_eq!(want(&car, &json!({ "colour": none })).unwrap().colour, None);
+        }
+        assert_eq!(want(&car, &json!({ "colour": "#010203" })).unwrap().colour, addon::colour("#010203").ok());
         let w = want(&car, &json!({ "name": "  A Very Long Name Of A Car ", "base": "stanier", "colour": "zz", "turn": "90", "lamps": false, "keep": true, "at": "1,2  -3.5" })).unwrap();
         assert!(w.name.len() <= 15 && w.name.starts_with("a_very"), "{}", w.name);
         assert_eq!((w.base.as_str(), w.colour, w.turn, w.lamps, w.keep, w.at), ("banshee", None, 90.0, false, true, [1.0, 2.0, -3.5]));
@@ -1652,6 +1655,19 @@ mod tests {
             assert_eq!(want(&car, &json!({ "at": at })).map(drop).unwrap_err().to_string(), "The spot needs three numbers: x y z.");
         }
         assert_eq!(want(&item(Source::Ped { at: String::new() }), &json!({ "base": "a woman" })).unwrap().base, "a woman");
+    }
+
+    /// What is said in this file and in `gta5mod` comes from `gta5texts`, or the app couldn't say it in another language.
+    #[test]
+    fn every_sentence_is_in_the_list_of_texts() {
+        for (file, code) in [("gta5add.rs", include_str!("gta5add.rs")), ("gta5mod.rs", include_str!("gta5mod.rs"))] {
+            let code = code.replace("\r\n", "\n");
+            let (code, _) = code.split_once("mod tests {").unwrap();
+            // what a mod's own files say, and what is written into a package
+            let ours = ["Adds the map ", "The handling of {}, from a GTA V mod"];
+            let found: Vec<&str> = code.lines().filter(|l| !l.trim_start().starts_with("//")).flat_map(|l| l.split('"').skip(1).step_by(2)).filter(|t| t.starts_with(|c: char| c.is_ascii_uppercase()) && t.contains(' ') && !ours.contains(t)).collect();
+            assert!(found.is_empty(), "{file}: {found:?}");
+        }
     }
 
     #[test]
@@ -1664,12 +1680,12 @@ mod tests {
         assert_eq!(said(&Cancelled.into()), start());
         assert_eq!(said(&anyhow::Error::from(Refused("no".into())).context("more"))["why"], "no");
         // a map that only moves GTA V's own objects says so
-        assert_eq!(said(&mapmod::only_stock().context("more"))["why"], crate::gta5mod::MOVES);
+        assert_eq!(said(&mapmod::only_stock().context("more"))["why"], say::MOVES);
         // and so does one over a limit, without the command's options
         let v = said(&anyhow::Error::from(crate::groundcut::large()).context("--whole-ground"));
         assert_eq!((&v["why"], &v["details"]), (&json!("This map is too large, so it can't be added."), &Value::Null));
         let v = said(&anyhow::anyhow!("deep").context("top"));
-        assert_eq!((&v["why"], &v["replace"]), (&json!(GENERIC), &json!(false)));
+        assert_eq!((&v["why"], &v["replace"]), (&json!(say::GENERIC), &json!(false)));
         assert!(v["details"].as_str().unwrap().contains("deep"));
         assert_eq!(said(&one_map("x"))["replace"], true);
     }

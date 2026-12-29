@@ -38,6 +38,7 @@
 //! to a temporary file as it arrives.
 
 use crate::dav::{pct_decode, Node, Tree};
+use crate::gta5texts::BUSY;
 use crate::{awc, convert, launcher::Launcher, map, mods, modpack, search, texttable, texture, ttpf, unconvert, Ctx};
 use anyhow::{bail, ensure, Context, Result};
 use vicerpf_core::names::Names;
@@ -1462,9 +1463,6 @@ fn spool(r: &mut impl Read, len: u64, to: Result<PathBuf>) -> Result<PathBuf> {
     }
     out.map(|(_, to)| to)
 }
-
-/// Why a job that changes the installed mods doesn't start while another change of them runs.
-const BUSY: &str = "The installed mods are being changed right now. Wait until that has finished, then try again.";
 
 /// The zip `name` that is `len` bytes of `r`, written into the new folder `dir` (`spool`), and what removes that folder. A name
 /// that can't be a file here is the mod name `mod install` makes of it, so the mod is called the same either way.

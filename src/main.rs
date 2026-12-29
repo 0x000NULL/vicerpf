@@ -33,6 +33,7 @@ mod handling;
 mod gta5files;
 mod gta5mod;
 mod gta5prop;
+mod gta5texts;
 mod groundcut;
 mod gui;
 mod hashtool;
