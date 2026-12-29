@@ -22,10 +22,27 @@ pub enum State {
     Unfit(String),
 }
 
+/// What the server's reader threads and the window both use.
+struct Shared {
+    state: State,
+    /// the address and the token, once it says them
+    at: Option<(String, String)>,
+    /// the last lines of its errors since it is ready: they say why it stopped
+    errors: Vec<String>,
+    /// the window closes, so the server's end is no news
+    closed: bool,
+}
+
+impl Shared {
+    fn new(state: State, at: Option<(String, String)>) -> Arc<Mutex<Shared>> {
+        Arc::new(Mutex::new(Shared { state, at, errors: Vec::new(), closed: false }))
+    }
+}
+
 pub struct Backend {
     child: Option<Child>,
     wait: Duration,
-    shared: Arc<Mutex<(State, Option<(String, String)>)>>,
+    shared: Arc<Mutex<Shared>>,
 }
 
 /// The version of the vicerpf this app is built with.
@@ -89,13 +106,13 @@ impl Backend {
     /// Starts `program` if it is of this app's version.
     fn start_own(program: &Path, game: &Path) -> Backend {
         match unfit(program) {
-            Some(why) => Backend { child: None, wait: CLOSE_WAIT, shared: Arc::new(Mutex::new((State::Unfit(why), None))) },
+            Some(why) => Backend { child: None, wait: CLOSE_WAIT, shared: Shared::new(State::Unfit(why), None) },
             None => Backend::start_with(program, game, CLOSE_WAIT),
         }
     }
 
     fn start_with(program: &Path, game: &Path, wait: Duration) -> Backend {
-        let shared = Arc::new(Mutex::new((State::Starting("starting vicerpf".into()), None)));
+        let shared = Shared::new(State::Starting("starting vicerpf".into()), None);
         let mut cmd = hidden(program);
         cmd.arg("gui").arg(game).args(["--serve", "--stop-on-stdin-close", "--ask-launcher"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         // for checks: a mods folder of its own, so building and installing touch no real one
@@ -106,24 +123,29 @@ impl Backend {
         let mut child = match child {
             Ok(c) => c,
             Err(e) => {
-                shared.lock().unwrap().0 = State::Failed(format!("{} could not be started: {e}", program.display()));
+                shared.lock().unwrap().state = State::Failed(format!("{} could not be started: {e}", program.display()));
                 return Backend { child: None, wait, shared };
             }
         };
         // what it says while it reads the archives shows in the window
-        if let Some(err) = child.stderr.take() {
+        let errors = child.stderr.take().map(|err| {
             let s = shared.clone();
             std::thread::spawn(move || {
                 for l in BufReader::new(err).lines().map_while(Result::ok) {
                     let mut g = s.lock().unwrap();
-                    match &g.0 {
-                        State::Starting(_) => g.0 = State::Starting(l),
-                        State::Failed(f) if !l.trim().is_empty() => g.0 = State::Failed(format!("{f}\n{l}")),
+                    match &g.state {
+                        State::Starting(_) => g.state = State::Starting(l),
+                        State::Ready if !l.trim().is_empty() => {
+                            g.errors.push(l);
+                            if g.errors.len() > 5 {
+                                g.errors.remove(0);
+                            }
+                        }
                         _ => {}
                     }
                 }
-            });
-        }
+            })
+        });
         let out = child.stdout.take().unwrap();
         let s = shared.clone();
         std::thread::spawn(move || {
@@ -132,19 +154,24 @@ impl Backend {
             for l in lines.by_ref().map_while(Result::ok) {
                 parse(&l, &mut url, &mut token);
                 if let (Some(u), Some(t)) = (&url, &token) {
-                    *s.lock().unwrap() = (State::Ready, Some((u.clone(), t.clone())));
+                    let mut g = s.lock().unwrap();
+                    (g.state, g.at) = (State::Ready, Some((u.clone(), t.clone())));
                     break;
                 }
             }
             // the rest of its output is not needed, but must be read so it never blocks on a full pipe
             for _ in lines {}
+            // its last errors come first
+            if let Some(e) = errors {
+                let _ = e.join();
+            }
             let mut g = s.lock().unwrap();
-            if !matches!(g.0, State::Ready) {
-                let why = match &g.0 {
+            if !g.closed {
+                let why = match &g.state {
                     State::Starting(l) => l.clone(),
-                    _ => String::new(),
+                    _ => g.errors.join("\n"),
                 };
-                g.0 = State::Failed(format!("vicerpf stopped: {why}"));
+                g.state = State::Failed(if why.is_empty() { "vicerpf stopped.".into() } else { format!("vicerpf stopped: {why}") });
             }
         });
         Backend { child: Some(child), wait, shared }
@@ -153,13 +180,13 @@ impl Backend {
     /// A server that still reads the archives and says `line`.
     #[cfg(test)]
     pub fn reading(line: &str) -> Backend {
-        Backend { child: None, wait: CLOSE_WAIT, shared: Arc::new(Mutex::new((State::Starting(line.into()), None))) }
+        Backend { child: None, wait: CLOSE_WAIT, shared: Shared::new(State::Starting(line.into()), None) }
     }
 
     /// A test's own server at `url`.
     #[cfg(test)]
     pub fn at(url: String) -> Backend {
-        Backend { child: None, wait: CLOSE_WAIT, shared: Arc::new(Mutex::new((State::Ready, Some((url, "0".into()))))) }
+        Backend { child: None, wait: CLOSE_WAIT, shared: Shared::new(State::Ready, Some((url, "0".into()))) }
     }
 
     /// Closes the server's stdin: it takes no new change, finishes the one it is making to the mods, and ends. True once it has ended.
@@ -167,17 +194,18 @@ impl Backend {
     pub fn close(&mut self) -> bool {
         self.wait = Duration::ZERO;
         let Some(c) = &mut self.child else { return true };
+        self.shared.lock().unwrap().closed = true;
         drop(c.stdin.take());
         !matches!(c.try_wait(), Ok(None))
     }
 
     pub fn state(&self) -> State {
-        self.shared.lock().unwrap().0.clone()
+        self.shared.lock().unwrap().state.clone()
     }
 
     /// A handle on the API that can be sent to a worker thread (so a slow call does not hold the window).
     pub fn api(&self) -> Result<Api, String> {
-        let (url, token) = self.shared.lock().unwrap().1.clone().ok_or("vicerpf is not ready yet")?;
+        let (url, token) = self.shared.lock().unwrap().at.clone().ok_or("vicerpf is not ready yet")?;
         Ok(Api { url, token })
     }
 
@@ -371,6 +399,56 @@ pub(crate) mod tests {
         if !p.is_file() {
             assert!(matches!(Backend::start(&std::env::temp_dir()).state(), State::Unfit(_)));
         }
+    }
+
+    /// A server that ends by itself after it was ready: the window says so with its last errors, and can open the game again. One that ends
+    /// because the window closes is no news.
+    #[test]
+    fn a_server_that_stops_later_is_told() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-app-stops-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // a server that ends once the file `go` is there; it says what is in `go`
+        let (name, text) = if cfg!(windows) {
+            ("server.bat", "@echo off\r\necho reading the archives 1>&2\r\necho vicerpf gui at http://127.0.0.1:1/ (x)\r\necho token 00\r\nfor /l %%i in (1,1,60) do if not exist \"%~2\\go\" ping -n 2 127.0.0.1 >nul\r\ntype \"%~2\\go\" 1>&2\r\n")
+        } else {
+            ("server.sh", "#!/bin/sh\necho reading the archives >&2\necho 'vicerpf gui at http://127.0.0.1:1/ (x)'\necho token 00\ni=0\nwhile [ ! -e \"$2/go\" ] && [ $i -lt 60 ]; do sleep 1; i=$((i+1)); done\ncat \"$2/go\" >&2\n")
+        };
+        let (server, go) = (dir.join(name), dir.join("go"));
+        script(&server, text);
+        let until = |what: &str, ok: &mut dyn FnMut() -> bool| {
+            let start = Instant::now();
+            while !ok() {
+                assert!(start.elapsed() < Duration::from_secs(30), "{what}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        // (what it says, its lines in the window, one that is too old for it)
+        for (says, shows, not) in [("", vec!["vicerpf stopped."], "one"), ("one\ntwo\n\n3\n4\n5\nthe last\n", vec!["vicerpf stopped", "two", "the last"], "one")] {
+            let _ = std::fs::remove_file(&go);
+            let (mut app, ctx) = (crate::App::start(None), eframe::egui::Context::default());
+            app.saved = true;
+            (app.langs, app.tab) = (vec![("en".into(), "English".into(), false)], crate::Tab::Tools);
+            app.backend = Some(Backend::start_with(&server, &dir, Duration::from_secs(60)));
+            until("the server did not start", &mut || ready(app.backend.as_ref().unwrap()));
+            std::fs::write(dir.join("new"), says).unwrap();
+            std::fs::rename(dir.join("new"), &go).unwrap();
+            let mut shown = String::new();
+            until("the window does not say that it stopped", &mut || {
+                shown = frame(&mut app, &ctx, false).0.join("|");
+                shows.iter().all(|t| shown.contains(t))
+            });
+            assert!(shown.contains("Choose the game folder") && shown.contains("Open") && !shown.contains(not), "{shown}");
+        }
+        // the window closes it
+        let _ = std::fs::remove_file(&go);
+        let mut b = Backend::start_with(&server, &dir, Duration::from_secs(60));
+        until("the server did not start", &mut || ready(&b));
+        assert!(!b.close());
+        std::fs::write(&go, "x").unwrap();
+        until("it did not end", &mut || b.close());
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(matches!(b.state(), State::Ready));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Closing the app closes the server's stdin and lets it finish: a short change before the app is gone, a long one after.
