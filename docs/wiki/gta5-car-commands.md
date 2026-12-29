@@ -422,7 +422,8 @@ It guesses when a GTA VI name begins with the whole GTA V name, if that has 7 le
 - `fInitialDriveMaxFlatVel` is the speed the game's own drivers aim for. It doesn't cap the car.
 - The car after `--to` needs handling of its own. If it has none, `mod check` says the patch finds nothing.
 - `SubHandlingData`, like how a bike leans, is not converted and not listed.
-- On the banshee, seven of the values were right in the game: `fInitialDriveMaxFlatVel`, mass, brake force, traction bias, low-speed grip, steering lock and handbrake. The other six weren't read back. A whole file is not tried in the game yet.
+- On the banshee, seven of the values were right in the game: `fInitialDriveMaxFlatVel`, mass, brake force, traction bias, low-speed grip, steering lock and handbrake. The other six weren't read back. A whole file with `--game` is not tried in the game yet.
+- One converted file was driven on the banshee under larp. It needed 27 to 28 m for a full stop from about 12 m/s, not 4 m, turned about half as sharply at the same speed, and the top speed the game estimates went from 66.9 to 86.7 m/s. Another car drove the same as before. That shows which way the values work, not that the size is right, and nothing was compared with GTA V.
 
 ### Errors
 
