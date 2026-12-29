@@ -1141,7 +1141,8 @@ use the same form. Each entry is `kind`, `key` (the id the game takes for it, in
 16 for a name64), `id` (its internal name where vicerpf knows it), `label` (the joaat of its text, 8 digits) and `name`
 (that text in English, from the `idb_*` tables of `data/lang/american_final.rpf`); a part and a paint also have
 `slot`, `models` and, for a step, `values`. Each kind comes from the file the game reads it from, so its count is the
-game's. In 1.0.2.1 it writes 63,663 entries in 17 s:
+game's. In 1.0.2.1 it writes 63,663 entries in 17 s, and as many of each kind from the PS5 build 01.002.001 (a run by
+the author of #28, not by us):
 
 - `weapon` (131), `clothing` (4,859) and `kit` (1,452): the items of those groups of the item database,
   story000.rpf's `data/itemdatabase/catalog_sp.rpf/catalog_sp.zmt` (an item is a `kEY`, its bytes low first, and a
