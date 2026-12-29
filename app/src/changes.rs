@@ -23,13 +23,61 @@ struct ModInfo {
     files: usize,
 }
 
+/// A mod of the Player tab's list: one that is off is in it too, and so is what ViceHook loads.
 #[derive(Debug, Default, PartialEq)]
-struct ModsInfo {
-    root: String,
+pub(crate) struct Listed {
+    /// archive, asi or lua
+    pub kind: String,
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub author: String,
+    pub description: String,
+    pub on: bool,
+    /// an .asi that is a menu: one of them is on at a time
+    pub menu: bool,
+    /// ViceHook left it out after a crash
+    pub aside: bool,
+}
+
+impl Listed {
+    pub fn key(&self) -> String {
+        format!("{}:{}", self.kind, self.id)
+    }
+}
+
+/// How good a piece of news is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum How {
+    Good,
+    /// it is done, and there is something to know or to do
+    Warned,
+    Bad,
+}
+
+impl How {
+    /// Good, but for what is said with it.
+    fn unless(warned: bool) -> How {
+        if warned { How::Warned } else { How::Good }
+    }
+
+    pub fn color(self) -> egui::Color32 {
+        match self {
+            How::Good => egui::Color32::from_rgb(90, 190, 110),
+            How::Warned => egui::Color32::from_rgb(230, 180, 70),
+            How::Bad => egui::Color32::from_rgb(230, 100, 90),
+        }
+    }
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct ModsInfo {
+    pub root: String,
     mods: Vec<ModInfo>,
+    pub all: Vec<Listed>,
     live: bool,
     /// an archive no installed mod uses is still there: the server's words for it and how to clear it
-    leftover: Option<String>,
+    pub leftover: Option<String>,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -50,11 +98,11 @@ struct Choice {
 
 /// The launcher the mods go to. `root` is the folder shown even when nothing is chosen.
 #[derive(Clone, Debug, Default, PartialEq)]
-struct LauncherInfo {
+pub(crate) struct LauncherInfo {
     id: String,
     name: String,
     root: String,
-    chosen: bool,
+    pub chosen: bool,
     /// set when vicerpf was started: not changed here
     fixed: bool,
     choices: Vec<Choice>,
@@ -62,7 +110,7 @@ struct LauncherInfo {
 
 /// A change of a mods folder: nothing of it is sent before a launcher is chosen.
 #[derive(Clone, Debug, PartialEq)]
-enum Act {
+pub(crate) enum Act {
     /// the build's address, without the folder
     Build(String),
     Live,
@@ -73,12 +121,22 @@ enum Act {
     Uninstall(String),
     /// the mod, its new place, and how many there are
     Order(String, usize, usize),
+    Switch { kind: String, id: String, name: String, on: bool },
 }
 
 impl Act {
     /// Whether it is about the mods in the list, so it is only meant for the folder that list is of.
     fn of_the_list(&self) -> bool {
-        matches!(self, Act::Redeploy | Act::Uninstall(_) | Act::Order(..))
+        matches!(self, Act::Redeploy | Act::Uninstall(_) | Act::Order(..) | Act::Switch { .. })
+    }
+
+    /// The mod it changes, as `Listed::key` names it, and what its line says meanwhile.
+    fn changes(&self) -> Option<(String, &'static str)> {
+        match self {
+            Act::Uninstall(name) => Some((format!("archive:{name}"), "Uninstalling...")),
+            Act::Switch { kind, id, on, .. } => Some((format!("{kind}:{id}"), if *on { "Turning it on..." } else { "Turning it off..." })),
+            _ => None,
+        }
     }
 }
 
@@ -101,8 +159,8 @@ enum At {
     Installing,
     /// it is for another game version: why, and whether to install it anyway is asked
     Asks(String),
-    /// what became of it, and whether that is all good
-    Done(String, bool),
+    /// what became of it
+    Done(String, How),
 }
 
 /// A mod's zip that was picked or dropped. It stays in the list until the next ones come, so what became of it can be read.
@@ -138,7 +196,7 @@ struct ZipTexts {
 /// Sends the zip `path` to be installed in the mods folder `root`.
 fn install_zip(api: &Api, path: &Path, root: &str, force: bool, t: &ZipTexts) -> At {
     let name = file_name(path);
-    let not = |why: &str| At::Done(t.not_installed.replace("{name}", &name).replace("{why}", why), false);
+    let not = |why: &str| At::Done(t.not_installed.replace("{name}", &name).replace("{why}", why), How::Bad);
     let (file, len) = match std::fs::File::open(path).and_then(|f| f.metadata().map(|m| (f, m.len()))) {
         Ok(f) => f,
         Err(e) => return not(&e.to_string()),
@@ -160,8 +218,8 @@ fn install_zip(api: &Api, path: &Path, root: &str, force: bool, t: &ZipTexts) ->
             if let Some(old) = old {
                 said += &format!("\n{} {old}", t.warning);
             }
-            let (said, no_notes) = with_notes(said, &v);
-            At::Done(said, no_notes && !loader && old.is_none())
+            let (said, how) = with_notes(said, &v);
+            At::Done(said, if loader || old.is_some() { How::Warned } else { how })
         }
         Ok(Sent::OtherVersion(why)) => At::Asks(why),
         Err(Some(why)) => not(&why),
@@ -181,16 +239,20 @@ fn parse_staged(v: &Value) -> Vec<String> {
 /// /api/mods: the folder, the installed mods in load order, and whether `mod live` runs.
 fn parse_mods(v: &Value) -> ModsInfo {
     let mods = v["mods"].as_array().map(|a| a.iter().map(|m| ModInfo { name: text(m, "name"), version: text(m, "version"), author: text(m, "author"), description: text(m, "description"), build: text(m, "build"), files: m["files"].as_u64().unwrap_or(0) as usize }).collect()).unwrap_or_default();
-    ModsInfo { root: text(v, "root"), mods, live: v["live"].as_bool().unwrap_or(false), leftover: v["leftover"].as_str().map(String::from) }
+    let all = v["all"].as_array().into_iter().flatten().map(|m| {
+        let is = |k: &str| m[k].as_bool().unwrap_or(false);
+        Listed { kind: text(m, "kind"), id: text(m, "id"), name: text(m, "name"), version: text(m, "version"), author: text(m, "author"), description: text(m, "description"), on: is("on"), menu: is("menu"), aside: is("aside") }
+    }).collect();
+    ModsInfo { root: text(v, "root"), mods, all, live: v["live"].as_bool().unwrap_or(false), leftover: v["leftover"].as_str().map(String::from) }
 }
 
-/// What a change was told of (`notes` of its reply), each on a line of its own after `said`; whether there was nothing. A note on
+/// What a change was told of (`notes` of its reply), each on a line of its own after `said`. A note on
 /// one of the reply's `leftovers` is left out: the list of installed mods names that archive, and only while it is there.
-fn with_notes(said: String, v: &Value) -> (String, bool) {
+fn with_notes(said: String, v: &Value) -> (String, How) {
     let strings = |k: &str| v[k].as_array().into_iter().flatten().filter_map(Value::as_str);
     let listed = |n: &str| strings("leftovers").any(|p| n.strip_prefix(p).is_some_and(|r| r.starts_with(' ')));
     let notes: Vec<&str> = strings("notes").filter(|n| !listed(n)).collect();
-    (std::iter::once(said.as_str()).chain(notes.iter().copied()).collect::<Vec<_>>().join("\n"), notes.is_empty())
+    (std::iter::once(said.as_str()).chain(notes.iter().copied()).collect::<Vec<_>>().join("\n"), How::unless(!notes.is_empty()))
 }
 
 /// /api/loader: why the loader is missing (None when it is there).
@@ -220,8 +282,8 @@ enum Msg {
     Launcher(LauncherInfo),
     /// a launcher was picked here
     Picked(LauncherInfo),
-    /// a line for the status row, and whether it is good news
-    Note(String, bool),
+    /// a line for the status row
+    Note(String, How),
     /// what became of the zip that was being installed
     Zip(At),
     /// a job was started
@@ -229,6 +291,8 @@ enum Msg {
     JobLog { id: usize, lines: Vec<String>, next: usize, running: bool, ended: Option<String> },
     /// the log of job `.0` could not be read: why
     NoLog(usize, String),
+    /// a change of this mod (`Listed::key`) is over, and the list is read again
+    Changed(String),
     /// a worker thread ended
     Done,
 }
@@ -272,19 +336,25 @@ fn job_log(api: &Api, id: usize, next: usize) -> Msg {
 
 pub struct ChangesView {
     staged: Vec<String>,
-    mods: ModsInfo,
+    pub(crate) mods: ModsInfo,
     loader: LoaderInfo,
     name: String,
     version: String,
     author: String,
     description: String,
-    note: Option<(String, bool)>,
+    pub(crate) note: Option<(String, How)>,
     job: Option<Job>,
-    busy: usize,
+    pub(crate) busy: usize,
+    /// the mods that are being changed (`Listed::key`), and what the Player tab says of each
+    pub(crate) changing: Vec<(String, &'static str)>,
+    /// the switch or button the keyboard was on when that began
+    pub(crate) focus: Option<egui::Id>,
+    /// the mod whose Uninstall was clicked once, and when
+    pub(crate) sure: Option<(String, Instant)>,
     /// the staged files removed here that Browse has not heard of
     removed: Vec<String>,
     /// None until it was read
-    launcher: Option<LauncherInfo>,
+    pub(crate) launcher: Option<LauncherInfo>,
     /// Change was clicked: the question shows although a launcher is chosen
     asking: bool,
     waiting: Option<Waiting>,
@@ -312,14 +382,14 @@ pub struct ChangesView {
 impl Default for ChangesView {
     fn default() -> Self {
         let (tx, rx) = channel();
-        ChangesView { staged: Vec::new(), mods: ModsInfo::default(), loader: LoaderInfo::default(), name: "my-mod".into(), version: String::new(), author: String::new(), description: String::new(), note: None, job: None, busy: 0, removed: Vec::new(), launcher: None, asking: false, waiting: None, show_question: false, given: Vec::new(), look: false, zips: Vec::new(), skipped: Vec::new(), show_zip: false, pick_zips: Box::new(|| rfd::FileDialog::new().add_filter("zip", &["zip"]).pick_files().unwrap_or_default()), pick_folder: Box::new(|title| rfd::FileDialog::new().set_title(title).pick_folder()), last_ui: None, tx, rx }
+        ChangesView { staged: Vec::new(), mods: ModsInfo::default(), loader: LoaderInfo::default(), name: "my-mod".into(), version: String::new(), author: String::new(), description: String::new(), note: None, job: None, busy: 0, changing: Vec::new(), focus: None, sure: None, removed: Vec::new(), launcher: None, asking: false, waiting: None, show_question: false, given: Vec::new(), look: false, zips: Vec::new(), skipped: Vec::new(), show_zip: false, pick_zips: Box::new(|| rfd::FileDialog::new().add_filter("zip", &["zip"]).pick_files().unwrap_or_default()), pick_folder: Box::new(|title| rfd::FileDialog::new().set_title(title).pick_folder()), last_ui: None, tx, rx }
     }
 }
 
 fn get(api: &Api, path: &str, tx: &Sender<Msg>, f: impl FnOnce(Value) -> Msg) {
     match api.json(path) {
         Ok(v) => drop(tx.send(f(v))),
-        Err(e) => drop(tx.send(Msg::Note(e, false))),
+        Err(e) => drop(tx.send(Msg::Note(e, How::Bad))),
     }
 }
 
@@ -332,13 +402,13 @@ fn refresh(api: &Api, tx: &Sender<Msg>) {
 }
 
 impl ChangesView {
-    /// Runs `f` on a worker thread; the buttons stay off until every one has ended.
-    fn work(&mut self, ctx: &egui::Context, b: &Backend, f: impl FnOnce(&Api, &Sender<Msg>) + Send + 'static) {
+    /// Runs `f` on a worker thread; the buttons stay off until every one has ended. Whether it could.
+    fn work(&mut self, ctx: &egui::Context, b: &Backend, f: impl FnOnce(&Api, &Sender<Msg>) + Send + 'static) -> bool {
         let api = match b.api() {
             Ok(a) => a,
             Err(e) => {
-                self.note = Some((e, false));
-                return;
+                self.note = Some((e, How::Bad));
+                return false;
             }
         };
         self.busy += 1;
@@ -348,6 +418,11 @@ impl ChangesView {
             let _ = tx.send(Msg::Done);
             ctx.request_repaint();
         });
+        true
+    }
+
+    pub(crate) fn read_again(&mut self, ctx: &egui::Context, b: &Backend) {
+        self.work(ctx, b, refresh);
     }
 
     /// `root`: the mods folder shown, for a job that changes it.
@@ -364,7 +439,7 @@ impl ChangesView {
                 refresh(api, tx);
             }
             Err(e) => {
-                let _ = tx.send(Msg::Note(e, false));
+                let _ = tx.send(Msg::Note(e, How::Bad));
                 // the launcher may have been changed somewhere else
                 refresh(api, tx);
             }
@@ -372,10 +447,10 @@ impl ChangesView {
     }
 
     /// Does `act` in the mods folder shown, or asks for the launcher first and goes on after the pick.
-    fn go(&mut self, ctx: &egui::Context, b: &Backend, t: &Texts, act: Act) {
+    pub(crate) fn go(&mut self, ctx: &egui::Context, b: &Backend, t: &Texts, act: Act) {
         match &self.launcher {
             None => {
-                self.note = Some((t.t("The launcher could not be read, so nothing was done.").to_string(), false));
+                self.note = Some((t.t("The launcher could not be read, so nothing was done.").to_string(), How::Bad));
                 self.work(ctx, b, refresh);
             }
             Some(l) if !l.chosen => {
@@ -407,31 +482,45 @@ impl ChangesView {
                     match api.post(&format!("{q}&{at}"), &[]) {
                         Ok(r) => {
                             let warn = if r["warning"].is_null() { String::new() } else { format!(" {loader_text}") };
-                            let _ = tx.send(Msg::Note(format!("{ok_text} {} - {}.{warn}", text(&r, "installed"), text(&r, "mods")), warn.is_empty()));
+                            let _ = tx.send(Msg::Note(format!("{ok_text} {} - {}.{warn}", text(&r, "installed"), text(&r, "mods")), How::unless(!warn.is_empty())));
                         }
-                        Err(e) => drop(tx.send(Msg::Note(e, false))),
+                        Err(e) => drop(tx.send(Msg::Note(e, How::Bad))),
                     }
                     refresh(api, tx);
                 });
             }
-            Act::Uninstall(_) | Act::Order(..) => {
-                let (done, bad) = (if matches!(act, Act::Uninstall(_)) { t.t("Uninstalled") } else { t.t("is now") }.to_string(), t.t("Not done:").to_string());
-                self.work(ctx, b, move |api, tx| {
+            Act::Uninstall(_) | Act::Order(..) | Act::Switch { .. } => {
+                let done = match &act {
+                    Act::Uninstall(_) => t.t("Uninstalled"),
+                    Act::Switch { on: true, .. } => t.t("{name} is on."),
+                    Act::Switch { .. } => t.t("{name} is off."),
+                    _ => t.t("is now"),
+                }.to_string();
+                let (bad, changes) = (t.t("Not done:").to_string(), act.changes());
+                let key = changes.as_ref().map(|c| c.0.clone());
+                let begun = self.work(ctx, b, move |api, tx| {
                     let (q, said) = match &act {
                         Act::Order(name, to, n) => (format!("/api/order?closed=1&name={}&to={to}&{at}", enc(name)), format!("{name} {done} {to} / {n}.")),
                         Act::Uninstall(name) => (format!("/api/uninstall?closed=1&name={}&{at}", enc(name)), format!("{done} {name}.")),
+                        Act::Switch { kind, id, name, on } => (format!("/api/switch?kind={kind}&id={}&on={}&{at}", enc(id), u8::from(*on)), done.replace("{name}", name)),
                         _ => return,
                     };
                     let note = match api.post(&q, &[]) {
                         Ok(v) => {
-                            let (said, ok) = with_notes(said, &v);
-                            Msg::Note(said, ok)
+                            let (said, how) = with_notes(said, &v);
+                            Msg::Note(said, how)
                         }
-                        Err(e) => Msg::Note(format!("{bad} {e}"), false),
+                        Err(e) => Msg::Note(format!("{bad} {e}"), How::Bad),
                     };
                     let _ = tx.send(note);
                     refresh(api, tx);
+                    if let Some(key) = key {
+                        let _ = tx.send(Msg::Changed(key));
+                    }
                 });
+                if begun {
+                    self.changing.extend(changes);
+                }
             }
             Act::Loader(file) => {
                 let (failed, copied) = (t.t("Copy failed:").to_string(), t.t("Mod loader copied.").to_string());
@@ -439,13 +528,13 @@ impl ChangesView {
                     let bytes = match &file {
                         Some(p) => match std::fs::read(p) {
                             Ok(d) => d,
-                            Err(e) => return drop(tx.send(Msg::Note(format!("{failed} {e}"), false))),
+                            Err(e) => return drop(tx.send(Msg::Note(format!("{failed} {e}"), How::Bad))),
                         },
                         None => Vec::new(),
                     };
                     match api.post(&format!("/api/loader?{at}"), &bytes) {
-                        Ok(_) => drop(tx.send(Msg::Note(copied, true))),
-                        Err(e) => drop(tx.send(Msg::Note(format!("{failed} {e}"), false))),
+                        Ok(_) => drop(tx.send(Msg::Note(copied, How::Good))),
+                        Err(e) => drop(tx.send(Msg::Note(format!("{failed} {e}"), How::Bad))),
                     }
                     refresh(api, tx);
                 });
@@ -467,10 +556,10 @@ impl ChangesView {
                 Ok(v) => {
                     let l = parse_launcher(&v);
                     let why = v["unsaved"].as_str().map(|w| format!(" {}", unsaved.replace("{why}", w)));
-                    let _ = tx.send(Msg::Note(format!("{}{}", into.replace("{folder}", &l.root), why.as_deref().unwrap_or("")), why.is_none()));
+                    let _ = tx.send(Msg::Note(format!("{}{}", into.replace("{folder}", &l.root), why.as_deref().unwrap_or("")), How::unless(why.is_some())));
                     let _ = tx.send(Msg::Picked(l));
                 }
-                Err(e) => drop(tx.send(Msg::Note(format!("{bad} {e}"), false))),
+                Err(e) => drop(tx.send(Msg::Note(format!("{bad} {e}"), How::Bad))),
             }
             refresh(api, tx);
         });
@@ -510,7 +599,7 @@ impl ChangesView {
             }
             None => {
                 let why = t.t("{name} was not installed: {why}").replace("{why}", t.t("The launcher could not be read, so nothing was done."));
-                self.list_given("", |name| At::Done(why.replace("{name}", name), false));
+                self.list_given("", |name| At::Done(why.replace("{name}", name), How::Bad));
             }
         }
     }
@@ -565,7 +654,7 @@ impl ChangesView {
 
     /// Another tab is shown: the question is over, and the change that waited for it is not made later. Zips go on waiting.
     pub fn left(&mut self) {
-        (self.asking, self.waiting) = (false, None);
+        (self.asking, self.waiting, self.sure) = (false, None, None);
     }
 
     /// The window's X was clicked: no zip is sent any more, and what is said from now on is of the ones that were not done yet.
@@ -580,8 +669,8 @@ impl ChangesView {
         let not = |p: &PathBuf| t.t("{name} was not installed.").replace("{name}", &file_name(p));
         let sent = self.zips.iter().filter_map(|z| match &z.at {
             At::Waiting | At::Asks(_) => Some(not(&z.path)),
-            At::Done(said, false) => Some(said.clone()),
-            At::Installing | At::Done(_, true) => None,
+            At::Done(_, How::Good) | At::Installing => None,
+            At::Done(said, _) => Some(said.clone()),
         });
         sent.chain(self.given.iter().map(not)).collect()
     }
@@ -608,7 +697,8 @@ impl ChangesView {
                     self.asking = false;
                     self.launcher = Some(l);
                 }
-                Msg::Note(n, ok) => self.note = Some((n, ok)),
+                Msg::Note(n, how) => self.note = Some((n, how)),
+                Msg::Changed(key) => self.changing.retain(|c| c.0 != key),
                 Msg::Zip(at) => {
                     if let Some(z) = self.zips.iter_mut().find(|z| z.at == At::Installing) {
                         z.at = at;
@@ -647,22 +737,27 @@ impl ChangesView {
         (std::mem::take(&mut self.removed), &self.staged)
     }
 
-    /// `goto`: set it to an entry's path to show that entry in Browse.
-    pub fn ui(&mut self, ui: &mut egui::Ui, b: &Backend, t: &Texts, goto: &mut Option<String>) {
-        let ctx = ui.ctx().clone();
+    /// Every frame of the Changes and the Player tab begins with this.
+    pub(crate) fn shown(&mut self, ctx: &egui::Context, b: &Backend, t: &Texts) {
         self.drain();
         // shown again after another tab: what was staged there is read again
         let away = self.last_ui.is_none_or(|l| l.elapsed() > Duration::from_millis(700));
         self.last_ui = Some(Instant::now());
         if away {
-            self.work(&ctx, b, refresh);
+            self.work(ctx, b, refresh);
         }
         // picked, and everything here read again: on with what waited for it
         if self.busy == 0 {
             if let Some(Waiting { act, picked: Some(root), .. }) = self.waiting.take_if(|w| w.picked.is_some()) {
-                self.run(&ctx, b, t, act, &root);
+                self.run(ctx, b, t, act, &root);
             }
         }
+    }
+
+    /// `goto`: set it to an entry's path to show that entry in Browse.
+    pub fn ui(&mut self, ui: &mut egui::Ui, b: &Backend, t: &Texts, goto: &mut Option<String>) {
+        let ctx = ui.ctx().clone();
+        self.shown(&ctx, b, t);
         // the running job's log, once a second
         let poll = self.job.as_mut().filter(|j| j.running && !j.polling && j.last_poll.elapsed() >= Duration::from_secs(1)).map(|j| {
             j.polling = true;
@@ -692,13 +787,12 @@ impl ChangesView {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.heading(t.t("Staged changes"));
             ui.label(t.t("They become a mod, installed for the mod loader in your mods folder."));
-            if let Some((n, ok)) = &self.note {
-                let c = if *ok { egui::Color32::from_rgb(90, 190, 110) } else { egui::Color32::from_rgb(230, 100, 90) };
-                ui.colored_label(c, n);
+            if let Some((n, how)) = &self.note {
+                ui.colored_label(how.color(), n);
             }
-            self.launcher_ui(ui, &ctx, b, t);
+            self.launcher_ui(ui, &ctx, b, t, false);
             self.loader_ui(ui, &ctx, b, t);
-            self.zips_ui(ui, t);
+            self.zips_ui(ui, t, false);
             ui.separator();
 
             let mut unstage = None;
@@ -718,7 +812,7 @@ impl ChangesView {
             if let Some(f) = unstage {
                 self.work(&ctx, b, move |api, tx| match api.post(&format!("/api/unstage?f={}", enc(&f)), &[]) {
                     Ok(v) => drop(tx.send(Msg::Removed(f, parse_staged(&v)))),
-                    Err(e) => drop(tx.send(Msg::Note(e, false))),
+                    Err(e) => drop(tx.send(Msg::Note(e, How::Bad))),
                 });
             }
 
@@ -742,12 +836,12 @@ impl ChangesView {
                 let live_label = if self.mods.live { t.t("Live: on") } else { t.t("Live: off") };
                 if ui.add_enabled(idle, egui::Button::new(live_label)).on_hover_text(t.t("Keep the staged files in step with the running game: an edit that keeps an entry's size is written into the rebuilt archives at once (mod live)")).clicked() {
                     if self.mods.live {
-                        self.note = Some((t.t("Live stopping: the installed mods get their own archives back.").to_string(), true));
+                        self.note = Some((t.t("Live stopping: the installed mods get their own archives back.").to_string(), How::Good));
                         self.work(&ctx, b, |api, tx| {
                             if let Ok(jobs) = api.json("/api/jobs") {
                                 if let Some(id) = jobs.as_array().and_then(|a| a.iter().find(|j| j["kind"] == "live" && j["running"] == true)).and_then(|j| j["id"].as_u64()) {
                                     if let Err(e) = api.post(&format!("/api/job-stop?id={id}"), &[]) {
-                                        let _ = tx.send(Msg::Note(e, false));
+                                        let _ = tx.send(Msg::Note(e, How::Bad));
                                     }
                                 }
                             }
@@ -788,8 +882,12 @@ impl ChangesView {
             if self.mods.mods.is_empty() {
                 ui.weak(t.t("None installed."));
             }
+            let off: Vec<&str> = self.mods.all.iter().filter(|m| m.kind == "archive" && !m.on).map(|m| m.name.as_str()).collect();
+            if !off.is_empty() {
+                ui.weak(t.t("Off: {names}. The Player tab turns them on.").replace("{names}", &off.join(", ")));
+            }
             if let Some(l) = &self.mods.leftover {
-                ui.colored_label(egui::Color32::from_rgb(230, 180, 70), l);
+                ui.colored_label(How::Warned.color(), l);
             }
             if let Some(act) = act {
                 self.go(&ctx, b, t, act);
@@ -815,14 +913,17 @@ impl ChangesView {
         });
     }
 
-    /// The launcher the mods go to with a way to change it, or the question which one it is.
-    fn launcher_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, b: &Backend, t: &Texts) {
+    /// The launcher the mods go to with a way to change it, or the question which one it is. `player`: for the Player tab, which
+    /// names the folder below its list.
+    pub(crate) fn launcher_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, b: &Backend, t: &Texts, player: bool) {
         let Some(l) = self.launcher.clone() else { return };
         let idle = self.busy == 0;
         if l.chosen && !self.asking && self.waiting.is_none() {
             ui.horizontal_wrapped(|ui| {
                 ui.label(format!("{} {}", t.t("Launcher:"), l.name).trim_end());
-                ui.weak(&l.root);
+                if !player {
+                    ui.weak(&l.root);
+                }
                 if !l.fixed && ui.add_enabled(idle, egui::Button::new(t.t("Change"))).on_hover_text(t.t("Pick another launcher")).clicked() {
                     self.asking = true;
                 }
@@ -830,7 +931,8 @@ impl ChangesView {
             return;
         }
         let mut picked = None;
-        let r = ui.group(|ui| {
+        let frame = if player { egui::Frame::NONE } else { egui::Frame::group(ui.style()) };
+        let r = frame.show(ui, |ui| {
             ui.strong(t.t("Which launcher do you play with?"));
             ui.weak(t.t("Your mods go into its mods folder. You can change it here later."));
             ui.horizontal_wrapped(|ui| {
@@ -849,7 +951,7 @@ impl ChangesView {
                 if (l.chosen || self.waiting.is_some() || !self.given.is_empty()) && ui.add_enabled(idle, egui::Button::new(t.t("Cancel"))).clicked() {
                     self.left();
                     if !l.chosen && !self.given.is_empty() {
-                        self.list_given("", |name| At::Done(t.t("{name} was not installed.").replace("{name}", name), true));
+                        self.list_given("", |name| At::Done(t.t("{name} was not installed.").replace("{name}", name), How::Good));
                     }
                 }
             });
@@ -863,18 +965,29 @@ impl ChangesView {
     }
 
     /// The button that installs downloaded mods, and what becomes of the zips it was given or that were dropped.
-    fn zips_ui(&mut self, ui: &mut egui::Ui, t: &Texts) {
-        if ui.button(t.t("Install a mod...")).on_hover_text(t.t("Install a mod you downloaded. You can also drop its .zip anywhere in this window.")).clicked() {
+    /// `player`: as the Player tab shows it.
+    pub(crate) fn zips_ui(&mut self, ui: &mut egui::Ui, t: &Texts, player: bool) {
+        let label = egui::RichText::new(t.t("Install a mod..."));
+        // the one button in this colour there is
+        let button = if player { egui::Button::new(label.strong().color(egui::Color32::WHITE)).fill(egui::Color32::from_rgb(0xc2, 0x18, 0x5b)).min_size(egui::vec2(0.0, 28.0)) } else { egui::Button::new(label) };
+        let clicked = ui.horizontal(|ui| {
+            let r = ui.add(button).on_hover_text(t.t("Install a mod you downloaded. You can also drop its .zip anywhere in this window."));
+            if player {
+                ui.weak(t.t("or drop its .zip here"));
+            }
+            r.clicked()
+        }).inner;
+        if clicked {
             let zips = (self.pick_zips)();
             self.give(zips, Vec::new());
         }
-        let (good, bad) = (egui::Color32::from_rgb(90, 190, 110), egui::Color32::from_rgb(230, 100, 90));
+        let bad = How::Bad.color();
         if !self.skipped.is_empty() {
             ui.colored_label(bad, t.t("Not installed, only a .zip is: {names}").replace("{names}", &self.skipped.join(", ")));
         }
         self.waiting_ui(ui, t);
-        let mut shown = None;
-        for z in &mut self.zips {
+        let (mut shown, mut again) = (None, None);
+        for (i, z) in self.zips.iter_mut().enumerate() {
             let named = |k: &str| t.t(k).replace("{name}", &file_name(&z.path));
             let mut answer = None;
             let r = match &z.at {
@@ -895,14 +1008,19 @@ impl ChangesView {
                         }
                     });
                 }).response,
-                At::Done(said, ok) => ui.colored_label(if *ok { good } else { bad }, said),
+                At::Done(said, how) => ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(how.color(), said);
+                    if *how == How::Bad && ui.button(t.t("Try again")).clicked() {
+                        again = Some(i);
+                    }
+                }).response,
             };
             if z.at != At::Waiting || shown.is_none() {
                 shown = Some(r);
             }
             match answer {
                 Some(true) => (z.force, z.at) = (true, At::Waiting),
-                Some(false) => z.at = At::Done(named("{name} was not installed."), true),
+                Some(false) => z.at = At::Done(named("{name} was not installed."), How::Good),
                 None => {}
             }
         }
@@ -910,10 +1028,16 @@ impl ChangesView {
             r.scroll_to_me(None);
             self.show_zip = false;
         }
+        if let Some(i) = again {
+            // as if it was dropped again: into the folder of the launcher there is now
+            let path = self.zips.remove(i).path;
+            let skipped = std::mem::take(&mut self.skipped);
+            self.give(vec![path], skipped);
+        }
     }
 
     /// The loader's warning, with the way to fix it.
-    fn loader_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, b: &Backend, t: &Texts) {
+    pub(crate) fn loader_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, b: &Backend, t: &Texts) {
         // with no launcher chosen it would name a folder the person may not play from
         if !self.launcher.as_ref().is_some_and(|l| l.chosen) {
             return;
@@ -950,12 +1074,12 @@ mod tests {
     #[test]
     fn the_mods_and_staged_replies_are_read() {
         let m = parse_mods(&json!({ "root": "R", "live": true, "mods": [{ "name": "a", "version": "1.0", "author": null, "description": "d", "build": "1.0.2.1", "files": 3 }] }));
-        assert_eq!(m, ModsInfo { root: "R".into(), live: true, leftover: None, mods: vec![ModInfo { name: "a".into(), version: "1.0".into(), author: "".into(), description: "d".into(), build: "1.0.2.1".into(), files: 3 }] });
+        assert_eq!(m, ModsInfo { root: "R".into(), live: true, leftover: None, all: vec![], mods: vec![ModInfo { name: "a".into(), version: "1.0".into(), author: "".into(), description: "d".into(), build: "1.0.2.1".into(), files: 3 }] });
         assert_eq!(parse_mods(&json!({ "mods": [], "leftover": "a.rpf is left" })).leftover.as_deref(), Some("a.rpf is left"));
-        assert_eq!(with_notes("Uninstalled a.".into(), &json!({ "notes": [] })), ("Uninstalled a.".into(), true));
-        assert_eq!(with_notes("Uninstalled a.".into(), &json!({ "notes": ["one", "two"] })), ("Uninstalled a.\none\ntwo".into(), false));
+        assert_eq!(with_notes("Uninstalled a.".into(), &json!({ "notes": [] })), ("Uninstalled a.".into(), How::Good));
+        assert_eq!(with_notes("Uninstalled a.".into(), &json!({ "notes": ["one", "two"] })), ("Uninstalled a.\none\ntwo".into(), How::Warned));
         let open = json!({ "notes": ["R/a.rpf could not be removed", "R/c.rpf was left alone"], "leftovers": ["R/a.rpf"] });
-        assert_eq!(with_notes("Uninstalled a.".into(), &open), ("Uninstalled a.\nR/c.rpf was left alone".into(), false));
+        assert_eq!(with_notes("Uninstalled a.".into(), &open), ("Uninstalled a.\nR/c.rpf was left alone".into(), How::Warned));
         assert_eq!(parse_staged(&json!(["x/y.xml", "z"])), ["x/y.xml", "z"]);
         assert!(parse_staged(&json!(null)).is_empty());
         let l = parse_loader(&json!({ "warning": "missing", "beside": false, "root": "R" }));
@@ -1012,8 +1136,10 @@ mod tests {
         zips: Vec<Vec<u8>>,
         /// what the next zips are answered with; installed when there is none
         answers: std::collections::VecDeque<(&'static str, Value)>,
-        /// a zip is not answered while this is so
+        /// a zip, a switch and an uninstall are not answered while this is so
         hold: bool,
+        /// the Player tab's list
+        all: Value,
     }
 
     /// /api/launcher's answer for the launcher `id` with the mods folder `root`; no `id`: nothing chosen.
@@ -1030,6 +1156,10 @@ mod tests {
         ctx: egui::Context,
         backend: Backend,
         fake: std::sync::Arc<std::sync::Mutex<Fake>>,
+        /// the Player tab is the one that is drawn
+        player: bool,
+        /// how long after the last frame the next one is asked for
+        next: Duration,
     }
 
     impl Tab {
@@ -1037,7 +1167,7 @@ mod tests {
             use std::io::{BufRead, BufReader, Read, Write};
             let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let backend = Backend::at(format!("http://{}", server.local_addr().unwrap()));
-            let fake = std::sync::Arc::new(std::sync::Mutex::new(Fake { launcher: launcher_now, refuse: None, beside: true, posts: Vec::new(), zips: Vec::new(), answers: Default::default(), hold: false }));
+            let fake = std::sync::Arc::new(std::sync::Mutex::new(Fake { launcher: launcher_now, refuse: None, beside: true, posts: Vec::new(), zips: Vec::new(), answers: Default::default(), hold: false, all: json!([]) }));
             let state = fake.clone();
             std::thread::spawn(move || {
                 for s in server.incoming() {
@@ -1073,12 +1203,18 @@ mod tests {
                             if let Some((c, v)) = f.answers.pop_front() {
                                 (code, body) = (c, v.as_str().map_or(v.to_string(), String::from));
                             }
+                        } else if path.starts_with("/api/switch?") || path.starts_with("/api/uninstall?") {
+                            while f.hold {
+                                drop(f);
+                                std::thread::sleep(Duration::from_millis(5));
+                                f = state.lock().unwrap();
+                            }
                         }
                     } else {
                         body = match path.as_str() {
                             "/api/launcher" => f.launcher.clone(),
                             "/api/staged" => json!(["a.rpf/b.bin"]),
-                            "/api/mods" => json!({ "root": root, "live": false, "mods": [{ "name": "one", "files": 1 }, { "name": "two", "files": 1 }] }),
+                            "/api/mods" => json!({ "root": root, "live": false, "mods": [{ "name": "one", "files": 1 }, { "name": "two", "files": 1 }], "all": f.all }),
                             "/api/loader" => json!({ "warning": "no loader", "beside": f.beside, "root": root }),
                             _ => json!({}),
                         }
@@ -1091,7 +1227,7 @@ mod tests {
             let mut view = ChangesView::default();
             view.pick_folder = Box::new(|_| panic!("a folder was asked for"));
             view.pick_zips = Box::new(|| panic!("zips were asked for"));
-            let mut tab = Tab { view, texts: Texts::default(), ctx: egui::Context::default(), backend, fake };
+            let mut tab = Tab { view, texts: Texts::default(), ctx: egui::Context::default(), backend, fake, player: false, next: Duration::ZERO };
             tab.settle();
             tab
         }
@@ -1100,8 +1236,13 @@ mod tests {
             let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 1400.0))), events, ..Default::default() };
             let mut o = self.ctx.run_ui(raw, |ui| {
                 self.view.install_next(ui.ctx(), &self.backend, &self.texts);
-                self.view.ui(ui, &self.backend, &self.texts, &mut None);
+                if self.player {
+                    self.view.player_ui(ui, &self.backend, &self.texts);
+                } else {
+                    self.view.ui(ui, &self.backend, &self.texts, &mut None);
+                }
             });
+            self.next = o.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
             o.textures_delta.clear(); // nothing draws them here
             let mut now = Vec::new();
             o.shapes.iter().for_each(|s| texts_of(&s.shape, &mut now));
@@ -1129,12 +1270,54 @@ mod tests {
             self.settle();
             let shown = self.frame(vec![]);
             let at = shown.iter().find(|(t, _)| t == label).unwrap_or_else(|| panic!("{label:?} is not shown: {shown:?}")).1.center();
+            self.click_at(at);
+            self.settle()
+        }
+
+        fn click_at(&mut self, at: egui::Pos2) {
             let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
             self.frame(vec![egui::Event::PointerMoved(at)]);
             self.frame(vec![button(true)]);
             self.frame(vec![button(false)]);
             self.frame(vec![egui::Event::PointerGone]);
-            self.settle()
+        }
+
+        /// The Player tab with a list of every kind of mod.
+        fn player(launcher_now: Value) -> Tab {
+            let mut tab = Tab::new(launcher_now);
+            tab.player = true;
+            tab.fake.lock().unwrap().all = json!([
+                { "kind": "archive", "id": "one", "name": "one", "version": "1.2", "author": "Ann", "description": "", "on": true, "menu": false, "aside": false },
+                { "kind": "archive", "id": "t\u{fc} o", "name": "t\u{fc} o", "version": "", "author": "", "description": "", "on": false, "menu": false, "aside": false },
+                { "kind": "asi", "id": "Menu.asi", "name": "Menu", "version": "", "author": "", "description": "", "on": true, "menu": true, "aside": false },
+                { "kind": "asi", "id": "Left.asi", "name": "Left", "version": "", "author": "", "description": "", "on": false, "menu": false, "aside": true },
+                { "kind": "lua", "id": "fly-cam", "name": "Fly camera", "version": "3", "author": "", "description": "", "on": true, "menu": false, "aside": false },
+                { "kind": "lua", "id": "plain", "name": "plain", "version": "", "author": "", "description": "", "on": true, "menu": false, "aside": false },
+            ]);
+            tab.view.last_ui = None;
+            tab.settle();
+            tab
+        }
+
+        /// Where the row of the mod `name` is.
+        fn row(&mut self, name: &str) -> egui::Rect {
+            let shown = self.frame(vec![]);
+            shown.iter().find(|(t, _)| t == name).unwrap_or_else(|| panic!("{name:?} is not shown: {shown:?}")).1
+        }
+
+        /// Clicks the switch in the row of the mod `name`, which is at the end of the page's width.
+        fn switch(&mut self, name: &str) {
+            let y = self.row(name).center().y + 8.0;
+            self.click_at(egui::pos2(860.0, y));
+        }
+
+        /// The texts there are now, with no wait.
+        fn now(&mut self) -> Vec<String> {
+            self.frame(vec![]).into_iter().map(|(t, _)| t).collect()
+        }
+
+        fn hold(&self, hold: bool) {
+            self.fake.lock().unwrap().hold = hold;
         }
 
         fn posts(&self) -> Vec<String> {
@@ -1272,7 +1455,7 @@ mod tests {
         assert!(shown.iter().any(|t| t.starts_with("gone.zip was not installed: ")), "{shown:?}");
         assert!(shown.contains(&"Installed m. The game still needs the mod loader before it opens it: see the top of this panel.\nWarning: old loader\na note".to_string()), "{shown:?}");
         assert!(!shown.iter().any(|t| t.contains("read me.txt") || t.contains("as usual")), "{shown:?}");
-        assert_eq!(tab.view.zips.iter().map(|z| matches!(z.at, At::Done(_, true))).collect::<Vec<_>>(), [false, false]);
+        assert_eq!(tab.view.zips.iter().map(|z| matches!(z.at, At::Done(_, How::Good))).collect::<Vec<_>>(), [false, false]);
         std::fs::remove_dir_all(gone.parent().unwrap()).unwrap();
     }
 
@@ -1510,7 +1693,7 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(view.zips[0].at, At::Done("a.zip was not installed: The launcher could not be read, so nothing was done.".into(), false));
+        assert_eq!(view.zips[0].at, At::Done("a.zip was not installed: The launcher could not be read, so nothing was done.".into(), How::Bad));
     }
 
     #[test]
@@ -1567,5 +1750,354 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
         }
         assert_eq!(drawn, ["redeploy: running", "redeploy: failed (exit 1)", "it broke"]);
+    }
+
+    /// Every mod with what it is, and the notes for the kinds there are.
+    #[test]
+    fn the_player_tab_lists_every_mod() {
+        let mut tab = Tab::player(launcher(Some("larp"), LARP));
+        let shown = tab.settle();
+        let has = |what: &str| shown.iter().any(|t| t == what);
+        for what in ["Mods", "Launcher: larp", "Warning: no loader", "one", "Archive 1.2, by Ann", "t\u{fc} o", "Archive", "Menu", "Menu (.asi), only one is on at a time", "Left",
+            ".asi. ViceHook left it out after a crash. ViceMenu turns it on again, under Mods.", "Fly camera", "Lua 3, in scripts\\fly-cam", "plain", "Lua", "Install a mod...", "or drop its .zip here",
+            "Close the game before you change a mod.", "To remove an .asi mod, delete its file there.", "To remove a Lua mod, delete its folder in scripts there."] {
+            assert!(has(what), "{what}: {shown:?}");
+        }
+        assert!(has(&format!("The mods are in {LARP}")) && !has(LARP) && !has("No mods yet."), "{shown:?}");
+        // only an archive mod has the button
+        assert_eq!(shown.iter().filter(|t| *t == "Uninstall").count(), 2);
+        // the Changes tab says which ones it does not list
+        tab.player = false;
+        assert!(tab.settle().contains(&"Off: t\u{fc} o. The Player tab turns them on.".to_string()));
+        // with no archive mod nobody needs the loader
+        let mut tab = Tab::player(launcher(Some("larp"), LARP));
+        tab.fake.lock().unwrap().all.as_array_mut().unwrap().drain(..4);
+        tab.view.last_ui = None;
+        let shown = tab.settle();
+        assert!(!shown.iter().any(|t| t.contains("no loader") || t.contains(".asi mod") || t.contains("archive mod")) && shown.contains(&"Fly camera".to_string()), "{shown:?}");
+    }
+
+    /// No mods, no launcher and no answer yet are three different things.
+    #[test]
+    fn an_empty_player_tab_says_why() {
+        const PICK: &str = "Pick your launcher first. Its mods are listed here then.";
+        let mut tab = Tab::new(launcher(Some("larp"), LARP));
+        tab.player = true;
+        let shown = tab.settle();
+        assert!(shown.contains(&"No mods yet.".to_string()) && !shown.contains(&PICK.to_string()), "{shown:?}");
+        (tab.view.mods, tab.view.launcher) = Default::default();
+        tab.view.last_ui = None;
+        let shown = tab.now();
+        assert!(!shown.iter().any(|t| t == "No mods yet." || t == PICK), "{shown:?}");
+        tab.settle();
+        tab.view.mods = Default::default();
+        assert!(!tab.now().contains(&"No mods yet.".to_string()));
+        // the server's list is of a folder nobody picked
+        let mut tab = Tab::player(launcher(None, VICTORY));
+        let shown = tab.settle();
+        assert!(shown.contains(&PICK.to_string()) && shown.contains(&ASKS.to_string()), "{shown:?}");
+        assert!(!shown.iter().any(|t| t == "one" || t == "No mods yet." || t.contains("no loader") || t.contains(VICTORY)), "{shown:?}");
+        assert!(!shown.iter().any(|t| ["archive mod", "Close the game", "To remove"].iter().any(|n| t.contains(n))), "{shown:?}");
+    }
+
+    /// The switch turns a mod to what it is not, names the folder that is shown, and says what came of it.
+    #[test]
+    fn a_switch_turns_a_mod_on_and_off() {
+        let mut tab = Tab::player(launcher(Some("larp"), LARP));
+        for (name, sent, says) in [("one", "archive&id=one&on=0", "one is off."), ("t\u{fc} o", "archive&id=t%C3%BC%20o&on=1", "t\u{fc} o is on."), ("Fly camera", "lua&id=fly-cam&on=0", "Fly camera is off.")] {
+            tab.switch(name);
+            let shown = tab.settle();
+            assert_eq!(tab.posts(), [format!("/api/switch?kind={sent}&root={}", enc(LARP))]);
+            assert!(shown.contains(&says.to_string()), "{shown:?}");
+            assert_eq!(tab.view.note.as_ref().unwrap().1, How::Good);
+        }
+        // the folder of the list that was clicked in, though the launcher was changed somewhere else
+        tab.view.launcher.as_mut().unwrap().root = VICTORY.into();
+        tab.switch("plain");
+        tab.settle();
+        assert_eq!(tab.posts(), [format!("/api/switch?kind=lua&id=plain&on=0&root={}", enc(LARP))]);
+        // what the last change said goes when the next one starts
+        tab.hold(true);
+        tab.switch("plain");
+        assert!(!tab.now().iter().any(|t| t == "plain is off."));
+        tab.hold(false);
+        tab.settle();
+        tab.posts();
+        // ViceMenu turns this one on
+        tab.switch("Left");
+        tab.settle();
+        assert_eq!(tab.posts(), [""; 0]);
+        tab.fake.lock().unwrap().refuse = Some(("the game runs", launcher(Some("larp"), LARP)));
+        tab.switch("Menu");
+        let shown = tab.settle();
+        assert!(shown.contains(&"Not done: the game runs".to_string()), "{shown:?}");
+        assert_eq!((tab.view.note.as_ref().unwrap().1, tab.view.changing.len()), (How::Bad, 0));
+        // vicerpf has gone: nothing is on its way
+        tab.backend = Backend::reading("gone");
+        tab.switch("Menu");
+        assert_eq!((tab.view.changing.len(), tab.view.busy, tab.view.note.as_ref().unwrap().1), (0, 0, How::Bad));
+    }
+
+    /// While an archive mod is changed its row says so and no other archive mod can be changed. The others can.
+    #[test]
+    fn one_change_of_the_archives_at_a_time() {
+        let mut tab = Tab::player(launcher(Some("larp"), LARP));
+        tab.hold(true);
+        tab.switch("one");
+        assert!(tab.now().contains(&"Turning it off...".to_string()));
+        tab.switch("one");
+        tab.switch("t\u{fc} o");
+        tab.switch("Fly camera");
+        tab.switch("Fly camera");
+        for at in tab.frame(vec![]).into_iter().filter(|t| t.0 == "Uninstall") {
+            tab.click_at(at.1.center());
+        }
+        let shown = tab.now();
+        assert!(shown.iter().filter(|t| *t == "Turning it off...").count() == 2 && !shown.contains(&"Uninstall it?".to_string()), "{shown:?}");
+        tab.hold(false);
+        assert!(!tab.settle().contains(&"Turning it off...".to_string()));
+        let mut posts = tab.posts();
+        posts.sort();
+        assert_eq!(posts, ["archive&id=one", "lua&id=fly-cam"].map(|m| format!("/api/switch?kind={m}&on=0&root={}", enc(LARP))));
+        tab.switch("t\u{fc} o");
+        tab.settle();
+        assert_eq!(tab.posts().len(), 1);
+        // only the line of the one that has ended goes
+        let other = ("lua:fly-cam".to_string(), "Turning it off...");
+        tab.view.changing.push(other.clone());
+        tab.switch("plain");
+        tab.settle();
+        assert_eq!((tab.posts().len(), &tab.view.changing[..]), (1, &[other][..]));
+        tab.view.changing.clear();
+        // a zip on its way is a change of them too
+        let f = files("sending", &["a.zip"]);
+        tab.hold(true);
+        tab.view.dropped(f.clone());
+        while tab.posts().is_empty() {
+            tab.now();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        tab.switch("one");
+        tab.hold(false);
+        tab.settle();
+        assert_eq!(tab.posts(), [""; 0]);
+        std::fs::remove_dir_all(f[0].parent().unwrap()).unwrap();
+    }
+
+    /// Uninstall asks once more in place. A double click is not the answer, and after a while it is not asked any more.
+    #[test]
+    fn uninstall_is_clicked_twice() {
+        let mut tab = Tab::player(launcher(Some("larp"), LARP));
+        let sure = "Uninstall it?".to_string();
+        let shown = tab.click("Uninstall");
+        assert!(shown.contains(&sure) && shown.iter().filter(|t| *t == "Uninstall").count() == 1, "{shown:?}");
+        // drawn again when nobody has answered, so the question goes by itself
+        (0..5).for_each(|_| drop(tab.now()));
+        assert!(tab.next > Duration::ZERO && tab.next <= Duration::from_secs(5), "{:?}", tab.next);
+        // the second click of a double click: the clock is turned to it
+        tab.view.sure.as_mut().unwrap().1 = Instant::now() + Duration::from_secs(3);
+        assert!(tab.click(&sure).contains(&sure));
+        assert_eq!(tab.posts(), [""; 0]);
+        // long ago
+        tab.view.sure.as_mut().unwrap().1 = Instant::now().checked_sub(Duration::from_secs(5)).unwrap();
+        assert!(!tab.now().contains(&sure));
+        tab.click("Uninstall");
+        // another change in between, and it is asked again
+        tab.switch("Fly camera");
+        assert!(!tab.settle().contains(&sure));
+        tab.posts();
+        tab.click("Uninstall");
+        tab.view.sure.as_mut().unwrap().1 = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
+        tab.hold(true);
+        let at = tab.frame(vec![]).into_iter().find(|t| t.0 == sure).unwrap().1.center();
+        tab.click_at(at);
+        assert!(tab.now().contains(&"Uninstalling...".to_string()));
+        tab.hold(false);
+        assert!(tab.settle().contains(&"Uninstalled one.".to_string()));
+        assert_eq!(tab.posts(), [format!("/api/uninstall?closed=1&name=one&root={}", enc(LARP))]);
+    }
+
+    /// With the keyboard: Space on a switch, and after the change the keyboard is on that switch again.
+    #[test]
+    fn the_keyboard_stays_on_the_switch() {
+        let mut tab = Tab::player(launcher(Some("larp"), LARP));
+        let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        let mut sent = Vec::new();
+        for _ in 0..30 {
+            tab.frame(vec![key(egui::Key::Tab)]);
+            tab.frame(vec![]);
+            // only switches: a button would ask for a folder or a zip
+            let on = tab.ctx.memory(|m| m.focused());
+            if tab.view.zips.is_empty() && on.is_some_and(|id| tab.ctx.read_response(id).is_some_and(|r| r.rect.size() == egui::vec2(34.0, 18.0))) {
+                tab.hold(true);
+                tab.frame(vec![key(egui::Key::Space)]);
+                for _ in 0..3 {
+                    tab.now();
+                }
+                tab.hold(false);
+                tab.settle();
+                assert_eq!(tab.ctx.memory(|m| m.focused()), on);
+                sent.extend(tab.posts());
+            }
+            if sent.len() == 5 {
+                break;
+            }
+        }
+        let ids: Vec<&str> = sent.iter().map(|p| p.split("id=").nth(1).unwrap().split('&').next().unwrap()).collect();
+        assert_eq!(ids, ["one", "t%C3%BC%20o", "Menu.asi", "fly-cam", "plain"]);
+    }
+
+    /// The keyboard was moved on while the change went in: it stays where it is then.
+    #[test]
+    fn the_keyboard_is_not_taken_back() {
+        let mut tab = Tab::player(launcher(Some("larp"), LARP));
+        let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        let on = |tab: &Tab| tab.ctx.memory(|m| m.focused());
+        let switch = |tab: &Tab| on(tab).filter(|id| tab.ctx.read_response(*id).is_some_and(|r| r.rect.size() == egui::vec2(34.0, 18.0)));
+        for _ in 0..30 {
+            if switch(&tab).is_some() {
+                break;
+            }
+            tab.frame(vec![key(egui::Key::Tab)]);
+            tab.frame(vec![]);
+        }
+        let first = switch(&tab).expect("no switch was reached");
+        tab.hold(true);
+        tab.frame(vec![key(egui::Key::Space)]);
+        tab.now();
+        tab.now();
+        tab.frame(vec![key(egui::Key::Tab)]);
+        tab.now();
+        let then = on(&tab);
+        assert!(then.is_some() && then != Some(first));
+        tab.hold(false);
+        tab.settle();
+        assert_eq!((on(&tab), tab.posts().len()), (then, 1));
+    }
+
+    /// The window comes to the front again: the list is read again, since a file may have been put into the folder.
+    #[test]
+    fn the_player_tab_reads_again_when_the_window_is_back() {
+        let mut tab = Tab::player(launcher(Some("larp"), LARP));
+        tab.fake.lock().unwrap().all.as_array_mut().unwrap()[0]["name"] = "new".into();
+        assert!(!tab.settle().contains(&"new".to_string()));
+        tab.frame(vec![egui::Event::WindowFocused(true)]);
+        assert!(tab.settle().contains(&"new".to_string()));
+        // not while a mod is changed: the list is read after that anyway
+        tab.hold(true);
+        tab.switch("Fly camera");
+        let before = tab.view.busy;
+        tab.frame(vec![egui::Event::WindowFocused(true)]);
+        assert_eq!((before, tab.view.busy), (1, 1));
+        tab.hold(false);
+        tab.settle();
+    }
+
+    /// A zip that failed can be sent again with one click, into the folder of the launcher there is then. One that is in has no such button.
+    #[test]
+    fn a_failed_zip_is_tried_again() {
+        let mut tab = Tab::player(launcher(Some("larp"), LARP));
+        let f = files("again", &["a.zip", "b.zip"]);
+        tab.fake.lock().unwrap().answers.push_back(("400 Bad Request", json!("no space left")));
+        tab.view.dropped(f.clone());
+        let shown = tab.settle();
+        assert!(shown.contains(&"a.zip was not installed: no space left".to_string()) && shown.iter().filter(|t| *t == "Try again").count() == 1, "{shown:?}");
+        tab.posts();
+        tab.fake.lock().unwrap().launcher = launcher(Some("victory"), VICTORY);
+        let shown = tab.click("Try again");
+        assert_eq!(tab.posts(), [sent("a.zip", VICTORY, false)]);
+        assert!(!shown.contains(&"Try again".to_string()) && !shown.iter().any(|t| t.contains("not installed")), "{shown:?}");
+        // the ones after it are not done yet: its own old line goes all the same
+        tab.fake.lock().unwrap().answers.extend([("400 Bad Request", json!("no space left")), ("409 Conflict", json!({ "error": "m was made for game version 1", "want": "1", "have": "2" }))]);
+        tab.view.dropped(f.clone());
+        assert!(tab.settle().contains(&"a.zip was not installed: no space left".to_string()));
+        let shown = tab.click("Try again");
+        assert!(tab.view.zips.len() == 2 && !shown.iter().any(|t| t.contains("not installed")), "{shown:?}");
+        std::fs::remove_dir_all(f[0].parent().unwrap()).unwrap();
+    }
+
+    /// A mod that is in while the loader is missing is news in yellow, not in red. The closing window still names it.
+    #[test]
+    fn a_missing_loader_is_a_warning() {
+        let mut tab = Tab::player(launcher(Some("larp"), LARP));
+        let f = files("warned", &["a.zip"]);
+        tab.fake.lock().unwrap().answers.push_back(("200 OK", json!({ "installed": "m", "warning": "w", "notes": [] })));
+        tab.view.dropped(f.clone());
+        tab.settle();
+        assert!(matches!(&tab.view.zips[0].at, At::Done(s, How::Warned) if s.starts_with("Installed m.")), "{:?}", tab.view.zips[0].at);
+        // so is one that was made for an older game
+        tab.fake.lock().unwrap().answers.push_back(("200 OK", json!({ "installed": "m", "old": "made for an older game", "notes": [] })));
+        tab.view.dropped(f.clone());
+        tab.settle();
+        assert!(matches!(&tab.view.zips[0].at, At::Done(s, How::Warned) if s.contains("made for an older game")), "{:?}", tab.view.zips[0].at);
+        std::fs::remove_dir_all(f[0].parent().unwrap()).unwrap();
+    }
+
+    /// The window opens on the Player tab, and on Browse when another tab was picked last. A zip dropped on the Player tab leaves it there.
+    #[test]
+    fn the_window_opens_on_the_tab_picked_last() {
+        use crate::{App, Tab as Page};
+        let dir = std::env::temp_dir().join(format!("vicerpf-app-tab-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("new/app.json");
+        let kept = || serde_json::from_slice::<Value>(&std::fs::read(&file).unwrap()).unwrap();
+        let start = |picked| {
+            let Tab { view, backend, ctx, .. } = Tab::new(launcher(Some("larp"), LARP));
+            let mut app = App::start(None);
+            app.open_on(Some(file.clone()), picked);
+            app.game = " C:/game ".into();
+            (app.langs, app.changes, app.backend) = (vec![("en".into(), "English".into(), false)], view, Some(backend));
+            (app, ctx)
+        };
+        let draw = |app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>, dropped: Vec<PathBuf>| {
+            let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), events, dropped_files: dropped.into_iter().map(|p| std::sync::Arc::new(crate::tests::File(p)) as _).collect(), ..Default::default() };
+            let mut o = ctx.run_ui(raw, |ui| app.draw(ui));
+            o.textures_delta.clear(); // nothing draws them here
+            let mut now = Vec::new();
+            o.shapes.iter().for_each(|s| texts_of(&s.shape, &mut now));
+            now
+        };
+        let click = |app: &mut App, ctx: &egui::Context, label: &str| {
+            let at = draw(app, ctx, vec![], vec![]).into_iter().find(|t| t.0 == label).unwrap_or_else(|| panic!("{label}")).1.center();
+            let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            for e in [egui::Event::PointerMoved(at), button(true), button(false), egui::Event::PointerGone] {
+                draw(app, ctx, vec![e], vec![]);
+            }
+            draw(app, ctx, vec![], vec![]);
+        };
+        // the first start of all
+        let (mut app, ctx) = start(false);
+        assert!(app.tab == Page::Player);
+        draw(&mut app, &ctx, vec![], vec![]);
+        assert_eq!(kept(), json!({ "game": "C:/game", "tab": "player" }));
+        let f = files("drop", &["a.zip"]);
+        draw(&mut app, &ctx, vec![], f.clone());
+        assert!(app.tab == Page::Player);
+        // what the tab asks is asked until another one is shown
+        app.changes.sure = Some(("archive:one".into(), Instant::now()));
+        app.changes.waiting = Some(Waiting { act: Act::Live, listed: String::new(), picked: None });
+        draw(&mut app, &ctx, vec![], vec![]);
+        assert!(app.changes.sure.is_some() && app.changes.waiting.is_some());
+        click(&mut app, &ctx, "Browse");
+        assert!(app.tab == Page::Browse && app.changes.sure.is_none() && app.changes.waiting.is_none());
+        assert_eq!(kept()["tab"], "files");
+        // dropped on another tab: shown where the mods are, and that was no pick
+        draw(&mut app, &ctx, vec![], f.clone());
+        assert!(app.tab == Page::Changes);
+        let (mut app, ctx) = start(false);
+        assert!(app.tab == Page::Browse);
+        draw(&mut app, &ctx, vec![], vec![]);
+        assert_eq!(kept(), json!({ "game": "C:/game", "tab": "files" }));
+        click(&mut app, &ctx, "Player");
+        assert_eq!(kept()["tab"], "player");
+        // VICERPF_APP_TAB picks the first tab and changes nothing that is kept
+        let (mut app, ctx) = start(true);
+        assert!(app.tab == Page::Browse);
+        for _ in 0..3 {
+            draw(&mut app, &ctx, vec![], vec![]);
+        }
+        assert_eq!(kept()["tab"], "player");
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(f[0].parent().unwrap()).unwrap();
     }
 }

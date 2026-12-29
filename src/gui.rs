@@ -1352,7 +1352,7 @@ impl App<'_> {
             // the world map's index (vicerpf map build), as it is: the page reads it
             ("GET", "/api/map") => match crate::map::index_path().filter(|p| p.is_file()) {
                 Some(p) => Ok(Reply { status: "200 OK", kind: "application/octet-stream", body: std::fs::read(p)?, name: None }),
-                None => bail!("no map index yet: Tools, Build map index (vicerpf map build <game>)"),
+                None => bail!("no map index yet: build it here, or with vicerpf map build <game>"),
             },
             // how many names the list holds (0: none yet, entries show as hashes), and whether one is being made
             ("GET", "/api/names") => ok_json(self.names_state()),
@@ -2254,7 +2254,7 @@ mod tests {
         let langs = languages(None);
         let en = langs["en"]["texts"].as_object().unwrap();
         // the native app (whose texts these are), the window's page, and the server for what it sends to be shown (why a pack has no name)
-        let page = concat!(include_str!("../app/src/main.rs"), include_str!("../app/src/browse.rs"), include_str!("../app/src/map.rs"), include_str!("../app/src/sound.rs"), include_str!("../app/src/changes.rs"), include_str!("../app/src/names.rs"), include_str!("../app/src/tools.rs"), include_str!("../app/src/model.rs"), include_str!("../app/src/world.rs"), include_str!("gui.rs"), include_str!("gui.html"));
+        let page = concat!(include_str!("../app/src/main.rs"), include_str!("../app/src/browse.rs"), include_str!("../app/src/map.rs"), include_str!("../app/src/sound.rs"), include_str!("../app/src/changes.rs"), include_str!("../app/src/names.rs"), include_str!("../app/src/player.rs"), include_str!("../app/src/tools.rs"), include_str!("../app/src/model.rs"), include_str!("../app/src/world.rs"), include_str!("gui.rs"), include_str!("gui.html"));
         for k in en.keys().filter(|k| !k.contains('{') && *k != "machine-made") {
             let forms = [k.clone(), k.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"), k.replace('\'', "\\'"), k.replace('"', "\\\"")];
             assert!(forms.iter().any(|f| page.contains(f.as_str())), "the page does not show {k:?}");
@@ -3827,7 +3827,6 @@ mod tests {
         assert_eq!(build(""), json!([]));
     }
 
-    /// The Player page's list has every mod with its switch, and the switch does what `mod off` and `mod on` do.
     /// With `closed=1` every change of the mods is refused while a game is open, and nothing is changed.
     #[test]
     fn a_change_for_a_closed_game_is_refused_while_one_is_open() {
@@ -3853,6 +3852,7 @@ mod tests {
         crate::plugins::OPEN.set(None);
     }
 
+    /// The Player page's list has every mod with its switch, and the switch does what `mod off` and `mod on` do.
     #[test]
     fn the_player_page_lists_and_switches_every_mod() {
         let ctx = crate::modpack::tests::ctx();

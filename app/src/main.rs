@@ -5,8 +5,9 @@
 //!     vicerpf-app --week-one <list.jsonl> [<pictures folder>] [--auto <report.txt>]
 //!
 //! The game folder is the argument, else VICERPF_GAME_DIR, else the one chosen last time (app.json in the vicerpf
-//! data folder), else asked for in the window, with a folder picker. For checks,
-//! VICERPF_APP_TAB (browse, sound, map, changes, tools) picks the first tab, VICERPF_APP_SOUND opens a sound pack, VICERPF_APP_OPEN an
+//! data folder), else asked for in the window, with a folder picker. The window opens on the Player tab, or on Browse when another tab
+//! was picked last. For checks,
+//! VICERPF_APP_TAB (player, browse, sound, map, changes, tools) picks the first tab, VICERPF_APP_SOUND opens a sound pack, VICERPF_APP_OPEN an
 //! entry in Browse, and VICERPF_APP_MODS gives the backend another mods folder (a scratch one). Its texts come in
 //! the languages vicerpf has (src/lang, and a user's own file in <data folder>\lang), by their English text.
 
@@ -20,6 +21,7 @@ mod fonts;
 mod map;
 mod model;
 mod names;
+mod player;
 mod sound;
 mod tools;
 mod weekone;
@@ -38,6 +40,7 @@ const AGAIN: Duration = Duration::from_secs(5);
 
 #[derive(PartialEq, Clone, Copy)]
 enum Tab {
+    Player,
     Browse,
     Sound,
     Map,
@@ -72,8 +75,14 @@ struct App {
     world: world::WorldView,
     /// an entry another tab asked Browse to show
     goto: Option<String>,
-    /// the game folder was kept for the next start
+    /// where the settings are kept (None: nowhere)
+    settings: Option<PathBuf>,
+    /// the tab picked last is not the Player tab: the next start opens on Browse
+    files: bool,
+    /// the settings were kept for the next start
     saved: bool,
+    /// the tab of the frame before
+    drawn: Option<Tab>,
     names: names::NamesLine,
     /// when the window's X was clicked
     closing: Option<Instant>,
@@ -88,18 +97,30 @@ impl App {
         if let Some(r) = &cc.wgpu_render_state {
             let _ = map::WINDOW_FORMAT.set(r.target_format);
         }
-        App::start(game)
+        let mut app = App::start(game);
+        app.open_on(settings(), std::env::var_os("VICERPF_APP_TAB").is_some());
+        app
+    }
+
+    /// Settings are kept in the file `settings`, and the window opens on the tab it says. `picked`: the first tab was chosen for it.
+    fn open_on(&mut self, settings: Option<PathBuf>, picked: bool) {
+        self.files = kept(settings.as_deref())["tab"] == "files";
+        self.settings = settings;
+        if !picked && !self.files {
+            self.tab = Tab::Player;
+        }
     }
 
     fn start(game: Option<PathBuf>) -> App {
         let mut app = App { game: game.as_ref().map(|g| g.display().to_string()).unwrap_or_default(), backend: None, tab: match std::env::var("VICERPF_APP_TAB").as_deref() {
+                Ok("player") => Tab::Player,
                 Ok("sound") => Tab::Sound,
                 Ok("map") => Tab::Map,
                 Ok("changes") => Tab::Changes,
                 Ok("tools") => Tab::Tools,
                 Ok("world") => Tab::World,
                 _ => Tab::Browse,
-            }, texts: Texts::default(), langs: Vec::new(), lang: "en".into(), browse: Default::default(), sound: Default::default(), map: Default::default(), changes: Default::default(), tools: Default::default(), world: Default::default(), goto: std::env::var("VICERPF_APP_OPEN").ok(), saved: false, names: Default::default(), closing: None, unfinished: Vec::new(), ended: false };
+            }, texts: Texts::default(), langs: Vec::new(), lang: "en".into(), browse: Default::default(), sound: Default::default(), map: Default::default(), changes: Default::default(), tools: Default::default(), world: Default::default(), goto: std::env::var("VICERPF_APP_OPEN").ok(), settings: None, files: false, saved: false, drawn: None, names: Default::default(), closing: None, unfinished: Vec::new(), ended: false };
         if let Some(g) = game {
             app.backend = Some(Backend::start(&g));
         }
@@ -173,7 +194,9 @@ impl App {
         // a zip is a mod wherever it is dropped and whenever, also on an entry: no tab gets to see that drop
         if let Some(files) = dropped_zips(ui.ctx()) {
             self.changes.dropped(files);
-            self.tab = Tab::Changes;
+            if self.tab != Tab::Player {
+                self.tab = Tab::Changes;
+            }
         }
         // a server that still reads the archives changes nothing and ends at once
         let (said, works) = (!self.unfinished.is_empty(), !self.ended && matches!(state, Some(State::Ready)));
@@ -222,7 +245,7 @@ impl App {
             }
             Some(State::Ready) => {
                 if !std::mem::replace(&mut self.saved, true) {
-                    remember(self.game.trim());
+                    remember(self.settings.as_deref(), self.game.trim(), self.files);
                 }
             }
         }
@@ -232,9 +255,10 @@ impl App {
                 self.langs.sort_by_key(|l| l.0 != "en");
             }
         }
-        let mut lang = None;
+        let (mut lang, was) = (None, self.tab);
         egui::Panel::top("tabs").show(ui, |ui| {
             ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.tab, Tab::Player, self.texts.t("Player"));
                 ui.selectable_value(&mut self.tab, Tab::Browse, self.texts.t("Browse"));
                 ui.selectable_value(&mut self.tab, Tab::Sound, self.texts.t("Sound"));
                 ui.selectable_value(&mut self.tab, Tab::Map, self.texts.t("Map"));
@@ -255,6 +279,11 @@ impl App {
                 });
             });
         });
+        if self.tab != was && self.files != (self.tab != Tab::Player) {
+            self.files = !self.files;
+            // kept with the next frame
+            self.saved = false;
+        }
         if let Some(code) = lang {
             self.set_lang(ui.ctx(), &code);
         }
@@ -270,7 +299,7 @@ impl App {
         if self.closing.is_none() {
             self.changes.install_next(ui.ctx(), b, &self.texts);
         }
-        if self.tab != Tab::Changes {
+        if self.drawn.replace(self.tab) != Some(self.tab) {
             self.changes.left();
         }
         let (gone, left) = self.changes.removed();
@@ -286,6 +315,7 @@ impl App {
             return;
         }
         egui::CentralPanel::default().show(ui, |ui| match self.tab {
+            Tab::Player => self.changes.player_ui(ui, b, &self.texts),
             Tab::Browse => self.browse.ui(ui, b, &self.texts),
             Tab::Sound => self.sound.ui(ui, b, &self.texts),
             Tab::Map => self.map.ui(ui, b, &self.texts),
@@ -333,17 +363,21 @@ pub(crate) fn put(p: &Path, bytes: &[u8]) -> std::io::Result<()> {
     done
 }
 
-/// The game folder chosen last time, when it is still there.
-fn remembered() -> Option<PathBuf> {
-    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(settings()?).ok()?).ok()?;
-    Some(PathBuf::from(v["game"].as_str()?)).filter(|p| p.is_dir())
+/// What the settings file holds; null when there is none.
+fn kept(settings: Option<&Path>) -> serde_json::Value {
+    settings.and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
-/// Keeps the game folder for the next start (a failure to write it only loses that).
-fn remember(game: &str) {
-    if let Some(p) = settings() {
+/// The game folder chosen last time, when it is still there.
+fn remembered() -> Option<PathBuf> {
+    Some(PathBuf::from(kept(settings().as_deref())["game"].as_str()?)).filter(|p| p.is_dir())
+}
+
+/// Keeps the game folder and which tab to open on for the next start (a failure to write it only loses that).
+fn remember(settings: Option<&Path>, game: &str, files: bool) {
+    if let Some(p) = settings {
         let _ = std::fs::create_dir_all(p.parent().unwrap());
-        let _ = std::fs::write(p, serde_json::json!({ "game": game }).to_string());
+        let _ = std::fs::write(p, serde_json::json!({ "game": game, "tab": if files { "files" } else { "player" } }).to_string());
     }
 }
 
