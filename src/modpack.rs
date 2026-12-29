@@ -171,6 +171,8 @@ pub struct Report {
     table: Option<Vec<u8>>,
     /// an archive was rebuilt, not written in place (a nested one too): its signature no longer holds
     rebuilt: bool,
+    /// the manifest of the mod that was checked, when it could be read
+    about: Option<serde_json::Value>,
     /// the mod folders that the files come from (`folders`): a mod's whole file for an entry goes before its own edits of it
     folders: Vec<PathBuf>,
     /// entries that no mod file gives, for the next archive `rebuild` writes (the copy of the car lists, `COPY`)
@@ -1628,7 +1630,8 @@ fn build_from(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path,
     let mut made: Vec<PathBuf> = Vec::new();
     let r = (|| -> Result<()> {
         // (by name: the change set comes before the copy, so one that does not name the lists is found before the long part)
-        for (key, (archive, rel, files)) in plan {
+        let parts = plan.len();
+        for (part, (key, (archive, rel, files))) in plan.into_iter().enumerate() {
             let dest = out.join(&rel);
             make_folder(&dest, game, &rel, goes, &mut made)?;
             let mut r = Report { stored, folders: folders.clone(), point: with_cars && key == CHANGES, ..Report::default() };
@@ -1649,7 +1652,9 @@ fn build_from(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path,
                 r.add = vec![copy];
                 more = n.saturating_sub(1);
             }
-            let mut f = std::io::BufWriter::new(crate::mods::new_file(&tmp).with_context(|| format!("creating {}", tmp.display()))?);
+            let to = crate::mods::new_file(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
+            let size = std::fs::metadata(&archive).map_or(0, |m| m.len());
+            let mut f = std::io::BufWriter::new(crate::said::Progress::new(to, &rel, (part + 1, parts), size));
             let n = rebuild(ctx, &a, files, Some(&mut f), &mut r);
             print_warnings(&r);
             if n.is_ok() && !r.errors.is_empty() {
@@ -1660,7 +1665,7 @@ fn build_from(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path,
             built.last_mut().unwrap().signed = r.in_place.contains(&a.label) && !r.rebuilt;
             #[cfg(test)]
             tests::archive_written();
-            f.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+            f.into_inner().map_err(|e| e.into_error())?.to.sync_all()?;
             // as it is on disk: a map of an earlier file of this path would be read otherwise
             open_unmapped(ctx, &tmp).context("reading back the archive written")?;
         }
@@ -1956,7 +1961,8 @@ pub fn check(ctx: &Ctx, game: &Path, src: &Path, mods: Option<&Path>) -> Result<
 fn check_to(ctx: &Ctx, game: &Path, src: &Path, mods: Option<&Path>, out: &mut dyn std::io::Write) -> Result<bool> {
     let (n, r) = check_report(ctx, game, src, mods)?;
     if ctx.json {
-        writeln!(out, "{}", serde_json::json!({ "files": n, "errors": r.errors, "warnings": r.warnings }))?;
+        let said = |k: &str| r.about.as_ref().and_then(|m| m[k].as_str()).filter(|t| !t.is_empty());
+        writeln!(out, "{}", serde_json::json!({ "name": said("name"), "version": said("version"), "author": said("author"), "files": n, "errors": r.errors, "warnings": r.warnings }))?;
     } else {
         print_warnings(&r);
         for e in &r.errors {
@@ -2046,7 +2052,10 @@ fn check_own(ctx: &Ctx, game: &Path, src: &Path, name: Option<(&str, &str)>, mad
     if src.join(crate::mods::MANIFEST).is_file() {
         match crate::mods::manifest(src) {
             Err(e) => r.errors.push(format!("{e:#}")),
-            Ok(m) => r.errors.extend(cannot_go_in(game, src, &m, name, made, mods)?),
+            Ok(m) => {
+                r.errors.extend(cannot_go_in(game, src, &m, name, made, mods)?);
+                r.about = Some(m);
+            }
         }
     }
     let list = match mod_files(src, &mut r.warnings) {
@@ -4475,6 +4484,18 @@ pub(crate) mod tests {
             let r = check_to(&ctx, &g, src, None, &mut out);
             (r, String::from_utf8(out).unwrap())
         };
+        // one that is fine says which mod it is, null for what the manifest leaves out or leaves empty
+        let good = dir.join("good");
+        std::fs::create_dir_all(good.join("a.rpf")).unwrap();
+        std::fs::write(good.join("a.rpf/hello.txt"), "x").unwrap();
+        for (more, version, author) in [(r#""version":"1.2","author":"Me","#, serde_json::json!("1.2"), serde_json::json!("Me")), (r#""author":"","#, serde_json::Value::Null, serde_json::Value::Null)] {
+            std::fs::write(good.join("vicerpf-mod.json"), format!(r#"{{"name":"Good One",{more}"build":"1.0.2.1","files":["a.rpf/hello.txt"]}}"#)).unwrap();
+            let (r, text) = run(&good);
+            let j: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert!(r.unwrap(), "{text}");
+            assert_eq!((&j["name"], &j["version"], &j["author"], &j["files"], &j["errors"]), (&serde_json::json!("Good One"), &version, &author, &serde_json::json!(1), &serde_json::json!([])), "{text}");
+        }
+        std::fs::remove_dir_all(&good).unwrap();
         let mut wrong = Vec::new();
         for (what, src) in [
             ("folder, path", &path), ("folder, name", &name), ("folder, link", &behind),

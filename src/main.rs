@@ -87,6 +87,7 @@ mod rbf;
 mod refs;
 mod rig;
 mod rooms;
+mod said;
 mod script;
 mod search;
 mod sound;
@@ -1494,6 +1495,9 @@ fn main() {
         Some(d) => Cli::parse_from([std::ffi::OsString::from("vicerpf"), "gui".into(), d.clone().into_os_string()]),
         None => Cli::parse(),
     };
+    // only the `mod` commands: the others' output is as their readers know it, and `cat` writes a file there
+    let json = cli.json && matches!(cli.cmd, Cmd::Mod { .. });
+    said::set_json(json);
     if let Err(e) = run(cli) {
         // output piped into a program that stopped reading (`| head`) is not an error
         if e.chain().any(|c| c.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() == std::io::ErrorKind::BrokenPipe)) {
@@ -1510,6 +1514,10 @@ fn main() {
             eprintln!("Press Enter to close.");
             let _ = std::io::stdin().read_line(&mut String::new());
             std::process::exit(code);
+        }
+        if json && !quiet() {
+            // (a program that stopped reading is no second error)
+            let _ = emit(&mut std::io::stdout(), said::error_line(&e, &line));
         }
         eprintln!("error: {line}");
         std::process::exit(code);

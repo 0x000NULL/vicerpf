@@ -2,6 +2,7 @@
 
 How a launcher or mod site installs a vicerpf mod for its users. It runs `vicerpf.exe` and reads its JSON, so
 there is no library to link and nothing to port. Exit codes, errors and JSON for every command are in [TOOLS.md](TOOLS.md).
+Read stdout line by line, and skip a line that has no field you know: a later version can add new ones.
 If you call `extract` or `convert` into a folder that has files from before, pass `--overwrite`. Without it, a file with
 other contents stays as it is and the exit code is 1. `replace`, `delete`, `rename`, `add` and `repack` need it for any
 archive that is there at `-o`, `fit` for any file there, and `diff` for a `--changelog` file that is there.
@@ -32,10 +33,13 @@ game's package: `data.rpf/data/lang/american_final.rpf/global.zldbmt.json`, `dat
    vicerpf mod check "<game folder>" "<mod folder or zip>" --mods "<mods folder>" --json
    ```
 
-   It exits non-zero on errors and prints `{"files": n, "errors": [...], "warnings": [...]}`. A mod that is refused
+   It exits non-zero on errors and prints `{"name": <text>, "version": <text>, "author": <text>, "files": n,
+   "errors": [...], "warnings": [...]}`. `name`, `version` and `author` come from the mod's manifest and need the next
+   release. Each is null when the manifest doesn't say it or can't be read. A mod that is refused
    (a file name Windows can't hold, a file outside its folder or behind a link) has the reason in `errors`, and
-   `files` is 0. When there is no mod to check (nothing at the path, not a zip, two mods in it), it prints an error
-   line on stderr instead. It does the same when another program has a file open, and exits 3.
+   `files` is 0. The texts in `errors` have no codes. When there is no mod to check (nothing at the path, not a zip, two
+   mods in it), it prints an error line instead ([Errors](#errors)). It does the same when another program has a file
+   open, and exits 3.
    A mod for another game version is only a warning here and exits 0, so show the warnings too.
 4. Install it:
 
@@ -45,9 +49,15 @@ game's package: `data.rpf/data/lang/american_final.rpf/global.zldbmt.json`, `dat
 
    One line of JSON per archive written (`{"archive": "data.rpf", "files": 1, "signed": false, "written": "..."}`;
    a texture store has `store` in place of `archive`). The `conflict`, `clash` and `or_loader_unread` lines of step 5
-   can come after them. The last line is plain text, not JSON:
-   `installed <name> (2 of 5 in load order)`. It exits non-zero and leaves the mods folder as it was
-   when anything fails, with the reason on stderr.
+   can come after them. The last line says it is done:
+   `{"done": "installed", "name": "...", "version": "1.2", "order": 2, "of": 5, "text": "installed ... (2 of 5 in load order)"}`.
+   Up to 0.17.1 that last line is the plain text alone, not JSON.
+   An archive that takes longer than half a second says how far it is:
+   `{"progress": "audio.rpf", "percent": 40, "part": 1, "parts": 3}`. `part` and `parts` count the archives of this
+   command. It never says 100: the archive's own line comes when it is checked and in place. An archive that is
+   written in place and a texture store have no progress lines.
+   The command exits non-zero and leaves the mods folder as it was when anything fails, with the reason in an
+   error line ([Errors](#errors)).
 5. List what is installed, in load order (later ones win where two change the same thing):
 
    ```
@@ -62,6 +72,10 @@ game's package: `data.rpf/data/lang/american_final.rpf/global.zldbmt.json`, `dat
    `{"or_loader_unread": <folder>, "error": <text>}`. Its clashes are not known, and the exit code is still 0.
    `{"leftovers": [...], "note": <text>}` names archives left from an earlier change that no installed mod uses. They
    are still in the folder because the game had them open, and the game still reads them. `note` says how to clear them.
+   One more line, from the next release on, is about the mod loader:
+   `{"loader": true, "loader_version": "0.2.8", "loader_offered": "0.2.10"}`. `loader` says if there is a
+   `vicerpf_mods.dll` in the folder. `loader_version` is null when that file is no release this vicerpf knows, such as a
+   newer one or one you built. `loader_offered` is the one that `mod loader` puts there.
    A line with no `name` is not a mod.
 6. Remove a mod with `vicerpf mod uninstall "<game folder>" <name> --mods "<mods folder>"`, move one with
    `mod order`, turn one off or on again with `mod off` and `mod on` (the same arguments as `mod uninstall`), and after a
@@ -71,6 +85,47 @@ game's package: `data.rpf/data/lang/american_final.rpf/global.zldbmt.json`, `dat
    file. A file of your own put there since then stays. If a mod goes into that same archive, your file is kept beside it
    as `<archive>.kept`, and a warning on stderr gives its full path. For an archive that 0.9.9 or older left, only
    `mod redeploy`, or turning Live off, deletes it.
+
+   Each of these ends with a line like the one of `mod install`, from the next release on:
+
+   | command | last line |
+   |---|---|
+   | `mod uninstall` | `{"done": "uninstalled", "name": ...}` |
+   | `mod off` | `{"done": "off", "name": ...}` |
+   | `mod on` | `{"done": "on", "name": ..., "version": ..., "order": n, "of": n}` |
+   | `mod order` | `{"done": "moved", "name": ..., "order": n, "of": n}` |
+   | `mod redeploy` | `{"done": "rebuilt", "mods": n}` |
+   | `mod loader` | `{"done": "loader", "written": <path>, "loader": <version>}`, null when it is no release's |
+   | `mod init` | `{"done": "manifest", "written": <path>, "files": n}` |
+   | `mod zip` | `{"done": "zipped", "name": ..., "version": ..., "written": <path>, "files": n}` |
+
+   All of them have the line's words in `text` too. A file of the user's own that a mod had replaced gets
+   `{"own_file": <path>}` when it is back in place.
+
+## Errors
+
+With `--json`, a `mod` command that fails prints one last line on stdout, from the next release on:
+`{"error": "...", "code": "needs_mod"}`. `error` is the text of the last line on stderr, without `error: ` in front. Show it
+to the user as it is. The words can change with a version, `code` does not:
+
+| code | meaning |
+|---|---|
+| `in_use` | another program has a file open, most likely the running game (exit code 3) |
+| `disk_full` | the disk is full |
+| `wrong_build` | the mod is for another version of the game: `--force` installs it all the same |
+| `needs_mod` | a mod that this one, or another installed one, needs is not there or is off |
+| `conflict` | an installed mod does not go together with this one |
+| `order` | a mod has to load after another one |
+| `not_installed` | no mod of that name is installed |
+| `not_found` | there is nothing at the path |
+| `no_mod` | what is there is not a mod for vicerpf |
+| `bad_mod` | there is a mistake in the mod itself |
+| `download` | the mod loader could not be downloaded, or its SHA-256 was wrong |
+| `not_the_loader` | the file for `mod loader --from` is not the mod loader |
+| `not_built` | the archives could not be built with the mod |
+| `failed` | anything else |
+
+A version can add codes. Take one you don't know as `failed`.
 
 ## Other packages
 

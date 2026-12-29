@@ -19,6 +19,7 @@
 //! Uninstalling the last mod removes everything the manager made. A mod that is off is in `<mods>/vicerpf/off/<name>`,
 //! and nowhere else (`off`).
 
+use crate::said::coded;
 use crate::{modpack, newcar, Ctx};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde_json::{json, Value};
@@ -232,7 +233,7 @@ fn takes_new_packs(dll: &[u8]) -> bool {
     dll.windows(name.len()).any(|w| w == name)
 }
 
-/// Whether the release at LOADER_URL does (`takes_new_packs`). To set again whenever LOADER_URL moves.
+/// Whether the release at LOADER_URL does (`takes_new_packs`). To set again whenever LOADER_URL moves, with a line in LOADERS.
 const RELEASE_TAKES_NEW_PACKS: bool = true;
 
 const LOADER: &str = "vicerpf_mods.dll";
@@ -254,14 +255,49 @@ pub(crate) fn sha256(bytes: &[u8]) -> String {
 /// `bytes`, when their SHA-256 is the pinned release's.
 fn pinned(bytes: Vec<u8>, want: &str) -> Result<Vec<u8>> {
     let got = sha256(&bytes);
-    ensure!(got.eq_ignore_ascii_case(want), "the downloaded loader's SHA-256 is {got}, not {want}: it was not written");
+    if !got.eq_ignore_ascii_case(want) {
+        return Err(coded("download", format!("the downloaded loader's SHA-256 is {got}, not {want}: it was not written")));
+    }
     Ok(bytes)
 }
 
 /// The pinned loader release, downloaded and checked.
 pub fn fetch_loader() -> Result<Vec<u8>> {
-    let bytes = ureq::get(LOADER_URL).config().timeout_global(Some(std::time::Duration::from_secs(120))).build().call().with_context(|| format!("downloading {LOADER_URL}"))?.body_mut().with_config().limit(16 << 20).read_to_vec()?;
+    let got = ureq::get(LOADER_URL).config().timeout_global(Some(std::time::Duration::from_secs(120))).build().call();
+    let bytes = got.and_then(|mut r| r.body_mut().with_config().limit(16 << 20).read_to_vec()).map_err(|e| coded("download", format!("downloading {LOADER_URL}: {e}")))?;
     pinned(bytes, LOADER_SHA256)
+}
+
+/// The mod loader's releases, by the SHA-256 of their vicerpf_mods.dll. The file doesn't say its version. The last one is the
+/// release at LOADER_URL.
+const LOADERS: [(&str, &str); 12] = [
+    ("0.1.0", "0d09b392b65ce32cadcd727a5a9a7bc158ed28572deb2f0e100a0cea0310ea69"),
+    ("0.1.1", "7914c16d3349c9a123355cc4f73e91dd1a6ff98d6b621649fe9865c31ba44de2"),
+    ("0.2.0", "6e7fdf778cfdf6bfda37163cb4cfe75550572338e2643a6ba6164bf11c8a008f"),
+    ("0.2.1", "342c9e718b0dc9620e2ac4603783f467f84d5818d8e1c18af46782f7485c58bb"),
+    ("0.2.2", "2726fcc232bed54659b34a2b39702d8ca5a6cbfeb3ddfaee63c2ecf7b0229473"),
+    ("0.2.3", "525e9577c5acf8c3c684839bbc1cc7c98d0941414545eeddd3ce821baecc4062"),
+    ("0.2.4", "e4d6ed852ab97eef9cec891f29a19dd342445b5a404b7e5f0015e3ff0d7bd7c5"),
+    ("0.2.5", "345c13d16087f68435574a35525fad9b110b6db51bbcfe0513bc300c277df789"),
+    ("0.2.6", "39d4168ec53962440be1646e64f3c86f225d43780ff1a9c368ae4d6e8a11580a"),
+    ("0.2.7", "16e38cc67bef19b324ff9493ecbf9af4e2be0d38d78164de951ebe27ca143424"),
+    ("0.2.8", "2058b03cee703940027b28994cbcc8c28d365dc3576b9fdfe6df20137be81024"),
+    ("0.2.10", LOADER_SHA256),
+];
+
+/// The version of the loader `dll`, when it is a release's.
+fn loader_version(dll: &[u8]) -> Option<&'static str> {
+    let hash = sha256(dll);
+    LOADERS.iter().find(|l| l.1 == hash).map(|l| l.0)
+}
+
+/// `mod list --json`'s line on the loader in the mods folder `root`: whether one is there, its version when it is a
+/// release's, and the version `mod loader` downloads.
+fn loader_line(root: &Path) -> Value {
+    let dll = std::fs::read(root.join(LOADER));
+    // (one that can't be read is there all the same)
+    let there = !matches!(&dll, Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+    json!({ "loader": there, "loader_version": dll.ok().and_then(|d| loader_version(&d)), "loader_offered": LOADERS[LOADERS.len() - 1].0 })
 }
 
 /// Copy the loader `from` into the mods folder `root` (made if it is not there); returns where it went.
@@ -278,7 +314,9 @@ fn is_loader(bytes: &[u8]) -> bool {
 /// `bytes` written into the mods folder `root` (made if it is not there) as the loader; returns where.
 pub fn write_loader(root: &Path, bytes: &[u8]) -> Result<PathBuf> {
     // the loader is a program the game runs: only a DLL that names itself (it writes `vicerpf_mods.log`, in wide characters) is taken
-    ensure!(is_loader(bytes), "that file is not the mod loader: choose vicerpf_mods.dll");
+    if !is_loader(bytes) {
+        return Err(coded("not_the_loader", "that file is not the mod loader: choose vicerpf_mods.dll"));
+    }
     std::fs::create_dir_all(root).with_context(|| format!("making {}", root.display()))?;
     let to = root.join(LOADER);
     whole(&to, &partial(&to), bytes, true)?;
@@ -302,10 +340,11 @@ pub fn loader(root: &Path, from: Option<&Path>, yes: bool) -> Result<()> {
     };
     let to = write_loader(root, &bytes)?;
     let note = match old { Some(o) if o != bytes => " (replacing a different loader)", _ => "" };
-    println!("wrote {}{note}", to.display());
+    let mut text = format!("wrote {}{note}", to.display());
     if from.is_some() && sha256(&bytes) != LOADER_SHA256 {
-        println!("(it is not the release this vicerpf downloads, {LOADER_URL})");
+        text += &format!("\n(it is not the release this vicerpf downloads, {LOADER_URL})");
     }
+    crate::said::done(json!({ "done": "loader", "written": to, "loader": loader_version(&bytes) }), &text);
     if let Some(w) = second_loader(root, |k| std::env::var_os(k)) {
         eprintln!("warning: {w}");
     }
@@ -496,7 +535,7 @@ pub(crate) fn own_file(p: &Path) -> Result<()> {
 
 /// The error for a package that points out of its own folder: `what` is wrong with it.
 pub(crate) fn unsafe_mod(what: String) -> anyhow::Error {
-    anyhow::anyhow!("{what}, so nothing was installed: do not use this mod")
+    coded("bad_mod", format!("{what}, so nothing was installed: do not use this mod"))
 }
 
 /// The names and paths of mods.json, checked before a command uses them: each one names something inside the mods
@@ -536,7 +575,7 @@ pub(crate) fn manifest(dir: &Path) -> Result<Value> {
 fn mistake(dir: &Path, what: String) -> anyhow::Error {
     let at = dir.display().to_string();
     let own = if crate::no_temp(at.clone()) == at { "; if it is your own mod, correct that file" } else { "" };
-    anyhow!("there is a mistake in the mod itself ({what}): download it again, or tell its author{own}")
+    coded("bad_mod", format!("there is a mistake in the mod itself ({what}): download it again, or tell its author{own}"))
 }
 
 /// The manifest in `dir` as it is, not checked. Notepad and PowerShell can save it with a byte order mark or as
@@ -580,7 +619,7 @@ fn streams(m: &Value) -> impl Iterator<Item = &str> {
 
 /// Why the mod `name` can't be installed with the others: a car or a streamed file another mod has too. `src` is the
 /// folder `name` comes from.
-fn clash(st: &State, name: &str, src: &Path) -> Option<String> {
+fn clash(st: &State, name: &str, src: &Path) -> Option<anyhow::Error> {
     let content = newcar::content_file();
     let cars = |m: &Value| -> BTreeSet<String> {
         let dir = if State::name(m) == name { src.to_path_buf() } else { st.package(State::name(m)) };
@@ -593,10 +632,10 @@ fn clash(st: &State, name: &str, src: &Path) -> Option<String> {
     for m in st.mods.iter().filter(|m| State::name(m) != name) {
         let theirs = cars(m);
         if let Some(c) = own.intersection(&theirs).next() {
-            return Some(format!("{} already adds a car named {c}: uninstall that mod first, or give this car another name", State::name(m)));
+            return Some(coded("conflict", format!("{} already adds a car named {c}: uninstall that mod first, or give this car another name", State::name(m))));
         }
         if let Some(f) = streams(m).find(|f| files.contains(&f.to_ascii_lowercase())) {
-            return Some(format!("{} already has the streamed file {f}: uninstall that mod first", State::name(m)));
+            return Some(coded("conflict", format!("{} already has the streamed file {f}: uninstall that mod first", State::name(m))));
         }
     }
     None
@@ -671,22 +710,22 @@ fn names(m: &Value, k: &str, other: &str) -> bool {
 
 /// Why the installed mods, in this order, break what one of them asks: a requirement missing, two that
 /// conflict, or one loaded on the wrong side of another it names in load_after or load_before.
-fn broken(st: &State) -> Option<String> {
+fn broken(st: &State) -> Option<anyhow::Error> {
     for (i, m) in st.mods.iter().enumerate() {
         let me = State::name(m);
         if let Some(r) = names_in(m, "requires").find(|r| st.position(r).is_none()) {
             if st.off_one(r).is_some() {
-                return Some(format!("{me} requires {r}, which is off: turn {r} on first"));
+                return Some(coded("needs_mod", format!("{me} requires {r}, which is off: turn {r} on first")));
             }
-            return Some(format!("{me} requires {r}, which is not installed: install {r} first (look for it on the page of {me})"));
+            return Some(coded("needs_mod", format!("{me} requires {r}, which is not installed: install {r} first (look for it on the page of {me})")));
         }
         for (j, o) in st.mods.iter().enumerate().filter(|(j, _)| *j != i) {
             let other = State::name(o);
             if names(m, "conflicts", other) {
-                return Some(format!("{me} and {other} conflict ({me} says so in its manifest): only one of them can be installed"));
+                return Some(coded("conflict", format!("{me} and {other} conflict ({me} says so in its manifest): only one of them can be installed")));
             }
             if (names(m, "load_after", other) || names(o, "load_before", me)) && j > i {
-                return Some(format!("{me} loads after {other} (one of them says so in its manifest), but would come before it ({} and {} in load order)", i + 1, j + 1));
+                return Some(coded("order", format!("{me} loads after {other} (one of them says so in its manifest), but would come before it ({} and {} in load order)", i + 1, j + 1)));
             }
         }
     }
@@ -765,7 +804,8 @@ fn write_manifest(dir: &Path, mut m: Value, game: Option<&Path>) -> Result<()> {
     }
     let m = checked(dir, m)?;
     write_json(&dir.join(MANIFEST), &m)?;
-    println!("{}: {} files{}", dir.join(MANIFEST).display(), files.len(), if pack.is_some() { " and its pack" } else { "" });
+    let text = format!("{}: {} files{}", dir.join(MANIFEST).display(), files.len(), if pack.is_some() { " and its pack" } else { "" });
+    crate::said::done(json!({ "done": "manifest", "written": dir.join(MANIFEST), "files": files.len() }), &text);
     if let Some(why) = own::wrong(&m, pack.as_ref(), &[]) {
         eprintln!("warning: {why}");
     }
@@ -2337,10 +2377,11 @@ fn install_folder(ctx: &Ctx, game: &Path, root: &Path, src: &Path, As { made, zi
     // the folder of another tool's package has no pack, and a mod that was off has its own in place already
     let pack = if made || on { None } else { own::find(src, beside).with_context(|| format!("{name} {not}"))? };
     let mut placed = Placed::default();
+    let mut at = (0, 0);
     let after = change(game, root, |st| {
         placed = place(st, &mut m, zip, on)?;
         let (name, touched) = (placed.name.clone(), &placed.touched);
-        let ours = can_be(st, &name, src).map_err(|e| anyhow!("{name} {not}: {e:#}"))?;
+        let ours = can_be(st, &name, src).map_err(|e| crate::said::stays(&format!("{name} {not}"), &e))?;
         let loose = st.loose(&name);
         st.packs = st.packs_for(&m, pack.as_ref(), placed.old.as_ref(), on, &mut notes).with_context(|| format!("{name} {not}"))?;
         // the pack as it is now is the one it has from here
@@ -2404,9 +2445,11 @@ fn install_folder(ctx: &Ctx, game: &Path, root: &Path, src: &Path, As { made, zi
         for w in loader_warnings(root, files_of(&st.mods), any_adds_car(root, &st.mods)) {
             eprintln!("warning: {w}");
         }
-        println!("{}{name}{} ({} of {} in load order)", if on { "" } else { "installed " }, if on { " is on" } else { "" }, st.position(&name).unwrap() + 1, st.mods.len());
+        at = (st.position(&name).unwrap() + 1, st.mods.len());
         Ok(())
     })?;
+    let line = json!({ "done": if on { "on" } else { "installed" }, "name": placed.name, "version": m["version"], "order": at.0, "of": at.1 });
+    crate::said::done(line, &format!("{}{}{} ({} of {} in load order)", if on { "" } else { "installed " }, placed.name, if on { " is on" } else { "" }, at.0, at.1));
     add_notes(&mut notes, after);
     Ok(Installed { name: placed.name, notes, replaced: placed.over, same_author: placed.same_author })
 }
@@ -2486,7 +2529,7 @@ fn place(st: &mut State, m: &mut Value, zip: bool, on: bool) -> Result<Placed> {
 /// others. Gives the files of its old version that are in the folder the loader streams from (None: it has none).
 fn can_be(st: &State, name: &str, src: &Path) -> Result<Option<BTreeSet<String>>> {
     if let Some(why) = broken(st).or_else(|| clash(st, name, src)) {
-        bail!(why);
+        return Err(why);
     }
     let m = &st.mods[st.position(name).unwrap()];
     let loose = st.loose(name);
@@ -2520,6 +2563,16 @@ pub(crate) fn refusal(game: &Path, root: &Path, src: &Path, pack: Option<&own::P
     }
 }
 
+/// The error for a mod that no list has.
+fn not_installed(name: &str) -> anyhow::Error {
+    crate::said::coded("not_installed", format!("{name} is not installed"))
+}
+
+/// Says that the mod `name` is gone.
+fn uninstalled(name: &str) {
+    crate::said::done(json!({ "done": "uninstalled", "name": name }), &format!("uninstalled {name}"));
+}
+
 /// Removes an installed mod: the others are rebuilt first, and when that fails nothing has changed.
 /// Returns what it warned of, but not what was so before.
 pub fn uninstall(ctx: &Ctx, game: &Path, root: &Path, name: &str) -> Result<Vec<String>> {
@@ -2531,21 +2584,23 @@ pub fn uninstall(ctx: &Ctx, game: &Path, root: &Path, name: &str) -> Result<Vec<
     if own_rpf(game, root).is_err() {
         return take_off(game, root, name);
     }
+    let mut called = String::new();
     let (mut notes, mut before) = (Vec::new(), Vec::new());
     let after = change(game, root, |st| {
         before = known(ctx, game, st);
-        let i = st.position(name).with_context(|| format!("{name} is not installed"))?;
+        let i = st.position(name).ok_or_else(|| not_installed(name))?;
         let m = st.mods.remove(i);
         if let Some(why) = broken(st) {
-            bail!("{} stays installed: {why}", State::name(&m));
+            return Err(crate::said::stays(&format!("{} stays installed", State::name(&m)), &why));
         }
         st.packs = st.packs_of(&m).with_context(|| format!("{} stays installed", State::name(&m)))?;
         let moved = deploy(ctx, game, st, None, Some(std::slice::from_ref(&m)), &mut notes).with_context(|| format!("{} stays installed: the other mods' archives could not be built without it", State::name(&m)))?;
         // its package, no longer listed, goes with what the change kept aside
         keep(st, moved, &mut notes)?;
-        println!("uninstalled {}", State::name(&m));
+        called = State::name(&m).to_string();
         Ok(())
     })?;
+    uninstalled(&called);
     add_notes(&mut notes, after);
     notes.retain(|n| !before.contains(n));
     Ok(notes)
@@ -2557,11 +2612,11 @@ fn take_off(game: &Path, root: &Path, name: &str) -> Result<Vec<String>> {
     let mut notes = Vec::new();
     let _lock = lock(root)?;
     let mut st = State::load(root)?;
-    let i = st.position(name).with_context(|| format!("{name} is not installed"))?;
+    let i = st.position(name).ok_or_else(|| not_installed(name))?;
     let m = st.mods.remove(i);
     let name = State::name(&m).to_string();
     if let Some(why) = broken(&st) {
-        bail!("{name} stays installed: {why}");
+        return Err(crate::said::stays(&format!("{name} stays installed"), &why));
     }
     let rpf = root.join("rpf");
     let still: BTreeSet<String> = st.mods.iter().flat_map(|m| archives_of(game, m, st.small)).collect();
@@ -2582,7 +2637,7 @@ fn take_off(game: &Path, root: &Path, name: &str) -> Result<Vec<String>> {
     // its streamed files go too
     st.sync_loose()?;
     add_notes(&mut notes, std::mem::take(&mut st.told));
-    println!("uninstalled {name}");
+    uninstalled(&name);
     if !left.is_empty() {
         note(&mut notes, format!("left as they are: {}. {} is a link into the game folder, and vicerpf has no record that shows it wrote these files. Delete each one that is a copy vicerpf made; if one is the game's own file, have the game's files verified. For the other mods, make rpf a real folder and run `vicerpf mod redeploy`", left.join(", "), rpf.display()), "warning: ");
     }
@@ -2592,18 +2647,21 @@ fn take_off(game: &Path, root: &Path, name: &str) -> Result<Vec<String>> {
 /// Moves `name` to `to` (1 = first, lowest priority) in the load order. Returns what it warned of, but not what was so before.
 pub fn order(ctx: &Ctx, game: &Path, root: &Path, name: &str, to: usize) -> Result<Vec<String>> {
     let (mut notes, mut before) = (Vec::new(), Vec::new());
+    let mut at = (String::new(), 0);
     let after = change(game, root, |st| {
         before = known(ctx, game, st);
-        let i = st.position(name).with_context(|| format!("{name} is not installed"))?;
+        let i = st.position(name).ok_or_else(|| not_installed(name))?;
         ensure!(to >= 1 && to <= st.mods.len(), "position {to}: there are {} mods", st.mods.len());
         let m = st.mods.remove(i);
         st.mods.insert(to - 1, m.clone());
         if let Some(why) = broken(st) {
-            bail!("{name} stays where it was: {why}");
+            return Err(crate::said::stays(&format!("{name} stays where it was"), &why));
         }
         let moved = deploy(ctx, game, st, None, Some(&[m]), &mut notes)?;
+        at = (State::name(&st.mods[to - 1]).to_string(), st.mods.len());
         keep(st, moved, &mut notes)
     })?;
+    crate::said::done_json(json!({ "done": "moved", "name": at.0, "order": to, "of": at.1 }), &format!("{} is {to} of {} in load order", at.0, at.1));
     add_notes(&mut notes, after);
     notes.retain(|n| !before.contains(n));
     Ok(notes)
@@ -2677,6 +2735,9 @@ pub fn list(json_out: bool, root: &Path, game: Option<&Path>, exts: &[String]) -
             println!("{place:>3}  {}  {}  (game {}, {n} files)", State::name(m), m["version"].as_str().unwrap_or("-"), m["build"].as_str().unwrap_or("?"));
         }
     }
+    if json_out {
+        println!("{}", loader_line(root));
+    }
     if every.is_empty() && !json_out {
         println!("no mods installed in {}", root.display());
     }
@@ -2744,6 +2805,7 @@ fn clash_words(st: &State, game: &Path, exts: &[String]) -> Vec<(Option<Value>, 
 
 /// `mod redeploy`: rebuilds the installed mods from the game as it is now (after a game update).
 pub fn redeploy(ctx: &Ctx, game: &Path, root: &Path) -> Result<()> {
+    let mut n = 0;
     change(game, root, |st| {
         let mut stale = Vec::new();
         let now = game_build(game)?;
@@ -2761,8 +2823,10 @@ pub fn redeploy(ctx: &Ctx, game: &Path, root: &Path) -> Result<()> {
         for w in loader_warnings(root, files_of(&st.mods), any_adds_car(root, &st.mods)) {
             eprintln!("warning: {w}");
         }
+        n = st.mods.len();
         Ok(())
     })?;
+    crate::said::done_json(json!({ "done": "rebuilt", "mods": n }), &format!("rebuilt the archives of {n} mods"));
     Ok(())
 }
 
@@ -2807,8 +2871,9 @@ pub(crate) fn there(src: &Path) -> Result<()> {
         }
         // Windows shows no extension unless it is told to
         let zip = PathBuf::from(format!("{}.zip", src.display()));
-        ensure!(!zip.is_file(), "there is nothing at {}, but there is a {}: add .zip to the name", src.display(), zip.display());
-        bail!("there is nothing at {}: check the folder and the file name", src.display());
+        let at = src.display();
+        let text = if zip.is_file() { format!("there is nothing at {at}, but there is a {}: add .zip to the name", zip.display()) } else { format!("there is nothing at {at}: check the folder and the file name") };
+        return Err(coded("not_found", text));
     }
     Ok(())
 }
@@ -2863,7 +2928,9 @@ pub fn zip(dir: &Path, out: Option<&Path>) -> Result<PathBuf> {
         let _ = std::fs::remove_file(&tmp);
         return Err(e).with_context(|| format!("writing {}", out.display()));
     }
-    println!("{name}: {} files{} -> {}", m["files"].as_array().unwrap().len(), if pack.is_some() { " and its pack" } else { "" }, out.display());
+    let n = m["files"].as_array().unwrap().len();
+    let text = format!("{name}: {n} files{} -> {}", if pack.is_some() { " and its pack" } else { "" }, out.display());
+    crate::said::done(json!({ "done": "zipped", "name": name, "version": m["version"], "written": out, "files": n }), &text);
     Ok(out)
 }
 
@@ -2888,7 +2955,7 @@ fn unpack(zip: &Path, to: &Path) -> Result<()> {
     let mut a = match zip::ZipArchive::new(file) {
         Ok(a) => a,
         Err(zip::result::ZipError::Io(e)) if e.raw_os_error().is_some() => return Err(e).with_context(|| format!("reading {}", zip.display())),
-        Err(_) => bail!(not_a_zip(zip)?),
+        Err(_) => return Err(coded("no_mod", not_a_zip(zip)?)),
     };
     // all of it is looked at before any of it is written
     let mut rels = Vec::new();
@@ -2986,33 +3053,38 @@ pub(crate) fn mod_in(dir: &Path) -> Result<PathBuf> {
 /// folder with a `vicerpf-mod.json` goes before another tool's package, but for one at the top or in the one top
 /// folder. With none, or more than one, the error says what is there and what to do.
 fn find_mod(dir: &Path, what: &str) -> Result<PathBuf> {
-    let found = match search(dir, what)? {
-        Ok(p) => return Ok(p),
-        Err(found) => found,
-    };
-    ensure!(!found.cut, too_big(what));
+    search(dir, what)?.map_err(|found| coded("no_mod", why_no_mod(&found, what)))
+}
+
+/// Why there is no mod in what `search` went through (a `what`: "zip" or "folder"), and what to do.
+fn why_no_mod(found: &Found, what: &str) -> String {
+    if found.cut {
+        return too_big(what);
+    }
     let ending = |x: &[&str]| found.files.iter().filter(|f| x.iter().any(|x| f.to_ascii_lowercase().ends_with(x))).cloned().collect::<Vec<_>>();
     let named = |n: &str| found.files.iter().any(|f| f.eq_ignore_ascii_case(n));
     let (zips, packed, rpfs) = (ending(&[".zip"]), ending(&[".rar", ".7z"]), ending(&[".rpf"]));
     let own = if what == "folder" { "; if it is your own mod, `vicerpf mod init` writes that file" } else { "" };
     if named("assembly.xml") {
-        bail!("this is an OpenIV package, made for an older game: it does not work in GTA VI");
+        return "this is an OpenIV package, made for an older game: it does not work in GTA VI".into();
     }
     if named("vicemod.json") || !ending(&[".asi", ".lua"]).is_empty() {
-        bail!("this is a mod for ViceHook, not for vicerpf: follow the steps on the mod's page to put it in your launcher's mods folder");
+        return "this is a mod for ViceHook, not for vicerpf: follow the steps on the mod's page to put it in your launcher's mods folder".into();
     }
     if !zips.is_empty() {
         let (it, one) = if zips.len() == 1 { ("it", "that") } else { ("them", "the one you want") };
-        bail!("this {what} is not the mod, it has {} in it: take {it} out and install {one}", some(&zips));
+        return format!("this {what} is not the mod, it has {} in it: take {it} out and install {one}", some(&zips));
     }
     if !packed.is_empty() {
-        bail!("this {what} is not the mod, it has {} in it: unpack that with 7-Zip, make a zip of what was in it, and install that", some(&packed));
+        return format!("this {what} is not the mod, it has {} in it: unpack that with 7-Zip, make a zip of what was in it, and install that", some(&packed));
     }
     if !rpfs.is_empty() {
-        bail!("this {what} has whole game archives in it ({}), which vicerpf does not install: follow the steps on the mod's page{own}", some(&rpfs));
+        return format!("this {what} has whole game archives in it ({}), which vicerpf does not install: follow the steps on the mod's page{own}", some(&rpfs));
     }
-    ensure!(!found.files.is_empty(), "this {what} is empty: download the mod again");
-    bail!("there is no mod for vicerpf in this {what} (no {MANIFEST}): check on the mod's page that this is the right file, and which tool it is for{own}");
+    if found.files.is_empty() {
+        return format!("this {what} is empty: download the mod again");
+    }
+    format!("there is no mod for vicerpf in this {what} (no {MANIFEST}): check on the mod's page that this is the right file, and which tool it is for{own}")
 }
 
 /// `mod check` of the folder `dir`: the mod `find_mod` finds there, else `dir` itself, which an author checks
@@ -3238,7 +3310,7 @@ pub fn give_back(game: &Path, root: &Path, own: &[Own]) -> Result<()> {
         }
         let r = own_names(game, root, std::slice::from_ref(o)).with_context(|| link_in(&rpf, rel).map_or(format!("{} can't get its name back", k.display()), |l| format!("{} is a link: remove it", l.display())));
         match r.and_then(|_| patiently(|| std::fs::rename(&k, &p)).with_context(|| format!("giving {} its name {} back: close the program that has it open, then rename it", k.display(), p.display()))) {
-            Ok(()) => println!("your own {rel} is back in place"),
+            Ok(()) => crate::said::done(json!({ "own_file": rel }), &format!("your own {rel} is back in place")),
             Err(e) => bad.push(e),
         }
     }
@@ -3767,6 +3839,157 @@ pub(crate) mod tests {
         assert!(LOADER_URL.starts_with("https://github.com/0x000NULL/vicerpf-modloader/releases/download/"));
         // v0.2.5 is the last release that stops the game on a new pack: with a later one the texts have to change too
         assert!(RELEASE_TAKES_NEW_PACKS != LOADER_URL.contains("/v0.2.5/"), "set RELEASE_TAKES_NEW_PACKS for {LOADER_URL}");
+        // `mod list --json` names the release by its file, and the last one as the one to get
+        let (version, hash) = LOADERS[LOADERS.len() - 1];
+        assert!(LOADER_URL.contains(&format!("/v{version}/")) && hash == LOADER_SHA256, "add {LOADER_URL} to LOADERS");
+        assert_eq!(LOADERS.iter().map(|l| l.1).collect::<BTreeSet<_>>().len(), LOADERS.len());
+        assert!(LOADERS.iter().all(|l| l.1.len() == 64 && l.1 == l.1.to_lowercase()));
+    }
+
+    /// What each `mod` command says with `--json`, in a program of its own (the flag is the whole program's): one object a line,
+    /// and the last one says what was done.
+    #[test]
+    fn the_last_line_says_what_was_done() {
+        const DIR: &str = "VICERPF_TEST_LAST_LINE";
+        if let Some(d) = std::env::var_os(DIR) {
+            let d = PathBuf::from(d);
+            let ctx = Ctx { json: true, ..crate::modpack::tests::ctx() };
+            crate::said::set_json(true);
+            let (g, root) = (game(&ctx, &d), d.join("mods"));
+            let one = a_mod(&d, "one", &[("a.rpf/hello.txt", b"changed")]);
+            let two = a_mod(&d, "two", &[("a.rpf/w.xml", b"<x/>")]);
+            let step = |n: &str| println!("\nSTEP {n}");
+            step("install");
+            install(&ctx, &g, &root, &one, false).unwrap();
+            step("second");
+            install(&ctx, &g, &root, &two, false).unwrap();
+            step("order");
+            super::order(&ctx, &g, &root, "TWO", 1).unwrap();
+            step("off");
+            off::turn_off(&ctx, &g, &root, "one", None).unwrap();
+            step("off again");
+            off::turn_off(&ctx, &g, &root, "one", None).unwrap();
+            step("on");
+            off::turn_on(&ctx, &g, &root, "one").unwrap();
+            step("on again");
+            off::turn_on(&ctx, &g, &root, "one").unwrap();
+            step("redeploy");
+            redeploy(&ctx, &g, &root).unwrap();
+            step("uninstall");
+            uninstall(&ctx, &g, &root, "One").unwrap();
+            step("uninstall an off one");
+            off::turn_off(&ctx, &g, &root, "two", None).unwrap();
+            uninstall(&ctx, &g, &root, "two").unwrap();
+            step("list");
+            super::list(true, &root, None, &[]).unwrap();
+            step("zip");
+            super::zip(&one, Some(&d.join("one.zip"))).unwrap();
+            step("loader");
+            std::fs::write(d.join("own.dll"), a_loader("1")).unwrap();
+            loader(&root, Some(&d.join("own.dll")), true).unwrap();
+            step("end");
+            return;
+        }
+        let d = std::env::temp_dir().join(format!("vicerpf-last-line-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let o = std::process::Command::new(std::env::current_exe().unwrap()).args(["mods::tests::the_last_line_says_what_was_done", "--exact", "--nocapture"]).env(DIR, &d).output().unwrap();
+        let out = String::from_utf8_lossy(&o.stdout).replace('\r', "");
+        assert!(o.status.success(), "{out}{}", String::from_utf8_lossy(&o.stderr));
+        let mut said: Vec<(&str, Vec<Value>)> = Vec::new();
+        for step in out.split("\nSTEP ").skip(1) {
+            let (name, lines) = step.split_once('\n').unwrap();
+            if name != "end" {
+                // nothing but JSON
+                said.push((name, lines.lines().filter(|l| !l.is_empty()).map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{name}: {l}: {e}"))).collect()));
+            }
+        }
+        let last: Vec<(&str, &Value)> = said.iter().map(|(n, l)| (*n, l.last().unwrap())).collect();
+        let want = [
+            ("install", json!({ "done": "installed", "name": "one", "version": null, "order": 1, "of": 1, "text": "installed one (1 of 1 in load order)" })),
+            ("second", json!({ "done": "installed", "name": "two", "version": null, "order": 2, "of": 2, "text": "installed two (2 of 2 in load order)" })),
+            ("order", json!({ "done": "moved", "name": "two", "order": 1, "of": 2, "text": "two is 1 of 2 in load order" })),
+            ("off", json!({ "done": "off", "name": "one", "text": "one is off" })),
+            ("off again", json!({ "done": "off", "name": "one", "text": "one is off already" })),
+            ("on", json!({ "done": "on", "name": "one", "version": null, "order": 2, "of": 2, "text": "one is on (2 of 2 in load order)" })),
+            ("on again", json!({ "done": "on", "name": "one", "version": null, "order": 2, "of": 2, "text": "one is on already" })),
+            ("redeploy", json!({ "done": "rebuilt", "mods": 2, "text": "rebuilt the archives of 2 mods" })),
+            ("uninstall", json!({ "done": "uninstalled", "name": "one", "text": "uninstalled one" })),
+            ("uninstall an off one", json!({ "done": "uninstalled", "name": "two", "text": "uninstalled two" })),
+            ("list", json!({ "loader": false, "loader_version": null, "loader_offered": LOADERS[LOADERS.len() - 1].0 })),
+            ("zip", json!({ "done": "zipped", "name": "one", "version": null, "written": d.join("one.zip"), "files": 1, "text": format!("one: 1 files -> {}", d.join("one.zip").display()) })),
+        ];
+        assert_eq!(&last[..want.len()], want.iter().map(|(n, v)| (*n, v)).collect::<Vec<_>>());
+        let l = &last[want.len()].1;
+        assert_eq!((&l["done"], &l["loader"], &l["written"]), (&json!("loader"), &Value::Null, &json!(d.join("mods").join(LOADER))), "{l}");
+        // only the last one says so, after the archives' own lines
+        for (name, lines) in said.iter().filter(|s| s.0 != "uninstall an off one") {
+            assert!(lines[..lines.len() - 1].iter().all(|l| l.get("done").is_none()), "{name}: {lines:?}");
+        }
+        assert!(said[0].1[0]["archive"].is_string(), "{:?}", said[0]);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The loader of a mods folder in `mod list --json`: none, one of a release, one that is no release's.
+    #[test]
+    fn the_list_says_which_loader_is_there() {
+        let d = std::env::temp_dir().join(format!("vicerpf-which-loader-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let offered = LOADERS[LOADERS.len() - 1].0;
+        assert_eq!(loader_line(&d), json!({ "loader": false, "loader_version": null, "loader_offered": offered }));
+        assert_eq!(loader_line(&d.join("not-there"))["loader"], false);
+        std::fs::write(d.join(LOADER), a_loader("own")).unwrap();
+        assert_eq!(loader_line(&d), json!({ "loader": true, "loader_version": null, "loader_offered": offered }));
+        std::fs::remove_file(d.join(LOADER)).unwrap();
+        // it can't be read, but something is there
+        std::fs::create_dir(d.join(LOADER)).unwrap();
+        assert_eq!((&loader_line(&d)["loader"], &loader_line(&d)["loader_version"]), (&json!(true), &Value::Null));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The short code of each refusal a program can act on, through the commands' own errors.
+    #[test]
+    fn a_refusal_has_its_code() {
+        let d = std::env::temp_dir().join(format!("vicerpf-codes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let ctx = crate::modpack::tests::ctx();
+        let (g, root) = (game(&ctx, &d), d.join("mods"));
+        let made = |name: &str, more: Value| {
+            let m = a_mod(&d, name, &[("a.rpf/hello.txt", name.as_bytes())]);
+            let mut v: Value = serde_json::from_slice(&std::fs::read(m.join(MANIFEST)).unwrap()).unwrap();
+            more.as_object().unwrap().iter().for_each(|(k, x)| v[k] = x.clone());
+            write_json(&m.join(MANIFEST), &v).unwrap();
+            m
+        };
+        let put = |name: &str, more: Value| install(&ctx, &g, &root, &made(name, more), false).map(drop);
+        let is = |r: Result<()>, want: &str, says: &str| {
+            let e = r.unwrap_err();
+            assert_eq!(crate::said::code(&e), want, "{e:#}");
+            // a window shows only the first line
+            assert!(e.to_string().contains(says), "{e:#}");
+        };
+        is(put("needs", json!({ "requires": ["base"] })), "needs_mod", "needs is not installed: needs requires base, which is not installed");
+        put("base", json!({})).unwrap();
+        put("needs", json!({ "requires": ["base"], "load_after": ["base"] })).unwrap();
+        is(uninstall(&ctx, &g, &root, "base").map(drop), "needs_mod", "base stays installed: needs requires base");
+        is(off::turn_off(&ctx, &g, &root, "base", None).map(drop), "needs_mod", "base stays on: needs requires base");
+        is(super::order(&ctx, &g, &root, "needs", 1).map(drop), "order", "needs stays where it was: ");
+        is(put("foe", json!({ "conflicts": ["base"] })), "conflict", "only one of them can be installed");
+        is(put("old", json!({ "build": "1.0.0.0" })), "wrong_build", "1.0.0.0");
+        for r in [uninstall(&ctx, &g, &root, "none").map(drop), super::order(&ctx, &g, &root, "none", 1).map(drop), off::turn_off(&ctx, &g, &root, "none", None).map(drop), off::turn_on(&ctx, &g, &root, "none").map(drop)] {
+            is(r, "not_installed", "none is not installed");
+        }
+        is(install_from(&ctx, &g, &root, &d.join("nothing.zip"), false).map(drop), "not_found", "there is nothing at");
+        std::fs::write(d.join("page.zip"), "<html>").unwrap();
+        is(install_from(&ctx, &g, &root, &d.join("page.zip"), false).map(drop), "no_mod", "");
+        std::fs::create_dir(d.join("empty")).unwrap();
+        is(install_from(&ctx, &g, &root, &d.join("empty"), false).map(drop), "no_mod", "this folder is empty");
+        is(pinned(b"abd".to_vec(), LOADER_SHA256).map(drop), "download", "not written");
+        std::fs::write(d.join("x.dll"), "MZ").unwrap();
+        is(loader(&root, Some(&d.join("x.dll")), true), "not_the_loader", "not the mod loader");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// A loader without the attribute hook is told of when a mod changes the mount table, under each name a mod can give
@@ -6666,7 +6889,7 @@ pub(crate) mod tests {
             let files = || snapshot(&g).into_iter().filter(|f| !f.0.starts_with("vicemods/")).collect::<Vec<_>>();
             let before = files();
             let names = || State::load(&root).unwrap().mods.iter().map(|m| State::name(m).to_string()).collect::<Vec<_>>();
-            let e = format!("{:#}", uninstall(&ctx, &g, &root, "one").unwrap_err());
+            let e = uninstall(&ctx, &g, &root, "one").unwrap_err().to_string();
             assert!(e.contains("one stays installed: two requires one"), "{to}: {e}");
             assert_eq!(names(), ["one", "two"], "{to}");
             uninstall(&ctx, &g, &root, "two").unwrap_or_else(|e| panic!("{to}: {e:#}"));
