@@ -814,7 +814,10 @@ UTF-8. A refusal names the file and says what to give instead.
   tiled the way the console reads it. BC1 has no half see-through pixels: one with alpha under 128 is
   see-through and loses its colour, and the rest are solid. Save the image without alpha when its alpha is something
   else, such as a height or a gloss mask. A line one pixel wide can go missing on the small mip levels. The levels made
-  from a DDS with one level follow the same rule. Only what the image changes is encoded again: a block of 4x4
+  from a DDS with one level follow the same rule. The mip levels of a leaf or a fence with black under its see-through
+  pixels are made with the colour weighted by alpha, so that they get no dark edge. That takes an sRGB format with an
+  alpha other than BC1, at least 1 in 1,000 pixels with alpha under 16, and at least 99% of those with R, G and B under
+  10. Everything else is a plain average, as the game's own mip levels are. Only what the image changes is encoded again: a block of 4x4
   (a pixel, in a pixel format) keeps its stored bytes when none of the level-0 pixels it is made from
   changed, so a painted square changes its own blocks and the mip blocks made from them, and the rest
   of the texture, the game's own mip levels included, stays as it was. A 16-bit PNG of an 8-bit
@@ -825,7 +828,7 @@ UTF-8. A refusal names the file and says what to give instead.
   forms of the same formats (DXT1, DXT3, DXT5, ATI1/BC4U, BC4S, ATI2/BC5U, BC5S, and the D3DFMT numbers
   111 to 114 of R16F, G16R16F, A16B16G16R16F and R32F); a format's sRGB and UNORM forms count as one. A
   DDS with fewer levels than the texture: the missing ones are made from its last level by the box
-  filter, where vicerpf decodes and encodes the format (not BC2, BC6H, DXGI 10 and 41: refused); levels
+  filter (weighted by alpha when level 0 is such a leaf or fence, as for a PNG), where vicerpf decodes and encodes the format (not BC2, BC6H, DXGI 10 and 41: refused); levels
   past the texture's are left out. Another size or format, a cube map, a volume or an array is refused
   with what the texture is. A `.png` and a `.dds` for one texture in one folder are an error naming
   both. `convert --dds` of all 2,612 dictionaries and back gives each its own bytes (an ignored test);

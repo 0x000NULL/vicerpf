@@ -692,7 +692,7 @@ fn picture(t: &Texture) -> Result<(Vec<u8>, bool)> {
     ensure!(t.width > 0 && t.height > 0 && t.width as u64 * t.height as u64 <= MOST_PIXELS, "{} x {} pixels", t.width, t.height);
     let mut img = texture::pixels(t, &texture::level0(t)?)?;
     while img.width > 2048 || img.height > 2048 {
-        img = texture::half(&img);
+        img = texture::half(&img, false);
     }
     let (w, h) = fit(img.width, img.height);
     Ok((rgb_png(w, h, &resized(&img, w, h))?, holes(&img)))
