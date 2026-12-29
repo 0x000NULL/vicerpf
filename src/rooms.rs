@@ -497,6 +497,19 @@ mod tests {
         assert_eq!(shape().rooms().go(), None);
     }
 
+    /// A roof is over the whole metre in the middle of a floor, so the next open one is taken, a little above the floor.
+    #[test]
+    fn a_whole_metre_that_is_not_open_is_passed_over() {
+        let mut s = shape();
+        floor(&mut s, [0.0, 0.0], [10.0, 10.0], 0.3);
+        assert_eq!(s.rooms().go(), Some([5.0, 5.0, 2.0]));
+        ceiling(&mut s, [4.2, 4.2], [5.8, 5.8], 3.0);
+        let [x, y, z] = s.rooms().go().unwrap();
+        assert_eq!([x.fract(), y.fract(), z], [0.0, 0.0, 2.0]);
+        let far = (x - 5.0).abs().max((y - 5.0).abs());
+        assert!((1.0..=2.0).contains(&far), "{x} {y}");
+    }
+
     #[test]
     fn ground_that_shows_nothing_is_counted() {
         let mut s = shape();
