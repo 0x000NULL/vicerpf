@@ -15,6 +15,10 @@ pub const NOT_OUT: &str = "It was not taken out.";
 pub const OLD_MAP: &str = "Your old map isn't back yet.";
 pub const COPY_IN: &str = "Press Try again to put it back. There's a copy in {folder}.";
 pub const LAUNCHER_CHANGED: &str = "The launcher was changed. Press Try again.";
+// these three are refusals of the whole window (gui.rs)
+pub const CLOSING: &str = "vicerpf is closing, so it takes no new change.";
+pub const LIST_CHANGED: &str = "The launcher was changed, so nothing was done. Look at the list again.";
+pub const NO_LAUNCHER: &str = "no launcher is picked yet: open Changes and pick the one you play with, so the mod goes into its mods folder";
 pub const SPOT: &str = "The spot needs three numbers: x y z.";
 pub const ONE_MAP: &str = "Only one map fits. Untick the others.";
 pub const MAP_IN: &str = "You have a converted map in already: {name}. Only one fits.";
@@ -87,6 +91,9 @@ pub fn all() -> impl Iterator<Item = &'static str> {
         OLD_MAP,
         COPY_IN,
         LAUNCHER_CHANGED,
+        CLOSING,
+        LIST_CHANGED,
+        NO_LAUNCHER,
         SPOT,
         ONE_MAP,
         MAP_IN,

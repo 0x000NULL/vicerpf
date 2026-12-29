@@ -1,1 +1,1 @@
-- In the window's **Add a GTA V mod**, the last screen of a bike doesn't talk about tail lamps or rear doors any more. It also says square meters and gray now, as the rest of the window is in American English.
+- In the window's **Add a GTA V mod**, the last screen of a bike doesn't talk about tail lamps any more. It also says square meters and gray now, as the rest of the window is in American English.

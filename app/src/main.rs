@@ -175,7 +175,7 @@ impl App {
         let asked = ctx.input(|i| i.viewport().close_requested());
         if asked && self.closing.is_none() {
             self.closing = Some(Instant::now());
-            self.changes.closing();
+            self.changes.closing(&self.texts);
         }
         let Some(since) = self.closing else { return };
         self.ended = self.backend.as_mut().is_none_or(Backend::close);
@@ -191,10 +191,12 @@ impl App {
 
     fn draw(&mut self, ui: &mut egui::Ui) {
         let state = self.backend.as_ref().map(Backend::state);
-        // a zip is a mod wherever it is dropped and whenever, also on an entry: no tab gets to see that drop
-        if let Some(files) = dropped_zips(ui.ctx()) {
-            self.changes.dropped(files);
-            if self.tab != Tab::Player {
+        // a zip is a mod wherever it is dropped and whenever, also on an entry: no tab gets to see that drop. On the Player tab
+        // everything else is one too, for GTA V
+        if let Some(files) = dropped_mods(ui.ctx(), self.tab == Tab::Player) {
+            if self.changes.take(files, &self.texts) {
+                self.tab = Tab::Player;
+            } else if self.tab != Tab::Player {
                 self.tab = Tab::Changes;
             }
         }
@@ -222,7 +224,7 @@ impl App {
             None => {
                 egui::CentralPanel::default().show(ui, |ui| {
                     self.choose_game(ui);
-                    self.changes.waiting_ui(ui, &self.texts);
+                    self.changes.all_waiting_ui(ui, &self.texts);
                 });
                 return;
             }
@@ -230,7 +232,7 @@ impl App {
                 egui::CentralPanel::default().show(ui, |ui| {
                     ui.spinner();
                     ui.label(format!("{} {}", self.texts.t("Reading the archives:"), line));
-                    self.changes.waiting_ui(ui, &self.texts);
+                    self.changes.all_waiting_ui(ui, &self.texts);
                 });
                 ui.ctx().request_repaint_after(Duration::from_millis(200));
                 return;
@@ -239,7 +241,7 @@ impl App {
                 egui::CentralPanel::default().show(ui, |ui| {
                     ui.colored_label(egui::Color32::LIGHT_RED, why);
                     self.choose_game(ui);
-                    self.changes.waiting_ui(ui, &self.texts);
+                    self.changes.all_waiting_ui(ui, &self.texts);
                 });
                 return;
             }
@@ -298,6 +300,9 @@ impl App {
         // the server takes nothing any more once the window closes
         if self.closing.is_none() {
             self.changes.install_next(ui.ctx(), b, &self.texts);
+            if self.changes.gta5_news() {
+                self.tab = Tab::Player;
+            }
         }
         if self.drawn.replace(self.tab) != Some(self.tab) {
             self.changes.left();
@@ -326,12 +331,12 @@ impl App {
     }
 }
 
-/// The files dropped on the window when one of them is a zip: taken out of what the tabs are given.
-fn dropped_zips(ctx: &egui::Context) -> Option<Vec<PathBuf>> {
+/// The files dropped on the window when one of them is a zip, or whatever they are when `all`: taken out of what the tabs are given.
+fn dropped_mods(ctx: &egui::Context, all: bool) -> Option<Vec<PathBuf>> {
     ctx.input_mut(|i| {
         let files: Vec<PathBuf> = i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect();
         // a folder can be called x.zip
-        files.iter().any(|p| changes::is_zip(p) && !p.is_dir()).then(|| {
+        files.iter().any(|p| all || changes::is_zip(p) && !p.is_dir()).then(|| {
             i.raw.dropped_files.clear();
             files
         })
@@ -432,14 +437,14 @@ pub(crate) mod tests {
         }
     }
 
-    /// A drop with a zip in it goes to the installs and no tab sees it. Any other drop stays the tabs' own.
+    /// A drop with a zip in it is a mod and no tab sees it, and so is any drop on the Player tab. Another one stays the tabs' own.
     #[test]
     fn a_dropped_zip_is_a_mod() {
         use eframe::egui;
-        for (names, zip) in [(&["a.bin", "b.ZIP"][..], true), (&["a.bin", "zip"], false), (&[], false)] {
+        for (names, player, zip) in [(&["a.bin", "b.ZIP"][..], false, true), (&["a.bin", "zip"], false, false), (&["a.bin", "zip"], true, true), (&[], false, false), (&[], true, false)] {
             let raw = egui::RawInput { dropped_files: names.iter().map(|n| std::sync::Arc::new(File(n.into())) as _).collect(), ..Default::default() };
             let mut got = None;
-            let mut o = egui::Context::default().run_ui(raw, |ui| got = Some((super::dropped_zips(ui.ctx()), ui.input(|i| i.raw.dropped_files.len()))));
+            let mut o = egui::Context::default().run_ui(raw, |ui| got = Some((super::dropped_mods(ui.ctx(), player), ui.input(|i| i.raw.dropped_files.len()))));
             o.textures_delta.clear(); // nothing draws them here
             let all: Vec<std::path::PathBuf> = names.iter().map(Into::into).collect();
             assert_eq!(got, Some(if zip { (Some(all), 0) } else { (None, names.len()) }));
@@ -477,6 +482,7 @@ pub(crate) mod tests {
         crate::tools::JOBS.iter().for_each(|j| more("tools.rs", &[j.0, j.2]));
         more("browse.rs", &[Textures, Table, Xml, Model, Audio, Text, Binary].map(crate::browse::kind_name));
         more("src/gui.rs", &["texture store", "compiled game data (PSIN)", "menu or HUD layout (RBF0)", "game data (PSO resource)"]);
+        more("src/gta5texts.rs", &crate::changes::gta5::say::all().collect::<Vec<_>>());
         let missing: Vec<_> = texts.iter().filter(|t| en["texts"][&t.1].is_null()).collect();
         assert!(missing.is_empty(), "not in src/lang/en.json: {missing:?}");
     }

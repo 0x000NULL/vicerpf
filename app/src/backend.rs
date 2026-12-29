@@ -190,6 +190,11 @@ impl Api {
         serde_json::from_slice(&reply(r)?).map_err(|e| e.to_string())
     }
 
+    /// POST the file to `path` as it is read, however large it is.
+    pub fn send(&self, path: &str, file: &std::fs::File) -> Result<Vec<u8>, String> {
+        reply(agent().post(self.url(path)).send(file).map_err(|e| e.to_string())?)
+    }
+
     /// POST a mod's zip to `path` as it is read, however large it is. The error is None when it could not be sent.
     pub fn install(&self, path: &str, zip: &std::fs::File) -> Result<Sent, Option<String>> {
         let r = agent().post(self.url(path)).send(zip).map_err(|_| None)?;

@@ -444,8 +444,13 @@ mod tests {
     fn a_zip_dropped_at_the_start_waits() {
         let mut w = Win::new(list("ok", None, false, None));
         let ready = w.app.backend.take();
+        let dir = std::env::temp_dir().join(format!("vicerpf-app-start-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, holds) in [("a.zip", "PK vicerpf-mod.json"), ("b.zip", "PK vicerpf-mod.json"), ("car.zip", "PK"), ("other.zip", "PK")] {
+            std::fs::write(dir.join(name), holds).unwrap();
+        }
         let drop_one = |w: &mut Win, name: &str| {
-            let raw = egui::RawInput { dropped_files: vec![Arc::new(crate::tests::File(name.into()))], ..Default::default() };
+            let raw = egui::RawInput { dropped_files: vec![Arc::new(crate::tests::File(dir.join(name)))], ..Default::default() };
             let app = &mut w.app;
             w.ctx.run_ui(raw, |ui| app.draw(ui)).textures_delta.clear();
         };
@@ -460,6 +465,16 @@ mod tests {
         // this server has no launcher chosen
         let shown = w.shows("Which launcher do you play with?");
         assert!(has(&shown, "a.zip is waiting.") && has(&shown, "b.zip is waiting."), "{shown:?}");
+        // GTA V mods wait too, one at a time: the next one is refused with a line
+        let mut w = Win::new(list("ok", None, false, None));
+        w.app.backend = Some(Backend::reading("x.rpf"));
+        drop_one(&mut w, "car.zip");
+        let shown = w.shows("car.zip is waiting.");
+        assert!(!shown.iter().any(|t| t.starts_with("One moment")), "{shown:?}");
+        drop_one(&mut w, "other.zip");
+        let shown = w.shows("One moment, vicerpf is still busy with the mod before this one.");
+        assert!(has(&shown, "car.zip is waiting.") && !has(&shown, "other.zip is waiting."), "{shown:?}");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A file is still being staged or saved in Browse, whichever tab is shown: the names wait for it.

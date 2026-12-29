@@ -38,7 +38,7 @@
 //! to a temporary file as it arrives.
 
 use crate::dav::{pct_decode, Node, Tree};
-use crate::gta5texts::BUSY;
+use crate::gta5texts::{BUSY, CLOSING, LIST_CHANGED, NO_LAUNCHER};
 use crate::{awc, convert, launcher::Launcher, map, mods, modpack, search, texttable, texture, ttpf, unconvert, Ctx};
 use anyhow::{bail, ensure, Context, Result};
 use vicerpf_core::names::Names;
@@ -1097,7 +1097,7 @@ impl App<'_> {
     }
 
     fn not_closing(&self) -> Result<()> {
-        ensure!(!self.closing.load(Ordering::SeqCst), Refused("vicerpf is closing, so it takes no new change.".into()));
+        ensure!(!self.closing.load(Ordering::SeqCst), Refused(CLOSING.into()));
         Ok(())
     }
 
@@ -1161,14 +1161,14 @@ impl App<'_> {
     /// gives. Only `--serve` without `--ask-launcher` may send none: its program shows no launcher.
     fn same_mods_root(&self, shown: Option<&str>) -> Result<PathBuf> {
         let now = self.mods_root();
-        ensure!(shown.map_or(!self.asks, |s| Path::new(s) == now), Refused("The launcher was changed, so nothing was done. Look at the list again.".into()));
+        ensure!(shown.map_or(!self.asks, |s| Path::new(s) == now), Refused(LIST_CHANGED.into()));
         Ok(now)
     }
 
     /// Refuse to put anything into a mods folder nobody picked. The page asks first, so this is for a page that did not.
     fn launcher_known(&self) -> Result<()> {
         let l = self.launcher.read().unwrap_or_else(|e| e.into_inner());
-        ensure!(l.chosen() || (!self.asks && l.root.is_some()), Refused("no launcher is picked yet: open Changes and pick the one you play with, so the mod goes into its mods folder".into()));
+        ensure!(l.chosen() || (!self.asks && l.root.is_some()), Refused(NO_LAUNCHER.into()));
         Ok(())
     }
 
@@ -2252,7 +2252,7 @@ mod tests {
         let langs = languages(None);
         let en = langs["en"]["texts"].as_object().unwrap();
         // the native app (whose texts these are), the window's page, and the server for what it sends to be shown (why a pack has no name)
-        let page = concat!(include_str!("../app/src/main.rs"), include_str!("../app/src/browse.rs"), include_str!("../app/src/map.rs"), include_str!("../app/src/sound.rs"), include_str!("../app/src/changes.rs"), include_str!("../app/src/names.rs"), include_str!("../app/src/player.rs"), include_str!("../app/src/tools.rs"), include_str!("../app/src/model.rs"), include_str!("../app/src/world.rs"), include_str!("gui.rs"), include_str!("gui.html"));
+        let page = concat!(include_str!("../app/src/main.rs"), include_str!("../app/src/browse.rs"), include_str!("../app/src/map.rs"), include_str!("../app/src/sound.rs"), include_str!("../app/src/changes.rs"), include_str!("../app/src/names.rs"), include_str!("../app/src/player.rs"), include_str!("../app/src/tools.rs"), include_str!("../app/src/model.rs"), include_str!("../app/src/world.rs"), include_str!("../app/src/gta5.rs"), include_str!("gta5texts.rs"), include_str!("gui.rs"), include_str!("gui.html"));
         for k in en.keys().filter(|k| !k.contains('{') && *k != "machine-made") {
             let forms = [k.clone(), k.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"), k.replace('\'', "\\'"), k.replace('"', "\\\"")];
             assert!(forms.iter().any(|f| page.contains(f.as_str())), "the page does not show {k:?}");

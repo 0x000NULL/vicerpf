@@ -13,6 +13,9 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
+#[path = "gta5.rs"]
+pub(crate) mod gta5;
+
 #[derive(Debug, PartialEq)]
 struct ModInfo {
     name: String,
@@ -375,6 +378,8 @@ pub struct ChangesView {
     /// asks for a folder, with this title: the system's dialog, or a test's answer
     pick_folder: Box<dyn FnMut(&str) -> Option<PathBuf>>,
     last_ui: Option<Instant>,
+    /// the page that adds a GTA V mod
+    pub(crate) gta5: gta5::Gta5View,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
 }
@@ -382,7 +387,7 @@ pub struct ChangesView {
 impl Default for ChangesView {
     fn default() -> Self {
         let (tx, rx) = channel();
-        ChangesView { staged: Vec::new(), mods: ModsInfo::default(), loader: LoaderInfo::default(), name: "my-mod".into(), version: String::new(), author: String::new(), description: String::new(), note: None, job: None, busy: 0, changing: Vec::new(), focus: None, sure: None, removed: Vec::new(), launcher: None, asking: false, waiting: None, show_question: false, given: Vec::new(), look: false, zips: Vec::new(), skipped: Vec::new(), show_zip: false, pick_zips: Box::new(|| rfd::FileDialog::new().add_filter("zip", &["zip"]).pick_files().unwrap_or_default()), pick_folder: Box::new(|title| rfd::FileDialog::new().set_title(title).pick_folder()), last_ui: None, tx, rx }
+        ChangesView { staged: Vec::new(), mods: ModsInfo::default(), loader: LoaderInfo::default(), name: "my-mod".into(), version: String::new(), author: String::new(), description: String::new(), note: None, job: None, busy: 0, changing: Vec::new(), focus: None, sure: None, removed: Vec::new(), launcher: None, asking: false, waiting: None, show_question: false, given: Vec::new(), look: false, zips: Vec::new(), skipped: Vec::new(), show_zip: false, pick_zips: Box::new(|| rfd::FileDialog::new().add_filter("zip", &["zip"]).pick_files().unwrap_or_default()), pick_folder: Box::new(|title| rfd::FileDialog::new().set_title(title).pick_folder()), last_ui: None, gta5: Default::default(), tx, rx }
     }
 }
 
@@ -621,9 +626,16 @@ impl ChangesView {
         }
     }
 
+    /// The same with a GTA V mod that waits for the server, for the window before it is there.
+    pub fn all_waiting_ui(&self, ui: &mut egui::Ui, t: &Texts) {
+        self.waiting_ui(ui, t);
+        self.gta5_waiting(t).for_each(|line| drop(ui.label(line)));
+    }
+
     /// Called every frame, whichever tab is shown: installs the zips one after another. One that asks holds up the ones after it.
     pub fn install_next(&mut self, ctx: &egui::Context, b: &Backend, t: &Texts) {
         self.drain();
+        self.gta5_next(ctx, b, t);
         self.place(ctx, b, t);
         if self.busy > 0 || self.zips.iter().any(|z| matches!(z.at, At::Installing | At::Asks(_))) {
             return;
@@ -658,7 +670,8 @@ impl ChangesView {
     }
 
     /// The window's X was clicked: no zip is sent any more, and what is said from now on is of the ones that were not done yet.
-    pub fn closing(&mut self) {
+    pub fn closing(&mut self, t: &Texts) {
+        self.gta5_closing(t);
         self.zips.retain(|z| !matches!(z.at, At::Done(..)));
     }
 
@@ -672,12 +685,13 @@ impl ChangesView {
             At::Done(_, How::Good) | At::Installing => None,
             At::Done(said, _) => Some(said.clone()),
         });
-        sent.chain(self.given.iter().map(not)).collect()
+        let zips: Vec<String> = sent.chain(self.given.iter().map(not)).collect();
+        zips.into_iter().chain(self.gta5_unfinished(t)).collect()
     }
 
-    /// A zip was sent and there is no answer yet.
+    /// A zip was sent and there is no answer yet, or a GTA V mod is being added.
     pub fn sending(&self) -> bool {
-        self.zips.iter().any(|z| z.at == At::Installing)
+        self.gta5.works() || self.zips.iter().any(|z| z.at == At::Installing)
     }
 
     fn drain(&mut self) {
@@ -1121,14 +1135,14 @@ mod tests {
     }
 
     const VICTORY: &str = "C:/a \u{fc}/victory/mods";
-    const LARP: &str = "C:/a \u{fc}/larp/mods";
-    const ASKS: &str = "Which launcher do you play with?";
+    pub(super) const LARP: &str = "C:/a \u{fc}/larp/mods";
+    pub(super) const ASKS: &str = "Which launcher do you play with?";
 
     /// What the test's server answers with.
-    struct Fake {
+    pub(super) struct Fake {
         launcher: Value,
         /// why a change is refused, and the launcher from then on
-        refuse: Option<(&'static str, Value)>,
+        pub(super) refuse: Option<(&'static str, Value)>,
         beside: bool,
         /// every POST, without the token
         posts: Vec<String>,
@@ -1137,25 +1151,39 @@ mod tests {
         /// what the next zips are answered with; installed when there is none
         answers: std::collections::VecDeque<(&'static str, Value)>,
         /// a zip, a switch and an uninstall are not answered while this is so
-        hold: bool,
+        pub(super) hold: bool,
         /// the Player tab's list
         all: Value,
+        pub(super) gta5: FakeGta5,
+    }
+
+    /// What the test's server says on the page "Add a GTA V mod".
+    #[derive(Default)]
+    pub(super) struct FakeGta5 {
+        pub(super) find: Value,
+        pub(super) state: Value,
+        /// so many questions for it are not answered first
+        pub(super) lost: u32,
+        /// how the next add and undo end; with None the connection is cut and nothing is answered
+        pub(super) ends: std::collections::VecDeque<Option<(&'static str, Value)>>,
+        /// what each POST held
+        bodies: Vec<String>,
     }
 
     /// /api/launcher's answer for the launcher `id` with the mods folder `root`; no `id`: nothing chosen.
-    fn launcher(id: Option<&str>, root: &str) -> Value {
+    pub(super) fn launcher(id: Option<&str>, root: &str) -> Value {
         json!({ "id": id, "name": id, "root": root, "chosen": id.is_some(), "fixed": false, "choices": [
             { "id": "victory", "name": "victory", "root": VICTORY, "found": true }, { "id": "larp", "name": "larp", "root": LARP, "found": true },
             { "id": "darner", "name": "darner", "root": "C:/darner/mods", "found": false }, { "id": "vodka", "name": "vodka", "root": null, "found": false }] })
     }
 
     /// The tab with a server behind it, drawn with no window and clicked with egui's own events.
-    struct Tab {
-        view: ChangesView,
-        texts: Texts,
-        ctx: egui::Context,
-        backend: Backend,
-        fake: std::sync::Arc<std::sync::Mutex<Fake>>,
+    pub(super) struct Tab {
+        pub(super) view: ChangesView,
+        pub(super) texts: Texts,
+        pub(super) ctx: egui::Context,
+        pub(super) backend: Backend,
+        pub(super) fake: std::sync::Arc<std::sync::Mutex<Fake>>,
         /// the Player tab is the one that is drawn
         player: bool,
         /// how long after the last frame the next one is asked for
@@ -1167,61 +1195,90 @@ mod tests {
             use std::io::{BufRead, BufReader, Read, Write};
             let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let backend = Backend::at(format!("http://{}", server.local_addr().unwrap()));
-            let fake = std::sync::Arc::new(std::sync::Mutex::new(Fake { launcher: launcher_now, refuse: None, beside: true, posts: Vec::new(), zips: Vec::new(), answers: Default::default(), hold: false, all: json!([]) }));
+            let fake = std::sync::Arc::new(std::sync::Mutex::new(Fake { launcher: launcher_now, refuse: None, beside: true, posts: Vec::new(), zips: Vec::new(), answers: Default::default(), hold: false, all: json!([]), gta5: FakeGta5::default() }));
             let state = fake.clone();
             std::thread::spawn(move || {
                 for s in server.incoming() {
-                    let mut s = s.unwrap();
-                    let mut r = BufReader::new(&s);
-                    let head: Vec<String> = r.by_ref().lines().map_while(Result::ok).take_while(|l| !l.is_empty()).collect();
-                    let first = head.first().cloned().unwrap_or_default();
-                    let long = head.iter().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:")?.trim().parse().ok()).unwrap_or(0);
-                    let mut sent = vec![0; long];
-                    r.read_exact(&mut sent).unwrap();
-                    let mut f = state.lock().unwrap();
-                    let path = first.split(' ').nth(1).unwrap_or_default().replace("&t=0", "").replace("?t=0", "");
-                    let root = f.launcher["root"].clone();
-                    let (mut code, mut body) = ("200 OK", json!({ "notes": [], "installed": "m", "mods": root }).to_string());
-                    if first.starts_with("POST ") {
-                        f.posts.push(path.clone());
-                        if let Some((why, then)) = f.refuse.take() {
-                            (code, body, f.launcher) = ("400 Bad Request", why.to_string(), then);
-                        } else if let Some(q) = path.strip_prefix("/api/launcher?id=") {
-                            f.launcher = match q {
-                                "victory" => launcher(Some(q), VICTORY),
-                                "larp" => launcher(Some(q), LARP),
-                                _ => launcher(Some("vodka"), "C:/v/mods"),
-                            };
-                            body = f.launcher.to_string();
-                        } else if path.starts_with("/api/install?") {
-                            f.zips.push(sent);
-                            while f.hold {
-                                drop(f);
-                                std::thread::sleep(Duration::from_millis(5));
-                                f = state.lock().unwrap();
+                    let state = state.clone();
+                    std::thread::spawn(move || {
+                        let mut s = s.unwrap();
+                        let mut r = BufReader::new(&s);
+                        let head: Vec<String> = r.by_ref().lines().map_while(Result::ok).take_while(|l| !l.is_empty()).collect();
+                        let first = head.first().cloned().unwrap_or_default();
+                        let long = head.iter().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:")?.trim().parse().ok()).unwrap_or(0);
+                        let mut sent = vec![0; long];
+                        r.read_exact(&mut sent).unwrap();
+                        let mut f = state.lock().unwrap();
+                        let path = first.split(' ').nth(1).unwrap_or_default().replace("&t=0", "").replace("?t=0", "");
+                        let root = f.launcher["root"].clone();
+                        let (mut code, mut body) = ("200 OK", json!({ "notes": [], "installed": "m", "mods": root }).to_string());
+                        if first.starts_with("POST ") {
+                            f.posts.push(path.clone());
+                            if let Some((why, then)) = f.refuse.take() {
+                                (code, body, f.launcher) = ("400 Bad Request", why.to_string(), then);
+                            } else if let Some(q) = path.strip_prefix("/api/launcher?id=") {
+                                f.launcher = match q {
+                                    "victory" => launcher(Some(q), VICTORY),
+                                    "larp" => launcher(Some(q), LARP),
+                                    _ => launcher(Some("vodka"), "C:/v/mods"),
+                                };
+                                body = f.launcher.to_string();
+                            } else if path.starts_with("/api/install?") {
+                                f.zips.push(sent);
+                                while f.hold {
+                                    drop(f);
+                                    std::thread::sleep(Duration::from_millis(5));
+                                    f = state.lock().unwrap();
+                                }
+                                if let Some((c, v)) = f.answers.pop_front() {
+                                    (code, body) = (c, v.as_str().map_or(v.to_string(), String::from));
+                                }
+                            } else if path.starts_with("/api/switch?") || path.starts_with("/api/uninstall?") {
+                                while f.hold {
+                                    drop(f);
+                                    std::thread::sleep(Duration::from_millis(5));
+                                    f = state.lock().unwrap();
+                                }
+                            } else if let Some(what) = path.strip_prefix("/api/gta5/") {
+                                f.gta5.bodies.push(String::from_utf8_lossy(&sent).into());
+                                body = match what.split('?').next().unwrap() {
+                                    "new" => json!({ "set": "s 1" }),
+                                    "find" => f.gta5.find.clone(),
+                                    "add" | "undo" => {
+                                        while f.hold {
+                                            drop(f);
+                                            std::thread::sleep(Duration::from_millis(5));
+                                            f = state.lock().unwrap();
+                                        }
+                                        let Some((c, v)) = f.gta5.ends.pop_front().expect("no end for it") else { return };
+                                        code = c;
+                                        v
+                                    }
+                                    _ => json!({}),
+                                }
+                                .to_string();
+                                if code != "200 OK" {
+                                    body = serde_json::from_str(&body).unwrap();
+                                }
                             }
-                            if let Some((c, v)) = f.answers.pop_front() {
-                                (code, body) = (c, v.as_str().map_or(v.to_string(), String::from));
+                        } else {
+                            if path.starts_with("/api/gta5/state") && f.gta5.lost > 0 {
+                                f.gta5.lost -= 1;
+                                return;
                             }
-                        } else if path.starts_with("/api/switch?") || path.starts_with("/api/uninstall?") {
-                            while f.hold {
-                                drop(f);
-                                std::thread::sleep(Duration::from_millis(5));
-                                f = state.lock().unwrap();
+                            body = match path.as_str() {
+                                "/api/launcher" => f.launcher.clone(),
+                                "/api/staged" => json!(["a.rpf/b.bin"]),
+                                "/api/mods" => json!({ "root": root, "live": false, "mods": [{ "name": "one", "files": 1 }, { "name": "two", "files": 1 }], "all": f.all }),
+                                "/api/gta5/state?set=s%201" => f.gta5.state.clone(),
+                                "/api/loader" => json!({ "warning": "no loader", "beside": f.beside, "root": root }),
+                                _ => json!({}),
                             }
+                            .to_string();
                         }
-                    } else {
-                        body = match path.as_str() {
-                            "/api/launcher" => f.launcher.clone(),
-                            "/api/staged" => json!(["a.rpf/b.bin"]),
-                            "/api/mods" => json!({ "root": root, "live": false, "mods": [{ "name": "one", "files": 1 }, { "name": "two", "files": 1 }], "all": f.all }),
-                            "/api/loader" => json!({ "warning": "no loader", "beside": f.beside, "root": root }),
-                            _ => json!({}),
-                        }
-                        .to_string();
-                    }
-                    drop(f);
-                    let _ = write!(s, "HTTP/1.1 {code}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                        drop(f);
+                        let _ = write!(s, "HTTP/1.1 {code}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                    });
                 }
             });
             let mut view = ChangesView::default();
@@ -1232,7 +1289,7 @@ mod tests {
             tab
         }
 
-        fn frame(&mut self, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
+        pub(super) fn frame(&mut self, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
             let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 1400.0))), events, ..Default::default() };
             let mut o = self.ctx.run_ui(raw, |ui| {
                 self.view.install_next(ui.ctx(), &self.backend, &self.texts);
@@ -1250,7 +1307,7 @@ mod tests {
         }
 
         /// Draws until every answer has come: what is shown then.
-        fn settle(&mut self) -> Vec<String> {
+        pub(super) fn settle(&mut self) -> Vec<String> {
             for _ in 0..1500 {
                 self.frame(vec![]);
                 if self.view.busy == 0 && self.view.launcher.is_some() {
@@ -1274,7 +1331,7 @@ mod tests {
             self.settle()
         }
 
-        fn click_at(&mut self, at: egui::Pos2) {
+        pub(super) fn click_at(&mut self, at: egui::Pos2) {
             let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
             self.frame(vec![egui::Event::PointerMoved(at)]);
             self.frame(vec![button(true)]);
@@ -1283,7 +1340,7 @@ mod tests {
         }
 
         /// The Player tab with a list of every kind of mod.
-        fn player(launcher_now: Value) -> Tab {
+        pub(super) fn player(launcher_now: Value) -> Tab {
             let mut tab = Tab::new(launcher_now);
             tab.player = true;
             tab.fake.lock().unwrap().all = json!([
@@ -1312,16 +1369,20 @@ mod tests {
         }
 
         /// The texts there are now, with no wait.
-        fn now(&mut self) -> Vec<String> {
+        pub(super) fn now(&mut self) -> Vec<String> {
             self.frame(vec![]).into_iter().map(|(t, _)| t).collect()
         }
 
-        fn hold(&self, hold: bool) {
+        pub(super) fn hold(&self, hold: bool) {
             self.fake.lock().unwrap().hold = hold;
         }
 
-        fn posts(&self) -> Vec<String> {
+        pub(super) fn posts(&self) -> Vec<String> {
             std::mem::take(&mut self.fake.lock().unwrap().posts)
+        }
+
+        pub(super) fn bodies(&self) -> Vec<String> {
+            std::mem::take(&mut self.fake.lock().unwrap().gta5.bodies)
         }
     }
 
@@ -1421,7 +1482,7 @@ mod tests {
     }
 
     /// Files of a test's own folder, each holding its name.
-    fn files(test: &str, names: &[&str]) -> Vec<PathBuf> {
+    pub(super) fn files(test: &str, names: &[&str]) -> Vec<PathBuf> {
         let dir = std::env::temp_dir().join(format!("vicerpf-app-{test}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         names.iter().map(|n| dir.join(n)).inspect(|p| std::fs::write(p, file_name(p)).unwrap()).collect()
@@ -2071,6 +2132,7 @@ mod tests {
         draw(&mut app, &ctx, vec![], vec![]);
         assert_eq!(kept(), json!({ "game": "C:/game", "tab": "player" }));
         let f = files("drop", &["a.zip"]);
+        std::fs::write(&f[0], b"PK vicerpf-mod.json").unwrap();
         draw(&mut app, &ctx, vec![], f.clone());
         assert!(app.tab == Page::Player);
         // what the tab asks is asked until another one is shown
@@ -2083,7 +2145,12 @@ mod tests {
         assert_eq!(kept()["tab"], "files");
         // dropped on another tab: shown where the mods are, and that was no pick
         draw(&mut app, &ctx, vec![], f.clone());
-        assert!(app.tab == Page::Changes);
+        assert!(app.tab == Page::Changes && !app.changes.gta5.open);
+        // one that isn't made for GTA VI goes to the page for those
+        click(&mut app, &ctx, "Browse");
+        std::fs::write(&f[0], b"PK a car").unwrap();
+        draw(&mut app, &ctx, vec![], f.clone());
+        assert!(app.tab == Page::Player && app.changes.gta5.open);
         let (mut app, ctx) = start(false);
         assert!(app.tab == Page::Browse);
         draw(&mut app, &ctx, vec![], vec![]);

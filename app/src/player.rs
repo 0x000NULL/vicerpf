@@ -69,11 +69,11 @@ impl ChangesView {
         if let Some((n, how)) = &self.note {
             egui::Panel::bottom("player-note").show(ui, |ui| ui.add(egui::Label::new(RichText::new(n).color(how.color())).wrap()));
         }
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt(self.gta5.open).auto_shrink([false, false]).show(ui, |ui| {
             let mut page = ui.available_rect_before_wrap();
             page.min.x += ((page.width() - WIDTH) / 2.0).max(0.0);
             page.set_width(page.width().min(WIDTH));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(page), |ui| self.page(ui, &ctx, b, t));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(page), |ui| if self.gta5.open { self.gta5_ui(ui, &ctx, b, t) } else { self.page(ui, &ctx, b, t) });
         });
     }
 
@@ -94,6 +94,8 @@ impl ChangesView {
         self.list(ui, ctx, b, t, known);
         ui.add_space(12.0);
         self.zips_ui(ui, t, true);
+        ui.add_space(6.0);
+        self.gta5_button(ui, t);
         ui.add_space(12.0);
         if archives {
             ui.weak(t.t("Turning an archive mod on or off rebuilds the archives it changes. For a big one that can take a few minutes."));

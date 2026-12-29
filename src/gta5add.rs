@@ -669,7 +669,8 @@ impl App<'_> {
         }
         ensure!(!wants.is_empty(), "nothing to add");
         self.launcher_known()?;
-        let root = self.same_mods_root(shown)?;
+        // this page has no list to look at again
+        let root = self.same_mods_root(shown).map_err(|_| Refused(say::LAUNCHER_CHANGED.into()))?;
         closed(&root)?;
         let maps = wants.iter().filter(|w| w.item.kind == "map").count();
         ensure!(maps < 2, Fail { why: say::ONE_MAP.into(), ..Fail::default() });
@@ -1552,10 +1553,10 @@ mod tests {
             v["why"].as_str().unwrap().to_string()
         };
         let app = window(&f.ctx, &f.dir, true, &|_| None);
-        assert!(press(&app, f.root.to_str()).contains("no launcher is picked yet"));
+        assert_eq!(press(&app, f.root.to_str()), say::NO_LAUNCHER);
         let app = open(&f);
-        assert!(press(&app, None).contains("The launcher was changed"));
-        assert!(press(&app, Some("elsewhere")).contains("The launcher was changed"));
+        assert_eq!(press(&app, None), say::LAUNCHER_CHANGED);
+        assert_eq!(press(&app, Some("elsewhere")), say::LAUNCHER_CHANGED);
         assert_eq!(snapshot(&f.root), was);
         end(app, &f);
     }
@@ -1667,6 +1668,13 @@ mod tests {
             let ours = ["Adds the map ", "The handling of {}, from a GTA V mod"];
             let found: Vec<&str> = code.lines().filter(|l| !l.trim_start().starts_with("//")).flat_map(|l| l.split('"').skip(1).step_by(2)).filter(|t| t.starts_with(|c: char| c.is_ascii_uppercase()) && t.contains(' ') && !ours.contains(t)).collect();
             assert!(found.is_empty(), "{file}: {found:?}");
+        }
+        // the window's own checks that adding a mod goes through
+        let code = include_str!("gui.rs").replace("\r\n", "\n");
+        for name in ["not_closing", "same_mods_root", "launcher_known", "put_loader"] {
+            let (_, body) = code.split_once(&format!("    fn {name}(&self")).unwrap();
+            let (body, _) = body.split_once("\n    }\n").unwrap();
+            assert!(body.contains("ensure!") == (name != "put_loader") && !body.contains('"'), "{name}: {body}");
         }
     }
 
