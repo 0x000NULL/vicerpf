@@ -779,6 +779,28 @@ impl ChangesView {
         }
     }
 
+    /// The server is gone, and another one starts, which knows nothing of this page's mod: a mod that wasn't begun is looked at again.
+    pub(super) fn gta5_forget(&mut self, t: &Texts) {
+        self.gta5_drain(t);
+        let g = &mut self.gta5;
+        // what still comes from the old one is not for this page any more
+        g.run += 1;
+        g.items.clear();
+        let undoing = std::mem::take(&mut g.undoing);
+        g.at = match std::mem::take(&mut g.at) {
+            At::Reading(_) | At::Found => {
+                g.given = std::mem::take(&mut g.files);
+                At::Start
+            }
+            _ if undoing => At::Failed { title: Some(say::NOT_OUT.into()), why: say::LEFT_IN.into(), details: None, replace: false, undo: false },
+            At::Working { .. } => At::Failed { title: None, why: say::LEFT_IN.into(), details: None, replace: false, undo: false },
+            At::Failed { title, why, details, .. } => At::Failed { title, why, details, replace: false, undo: false },
+            // it is in, and the list takes it out
+            At::Done { .. } | At::Start => At::Start,
+            no @ At::No(_) => no,
+        };
+    }
+
     /// The names of what was dropped before the server was there.
     pub(super) fn gta5_waiting(&self, t: &Texts) -> impl Iterator<Item = String> {
         let given = &self.gta5.given;
@@ -1436,6 +1458,69 @@ mod tests {
         walk(&dir, "x", 0, &mut bytes, &mut out).unwrap();
         assert_eq!(out.len(), 1);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// vicerpf stopped and is opened again. The new one knows nothing of the mod: what was at work is over, what was only looked at is
+    /// looked at again, and the old one's answers come too late.
+    #[test]
+    fn another_vicerpf_goes_on() {
+        // (the page when it stops, what it says after, what the new one is asked)
+        let bad = |title: Option<&str>| json!({ "at": "failed", "title": title, "why": say::CLOSE, "details": null, "replace": true, "undo": title.is_some() });
+        for (at, says, asks) in [
+            ("adds", &["It was not added.", say::LEFT_IN, "Try again"][..], &[][..]),
+            ("undoes", &[say::NOT_OUT, say::LEFT_IN, "Try again"], &[]),
+            ("failed", &["It was not added.", say::CLOSE, "Try again"], &[]),
+            ("stayed in", &[say::NOT_OUT, say::CLOSE, "Try again"], &[]),
+            ("found", &["Add to GTA VI"], &[FIND, NEW]),
+            ("reads", &["Add to GTA VI"], &[FIND, NEW]),
+            ("done", &["Drop a GTA V mod here"], &[]),
+        ] {
+            let (mut tab, _) = found(launcher(Some("larp"), LARP), a_car());
+            let in_already = [added("car", "coolcar", "banshee", &[], Value::Null)];
+            match at {
+                "adds" => {
+                    tab.hold(true);
+                    press(&mut tab, "Add to GTA VI");
+                }
+                "failed" | "stayed in" => {
+                    ends(&tab, [ok(bad((at == "stayed in").then_some(say::NOT_OUT)))]);
+                    press_and_rest(&mut tab, "Add to GTA VI");
+                }
+                "undoes" | "done" => {
+                    ends(&tab, [ok(done(&in_already, true))]);
+                    press_and_rest(&mut tab, "Add to GTA VI");
+                    if at == "undoes" {
+                        tab.hold(true);
+                        press(&mut tab, "Undo");
+                    }
+                }
+                "reads" => tab.view.gta5.at = At::Reading("x.zip".into()),
+                _ => {}
+            }
+            let mut other = Tab::player(launcher(Some("larp"), LARP));
+            other.fake.lock().unwrap().gta5.find = a_car();
+            other.posts();
+            tab.view.forget(&tab.texts);
+            assert!(!tab.view.gta5.works() && tab.view.busy == 0 && tab.view.launcher.is_none(), "{at}");
+            std::mem::swap(&mut tab.backend, &mut other.backend);
+            std::mem::swap(&mut tab.fake, &mut other.fake);
+            let shown = rest(&mut tab);
+            assert!(says.iter().all(|s| has(&shown, s)), "{at}: {shown:?}");
+            let mut asked = tab.posts();
+            asked.retain(|p| !p.starts_with("/api/gta5/file?"));
+            asked.sort();
+            assert_eq!(asked, asks, "{at}");
+            // the old one ends its work after all
+            if tab.view.gta5.at != At::Start && asks.is_empty() {
+                ends(&other, [ok(done(&in_already, true))]);
+                other.hold(false);
+                std::thread::sleep(Duration::from_millis(300));
+                assert_eq!(rest(&mut tab), shown, "{at}");
+                // and the new one is not asked about a mod it doesn't know
+                assert!(has(&press_and_rest(&mut tab, "Try again"), "Drop a GTA V mod here"), "{at}");
+                assert_eq!(tab.posts(), [""; 0], "{at}");
+            }
+        }
     }
 
     /// The window's X: what is looked at is let go, what is added is waited for, and what is not in the game is said.

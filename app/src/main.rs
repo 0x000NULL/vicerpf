@@ -137,6 +137,18 @@ impl App {
         });
     }
 
+    /// Starts vicerpf on the folder that was typed. What the tabs hold came from the one before it, so they read everything again.
+    fn open_game(&mut self) {
+        drop(self.backend.take()); // the old server ends first
+        self.forget();
+        self.backend = Some(Backend::start(Path::new(self.game.trim())));
+    }
+
+    fn forget(&mut self) {
+        (self.browse, self.sound, self.map, self.world, self.tools, self.names) = Default::default();
+        self.changes.forget(&self.texts);
+    }
+
     /// Asks for the game folder until the backend starts.
     fn choose_game(&mut self, ui: &mut egui::Ui) {
         ui.heading(self.texts.t("Choose the game folder"));
@@ -149,8 +161,7 @@ impl App {
                 }
             }
             if ui.button(self.texts.t("Open")).clicked() && !self.game.trim().is_empty() {
-                drop(self.backend.take()); // the old server ends first
-                self.backend = Some(Backend::start(std::path::Path::new(self.game.trim())));
+                self.open_game();
             }
         });
     }
@@ -249,7 +260,7 @@ impl App {
                 egui::CentralPanel::default().show(ui, |ui| {
                     ui.colored_label(egui::Color32::LIGHT_RED, why);
                     if ui.button(self.texts.t("Try again")).clicked() {
-                        self.backend = Some(Backend::start(Path::new(self.game.trim())));
+                        self.open_game();
                     }
                     self.changes.all_waiting_ui(ui, &self.texts);
                 });

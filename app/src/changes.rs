@@ -276,6 +276,8 @@ fn entry_of(staged: &str) -> String {
     format!("/{e}")
 }
 
+const NOT_SENT: &str = "the file could not be sent. Check that it is still there and that vicerpf is still running, then try again.";
+
 enum Msg {
     Staged(Vec<String>),
     /// this staged file was removed, and these are left
@@ -655,7 +657,7 @@ impl ChangesView {
             start: s("Start the game as usual."),
             warning: s("Warning:"),
             not_installed: s("{name} was not installed: {why}"),
-            not_sent: s("the file could not be sent. Check that it is still there and that vicerpf is still running, then try again."),
+            not_sent: s(NOT_SENT),
             too_large: s("it is larger than 16 GB, the most this window takes."),
         };
         self.work(ctx, b, move |api, tx| {
@@ -667,6 +669,25 @@ impl ChangesView {
     /// New names are in: the staged files have other names now.
     pub fn names_shown(&mut self) {
         self.last_ui = None;
+    }
+
+    /// The server this was read from is gone, and another one starts: everything is read again, and what the old one was at is over.
+    /// What was dropped goes on waiting, and what was typed stays.
+    pub fn forget(&mut self, t: &Texts) {
+        self.drain();
+        self.gta5_forget(t);
+        // what still runs for the old one tells nobody
+        (self.tx, self.rx) = channel();
+        self.busy = 0;
+        (self.staged, self.mods, self.loader, self.launcher, self.removed) = Default::default();
+        (self.note, self.job, self.focus, self.last_ui) = Default::default();
+        self.changing.clear();
+        self.left();
+        self.look = !self.given.is_empty();
+        for z in self.zips.iter_mut().filter(|z| z.at == At::Installing) {
+            let why = t.t("{name} was not installed: {why}").replace("{why}", t.t(NOT_SENT));
+            z.at = At::Done(why.replace("{name}", &file_name(&z.path)), How::Bad);
+        }
     }
 
     /// Another tab is shown: the question is over, and the change that waited for it is not made later. Zips go on waiting.
@@ -1609,6 +1630,40 @@ mod tests {
         assert!(["a.zip was not installed.", "b.zip was not installed."].iter().all(|w| shown.iter().any(|t| t == w)) && !shown.contains(&"Cancel".to_string()), "{shown:?}");
         tab.click("larp (found)");
         assert_eq!(tab.posts(), ["/api/launcher?id=larp"]);
+        std::fs::remove_dir_all(f[0].parent().unwrap()).unwrap();
+    }
+
+    /// vicerpf stopped and is opened again: the zip that was on its way is over, the ones after it are installed, everything is read from
+    /// the new one, and what was typed is still there.
+    #[test]
+    fn another_vicerpf_takes_the_zips_that_wait() {
+        let f = files("again", &["a.zip", "b.zip", "c.zip"]);
+        let mut tab = Tab::new(launcher(Some("larp"), LARP));
+        tab.hold(true);
+        tab.view.dropped(f[..2].to_vec());
+        while tab.fake.lock().unwrap().zips.is_empty() {
+            tab.now();
+        }
+        tab.view.dropped(f[2..].to_vec());
+        tab.view.name = "typed".into();
+        tab.view.staged = vec!["old.xml".into()];
+        tab.view.removed = vec!["gone.xml".into()];
+        (tab.view.changing, tab.view.sure) = (vec![("one".into(), "x")], Some(("one".into(), Instant::now())));
+        tab.view.job = Some(Job { id: 1, kind: "redeploy".into(), log: Vec::new(), next: 0, running: true, ended: None, lost: None, polling: false, last_poll: Instant::now() });
+        tab.view.note = Some(("the old one's".into(), How::Bad));
+        let mut other = Tab::new(launcher(Some("victory"), VICTORY));
+        other.posts();
+        tab.view.forget(&tab.texts);
+        let v = &tab.view;
+        assert!(v.staged.is_empty() && v.removed.is_empty() && v.changing.is_empty() && v.sure.is_none() && v.job.is_none() && v.note.is_none() && v.launcher.is_none() && v.busy == 0);
+        std::mem::swap(&mut tab.backend, &mut other.backend);
+        std::mem::swap(&mut tab.fake, &mut other.fake);
+        other.hold(false);
+        let shown = tab.settle();
+        assert!(shown.iter().any(|t| t.starts_with("a.zip was not installed: the file could not be sent.")), "{shown:?}");
+        // b was for larp's folder already, and c goes where the new one says
+        assert_eq!(tab.posts(), [sent("b.zip", LARP, false), sent("c.zip", VICTORY, false)]);
+        assert_eq!((tab.view.name.as_str(), tab.view.mods.root.as_str()), ("typed", VICTORY));
         std::fs::remove_dir_all(f[0].parent().unwrap()).unwrap();
     }
 

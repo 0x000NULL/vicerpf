@@ -438,6 +438,12 @@ pub(crate) mod tests {
                 shows.iter().all(|t| shown.contains(t))
             });
             assert!(shown.contains("Choose the game folder") && shown.contains("Open") && !shown.contains(not), "{shown}");
+            // opened again, nothing of the one before is left
+            (app.changes.busy, app.goto) = (3, None);
+            app.browse.busy = 3;
+            app.open_game();
+            assert_eq!((app.changes.busy, app.browse.busy), (0, 0));
+            assert!(app.backend.is_some());
         }
         // the window closes it
         let _ = std::fs::remove_file(&go);
