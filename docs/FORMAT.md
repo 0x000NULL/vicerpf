@@ -4006,7 +4006,17 @@ count of 69,285 here did not say what it counted).
   with bit 16 got other numbers in their file names (the packets were the same). It refused the two
   files of more than 4,095 streams.
 - Tag: u64 = `type << 56 | size << 28 | offset`. 0x55 data, 0x76 sound format, 0x48 music format, 0xA3
-  seek table, 0x36 peaks, 0xBD markers (rare).
+  seek table, 0x36 peaks, 0x5C face animation (speech), 0xBD markers (rare).
+- Face animation (0x5C): the 16-byte `RSC8` header of a resource (version byte 0x41), then its body as it is, not packed or
+  encrypted. Pointers are 0x50000000 + the offset after that header. The body is a dictionary with a name (pointer at
+  +0x38 and u16 length at +0x40; up to 14 letters are in place at +0x38 with 0x80 + the length at +0x47), its joaat at
+  +0x68, and one animation, laid out like a clip's (see Clips). Its
+  tracks are all of the kind `facialtranslation` (0x364D3BDB), 88 or 90 of them. That was so in all 111,836 sounds with
+  the tag in 3,972 of the 63,813 speech packs (every player pack and 600 picked at random); 16,812 sounds there have no 0x5C.
+  The animation is mostly longer than the sound: the median is 0.4 s, 86,403 are at least 0.3 s longer and 2,375 are
+  shorter. 113 cutscene packs and 45 syncscene packs looked at have none; `.zad` files hold face tracks too, in
+  the animations named `face_q8...`. vicerpf doesn't write 0x5C out or change it: `mod pack` keeps its bytes when the sound gets
+  another length. What the game shows after the animation's end was not looked at.
 - Sound format (0x76, 32 bytes): u32 samples over all channels, u32 loop start (-1: none) at +0x04, u16 rate (48000) at
   +0x08, s16 headroom, u32 samples of one channel at +0x0C (the sound's length; 0x02 and 0x05 below have another first count), u16 the first
   peak at +0x1A, u8 codec at +0x1C, u8 channels at +0x1D. In all 1,833,438 Opus sounds
