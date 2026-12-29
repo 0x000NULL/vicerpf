@@ -477,6 +477,8 @@ pub fn colour(s: &str) -> Result<u32, String> {
 /// What `gta5 addon` is asked for.
 pub struct Ask<'a> {
     pub dir: &'a Path,
+    /// `dir` is a folder of ours that goes, so the report names its files without it
+    pub ours: bool,
     pub to: &'a str,
     /// the folder with converted models; without it the car's own `.yft` files are converted
     pub body: Option<&'a Path>,
@@ -582,32 +584,36 @@ pub fn run(ctx: &Ctx, root: &Path, ask: &Ask) -> Result<Option<carbody::Came>> {
     let p = newcar::package(&donor, new, ask.shown.unwrap_or(new), Some(&own))?;
     p.write(ask.out, &mods::game_build(root)?)?;
     let handled = h.as_ref().map_or(&[][..], |h| &h.done);
+    let folder = format!("{}{}", ask.dir.display(), std::path::MAIN_SEPARATOR);
+    let file = |t: &str| if ask.ours { t.replace(&folder, "") } else { t.into() };
+    let named = |p: &Path| file(&p.display().to_string());
+    let (from, unread): (Vec<_>, Vec<_>) = (from.iter().map(|p| named(p)).collect(), s.unread.iter().map(|u| file(u)).collect());
     let left = || v.left.iter().map(|(f, w)| (f.as_str(), w.as_str())).chain(h.iter().flat_map(|h| h.left.iter().map(|(f, w)| (f.as_str(), *w)))).chain(unmade.iter().map(|(f, w)| (f.as_str(), w.as_str())));
     if ctx.json {
         let set = |l: &[(String, String)]| l.iter().map(|(f, v)| json!({ "field": f, "value": v })).collect::<Vec<_>>();
         let mut j = p.json(ask.out, &donor.name);
-        j["gta5"] = json!({ "car": s.model, "only_body": s.vehicles.is_none(), "set": set(&v.done), "handling": set(handled), "left_out": left().map(|(f, w)| json!({ "field": f, "why": w })).collect::<Vec<_>>(), "donor_or_none": rest(&donor.name, v.bike), "unread": s.unread, "body": from, "will_look_wrong": looks, "only_folded": { "parts": folded.0, "vertices": folded.1 } });
+        j["gta5"] = json!({ "car": s.model, "only_body": s.vehicles.is_none(), "set": set(&v.done), "handling": set(handled), "left_out": left().map(|(f, w)| json!({ "field": f, "why": w })).collect::<Vec<_>>(), "donor_or_none": rest(&donor.name, v.bike), "unread": unread, "body": from, "will_look_wrong": looks, "only_folded": { "parts": folded.0, "vertices": folded.1 } });
         println!("{j}");
         return Ok(came);
     }
     println!("{}: {new}, from {} on {}, shown as {}, {} files", ask.out.display(), s.model, donor.name, p.shown, p.files.len());
     match &s.vehicles {
-        Some((p, _)) => println!("carried over: {} values of {}", v.done.len(), p.display()),
+        Some((p, _)) => println!("carried over: {} values of {}", v.done.len(), named(p)),
         None => println!("no vehicles.meta, so only the body is the mod's: it drives and seats people like {}", donor.name),
     }
     match &s.handling {
-        Some((p, _)) => println!("carried over: {} values of {}", handled.len(), p.display()),
+        Some((p, _)) => println!("carried over: {} values of {}", handled.len(), named(p)),
         None if s.vehicles.is_none() => {}
         None => println!("no handling of {} in a .meta file: it drives like {}", s.handling_id, donor.name),
     }
-    println!("body: {}", from.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", "));
+    println!("body: {}", from.join(", "));
     for l in &looks {
         println!("will look wrong: {l}");
     }
     if let Some(l) = carbody::kept(folded) {
         println!("{l}");
     }
-    for f in &s.unread {
+    for f in &unread {
         println!("not readable, so skipped: {f}");
     }
     println!("left out:");

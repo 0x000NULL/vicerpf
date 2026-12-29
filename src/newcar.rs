@@ -801,7 +801,7 @@ pub fn package(donor: &Donor, new: &str, shown: &str, own: Option<&Own>) -> Resu
 }
 
 /// Refuses an output folder that holds something, or a file.
-fn check_out(out: &Path) -> Result<()> {
+pub(crate) fn check_out(out: &Path) -> Result<()> {
     if let Ok(m) = std::fs::symlink_metadata(out) {
         ensure!(m.is_dir(), "{} is a file: give -o a new folder", out.display());
         ensure!(std::fs::read_dir(out)?.next().is_none(), "{} already holds something: give -o a new folder, or empty that one yourself", out.display());
