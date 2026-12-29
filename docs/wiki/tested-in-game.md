@@ -52,7 +52,7 @@ For 0.16.0 this was a test build of that version. The game's pause menu and thre
 | [Copies of the game's own vehicles](gta5-car-commands.md#car-copy) | A car, a bike, a truck, a boat and a helicopter, driven. The copy of the Banshee kept its stripes. It took yellow paint, and so did the copied bike. | larp | Dec 23 |
 | [Maps made step by step](gta5-map-commands.md) | A house and a footbridge, with their collision | larp | Dec 22 |
 | [A prop from GTA V](gta5-props.md) | A footbridge, a garage door and some girders had the right shape, with the old props' textures | larp | Dec 23 |
-| [Handling from GTA V](gta5-handling.md) | Seven of the converted values were right on the Banshee | larp | Dec 22 |
+| [Handling from GTA V](gta5-handling.md) | Seven of the converted values were right on the Banshee. With one converted file it took longer to stop and turned wider, and the top speed the game estimates went up, as the file says. | larp | Dec 22 and 29 |
 | [Items in a data file](data-files.md) | A copied item was given to the player and showed in the weapon wheel | larp | Dec 20 |
 | [A model](models.md) with more data than before | Drawn | larp | Dec 20 |
 | [A copied map object](map-edits.md) | Drawn | larp | Dec 19 |

@@ -56,4 +56,6 @@ Under Coroq 1.5.1 it has loaded one loose file in the game, and a test build has
 
 On larp-more-better, a rebuilt archive needs mod loader 0.2.8 or newer. With 0.2.7 the game stops there before the start screen. We haven't run it there ourselves. The person who added it did, with builds made on the way to 0.2.8.
 
-0.2.8 itself had one start in the game, under larp. It hasn't been run under VODKA yet.
+On larp-more-better 0.9.1, 0.2.8 isn't enough. With a rebuilt archive the game stops there with an error. Mod loader 0.2.10 changes how those archives are opened on 0.9.1. We only checked that outside the game, and nobody has run 0.2.10 on 0.9.1 yet, so we don't know if it's enough. vicerpf 0.17.1 still gets 0.2.8, so get `vicerpf_mods.dll` by hand from [the 0.2.10 release](https://github.com/0x000NULL/vicerpf-modloader/releases/tag/v0.2.10). If the game still stops for you, please send the whole `vicerpf_mods.log` in [an issue](https://github.com/0x000NULL/vicerpf-modloader/issues).
+
+0.2.10 had one start in the game, under larp, on a copied save. It hasn't been run under VODKA, on Coroq or on larp-more-better. If rebuilt files stop working on Coroq or larp-more-better 0.8.1, go back to 0.2.8 and please send the log. If you don't use larp-more-better 0.9.1, you can stay on 0.2.8. There is no 0.2.9 to download.
