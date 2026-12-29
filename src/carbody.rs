@@ -9,7 +9,7 @@ use crate::carplates::{self, joined, Triangle};
 use crate::carwrite::{self, Mesh, Nearest, Place, Vertex};
 use crate::farthin::Thinner;
 use crate::model::{self, Bone, Geometry, R};
-use crate::{carwheels, modpack, pedwrite, thin, ydr, yft};
+use crate::{carcage, carwheels, modpack, pedwrite, thin, ydr, yft};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -58,7 +58,7 @@ pub(crate) const WHEELS: [&str; 4] = ["wheel_lf", "wheel_rf", "wheel_lr", "wheel
 const TWO_WHEELS: [&str; 2] = ["wheel_lf", "wheel_lr"];
 
 /// A geometry of one level: its model, and its number in the model.
-type At = (usize, usize);
+pub(crate) type At = (usize, usize);
 
 /// One level of one of the donor's files.
 struct Slot {
@@ -486,7 +486,7 @@ fn job(shader: &str) -> Option<usize> {
 }
 
 /// The bone a vertex follows most.
-fn heaviest(g: &Geometry, v: usize) -> usize {
+pub(crate) fn heaviest(g: &Geometry, v: usize) -> usize {
     let (Some(joints), Some(weights)) = (g.joints.get(v), g.weights.get(v)) else { return 0 };
     let most = (0..8).fold(0, |m, k| if weights[k] > weights[m] { k } else { m });
     joints[most] as usize
@@ -780,12 +780,12 @@ fn drawable(r: &R) -> Result<usize> {
 }
 
 /// The models of a level.
-fn models(r: &R, level: usize) -> Result<Vec<usize>> {
+pub(crate) fn models(r: &R, level: usize) -> Result<Vec<usize>> {
     r.v(drawable(r)? + 0x50 + 8 * level).and_then(|l| r.models(l)).with_context(|| format!("the donor's file has no level {level}"))
 }
 
 /// Where a geometry is.
-fn geometry(r: &R, level: usize, at: At) -> Result<usize> {
+pub(crate) fn geometry(r: &R, level: usize, at: At) -> Result<usize> {
     let name = || format!("the donor has no geometry {level}-{}-{}", at.0, at.1);
     let m = *models(r, level)?.get(at.0).with_context(name)?;
     ensure!(at.1 < r.u16(m + 0x36)? as usize, "{}", name());
@@ -821,7 +821,7 @@ fn numbers(bones: &[Bone]) -> HashMap<&str, usize> {
     bones.iter().enumerate().rev().map(|(i, b)| (b.name.as_str(), i)).collect()
 }
 
-fn bones(r: &R) -> Result<Vec<Bone>> {
+pub(crate) fn bones(r: &R) -> Result<Vec<Bone>> {
     model::skeleton(r, r.v(drawable(r)? + 0x18).context("the donor's file has no bones")?)
 }
 
@@ -1773,6 +1773,7 @@ fn convert(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, stock: Vec<(V
         suits(&R { d, virt: *virt }, donor, f)?;
     }
     let all: Vec<Vec<Bone>> = files.iter().map(|(d, virt)| bones(&R { d, virt: *virt })).collect::<Result<_>>()?;
+    let home = carcage::Home::read(&files)?;
     let (from, to) = (places(&car.bones), places(&all[0]));
     let fit = fit(&from, &to)?;
     let source = |s: usize| if s == 4 { hi.map(|h| (h, &h.levels[0])) } else { Some((car, &car.levels[s])) };
@@ -1949,8 +1950,12 @@ fn convert(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, stock: Vec<(V
     let lit_ones = |(c, l)| sort(c, l, &fit, &numbered, &spare, false, true).jobs.into_iter().nth(LAMPS).filter(|s| !lamp_places(s).is_empty());
     let own = drawn.iter().chain(SOURCES[0]).filter_map(|&k| source(k)).find_map(|(c, l)| lit_ones((c, l.as_slice()))).unwrap_or_default();
     let (files, mut lamps) = place_lamps(&own, &to.iter().map(|(n, p)| (n.to_string(), *p)).collect(), files);
-    let (files, areas) = size_lamps(&donor.slots, &levels, files);
+    let (mut files, areas) = size_lamps(&donor.slots, &levels, files);
     lamps.areas = areas;
+    // after the wheels, as the far file's have moved by then
+    if let Some(home) = home {
+        home.place(&mut files)?;
+    }
     Ok(Done { files: sized(&files), levels, fit, hinges, shut, wheels, cage, plates, lamps, spare })
 }
 
@@ -3770,6 +3775,17 @@ mod tests {
         let exe = Exe::load(&Exe::find(&game).unwrap()).unwrap();
         for d in &DONORS {
             let files = stock(&exe, &game, d).unwrap();
+            // Its own vertices are right in its crash cage already, and only the bike has none. A few of some stock cars are in
+            // cells while the rest of their part only follows its bone, and those would follow it too.
+            let home = carcage::Home::read(&files).unwrap();
+            assert_eq!(home.is_none(), d.name == "double");
+            if let Some(home) = home {
+                let mut same = files.clone();
+                home.place(&mut same).unwrap();
+                let other: Vec<usize> = files.iter().zip(&same).map(|((a, _), (b, _))| a.chunks(8).zip(b.chunks(8)).filter(|(a, b)| a != b).count()).collect();
+                println!("{}: {other:?} vertices get another place in the crash cage", d.name);
+                assert!(other.iter().sum::<usize>() <= 16, "{}", d.name);
+            }
             // all paint has the two colour streams
             for slot in &d.slots {
                 let r = R { d: &files[slot.file].0, virt: files[slot.file].1 };

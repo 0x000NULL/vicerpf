@@ -3149,6 +3149,12 @@ dictionary's or a fragment's drawables without their own roots.
   signed 16-bit integers, 8192 a texture; size 8, format 0x10: two floats). In some models the two
   floats of slot 33 (UV set 5) are packed bits and no coordinates: some read as NaN (0x7F8B8000), so copy
   them as bits.
+- On a car the 8 bytes of slot 33 are four u16: the vertex's place in the crash cage of the far file. Without bit 15 the
+  first one is a cell, and the others over 65535 say how far along the cell's third, second and first axis the vertex is.
+  With bit 15 it is the number of the vertex's bone, for a part that is in no cell. The others are then the vertex's place
+  on the car, each axis as `(c / 8 + 0.5) * 65535`. All vertices of a part are in one group of cells, but for 24 in the
+  five stock cars checked. A vertex just outside its cells has the closest place in them, up to 5 cm off on the doors,
+  bonnet and boot.
 - Position, size 8, format 0x10: one 64-bit word, fields A = bits 8 to 31, B = bits 32 to 47 above bits
   0 to 7, C = bits 48 to 63; a value is `field * scale + offset`, with three float offsets at +0x60 of
   the vertex data and three scales at +0x70. The u32 at +0x6C says which axis the 16-bit field C is:

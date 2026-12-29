@@ -781,7 +781,7 @@ impl<'a> File<'a> {
 
 /// The crash cage of the far file: cells of eight points each. A bone in it has a cell, and says how far it is along the
 /// cell's three axes, from 0 to 1.
-struct Cage {
+pub(crate) struct Cage {
     points: Vec<[f64; 3]>,
     /// Bit 0 of a corner's number says which end of the first axis it is on, bit 1 of the second one, bit 2 of the third.
     cells: Vec<[usize; 8]>,
@@ -791,7 +791,7 @@ struct Cage {
 
 impl Cage {
     /// None for a file without one.
-    fn read(r: &R, bones: usize) -> Result<Option<Cage>> {
+    pub(crate) fn read(r: &R, bones: usize) -> Result<Option<Cage>> {
         if r.u64(0xE8)? == 0 {
             return Ok(None);
         }
@@ -836,6 +836,22 @@ impl Cage {
         Ok(out)
     }
 
+    /// How far a place is from the one `on` the axes of a cell, in metres.
+    pub(crate) fn off(&self, cell: usize, on: [f64; 3], place: [f64; 3]) -> Result<f64> {
+        Ok(far(self.place(cell, on)?, place))
+    }
+
+    /// The first cell of the group that has a cell, and the one after its last.
+    pub(crate) fn group(&self, cell: usize) -> Option<(usize, usize)> {
+        self.groups.iter().find(|(first, end)| (*first..*end).contains(&cell)).copied()
+    }
+
+    /// How far a place is out of the box around a cell. The cell is as far from it or further.
+    fn gap(&self, cell: usize, place: [f64; 3]) -> f64 {
+        let (low, high) = span(self.cells[cell].iter().map(|&k| self.points[k]));
+        far(std::array::from_fn(|k| place[k].clamp(low[k], high[k])), place)
+    }
+
     /// Where a place is on the axes of a cell. Past 0 and 1 it is out of it.
     fn solve(&self, cell: usize, place: [f64; 3]) -> Result<Option<[f64; 3]>> {
         let mut on = [0.5; 3];
@@ -862,10 +878,14 @@ impl Cage {
 
     /// The cell that has a place, out of the group of `cell`, and where it is on that one's axes. `cell` itself comes
     /// first when more than one has it. When none has it, the one that gets the closest to it.
-    fn find(&self, cell: usize, place: [f64; 3]) -> Result<Option<(usize, [f64; 3])>> {
-        let &(first, end) = self.groups.iter().find(|(first, end)| (*first..*end).contains(&cell)).context("a bone's cell is in no group of the crash cage")?;
+    pub(crate) fn find(&self, cell: usize, place: [f64; 3]) -> Result<Option<(usize, [f64; 3])>> {
+        let (first, end) = self.group(cell).context("a bone's cell is in no group of the crash cage")?;
         let mut best: Option<(f64, usize, [f64; 3])> = None;
         for c in std::iter::once(cell).chain((first..end).filter(|&c| c != cell)) {
+            // all of a cell is between its corners
+            if best.is_some_and(|b| self.gap(c, place) >= b.0) {
+                continue;
+            }
             let Some(on) = self.solve(c, place)? else { continue };
             let on = on.map(|a| a.clamp(0.0, 1.0));
             let off = far(self.place(c, on)?, place);

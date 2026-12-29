@@ -1822,6 +1822,9 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   and wheel parts, and a wheel part can set the tyre's size too.
 - The wheels move in the donor's crash cage too. Without that they jump to the donor's places at the first hit. When the
   cage ends before a wheel's new place, it says how far the wheel can jump at most.
+- Each vertex of the body gets its own place in the donor's crash cage, in the cells of the part it is on. Where a part
+  is more than 5 cm outside those cells, it goes with its bone there and can't bend. So does a part that can't bend on the
+  donor, or that the donor doesn't have. This has not been tried in the game yet.
 - This works on all five car donors. The bones of the suspension that belongs to one wheel move with it, and so
   does their collision. The donor's visible suspension is folded away with its body. An axle that two wheels share, like both
   of the boxville's and the stanier's at the back, stays where the donor has it. The banshee's, the
