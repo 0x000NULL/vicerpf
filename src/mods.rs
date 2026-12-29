@@ -243,8 +243,8 @@ pub fn loader_beside() -> Option<PathBuf> {
 }
 
 /// The loader release this vicerpf takes, from the loader's own repository, and that file's SHA-256.
-pub const LOADER_URL: &str = "https://github.com/0x000NULL/vicerpf-modloader/releases/download/v0.2.8/vicerpf_mods.dll";
-const LOADER_SHA256: &str = "2058b03cee703940027b28994cbcc8c28d365dc3576b9fdfe6df20137be81024";
+pub const LOADER_URL: &str = "https://github.com/0x000NULL/vicerpf-modloader/releases/download/v0.2.10/vicerpf_mods.dll";
+const LOADER_SHA256: &str = "dabc568192277fb67c71fe68d9835ce3d312624f3eeff28b7544f095da2c2b97";
 
 pub(crate) fn sha256(bytes: &[u8]) -> String {
     use sha2::Digest;
