@@ -51,9 +51,9 @@ The last screen tells you most of this, for the kind you added.
 
 ### Cars, vans and bikes
 
-- The mod's own textures, badges and liveries don't come along. The car gets one plain color.
+- The mod's own textures, badges and liveries don't come along. It gets one plain color.
 - The wheels, sound and tuning parts are those of the GTA VI car it's built on.
-- The tail lamps stay dark or glow weakly at night. By day they can look clear or dark instead of red.
+- The tail lamps of cars and vans stay dark or glow weakly at night. By day they can look clear or dark instead of red.
 - Some cars and bikes have no plate.
 - Dark parts, like a seat or the engine, can still take the color of the body. We didn't see it on the two cars and the bike we tried last. On the bike, a hose and a small cap that should be black came out nearly white.
 - The rear doors of a 4-door car stay shut, unless it's built on the feroci. The window picks that one for a 4-door car. They opened on the one car we tested in the game.
@@ -88,7 +88,7 @@ A map that does go in isn't the same as in GTA V either:
 - Lamps, furniture and other things that are GTA V's own are missing. A house can be almost empty.
 - Some floors can be missing, so you may fall through them. Since 0.14.0, a map with a large floor like that is refused. The window doesn't say so for smaller gaps. The last screen does say when there was collision it couldn't place.
 - Rooms can be very dark, also by day. Since 0.14.0, rooms that are still dark get lamps. We tried them in two houses. Ceilings and far corners can stay close to black.
-- Ground can be plain grey, when the mod doesn't bring how it looks. Since 0.14.0. You can see under its edge where the map stands higher than GTA VI's ground.
+- Ground can be plain gray, when the mod doesn't bring how it looks. Since 0.14.0. You can see under its edge where the map stands higher than GTA VI's ground.
 - GTA VI's own cars and boats can stand inside the map, and a map over a road blocks the traffic.
 - The place can stand on its own block of ground, above the ground of GTA VI. You can fall off its edge.
 - On a very large map, big parts can be missing, and the window doesn't say so. There may also be nothing near the spot the window gives you.
@@ -161,8 +161,8 @@ Your mods are as they were, unless the window says something else.
 | This map's ground or walls reach far past its models, so it can't be added. | Look for another map. Don't just take the ground file out: parts of the map may not be solid without it. |
 | You could fall through this map, so it can't be added. | Look for another map. It has a floor with nothing under it, or a ground file that can't be read or is near none of its models. **Copy the details** says which. |
 | This map is too large, so it can't be added. | Look for a smaller one. |
-| About 2360 square metres of this map's ground are plain grey. | The map was added. The mod doesn't bring how that ground looks. If you don't like it, press **Undo**. |
-| You can walk on about 2200 square metres of this map where nothing is drawn. | The map was added. Its buildings can seem to float above GTA VI's ground there. If you don't like how it looks, press **Undo**. |
+| About 2360 square meters of this map's ground are plain gray. | The map was added. The mod doesn't bring how that ground looks. If you don't like it, press **Undo**. |
+| You can walk on about 2200 square meters of this map where nothing is drawn. | The map was added. Its buildings can seem to float above GTA VI's ground there. If you don't like how it looks, press **Undo**. |
 | You have a converted map in already: old_house. Only one fits. | **Replace it** takes the old map out. **Undo** brings it back. |
 | Your old map isn't back yet. | Press **Try again** to put it back. The window also says where a copy of it is. |
 | The mod loader couldn't be downloaded. | Check your internet, then press **Try again**. |

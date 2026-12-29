@@ -207,7 +207,10 @@ asks with the system's folder dialog. On Linux and macOS you type the path. When
 next start, the window asks again. It does not change while Redeploy or Live runs. If you change it in
 another tab, a page that still shows the old folder does nothing there and loads the list again. With `--mods` or `--layer` it does
 not ask and does not change. The other commands do not read the pick. With `--serve` nothing has to be picked first:
-mods go into VIctory's folder until someone picks.
+mods go into VIctory's folder until someone picks. A program that asks for the launcher itself starts it with
+`--serve --ask-launcher`. The server then puts nothing into a mods folder before one is picked (`POST /api/launcher?id=larp`), and
+every change has to name the folder the program shows (`root=`), as the window's page does. For VODKA the program sends the
+folder with `vodka.exe` (`folder=`), because the server opens no dialog for it. It also starts on a PC with no launcher's folder.
 
 On Windows a double click on `vicerpf.exe` opens the same window, so a mod can be made without a
 terminal. It opens the game folder the program is in (or under), else the one chosen last time, else it
@@ -242,13 +245,15 @@ carry the loader; it is built and released, with its proof of origin, in its own
 
 **Native app.** `vicerpf-app [<game folder>]` (app/, on egui) is a second window, still being built. The WebView
 window above is the one in the release zips, and new features go there. The app starts `vicerpf gui <game folder>
---serve --stop-on-stdin-close` as its backend and calls the same local API, so vicerpf reads the package and the app only
-draws. If you close the app while the installed mods change, vicerpf finishes that and then ends.
+--serve --stop-on-stdin-close --ask-launcher` as its backend and calls the same local API, so vicerpf reads the package and the app only
+draws. If you close the app while the installed mods change, the window says so and goes when that is done. After 5 seconds you can
+close it again: then vicerpf finishes on its own (see `--stop-on-stdin-close` above).
 
 **First run.** Started with no folder, it asks for the game folder (**Browse…** picks it) and keeps it for the next
 start (`app.json` in the vicerpf data folder). With no name list yet, it offers to build one in the background: from
 the game's files only, or with ViceViewerVI's public list added, which is a download from GitHub and only happens
-when that button is clicked. On Windows neither the app nor its backend opens a console window.
+when that button is clicked. You can go on working meanwhile. When names are ready, **Show them** at the top reads them into the open window,
+and each tab starts from the new paths. On Windows neither the app nor its backend opens a console window.
 
 - **Browse**: the package as a tree and each entry's preview, as in the window above: texture dictionaries and
   stores as a grid (PNG, Replace…, an Exposure slider for HDR formats), text tables as an editable list (Add a
@@ -258,6 +263,10 @@ when that button is clicked. On Windows neither the app nor its backend opens a 
   Replace… (or drop a file on the window), Used by, and a plugin's output.
 - **Changes**: the staged files, the mod's name, version, author and description, Check, Build and install, Live,
   the installed mods with their load order and Uninstall, Redeploy all, and the mod loader (Download or Choose).
+  **Install a mod...** installs downloaded .zip mods, and so does dropping them anywhere on the window, one after another.
+  A zip dropped while the archives are read, or before a launcher is chosen, waits and is named until then. A mod made for another game
+  version is asked about first. Close the game before you change your mods: while it is open the app refuses to build,
+  install, uninstall, move or redeploy one. Only Live is for a game that is open. If you close the window before every zip is installed, it names the ones that are not.
 - **Tools**: search by name or by the text inside entries (a hit opens in Browse), and the jobs: verify, the name
   list, the search, reference and map indexes, compare with another build, each with its log and Stop. A job that failed says so, with its exit code.
 - **Sound**: find a sound pack, see its name (a radio song's artist and title when `credits.tsv` in the vicerpf data

@@ -1555,6 +1555,11 @@
      "name": "--stop-on-stdin-close",
      "text": "With --serve: end when standard input closes, after a change to the mods that is under way is through",
      "since": "0.10.0"
+    },
+    {
+     "name": "--ask-launcher",
+     "text": "With --serve: the program that starts it asks for the launcher, so nothing goes into a mods folder before one is picked",
+     "since": "next"
     }
    ]
   },

@@ -2,6 +2,7 @@
 //! It only reads. Each thing it finds says which files of the mod the converters take.
 
 use crate::gta5::{self, Kind};
+use crate::gta5texts::*;
 use crate::pedmod::{self, of_a_mac, split, stem};
 use crate::carbody::{self, Wheels};
 use crate::{addon, handling, newcar, ydd, ymap, ytd};
@@ -43,9 +44,14 @@ pub(crate) struct Item {
 }
 
 impl Item {
+    /// How many characters its name can have.
+    pub fn most(&self) -> usize {
+        if matches!(self.from, From::Vehicle { .. }) { 15 } else { 24 }
+    }
+
     /// What the page gets of it, as number `n` of its list.
     pub fn json(&self, n: usize) -> serde_json::Value {
-        let mut out = serde_json::json!({ "n": n, "kind": self.kind, "title": self.title, "name": self.name, "shown": self.shown, "base": self.base, "bases": self.bases, "secs": self.secs, "why": self.why });
+        let mut out = serde_json::json!({ "n": n, "kind": self.kind, "title": self.title, "name": self.name, "shown": self.shown, "base": self.base, "bases": self.bases, "secs": self.secs, "why": self.why, "most": self.most() });
         if let Some(c) = self.colour {
             out["colour"] = c.into();
         }
@@ -72,28 +78,11 @@ pub(crate) enum From {
 }
 
 /// Where a map goes: an open lawn, with room for a house.
-pub(crate) const PLACE: &str = "an open lawn";
 pub(crate) const PLACE_AT: &str = "-2426.2 -5771.2 3.12";
 const COLOUR: &str = "#c81e1e";
 /// The game's cars that a car or van can be built on, the one for a car with two doors first.
 const CARS: &[&str] = &["banshee", carbody::FOUR_DOORS, "boxville"];
 
-const TRUCK: &str = "Boats, planes, trucks and trailers can't be converted yet.";
-const REPLACES_CAR: &str = "It only has parts of a GTA V car, not a whole car.";
-const REPLACES_MODEL: &str = "It changes a building or object that's already in GTA V. Only mods that add a new one work.";
-const WEAPON: &str = "Weapons can't be converted yet.";
-pub(crate) const MOVES: &str = "It only moves GTA V's own objects around and has no models of its own.";
-const CLOTHES: &str = "It only has clothes or hair, not a whole ped.";
-const ENHANCED: &str = "It's made for GTA V Enhanced. Get the version for Legacy.";
-const ENCRYPTED: &str = "This file is encrypted. Get the mod from its author's page.";
-const PASSWORD: &str = "This zip has a password. Unpack it first, then drop the folder.";
-pub(crate) const DAMAGED: &str = "This file is damaged. Download it again.";
-/// For a file that unpacks, so a new download wouldn't help.
-const UNREADABLE: &str = "vicerpf can't read this car yet.";
-const PACKED: &str = "Unpack this .rar or .7z first, then drop the folder.";
-const XML_MAP: &str = "The map in it is an .xml file. Get the version with .ymap files.";
-const SCRIPT: &str = "It's a script, and scripts for GTA V don't run in GTA VI.";
-const NOTHING: &str = "No car, ped, map or handling file was found in it.";
 
 /// The largest `.meta` that is read, and the largest program looked into.
 const LARGEST_META: u64 = 4 << 20;
@@ -197,22 +186,6 @@ fn name_of_mod(path: &Path) -> Result<String> {
     let Some(e) = first else { return Ok(String::new()) };
     let name = e.file_name().to_string_lossy().into_owned();
     Ok(if e.path().is_dir() { name } else { name.rsplit_once('.').map_or(name.clone(), |n| n.0.to_string()) })
-}
-
-/// `s` as a name for the game: lower case, only a to z, 0 to 9 and _, at most `max` long. It can be empty.
-pub(crate) fn plain(s: &str, max: usize) -> String {
-    let low = s.to_ascii_lowercase();
-    let low = [".zip", ".oiv", ".rpf"].iter().find_map(|e| low.strip_suffix(e)).unwrap_or(&low);
-    let mut out = String::new();
-    for c in low.chars() {
-        match c {
-            'a'..='z' | '0'..='9' => out.push(c),
-            '_' | ' ' | '-' | '.' if !out.is_empty() && !out.ends_with('_') => out.push('_'),
-            _ => {}
-        }
-    }
-    out.truncate(max);
-    out.trim_end_matches('_').to_string()
 }
 
 /// A car's name in the game, from its model's.
@@ -449,8 +422,8 @@ impl<'a> Mod<'a> {
             // GTA V's names say it: `a_f_y_beach_01`
             let mut parts = f.name.split('_');
             let woman = matches!(parts.next(), Some("a" | "g" | "s" | "u" | "mp")) && parts.next() == Some("f");
-            let base = if woman { "a woman" } else { "a man" };
-            Item { kind: "ped", title: title(&name), name: free(&name, 24, taken), shown: String::new(), base: base.into(), bases: &["a man", "a woman"], colour: None, secs: 35, why: None, from: From::Ped { at: pedmod::at(f) } }
+            let base = if woman { WOMAN } else { MAN };
+            Item { kind: "ped", title: title(&name), name: free(&name, 24, taken), shown: String::new(), base: base.into(), bases: &[MAN, WOMAN], colour: None, secs: 35, why: None, from: From::Ped { at: pedmod::at(f) } }
         }).collect();
         (out, clothes)
     }
@@ -530,7 +503,7 @@ impl<'a> Mod<'a> {
             let item = |title: String, name: String, car: Option<String>| Item { kind: "handling", title, name, shown: String::new(), base: String::new(), bases: &[], colour: None, secs: 10, why: None, from: From::Handling { meta: path.to_string(), car } };
             if names.len() > MOST_HANDLINGS {
                 if seen.insert(String::new()) {
-                    out.push(item(format!("{} cars", names.len()), free("handling", 24, taken), None));
+                    out.push(item(fill(MANY_CARS, &[("n", &names.len().to_string())]), free("handling", 24, taken), None));
                 }
                 continue;
             }
@@ -690,6 +663,9 @@ pub(crate) mod tests {
         assert_eq!(got, [Item { kind: "car", title: "Coolcar".into(), name: "coolcar".into(), shown: "Coolcar".into(), base: "banshee".into(), bases: &["banshee", "feroci", "boxville"], colour: Some("#c81e1e"), secs: 18, why: None, from }]);
         let j = got[0].json(3);
         assert_eq!((&j["n"], &j["kind"], &j["colour"], &j["why"], j.get("at")), (&3.into(), &"car".into(), &"#c81e1e".into(), &serde_json::Value::Null, None));
+        // how long its name can be, which is more for what is no vehicle
+        assert_eq!(j["most"], 15);
+        assert_eq!(Item { from: From::Ped { at: String::new() }, ..got[0].clone() }.json(0)["most"], 24);
     }
 
     #[test]

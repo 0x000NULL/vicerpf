@@ -31,7 +31,7 @@ struct Item {
 
 /// What an entry is, as /api/info's `kind` says.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
-enum Kind {
+pub(crate) enum Kind {
     Textures,
     Table,
     Xml,
@@ -150,7 +150,7 @@ pub struct BrowseView {
     rx: Receiver<(u64, Got)>,
     /// counts the entries chosen: a reply for an earlier one is dropped
     gen: u64,
-    busy: usize,
+    pub busy: usize,
 }
 
 impl Default for BrowseView {
@@ -188,7 +188,7 @@ fn kind(info: &Value) -> Kind {
 }
 
 /// The kind's name, where /api/info gives no `what`.
-fn kind_name(k: Kind) -> &'static str {
+pub(crate) fn kind_name(k: Kind) -> &'static str {
     match k {
         Kind::Xml => "game data",
         Kind::Table => "text table",
@@ -379,8 +379,9 @@ impl BrowseView {
     /// The staged files of the open entry changed: it is read again. Text that was typed and not staged stays, and the note says so.
     fn read_again(&mut self, b: &Backend, t: &Texts) {
         let note = self.note.take();
+        let typed = self.typed();
         let Some(e) = &self.entry else { return };
-        if e.xml.as_ref().is_some_and(|x| x.dirty) || e.table.as_ref().is_some_and(|x| x.dirty) {
+        if typed {
             let why = t.t("The staged file changed. Your typed text is still here, but staging it puts back the version it was made from. Choose the entry again to start from the new one.");
             self.note = Some(Ok(match note {
                 Some(Ok(n)) => format!("{n}. {why}"),
@@ -392,6 +393,17 @@ impl BrowseView {
         self.select(b, path);
         self.note = note;
         self.entry.as_mut().unwrap().pane = pane;
+    }
+
+    /// Text was typed into the open entry and not staged.
+    pub fn typed(&self) -> bool {
+        self.entry.as_ref().is_some_and(|e| e.xml.as_ref().is_some_and(|x| x.dirty) || e.table.as_ref().is_some_and(|x| x.dirty))
+    }
+
+    /// Nothing is on its way: no staged file and no saved one, also when another tab is shown.
+    pub fn idle(&mut self, ctx: &egui::Context, b: &Backend, t: &Texts) -> bool {
+        self.replies(ctx, b, t);
+        self.busy == 0
     }
 
     pub fn select(&mut self, b: &Backend, path: String) {
@@ -639,13 +651,13 @@ impl BrowseView {
                 acts.push(Act::Save(format!("/api/raw{q}&loose=1"), name.clone()));
             }
             let extra = match e.kind {
-                Kind::Xml => Some(("Extract as XML", "/api/text", "xml")),
-                Kind::Table => Some(("Extract as JSON", "/api/text", "json")),
-                Kind::Model => Some(("Export glTF", "/api/glb", "glb")),
+                Kind::Xml => Some((t.t("Extract as XML"), "/api/text", "xml")),
+                Kind::Table => Some((t.t("Extract as JSON"), "/api/text", "json")),
+                Kind::Model => Some((t.t("Export glTF"), "/api/glb", "glb")),
                 _ => None,
             };
             if let Some((label, api, ext)) = extra {
-                if ui.button(t.t(label)).clicked() {
+                if ui.button(label).clicked() {
                     acts.push(Act::Save(format!("{api}{q}"), format!("{name}.{ext}")));
                 }
             }
@@ -778,7 +790,7 @@ fn textures_pane(ui: &mut egui::Ui, e: &mut Entry, staged: &[String], t: &Texts,
                                 None => drop(ui.put(rect, egui::Spinner::new())),
                             }
                             ui.add(egui::Label::new(&x.name).truncate());
-                            let mips = t.t(if x.levels > 1 { "mips" } else { "mip" });
+                            let mips = if x.levels > 1 { "mips" } else { "mip" };
                             ui.small(format!("{}×{} · DXGI {} · {} {mips}", x.w, x.h, x.dxgi, x.levels));
                             if rep(x) {
                                 ui.colored_label(WARN, t.t("replaced"));
@@ -996,6 +1008,7 @@ mod tests {
         let type_it = |v: &mut BrowseView| {
             let x = v.entry.as_mut().unwrap().xml.as_mut().unwrap();
             (x.text, x.dirty) = ("<typed/>".into(), true);
+            assert!(v.typed());
         };
         type_it(&mut v);
         v.stage(&b, ".xml".into(), true, || Ok(b"<dropped/>".to_vec()));

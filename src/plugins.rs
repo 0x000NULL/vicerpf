@@ -59,8 +59,16 @@ pub fn turn(root: &Path, kind: &str, id: &str, on: bool) -> Result<Option<String
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// A test's own program that is open.
+    pub static OPEN: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
 /// Says no while a game is open.
 pub fn no_game_open() -> Result<()> {
+    #[cfg(test)]
+    let programs = || programs().into_iter().chain(OPEN.get().map(String::from));
     let open = programs().into_iter().find(|p| GAMES.iter().any(|g| g.eq_ignore_ascii_case(p)));
     open.map_or(Ok(()), |p| bail!("close the game first: {p} is open"))
 }
