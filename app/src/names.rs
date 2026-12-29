@@ -403,21 +403,27 @@ mod tests {
     /// The staged files are listed by their paths, so they are read again.
     #[test]
     fn the_staged_files_are_read_again() {
-        let mut w = Win::new(list("ok", None, true, None));
-        w.app.tab = crate::Tab::Changes;
-        w.shows("New names are ready.");
-        while w.fake.lock().unwrap().staged == 0 {
-            w.frame(vec![]);
+        // the tab reads them again by itself when it was not drawn for 700 ms, so a slow round says nothing
+        for _ in 0..20 {
+            let mut w = Win::new(list("ok", None, true, None));
+            w.app.tab = crate::Tab::Changes;
+            w.shows("New names are ready.");
+            while w.fake.lock().unwrap().staged == 0 {
+                w.frame(vec![]);
+            }
+            let before = w.fake.lock().unwrap().staged;
+            let start = Instant::now();
+            w.click("Show them");
+            w.until("the names are in", |s| !has(s, "New names are ready.") && !has(s, "Reading the names…"));
+            while start.elapsed() < Duration::from_millis(600) && w.fake.lock().unwrap().staged == before {
+                w.frame(vec![]);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if start.elapsed() < Duration::from_millis(600) {
+                return;
+            }
         }
-        // two frames can be far enough apart that the tab reads them again by itself
-        let before = w.fake.lock().unwrap().staged;
-        w.click("Show them");
-        w.until("the names are in", |s| !has(s, "New names are ready.") && !has(s, "Reading the names…"));
-        for _ in 0..60 {
-            w.frame(vec![]);
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert!(w.fake.lock().unwrap().staged > before);
+        panic!("they are not read again");
     }
 
     /// Without names the paths of the terrain tiles are hashes and the World tab has none. With the names it lists them.

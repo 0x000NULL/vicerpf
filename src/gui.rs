@@ -22,7 +22,8 @@
 //! /api/job-log?id=&from=; POST /api/stage?p=&as= (body: the file), /api/unstage?f=, /api/loader (copy it from beside the program, or the file
 //! in the body), /api/build?name=&version=&author=&description=, /api/install?name=[&force=1] (body: a mod's zip;
 //! 409 with {error, want, have} for a mod of another game version, which force=1 installs), /api/uninstall?name=, /api/order?name=&to=,
-//! (&closed=1 with install and uninstall, from the Player page and the native app: refused while a game is open),
+//! (&closed=1 with install and uninstall from the Player page, and with every change of the mods from the native app but Live: refused
+//! while a game is open),
 //! /api/switch (the Player page: turns one mod of its list on or off), /api/page (keeps which page the window was on),
 //! /api/names (GET: how far the name list is; POST /api/names/show: use the one on the disk now),
 //! /api/job?kind=[&other=], /api/job-stop?id=, /api/launcher?id=[&folder=][&ask=1] (VODKA's folder: this one, or asked for).
@@ -868,11 +869,12 @@ impl App<'_> {
         self.staged()
     }
 
-    fn build(&self, shown: Option<&str>, name: &str, version: &str, author: &str, description: &str) -> Result<Value> {
+    fn build(&self, shown: Option<&str>, name: &str, version: &str, author: &str, description: &str, closed: bool) -> Result<Value> {
         let _held = self.install.lock().unwrap_or_else(|e| e.into_inner());
         self.not_closing()?;
         self.launcher_known()?;
         let root = self.same_mods_root(shown)?;
+        only_closed(closed)?;
         // the manager's rule, so that the window and `mod install` refuse the same names
         if !name.is_empty() {
             mods::check_name(name).with_context(|| format!("{name:?}: a mod name is a plain folder name"))?;
@@ -925,9 +927,10 @@ impl App<'_> {
     }
 
     /// `mod order`: `name` to place `to` (1 = first, lowest priority), its archives rebuilt.
-    fn order(&self, shown: Option<&str>, name: &str, to: usize) -> Result<Value> {
+    fn order(&self, shown: Option<&str>, name: &str, to: usize, closed: bool) -> Result<Value> {
         let _held = self.install.lock().unwrap_or_else(|e| e.into_inner());
         self.not_closing()?;
+        only_closed(closed)?;
         let notes = mods::order(self.ctx(), &self.game, &self.same_mods_root(shown)?, name, to)?;
         self.mods_after(notes)
     }
@@ -1329,11 +1332,11 @@ impl App<'_> {
             ("POST", "/api/uninstall") => ok_json(self.uninstall(root, q.get("name").map(String::as_str).unwrap_or(""), q.contains_key("closed"))?),
             ("POST", "/api/build") => {
                 let f = |k: &str| q.get(k).map(String::as_str).unwrap_or("");
-                ok_json(self.build(root, f("name"), f("version"), f("author"), f("description"))?)
+                ok_json(self.build(root, f("name"), f("version"), f("author"), f("description"), q.contains_key("closed"))?)
             }
             ("POST", "/api/order") => {
                 let to = q.get("to").and_then(|t| t.parse().ok()).context("to: a number")?;
-                ok_json(self.order(root, q.get("name").map(String::as_str).unwrap_or(""), to)?)
+                ok_json(self.order(root, q.get("name").map(String::as_str).unwrap_or(""), to, q.contains_key("closed"))?)
             }
             // a tile's world data (/world/<tile>/<kind>) comes as a model, so the model view draws it
             ("GET", "/api/glb") if p.starts_with("/world/") => self.world_glb(p),
@@ -1341,7 +1344,10 @@ impl App<'_> {
             // the terrain tiles the World tab offers
             ("GET", "/api/world") => ok_json(self.tiles()),
             ("GET", "/api/search") => ok_json(self.search(q.get("q").map(String::as_str).unwrap_or(""))),
-            ("POST", "/api/job") => ok_json(self.start_job(q.get("kind").map(String::as_str).unwrap_or(""), q.get("other").map(String::as_str), root)?),
+            ("POST", "/api/job") => {
+                only_closed(q.contains_key("closed"))?;
+                ok_json(self.start_job(q.get("kind").map(String::as_str).unwrap_or(""), q.get("other").map(String::as_str), root)?)
+            }
             ("GET", "/api/jobs") => ok_json(self.jobs()),
             // the world map's index (vicerpf map build), as it is: the page reads it
             ("GET", "/api/map") => match crate::map::index_path().filter(|p| p.is_file()) {
@@ -3822,6 +3828,31 @@ mod tests {
     }
 
     /// The Player page's list has every mod with its switch, and the switch does what `mod off` and `mod on` do.
+    /// With `closed=1` every change of the mods is refused while a game is open, and nothing is changed.
+    #[test]
+    fn a_change_for_a_closed_game_is_refused_while_one_is_open() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = vicerpf_core::temp::folder("closed").unwrap();
+        let root = dir.join("mods");
+        let mut app = window(&ctx, &dir, false, &|_| None);
+        app.launcher = std::sync::RwLock::new(Launcher::open(Some(root.clone()), None, Some(dir.join("gui-launcher.txt")), &|_| None).unwrap());
+        app.game = mods::tests::game(&ctx, &dir);
+        for m in ["m1", "m2"] {
+            mods::install(&ctx, &app.game, &root, &mods::tests::a_mod(&dir, m, &[("b.rpf/lang.json", br#"{"0x7C407083": "Edit"}"#)]), false).unwrap();
+        }
+        let list = || std::fs::read(root.join("vicerpf").join("mods.json")).unwrap();
+        let was = list();
+        crate::plugins::OPEN.set(Some("larp.exe"));
+        for what in ["/api/order?name=m2&to=1", "/api/build?name=my-mod", "/api/uninstall?name=m1", "/api/job?kind=redeploy"] {
+            let (status, body) = post(&app, &format!("{what}&closed=1"), Some(&root), b"");
+            assert_eq!((status, body.as_str()), ("400 Bad Request", "close the game first: larp.exe is open"), "{what}");
+        }
+        assert!(list() == was && get(&app, "/api/jobs").as_array().unwrap().is_empty());
+        // not asked for, it is not refused for that
+        assert_eq!(post(&app, "/api/order?name=m2&to=1", Some(&root), b"").0, "200 OK");
+        crate::plugins::OPEN.set(None);
+    }
+
     #[test]
     fn the_player_page_lists_and_switches_every_mod() {
         let ctx = crate::modpack::tests::ctx();

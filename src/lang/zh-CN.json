@@ -200,6 +200,8 @@
   "Not installed, only a .zip is: {names}": "未安装，只能安装 .zip 文件：{names}",
   "This can take some minutes. Don't start the game until it is done. If you close the window again, vicerpf goes on without it.": "这可能需要几分钟。完成之前请不要启动游戏。如果再次关闭窗口，vicerpf 会在没有窗口的情况下继续。",
   "vicerpf is finishing the change to your mods. This window closes when it is done.": "vicerpf 正在完成对模组的更改。完成后此窗口会关闭。",
+  "vicerpf is finishing the change to your mods.": "vicerpf 正在完成对模组的更改。",
+  "Close the window again to leave. You can install them the next time.": "再次关闭窗口即可退出。下次可以再安装它们。",
   "{n} entities in {files} map files": "{files} 个地图文件中有 {n} 个实体",
   "{n} entries mention it (as text, joaat or name64):": "{n} 个条目提到它（以文本、joaat 或 name64 形式）：",
   "New place": "新位置",

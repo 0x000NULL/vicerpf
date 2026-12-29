@@ -200,6 +200,8 @@
   "Not installed, only a .zip is: {names}": "Não instalado, só arquivos .zip são instalados: {names}",
   "This can take some minutes. Don't start the game until it is done. If you close the window again, vicerpf goes on without it.": "Isso pode levar alguns minutos. Não inicie o jogo até terminar. Se você fechar a janela de novo, o vicerpf continua sem ela.",
   "vicerpf is finishing the change to your mods. This window closes when it is done.": "O vicerpf está terminando a alteração nos seus mods. Esta janela fecha quando acabar.",
+  "vicerpf is finishing the change to your mods.": "O vicerpf está terminando a alteração nos seus mods.",
+  "Close the window again to leave. You can install them the next time.": "Feche a janela de novo para sair. Você pode instalá-los na próxima vez.",
   "{n} entities in {files} map files": "{n} entidades em {files} arquivos de mapa",
   "{n} entries mention it (as text, joaat or name64):": "{n} entradas o mencionam (como texto, joaat ou name64):",
   "New place": "Nova posição",

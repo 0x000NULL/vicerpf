@@ -352,7 +352,9 @@ impl ChangesView {
 
     /// `root`: the mods folder shown, for a job that changes it.
     fn start_job(&mut self, ctx: &egui::Context, b: &Backend, kind: &'static str, root: Option<&str>) {
-        let q = format!("/api/job?kind={kind}{}", root.map(|r| format!("&root={}", enc(r))).unwrap_or_default());
+        // Live is for a game that is open
+        let closed = if kind == "redeploy" { "&closed=1" } else { "" };
+        let q = format!("/api/job?kind={kind}{closed}{}", root.map(|r| format!("&root={}", enc(r))).unwrap_or_default());
         self.work(ctx, b, move |api, tx| match api.post(&q, &[]) {
             Ok(r) => {
                 if let Some(id) = r["id"].as_u64() {
@@ -416,7 +418,7 @@ impl ChangesView {
                 let (done, bad) = (if matches!(act, Act::Uninstall(_)) { t.t("Uninstalled") } else { t.t("is now") }.to_string(), t.t("Not done:").to_string());
                 self.work(ctx, b, move |api, tx| {
                     let (q, said) = match &act {
-                        Act::Order(name, to, n) => (format!("/api/order?name={}&to={to}&{at}", enc(name)), format!("{name} {done} {to} / {n}.")),
+                        Act::Order(name, to, n) => (format!("/api/order?closed=1&name={}&to={to}&{at}", enc(name)), format!("{name} {done} {to} / {n}.")),
                         Act::Uninstall(name) => (format!("/api/uninstall?closed=1&name={}&{at}", enc(name)), format!("{done} {name}.")),
                         _ => return,
                     };
@@ -566,6 +568,29 @@ impl ChangesView {
         (self.asking, self.waiting) = (false, None);
     }
 
+    /// The window's X was clicked: no zip is sent any more, and what is said from now on is of the ones that were not done yet.
+    pub fn closing(&mut self) {
+        self.zips.retain(|z| !matches!(z.at, At::Done(..)));
+    }
+
+    /// After that, what has to be said before the window goes: each zip that is not installed, and what went wrong with the one that
+    /// was on its way.
+    pub fn unfinished(&mut self, t: &Texts) -> Vec<String> {
+        self.drain();
+        let not = |p: &PathBuf| t.t("{name} was not installed.").replace("{name}", &file_name(p));
+        let sent = self.zips.iter().filter_map(|z| match &z.at {
+            At::Waiting | At::Asks(_) => Some(not(&z.path)),
+            At::Done(said, false) => Some(said.clone()),
+            At::Installing | At::Done(_, true) => None,
+        });
+        sent.chain(self.given.iter().map(not)).collect()
+    }
+
+    /// A zip was sent and there is no answer yet.
+    pub fn sending(&self) -> bool {
+        self.zips.iter().any(|z| z.at == At::Installing)
+    }
+
     fn drain(&mut self) {
         while let Ok(m) = self.rx.try_recv() {
             match m {
@@ -711,7 +736,7 @@ impl ChangesView {
                 }
                 let build = ui.add_enabled(idle && !self.staged.is_empty(), egui::Button::new(if idle { t.t("Build and install") } else { t.t("Working…") }));
                 if build.clicked() {
-                    let q = format!("/api/build?name={}&version={}&author={}&description={}", enc(self.name.trim()), enc(self.version.trim()), enc(self.author.trim()), enc(self.description.trim()));
+                    let q = format!("/api/build?closed=1&name={}&version={}&author={}&description={}", enc(self.name.trim()), enc(self.version.trim()), enc(self.author.trim()), enc(self.description.trim()));
                     self.go(&ctx, b, t, Act::Build(q));
                 }
                 let live_label = if self.mods.live { t.t("Live: on") } else { t.t("Live: off") };
@@ -823,7 +848,7 @@ impl ChangesView {
                 }
                 if (l.chosen || self.waiting.is_some() || !self.given.is_empty()) && ui.add_enabled(idle, egui::Button::new(t.t("Cancel"))).clicked() {
                     self.left();
-                    if !l.chosen {
+                    if !l.chosen && !self.given.is_empty() {
                         self.list_given("", |name| At::Done(t.t("{name} was not installed.").replace("{name}", name), true));
                     }
                 }
@@ -987,6 +1012,8 @@ mod tests {
         zips: Vec<Vec<u8>>,
         /// what the next zips are answered with; installed when there is none
         answers: std::collections::VecDeque<(&'static str, Value)>,
+        /// a zip is not answered while this is so
+        hold: bool,
     }
 
     /// /api/launcher's answer for the launcher `id` with the mods folder `root`; no `id`: nothing chosen.
@@ -1010,7 +1037,7 @@ mod tests {
             use std::io::{BufRead, BufReader, Read, Write};
             let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let backend = Backend::at(format!("http://{}", server.local_addr().unwrap()));
-            let fake = std::sync::Arc::new(std::sync::Mutex::new(Fake { launcher: launcher_now, refuse: None, beside: true, posts: Vec::new(), zips: Vec::new(), answers: Default::default() }));
+            let fake = std::sync::Arc::new(std::sync::Mutex::new(Fake { launcher: launcher_now, refuse: None, beside: true, posts: Vec::new(), zips: Vec::new(), answers: Default::default(), hold: false }));
             let state = fake.clone();
             std::thread::spawn(move || {
                 for s in server.incoming() {
@@ -1038,6 +1065,11 @@ mod tests {
                             body = f.launcher.to_string();
                         } else if path.starts_with("/api/install?") {
                             f.zips.push(sent);
+                            while f.hold {
+                                drop(f);
+                                std::thread::sleep(Duration::from_millis(5));
+                                f = state.lock().unwrap();
+                            }
                             if let Some((c, v)) = f.answers.pop_front() {
                                 (code, body) = (c, v.as_str().map_or(v.to_string(), String::from));
                             }
@@ -1140,7 +1172,7 @@ mod tests {
         let mut tab = Tab::new(launcher(None, VICTORY));
         tab.click("Build and install");
         tab.click("larp (found)");
-        assert_eq!(tab.posts(), ["/api/launcher?id=larp".to_string(), format!("/api/build?name=my-mod&version=&author=&description=&root={}", enc(LARP))]);
+        assert_eq!(tab.posts(), ["/api/launcher?id=larp".to_string(), format!("/api/build?closed=1&name=my-mod&version=&author=&description=&root={}", enc(LARP))]);
         // a mod of the list shown is only touched when the folder picked is the list's
         for (pick, folder, goes_on) in [("larp (found)", "larp", false), ("victory (found)", "victory", true)] {
             let mut tab = Tab::new(launcher(None, VICTORY));
@@ -1161,11 +1193,11 @@ mod tests {
         let mut tab = Tab::new(launcher(Some("larp"), LARP));
         let root = format!("root={}", enc(LARP));
         for (what, sent) in [
-            ("Build and install", "/api/build?name=my-mod&version=&author=&description=&"),
+            ("Build and install", "/api/build?closed=1&name=my-mod&version=&author=&description=&"),
             ("Live: off", "/api/job?kind=live&"),
-            ("Redeploy all", "/api/job?kind=redeploy&"),
+            ("Redeploy all", "/api/job?kind=redeploy&closed=1&"),
             ("Uninstall", "/api/uninstall?closed=1&name=one&"),
-            ("\u{2193}", "/api/order?name=one&to=2&"),
+            ("\u{2193}", "/api/order?closed=1&name=one&to=2&"),
             ("Copy the mod loader here", "/api/loader?"),
         ] {
             tab.click(what);
@@ -1202,7 +1234,7 @@ mod tests {
         assert!(shown.iter().any(|t| t == ASKS));
         tab.view.pick_folder = Box::new(|_| Some("C:/v \u{fc}".into()));
         tab.click("vodka");
-        assert_eq!(tab.posts(), [format!("/api/launcher?id=vodka&folder={}", enc("C:/v \u{fc}")), format!("/api/build?name=my-mod&version=&author=&description=&root={}", enc("C:/v/mods"))]);
+        assert_eq!(tab.posts(), [format!("/api/launcher?id=vodka&folder={}", enc("C:/v \u{fc}")), format!("/api/build?closed=1&name=my-mod&version=&author=&description=&root={}", enc("C:/v/mods"))]);
     }
 
     /// Files of a test's own folder, each holding its name.
@@ -1298,7 +1330,7 @@ mod tests {
     #[test]
     fn a_waiting_zip_is_not_lost() {
         let f = files("kept", &["a.zip", "b.zip"]);
-        let build = format!("/api/build?name=my-mod&version=&author=&description=&root={}", enc(LARP));
+        let build = format!("/api/build?closed=1&name=my-mod&version=&author=&description=&root={}", enc(LARP));
         let waits = |shown: &[String]| ["a.zip is waiting.", "b.zip is waiting.", ASKS, "Cancel"].iter().all(|w| shown.iter().any(|t| t == w));
         let mut tab = Tab::new(launcher(None, VICTORY));
         tab.view.dropped(f.clone());
@@ -1324,6 +1356,119 @@ mod tests {
         assert!(["a.zip was not installed.", "b.zip was not installed."].iter().all(|w| shown.iter().any(|t| t == w)) && !shown.contains(&"Cancel".to_string()), "{shown:?}");
         tab.click("larp (found)");
         assert_eq!(tab.posts(), ["/api/launcher?id=larp"]);
+        std::fs::remove_dir_all(f[0].parent().unwrap()).unwrap();
+    }
+
+    /// The window is closed while zips are installed: the one on its way is waited for, and each that is not installed is named before
+    /// the window goes.
+    #[test]
+    fn closing_names_the_zips_that_are_not_installed() {
+        use crate::backend::tests::frame;
+        use egui::ViewportCommand::{CancelClose, Close};
+        const LEAVE: &str = "Close the window again to leave. You can install them the next time.";
+        let old = ("409 Conflict", json!({ "error": "it is for 1.0.0.0" }));
+        let bad = ("400 Bad Request", json!("no space left"));
+        for (names, answer, says) in [
+            (&["a.zip", "b.zip", "c.zip"][..], None, &["b.zip was not installed.", "c.zip was not installed."][..]),
+            (&["a.zip"], None, &[]),
+            (&["a.zip"], Some(old), &["a.zip was not installed."]),
+            (&["a.zip"], Some(bad), &["a.zip was not installed: no space left"]),
+        ] {
+            let Tab { view, backend, fake, ctx, .. } = Tab::new(launcher(Some("larp"), LARP));
+            let f = files("closing", names);
+            let mut app = crate::App::start(None);
+            // or the test would write the app's settings
+            app.saved = true;
+            (app.langs, app.tab) = (vec![("en".into(), "English".into(), false)], crate::Tab::Changes);
+            (app.changes, app.backend) = (view, Some(backend));
+            {
+                let mut f = fake.lock().unwrap();
+                f.hold = true;
+                f.answers.extend(answer);
+            }
+            app.changes.dropped(f.clone());
+            let until = |app: &mut crate::App, what: &str, ok: &dyn Fn(&crate::App, &[String], &[egui::ViewportCommand]) -> bool| {
+                let start = Instant::now();
+                loop {
+                    let (shown, does) = frame(app, &ctx, false);
+                    if ok(app, &shown, &does) {
+                        return shown;
+                    }
+                    assert!(start.elapsed() < Duration::from_secs(30), "{what}: {shown:?}");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            };
+            until(&mut app, "the first zip is not sent", &|_, _, _| fake.lock().unwrap().zips.len() == 1);
+            // the test's server has no program of its own, so for the app it has ended
+            assert_eq!(frame(&mut app, &ctx, true).1, if names.len() > 1 { vec![CancelClose] } else { vec![] });
+            for _ in 0..5 {
+                let (shown, does) = frame(&mut app, &ctx, false);
+                assert!(does.is_empty() && shown.iter().filter(|t| t.contains("was not installed")).count() == names.len() - 1, "{shown:?} {does:?}");
+            }
+            fake.lock().unwrap().hold = false;
+            if says.is_empty() {
+                until(&mut app, "the window stays", &|_, _, does| does == [Close]);
+            } else {
+                let shown = until(&mut app, "it is not said", &|a, shown, _| !a.changes.sending() && shown.iter().any(|t| t == LEAVE));
+                assert_eq!(shown.iter().filter(|t| t.contains("was not installed")).collect::<Vec<_>>(), says.iter().collect::<Vec<_>>());
+                // it is there to be read, until the X is clicked again
+                std::thread::sleep(crate::SAYS);
+                assert!(frame(&mut app, &ctx, false).1.is_empty());
+                assert!(frame(&mut app, &ctx, true).1.is_empty(), "the window was kept open");
+            }
+            assert_eq!(fake.lock().unwrap().zips.len(), 1, "a zip was sent after the X");
+            std::fs::remove_dir_all(f[0].parent().unwrap()).unwrap();
+        }
+        // with no game open yet
+        let mut app = crate::App::start(None);
+        app.changes.dropped(vec!["a.zip".into()]);
+        let ctx = egui::Context::default();
+        let (shown, does) = frame(&mut app, &ctx, true);
+        assert!(does == [CancelClose] && ["a.zip was not installed.", LEAVE].iter().all(|w| shown.iter().any(|t| t == w)), "{shown:?} {does:?}");
+    }
+
+    /// What the tab showed before the X is not said again: the window goes at once. A zip dropped after the X is not sent.
+    #[test]
+    fn closing_is_about_the_zips_that_were_not_done_yet() {
+        use crate::backend::tests::frame;
+        use egui::ViewportCommand::{CancelClose, Close};
+        let f = files("said", &["a.zip", "b.zip"]);
+        let mut tab = Tab::new(launcher(Some("larp"), LARP));
+        tab.fake.lock().unwrap().answers.push_back(("400 Bad Request", json!("no space left")));
+        tab.view.dropped(f[..1].to_vec());
+        assert!(tab.settle().iter().any(|t| t.starts_with("a.zip was not installed: no space left")));
+        let Tab { view, backend, fake, ctx, .. } = tab;
+        let mut app = crate::App::start(None);
+        // or the test would write the app's settings
+        app.saved = true;
+        (app.langs, app.tab) = (vec![("en".into(), "English".into(), false)], crate::Tab::Changes);
+        (app.changes, app.backend) = (view, Some(backend));
+        assert!(!frame(&mut app, &ctx, true).1.contains(&CancelClose));
+        assert_eq!(frame(&mut app, &ctx, false).1, [Close]);
+        // the frame that gets the drop
+        let raw = egui::RawInput { dropped_files: vec![std::sync::Arc::new(crate::tests::File(f[1].clone())) as _], ..Default::default() };
+        let _ = ctx.run_ui(raw, |ui| app.draw(ui));
+        let (shown, _) = frame(&mut app, &ctx, false);
+        assert!(shown.iter().any(|t| t == "b.zip was not installed."), "{shown:?}");
+        assert_eq!(fake.lock().unwrap().zips.len(), 1, "a zip was sent after the X");
+        assert!(!frame(&mut app, &ctx, false).1.contains(&CancelClose));
+        std::fs::remove_dir_all(f[0].parent().unwrap()).unwrap();
+    }
+
+    /// Cancel on the launcher question with no zip that waits leaves what is said about the last ones.
+    #[test]
+    fn cancel_keeps_what_was_said() {
+        let mut tab = Tab::new(launcher(Some("larp"), LARP));
+        let f = files("cancel", &["a.zip"]);
+        tab.view.dropped(f.clone());
+        let said = |shown: &[String]| shown.iter().any(|t| t.starts_with("Installed m."));
+        assert!(said(&tab.settle()));
+        tab.fake.lock().unwrap().launcher = launcher(None, VICTORY);
+        tab.view.last_ui = None;
+        tab.settle();
+        assert!(tab.click("Build and install").contains(&"Cancel".to_string()));
+        let shown = tab.click("Cancel");
+        assert!(said(&shown), "{shown:?}");
         std::fs::remove_dir_all(f[0].parent().unwrap()).unwrap();
     }
 

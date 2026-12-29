@@ -77,6 +77,9 @@ struct App {
     names: names::NamesLine,
     /// when the window's X was clicked
     closing: Option<Instant>,
+    /// since then: what has to be said before the window goes, and whether the server has ended
+    unfinished: Vec<String>,
+    ended: bool,
 }
 
 impl App {
@@ -96,7 +99,7 @@ impl App {
                 Ok("tools") => Tab::Tools,
                 Ok("world") => Tab::World,
                 _ => Tab::Browse,
-            }, texts: Texts::default(), langs: Vec::new(), lang: "en".into(), browse: Default::default(), sound: Default::default(), map: Default::default(), changes: Default::default(), tools: Default::default(), world: Default::default(), goto: std::env::var("VICERPF_APP_OPEN").ok(), saved: false, names: Default::default(), closing: None };
+            }, texts: Texts::default(), langs: Vec::new(), lang: "en".into(), browse: Default::default(), sound: Default::default(), map: Default::default(), changes: Default::default(), tools: Default::default(), world: Default::default(), goto: std::env::var("VICERPF_APP_OPEN").ok(), saved: false, names: Default::default(), closing: None, unfinished: Vec::new(), ended: false };
         if let Some(g) = game {
             app.backend = Some(Backend::start(&g));
         }
@@ -145,17 +148,21 @@ impl eframe::App for App {
 
 impl App {
     /// The window's X. The server finishes the change it is making to the mods, and the window stays open until then to say so. Clicked
-    /// again after `AGAIN`, the window goes and the server finishes alone. The app never stops it.
+    /// again after `AGAIN`, the window goes and the server finishes alone. The app never stops it. With zips that are not installed
+    /// the window names them and stays until the next click.
     fn closes(&mut self, ctx: &egui::Context) {
         let asked = ctx.input(|i| i.viewport().close_requested());
         if asked && self.closing.is_none() {
             self.closing = Some(Instant::now());
+            self.changes.closing();
         }
         let Some(since) = self.closing else { return };
-        let ended = self.backend.as_mut().is_none_or(Backend::close);
-        if !asked && ended {
+        self.ended = self.backend.as_mut().is_none_or(Backend::close);
+        self.unfinished = self.changes.unfinished(&self.texts);
+        let said = !self.unfinished.is_empty();
+        if !asked && self.ended && !said && !self.changes.sending() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        } else if asked && !ended && since.elapsed() < AGAIN {
+        } else if asked && (!self.ended && since.elapsed() < AGAIN || said && since.elapsed() < SAYS) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         ctx.request_repaint_after(Duration::from_millis(50));
@@ -163,21 +170,30 @@ impl App {
 
     fn draw(&mut self, ui: &mut egui::Ui) {
         let state = self.backend.as_ref().map(Backend::state);
-        // a server that still reads the archives changes nothing and ends at once
-        if let (Some(since), Some(State::Ready)) = (self.closing.filter(|c| c.elapsed() >= SAYS), &state) {
-            egui::CentralPanel::default().show(ui, |ui| {
-                ui.spinner();
-                ui.label(self.texts.t("vicerpf is finishing the change to your mods. This window closes when it is done."));
-                if since.elapsed() >= AGAIN {
-                    ui.label(self.texts.t("This can take some minutes. Don't start the game until it is done. If you close the window again, vicerpf goes on without it."));
-                }
-            });
-            return;
-        }
         // a zip is a mod wherever it is dropped and whenever, also on an entry: no tab gets to see that drop
         if let Some(files) = dropped_zips(ui.ctx()) {
             self.changes.dropped(files);
             self.tab = Tab::Changes;
+        }
+        // a server that still reads the archives changes nothing and ends at once
+        let (said, works) = (!self.unfinished.is_empty(), !self.ended && matches!(state, Some(State::Ready)));
+        if let Some(since) = self.closing.filter(|c| said || c.elapsed() >= SAYS && matches!(state, Some(State::Ready))) {
+            egui::CentralPanel::default().show(ui, |ui| {
+                if works || !said {
+                    ui.spinner();
+                    ui.label(self.texts.t(if said { "vicerpf is finishing the change to your mods." } else { "vicerpf is finishing the change to your mods. This window closes when it is done." }));
+                    if since.elapsed() >= AGAIN {
+                        ui.label(self.texts.t("This can take some minutes. Don't start the game until it is done. If you close the window again, vicerpf goes on without it."));
+                    }
+                }
+                for s in &self.unfinished {
+                    ui.label(s);
+                }
+                if said && !works {
+                    ui.label(self.texts.t("Close the window again to leave. You can install them the next time."));
+                }
+            });
+            return;
         }
         match state {
             None => {
@@ -227,7 +243,7 @@ impl App {
                 ui.selectable_value(&mut self.tab, Tab::Tools, self.texts.t("Tools"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let shown = self.langs.iter().find(|l| l.0 == self.lang).map_or(self.lang.clone(), |l| l.1.clone());
-                    egui::ComboBox::from_id_salt("lang").selected_text(shown).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt("lang").height(500.0).selected_text(shown).show_ui(ui, |ui| {
                         for (code, name, machine) in &self.langs {
                             let label = if *machine { format!("{name} ({})", self.texts.t("machine-made")) } else { name.clone() };
                             if ui.selectable_label(*code == self.lang, label).clicked() {
@@ -250,7 +266,10 @@ impl App {
             self.changes.names_shown();
             self.tools.names_shown();
         }
-        self.changes.install_next(ui.ctx(), b, &self.texts);
+        // the server takes nothing any more once the window closes
+        if self.closing.is_none() {
+            self.changes.install_next(ui.ctx(), b, &self.texts);
+        }
         if self.tab != Tab::Changes {
             self.changes.left();
         }

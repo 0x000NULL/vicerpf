@@ -200,6 +200,8 @@
   "Not installed, only a .zip is: {names}": "Не установлено, устанавливаются только файлы .zip: {names}",
   "This can take some minutes. Don't start the game until it is done. If you close the window again, vicerpf goes on without it.": "Это может занять несколько минут. Не запускайте игру, пока всё не закончится. Если закрыть окно ещё раз, vicerpf продолжит без него.",
   "vicerpf is finishing the change to your mods. This window closes when it is done.": "vicerpf завершает изменение ваших модов. Окно закроется, когда всё будет готово.",
+  "vicerpf is finishing the change to your mods.": "vicerpf завершает изменение ваших модов.",
+  "Close the window again to leave. You can install them the next time.": "Закройте окно ещё раз, чтобы выйти. Вы сможете установить их в следующий раз.",
   "{n} entities in {files} map files": "{n} объектов в {files} файлах карты",
   "{n} entries mention it (as text, joaat or name64):": "Упоминаний в записях: {n} (как текст, joaat или name64):",
   "New place": "Новое место",

@@ -236,7 +236,7 @@ pub fn enc(s: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -297,7 +297,7 @@ mod tests {
     }
 
     /// One frame of the window: whether its X was clicked, then what it shows and whether it closes or stays.
-    fn frame(app: &mut crate::App, ctx: &eframe::egui::Context, x: bool) -> (Vec<String>, Vec<eframe::egui::ViewportCommand>) {
+    pub fn frame(app: &mut crate::App, ctx: &eframe::egui::Context, x: bool) -> (Vec<String>, Vec<eframe::egui::ViewportCommand>) {
         use eframe::egui;
         fn texts(s: &egui::Shape, out: &mut Vec<String>) {
             match s {
@@ -389,6 +389,25 @@ mod tests {
             }
             until("the server was stopped before it finished", &mut || finished.exists());
         }
+        // a zip that waits is named meanwhile, and after the change the window stays until its X is clicked again
+        let (_, _) = (std::fs::remove_file(&go), std::fs::remove_file(&finished));
+        let (mut app, ctx) = (crate::App::start(None), eframe::egui::Context::default());
+        app.saved = true;
+        (app.langs, app.tab) = (vec![("en".into(), "English".into(), false)], crate::Tab::Tools);
+        app.backend = Some(Backend::start_with(&server, &dir, Duration::from_secs(60)));
+        until("the server did not start", &mut || matches!(app.backend.as_ref().unwrap().state(), State::Ready));
+        app.changes.dropped(vec!["a.zip".into()]);
+        const LEAVE: &str = "Close the window again to leave.";
+        let (shown, does) = frame(&mut app, &ctx, true);
+        assert!(shown.iter().any(|t| t == "vicerpf is finishing the change to your mods.") && says(&shown, "a.zip was not installed.") && !says(&shown, LEAVE) && does == [CancelClose], "{shown:?} {does:?}");
+        std::fs::write(&go, "").unwrap();
+        until("the window does not say how to leave", &mut || {
+            let (shown, does) = frame(&mut app, &ctx, false);
+            assert!(says(&shown, "a.zip was not installed.") && does.is_empty(), "{shown:?} {does:?}");
+            says(&shown, LEAVE) && !says(&shown, "vicerpf is finishing")
+        });
+        app.closing = Instant::now().checked_sub(crate::SAYS);
+        assert!(frame(&mut app, &ctx, true).1.is_empty(), "the window was kept open");
         // with no server there is nothing to wait for
         let mut app = crate::App::start(None);
         assert!(frame(&mut app, &eframe::egui::Context::default(), true).1.is_empty());

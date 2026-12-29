@@ -200,6 +200,8 @@
   "Not installed, only a .zip is: {names}": "Yüklenmedi, yalnızca .zip dosyaları yüklenir: {names}",
   "This can take some minutes. Don't start the game until it is done. If you close the window again, vicerpf goes on without it.": "Bu birkaç dakika sürebilir. Bitene kadar oyunu başlatma. Pencereyi yeniden kapatırsan vicerpf onsuz devam eder.",
   "vicerpf is finishing the change to your mods. This window closes when it is done.": "vicerpf modlarınızdaki değişikliği tamamlıyor. Bitince bu pencere kapanır.",
+  "vicerpf is finishing the change to your mods.": "vicerpf modlarınızdaki değişikliği tamamlıyor.",
+  "Close the window again to leave. You can install them the next time.": "Çıkmak için pencereyi yeniden kapatın. Onları bir dahaki sefere yükleyebilirsiniz.",
   "{n} entities in {files} map files": "{files} harita dosyasında {n} varlık",
   "{n} entries mention it (as text, joaat or name64):": "{n} girdi bundan söz ediyor (metin, joaat veya name64 olarak):",
   "New place": "Yeni yer",
