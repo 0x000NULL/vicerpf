@@ -2267,6 +2267,8 @@ These carry over:
 
 - from `vehicles.meta`: the class, plate, wheel type, swankness, buoyancy, most flags, and the numbers and switches the
   game has a known field for. The command lists every field it leaves out.
+- the make in `vehicles.meta`, if GTA VI has it too, such as `OBEY` or `KARIN`. Before, only the stock car's own make was
+  kept. We have not looked at it in the game yet.
 - from `handling.meta`: the same fields as `gta5 handling` above. Without a `handling.meta` the car drives like the
   stock one, and the command says so. If the stock car takes the record a value is in from its parent, the new car gets a
   whole copy of the nearest parent's record with your value in it. The stock car and its parents stay as they are. If no
@@ -2279,7 +2281,7 @@ These don't:
 - on a motorbike, the `double`'s shop parts that have a model, such as mudguards and exhausts. They are made for its own
   body, so the shop doesn't offer them for the new bike.
 - on a motorbike, how it leans, wheelies and stoppies (`SubHandlingData`). Those stay the `double`'s.
-- its make. If the stock car has another make, the new car has none. A car without a `vehicles.meta` never has one.
+- a make GTA VI doesn't have. The new car has none then, and the command says so. A car without a `vehicles.meta` never has one.
 - flags that go with the stock car's parts, such as the ones for extras and liveries.
 
 A `.meta` file that is broken or over 4 MB is skipped, and the command names it. It stops when the car itself can't be
