@@ -56,6 +56,10 @@ With `set` you can add `"expect": "..."`. The patch is refused if the old value 
 
 Other XPath isn't supported. For a name you only know as a hash, write `_0x1234ABCD` like in the XML.
 
+## Text that shows as hex
+
+A value with `hex="1"` is written as bytes, not as text. Since 0.17.1, vicerpf refuses one when it holds 15 characters of text, because the game's own files keep at most 14 there. The message shows the text. Write it plain, without `hex="1"`.
+
 ## Text and bytes
 
 These work on files that aren't XML:

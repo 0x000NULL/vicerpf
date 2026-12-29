@@ -195,7 +195,7 @@ It makes copies of two of the game's files in your mods folder, 35 MB together. 
 
 If you didn't save it, open **Teleport**, **Places (the map's regions)**, **Go to coordinates (type x y z)**. Type whole numbers with spaces, such as `-2436 -5771 5`, then pick **Save** to go. It doesn't take a point or commas.
 
-Since 0.14.0, `gta5 addon-map` prints numbers you can type there, in the line `to see it, go to`. They put you on open floor or ground of the map, or on its roof when nothing else is open. The line isn't there when the command finds no open spot, or when the map is very large. The spot can be right next to a wall. We tried it with two houses, and both times the player stood outside, by the house.
+Since 0.14.0, `gta5 addon-map` prints numbers you can type there, in the line `to see it, go to`. They put you on open floor or ground of the map, or on its roof when nothing else is open. The line isn't there when the command finds no open spot. Since 0.17.1, a very large map gets a spot too, and it can be a roof. We haven't tried one of those in the game yet. In 0.17.0 and older a very large map has no line. The spot can be right next to a wall. We tried it with two houses, and both times the player stood outside, by the house.
 
 If you end up under the floor or in a wall, use **Up 5 m** on the **Teleport** page. **No-clip** on the same page lets you fly around the map.
 

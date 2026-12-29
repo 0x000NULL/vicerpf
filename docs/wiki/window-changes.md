@@ -4,7 +4,7 @@ How to replace and edit files in [the window](window.md), and turn them into a m
 
 ## Replace a file
 
-Open the file and drop yours on it. Which file fits depends on what you open:
+Click **Files** at the top left. Open the file and drop yours on it. Which file fits depends on what you open:
 
 | Open | Drop | Or |
 |---|---|---|
@@ -78,6 +78,8 @@ Do you want to start another mod? Take the old changes out with the ✕ first. O
 | **Redeploy all** | Builds every mod again, for example after a game update |
 
 Close the game before you use these.
+
+Since 0.17.1, mods you turned off are in a line under the list that starts with `Off:`. You turn them on again [on the Player page](install-a-mod.md#turn-a-mod-off-and-on).
 
 ## See changes while the game runs
 

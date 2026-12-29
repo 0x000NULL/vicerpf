@@ -27,7 +27,7 @@ The examples use larp and a game in `D:\Games\GTA6`. Put your own folders there.
 
 - **An add-on car.** That is a mod that adds a new car to GTA V. It has a file called `vehicles.meta`, the car's data, and `.yft` files, the car's model.
 - **The version for GTA V Legacy.** Files made for GTA V Enhanced don't work.
-- **About 6 GB of free space** on the drive with your mods folder.
+- **About 2 GB of free space** on the drive with your mods folder. In 0.16.0 and older it's about 6 GB.
 - **A free place for the car.** GTA VI has room for 23 more cars.
 
 A mod that only replaces one of GTA V's cars has no `vehicles.meta`. It becomes a new car too, since 0.13.0. Only its body comes along. The handling, seats and sound are those of the car you build it on. An add-on version of the same car is better, if the mod's page has one. We tried three in the game: a four-door car, a two-door car and a motorbike. All three drive.

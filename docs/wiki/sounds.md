@@ -28,6 +28,12 @@ If you make the `.opus` file yourself, use ffmpeg like this. Files with other se
 ffmpeg -i in.wav -c:a libopus -frame_duration 20 out.opus
 ```
 
+Since 0.17.1, a `.wav` from `--wav` that you didn't edit puts the game's own sound back, not a copy of lower quality.
+
+## A stereo sound you made with an older version
+
+Did your mod replace a stereo sound with 0.17.0 or older? Pack it again with 0.17.1 or newer. The older ones write one of its two lengths and its seek table at half. The seek table is what a player uses to jump to a place in the sound. Music is fine. Nobody has heard the difference in the game yet.
+
 ## Speech and the face
 
 Most spoken lines carry the face animation for that line inside the `.awc`. vicerpf keeps it as it is when you replace the sound. It can't change its length, make a new one, or write it out as a file.
@@ -38,7 +44,7 @@ The cutscene packs we looked at have no face animation in them. A cutscene's fac
 
 ## Packs that have to keep their size
 
-The game loads some packs whole, like `hud.awc`. Those can't get bigger. Use a `.wav`, `.ogg`, `.flac` or `.mp3` that's as long as the old sound or shorter, and vicerpf fits it to the old size. A longer sound is refused, and the message says so. We haven't tried a sound fitted this way in the game yet.
+The game loads some packs whole, like `hud.awc`. Those can't get bigger. Use a `.wav`, `.ogg`, `.flac` or `.mp3` that's as long as the old sound or shorter, and vicerpf fits it to the old size. After a shorter one it puts silence. One that is less than 20 ms too long gets cut. A longer sound is refused, and the message says so. We haven't tried a sound fitted this way in the game yet.
 
 In versions up to 0.17.0, a sound of the same length can be refused too. An `.opus` file goes in as it is, so it's also refused when its size differs. For both, make the `.opus` file yourself, as long as the game's sound and with a fixed bitrate:
 
@@ -55,6 +61,15 @@ A song has one file for each channel. Replace all of them, or your sound only pl
 ## Add a sound
 
 A file called `new_<name>.wav` adds a sound to the pack. The game only plays it when its sound metadata names it, and `mod check` reminds you of that.
+
+Since 0.17.1, you can change which sound the game plays. That's in the files that end in `.dat166.rel` (Sounds) and `.dat18.rel` (Speech), in `core.metadata.rpf` and the other `.metadata.rpf` archives.
+
+1. [Convert](convert.md) the file. You get a `.json`.
+2. Find the item. Its `banks` say what it plays. `bank` is the pack, so `core.resident/hud` is `hud.awc` in `core.resident.rpf`. In the Sounds file, `sound` is the 8 digits in the name of the sound's file.
+3. Change them. For a sound you added as `new_<name>.wav`, write `<name>` as the `sound`.
+4. Put the `.json` in your mod folder, in the same place as in the game.
+
+vicerpf doesn't check that the pack and the sound you write are there. Some packs show as a number, because we don't know their name. `unnamed` says which file that most likely is. We haven't tried this in the game yet.
 
 ## Limits
 

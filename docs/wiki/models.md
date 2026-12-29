@@ -40,15 +40,24 @@ vicerpf fit donor\levels.rpf\levels\americas\props\roadside\am_billboards.rpf\pr
 
 | Command | What it does |
 |---|---|
-| `vicerpf fit` | Writes a `.glb` that has your model's shape and goes back in as the donor. Your model can be a `.glb` or an `.obj`. The folder you write to has to be there already. |
+| `vicerpf fit` | Writes a `.glb` that has your model's shape and goes back in as the donor. Your model can be a `.glb` or an `.obj`. Since 0.17.1, it makes the folder you write to. Before that, the folder has to be there already. |
 
 It says how many triangles it placed and how many the donor could give. This billboard can give 356.
 
 Since 0.16.0, `fit` stops when the file at `-o` is there already. To try again with a changed model, add `--overwrite`.
 
 - You still bump into the donor's shape, because its collision stays.
-- From far away you see the donor's own low-detail versions.
+- Since 0.17.1, your model goes into the lower levels of detail in the same file too, simpler where there's room for fewer triangles. `mod pack` names a level that can't take it. That one stays the donor's. We haven't tried this in the game yet.
+- In 0.17.0 and older you see the donor's own low-detail versions from farther away.
 - A model with holes or hollows can show a folded triangle.
+- Does `fit` refuse your `.obj` with `index 8 is out of range`, or another number? Get 0.17.1 or newer. Some Windows programs put an invisible mark at the start of the file, and older versions can't read that.
+
+## From farther away
+
+The game shows a simpler version of a model when you're farther away. Some of those are in the same file, and some are files of their own.
+
+- **In the same file:** since 0.17.1, they follow your edit by themselves. `mod check` and `mod pack` name a level that can't follow. That one stays the game's own. We haven't tried this in the game yet. In 0.17.0 and older none of them change.
+- **In other files:** you have to edit each one. A car part is three files, `x_hi`, `x_mid` and `x`. If you change only `x_hi`, the other two keep the game's shape. Since 0.17.1, `mod check` and `mod pack` tell you which ones in that archive your mod leaves out.
 
 ## A whole ped
 
@@ -72,5 +81,5 @@ The Blender add-on in `tools/blender/vicerpf_import.py` finds and imports models
 ## Limits
 
 - Bone weights, tangents, vertex colours and extra UV sets stay as they were. If you change the UVs of a part with a normal map, its light can look wrong.
-- The low-detail versions and a car's collision don't change.
+- A car's collision doesn't change. For the low-detail versions, see [From farther away](#from-farther-away).
 - A part you pull far out can disappear early at the edge of the screen.
