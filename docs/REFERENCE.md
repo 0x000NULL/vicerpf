@@ -301,7 +301,7 @@ and each tab starts from the new paths. On Windows neither the app nor its backe
   wgpu from one buffer. Here (RTX 5060 Ti) the map opens 0.23 s after the backend is ready, and 100 frames of
   panning take 3.1 ms a frame on average (6 ms at most; `VICERPF_APP_MAPTIME=<file>` measures it). It reads
   `map.bin`, which **Build the map index** or `vicerpf map build <game folder>` writes once (1 min 43 s here, 69 MB).
-  The PS5 build 01.002.001 gives the same 2,628,003 entities in 157,050 map files (a run by the author of #30, not by us).
+  The PS5 build 01.002.001 gives the same count, 2,628,003 entities in 157,050 map files (a run by the author of #30, not by us).
   Models are not drawn, only their places. Under a clicked entity, **New place** and **Move here**, **Copy here**
   or **Delete** edit its map file: the edit goes into that file's XML in Changes (the one already there, else the
   file's own), and Changes builds it into a mod. A copy gets an ID of its own, keeps its model's name64
@@ -593,7 +593,8 @@ What it writes depends on what the entry holds:
   normal map (BumpTex), taken from the texture stores beside the executable (`data/ttdb`) and embedded as PNG. Of
   the normal maps models name, 47,488 are BC1 and 1,937 BC7, which hold z in blue; the 1,818 BC5 ones hold x and
   y only, and get z = sqrt(1 - x^2 - y^2) for glTF. The game's green points down the picture and glTF's up, so it is
-  turned over. Specular maps are not written: their channels are not glTF's metallic and roughness. A texture the stores lack
+  turned over. Don't put a normal map out of a `.glb` back in the game: its green is the wrong way up there. Take the one
+  from the texture export (above). Specular maps are not written: their channels are not glTF's metallic and roughness. A texture the stores lack
   under the hash the model names is looked up in the game's duplicates tables
   (`ttdb/globalduplicates.ztdup` of textures.rpf and the packs), which give the hash it is stored
   under. A flags archive: 402 models

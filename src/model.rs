@@ -317,10 +317,13 @@ pub(crate) fn skeleton(r: &R, s: usize) -> Result<Vec<Bone>> {
 /// +0x9C is how many there are.
 fn more_bones(r: &R, o: usize, bones: &mut Vec<Bone>) -> Result<()> {
     let Some(list) = r.v(o + 0xA0) else { return Ok(()) };
-    for i in 0..r.u32(o + 0x9C)? as usize {
+    let n = r.u32(o + 0x9C)? as usize;
+    ensure!(n <= r.virt.saturating_sub(list) / 8, "its {n} more skeletons run past the end of the file");
+    for i in 0..n {
         let first = bones.len();
         let more = skeleton(r, r.v(list + 8 * i).with_context(|| format!("no skeleton {i}"))?)?;
         bones.extend(more.into_iter().map(|b| Bone { parent: b.parent.map(|p| first + p), ..b }));
+        ensure!(bones.len() <= 1 << 16, "more than 65,536 bones");
     }
     Ok(())
 }
@@ -1150,6 +1153,31 @@ fn glb_of(name: &str, ds: &[Drawable], tex: &mut dyn FnMut(u64) -> Option<Vec<u8
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// The count of a part's other skeletons comes from the file, so a damaged one must stop with an error and not fill
+    /// the memory.
+    #[test]
+    fn a_part_with_too_many_skeletons_is_an_error() {
+        const N: usize = 300;
+        let (list, skel) = (0x100, 0x100 + 8 * N);
+        let (bones, inverse) = (skel + 0x80, skel + 0x80 + 0x50 * N);
+        let mut d = vec![0u8; inverse + 0x40 * N];
+        let v = |o: usize| (0x5000_0000 + o as u64).to_le_bytes();
+        put(&mut d, 0xA0, &v(list));
+        (0..N).for_each(|i| put(&mut d, list + 8 * i, &v(skel)));
+        put(&mut d, skel + 0x28, &v(bones));
+        put(&mut d, skel + 0x30, &v(inverse));
+        put(&mut d, skel + 0x6C, &(N as u16).to_le_bytes());
+        (0..N).for_each(|i| put(&mut d, bones + 0x50 * i + 0x46, &(-1i16).to_le_bytes()));
+        let read = |d: &mut Vec<u8>, n: u32| {
+            put(d, 0x9C, &n.to_le_bytes());
+            let mut out = Vec::new();
+            more_bones(&R { d, virt: d.len() }, 0, &mut out).map(|_| out.len()).map_err(|e| e.to_string())
+        };
+        assert_eq!(read(&mut d, 2), Ok(2 * N));
+        assert_eq!(read(&mut d, N as u32), Err("more than 65,536 bones".into()));
+        assert_eq!(read(&mut d, u32::MAX), Err("its 4294967295 more skeletons run past the end of the file".into()));
+    }
 
     /// A model built by hand, one triangle whose shader names the texture `tex` as its diffuse map, and its virtual
     /// block's size. The physical block is `phys` bytes, with the vertices (36 bytes) at `at` and the meshlet (40)
