@@ -2743,27 +2743,57 @@ pub fn leftover_note(root: &Path) -> Result<Option<String>> {
     Ok(left_text(&State::load(root)?))
 }
 
+/// Why `put_right` changed nothing.
+enum Kept {
+    /// another command is changing the folder now
+    Busy(anyhow::Error),
+    /// the folder is no good, or a link in it may lead to the game's files; whether a change did not finish there
+    Folder(anyhow::Error, bool),
+}
+
+/// Puts right what a command that did not finish left in the mods folder `root`, unless another one is changing it now.
+fn put_right(root: &Path, game: Option<&Path>) -> Result<(State, Option<Kept>)> {
+    let mut st = State::load(root)?;
+    if !st.dir().is_dir() {
+        return Ok((st, None));
+    }
+    let unfinished = |st: &State| !st.undo.is_empty() || !st.moved.is_empty() || st.packing.is_some() || st.swap.is_some();
+    if let Err(e) = game.map_or(Ok(()), |g| own_vicerpf(g, root).and_then(|_| own_rpf(g, root))) {
+        let left = unfinished(&st);
+        return Ok((st, Some(Kept::Folder(e, left))));
+    }
+    let _lock = match lock(root) {
+        Ok(l) => l,
+        Err(e) => return Ok((st, Some(Kept::Busy(e)))),
+    };
+    st = State::load(root)?;
+    if let Err(e) = st.undo_is_ours(game) {
+        let left = unfinished(&st);
+        return Ok((st, Some(Kept::Folder(e, left))));
+    }
+    st.tidy(game, true)?;
+    Ok((st, None))
+}
+
+/// `put_right` for the window, when it first reads the folder: what to say of it. None while another command is changing the
+/// folder: that is no news, and the window tries again.
+pub fn put_right_first(root: &Path, game: &Path) -> Option<Vec<String>> {
+    match put_right(root, Some(game)) {
+        Ok((_, Some(Kept::Busy(_)))) => None,
+        Ok((_, Some(Kept::Folder(e, true)))) => Some(vec![format!("{e:#}")]),
+        Ok((_, Some(Kept::Folder(_, false)))) => Some(Vec::new()),
+        Ok((st, None)) => Some(st.told),
+        Err(e) => Some(vec![format!("{:#}", in_use(e))]),
+    }
+}
+
 /// `mod list`; `exts` are the loaded plugins' extensions (`plugin_exts`). It puts right what a command
 /// that did not finish left, unless another command is changing the folder now (then it only reads).
 pub fn list(json_out: bool, root: &Path, game: Option<&Path>, exts: &[String]) -> Result<()> {
-    let mut st = State::load(root)?;
-    if st.dir().is_dir() {
-        let own = |g| own_vicerpf(g, root).and_then(|_| own_rpf(g, root));
-        let own = game.map_or(Ok(()), own);
-        // (a folder that is no good is no change that did not finish; a lock another command holds is one going on)
-        let note = |e: anyhow::Error, change: bool| eprintln!("note: {e:#}{}", if change { "; the list is as it was before that change" } else { "" });
-        let unfinished = |st: &State| !st.undo.is_empty() || !st.moved.is_empty() || st.packing.is_some() || st.swap.is_some();
-        let change = own.is_ok() || unfinished(&st);
-        match own.and_then(|_| lock(root)) {
-            Ok(_lock) => {
-                st = State::load(root)?;
-                match st.undo_is_ours(game) {
-                    Ok(()) => st.tidy(game, true)?,
-                    Err(e) => note(e, unfinished(&st)),
-                }
-            }
-            Err(e) => note(e, change),
-        }
+    let (st, kept) = put_right(root, game)?;
+    // (a folder that is no good is no change that did not finish; a lock another command holds is one going on)
+    if let Some((e, change)) = kept.map(|k| match k { Kept::Busy(e) => (e, true), Kept::Folder(e, left) => (e, left) }) {
+        eprintln!("note: {e:#}{}", if change { "; the list is as it was before that change" } else { "" });
     }
     if let Some(g) = game {
         let now = game_build(g)?;
@@ -7185,6 +7215,40 @@ pub(crate) mod tests {
             assert!(snapshot(&g) == before, "{what}");
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    /// What the window says of its first look: a change that can't be put right is said, a folder that is only no good is not
+    /// (each command says that), and what the player has to do by hand is said.
+    #[test]
+    fn the_first_look_says_what_is_left_to_do() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-firstlook-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let g = game(&crate::modpack::tests::ctx(), &dir);
+        let (root, rpf) = (dir.join("mods"), dir.join("mods").join("rpf"));
+        let list = |undo: Value| write_json(&root.join("vicerpf/mods.json"), &json!({ "mods": [], "undo": undo })).unwrap();
+        std::fs::create_dir_all(root.join("vicerpf")).unwrap();
+        std::fs::create_dir_all(g.join("other")).unwrap();
+        // in the mods folder's own `rpf` this would be an old archive to remove
+        std::fs::write(g.join("other/b.rpf.vicerpf-1.old"), OWN).unwrap();
+        link(&g.join("other"), &rpf);
+        let before = snapshot(&g);
+        list(json!([]));
+        assert_eq!(put_right_first(&root, &g), Some(Vec::new()));
+        list(json!([["a.rpf", true]]));
+        let said = put_right_first(&root, &g).unwrap();
+        assert!(said.len() == 1 && said[0].contains("leads to the game's own files"), "{said:?}");
+        assert!(snapshot(&g) == before);
+        std::fs::remove_dir(&rpf).or_else(|_| std::fs::remove_file(&rpf)).unwrap();
+        // an archive a stopped `mod pack` moved aside
+        std::fs::create_dir_all(&rpf).unwrap();
+        std::fs::write(rpf.join("a.rpf"), OWN).unwrap();
+        let aside = rpf.join("a.rpf.vicerpf-pack-1.old");
+        std::fs::rename(rpf.join("a.rpf"), &aside).unwrap();
+        list(json!([]));
+        let said = put_right_first(&root, &g).unwrap();
+        assert!(said.len() == 1 && said[0].contains(&*aside.to_string_lossy()) && said[0].contains("give it its old name back"), "{said:?}");
+        assert_eq!(std::fs::read(&aside).unwrap(), OWN);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// One file that can't get its name back when `mod live` stops does not keep the others from theirs, and it is named.

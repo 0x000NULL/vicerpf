@@ -106,6 +106,8 @@ struct App<'a> {
     page: String,
     /// held while the installed mods change: two deploys at once would rebuild the same archives, and the window does not end during one
     install: Arc<Mutex<()>>,
+    /// the mods folders `put_right` looked at, each with what it had to say. Said until the next change of the mods, which looks again
+    righted: Mutex<HashMap<PathBuf, Vec<String>>>,
     /// held while the names of a new list are read (`show_names`)
     showing: Mutex<()>,
     /// held while a staged file is written. No other lock is taken under it
@@ -914,16 +916,39 @@ impl App<'_> {
     fn mods(&self) -> Result<Value> {
         // read once: the list and the folder named with it are the same launcher's
         let root = self.mods_root();
+        let said = self.put_right(&root);
         let list: Vec<Value> = mods::manifests(&root)?.iter().map(|m| json!({ "name": m["name"], "version": m["version"], "author": m["author"], "description": m["description"], "build": m["build"], "files": m["files"].as_array().map_or(0, Vec::len) })).collect();
         // for the Player page: the ones that are off too, and what ViceHook loads
         let all: Vec<Value> = mods::off::all(&root)?.iter().map(|(m, on)| json!({ "kind": "archive", "id": m["name"], "name": m["name"], "version": m["version"], "author": m["author"], "description": m["description"], "on": on })).chain(crate::plugins::list(&root)).collect();
         let live = self.jobs.lock().unwrap().iter().any(|j| j.kind == "live" && j.running());
-        Ok(json!({ "root": root, "all": all, "mods": list, "live": live, "leftover": mods::leftover_note(&root)?, "leftovers": mods::leftover_paths(&root)? }))
+        let left: Vec<String> = said.into_iter().chain(mods::leftover_note(&root)?).collect();
+        let left = (!left.is_empty()).then(|| left.join("\n"));
+        Ok(json!({ "root": root, "all": all, "mods": list, "live": live, "leftover": left, "leftovers": mods::leftover_paths(&root)? }))
+    }
+
+    /// Puts right, the first time the mods folder `root` is shown, what a change left that was stopped (vicerpf ended, or the PC): the
+    /// game may not wait for the next change. What there is to say of it. Not while the mods change, nor in a folder nobody picked.
+    fn put_right(&self, root: &Path) -> Vec<String> {
+        let mut righted = self.righted.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(said) = righted.get(root) {
+            return said.clone();
+        }
+        let Ok(_held) = self.install.try_lock() else { return Vec::new() };
+        if self.not_closing().is_err() || self.launcher_known().is_err() {
+            return Vec::new();
+        }
+        let Some(said) = mods::put_right_first(root, &self.game) else { return Vec::new() };
+        righted.insert(root.to_path_buf(), said.clone());
+        said
     }
 
     /// `mods` after a change, with what the change warned of. A note that begins with one of `leftovers` says what `leftover` does:
     /// both windows leave it out.
     fn mods_after(&self, notes: Vec<String>) -> Result<Value> {
+        // the change put right what was left before it did anything
+        for said in self.righted.lock().unwrap_or_else(|e| e.into_inner()).values_mut() {
+            said.clear();
+        }
         let mut v = self.mods()?;
         v["notes"] = json!(notes);
         Ok(v)
@@ -1867,7 +1892,7 @@ pub fn run(ctx: &Ctx, game: &Path, exe: &Path, names: Option<PathBuf>, first: bo
     let port = listener.local_addr()?.port();
     let token = new_token();
     let page = PAGE.replace("__TOKEN__", &token);
-    let app = App { ctx, game: game.to_path_buf(), exe: exe.to_path_buf(), names, jobs: Default::default(), tree, work, launcher: std::sync::RwLock::new(launcher), asks, vodka_dialog: !serves || !asks, dict, cache: Mutex::new(Vec::new()), stores, store: Mutex::new(None), hashes: OnceLock::new(), port, token, page, install: Default::default(), showing: Default::default(), fresh: OnceLock::new(), staging: Default::default(), adding: Default::default(), closing: Default::default(), credits: credits(), gta5: Default::default() };
+    let app = App { ctx, game: game.to_path_buf(), exe: exe.to_path_buf(), names, jobs: Default::default(), tree, work, launcher: std::sync::RwLock::new(launcher), asks, vodka_dialog: !serves || !asks, dict, cache: Mutex::new(Vec::new()), stores, store: Mutex::new(None), hashes: OnceLock::new(), port, token, page, install: Default::default(), righted: Default::default(), showing: Default::default(), fresh: OnceLock::new(), staging: Default::default(), adding: Default::default(), closing: Default::default(), credits: credits(), gta5: Default::default() };
     let _ = changes.set(app.changes());
     if first && (app.ctx.names.len() == 0 || app.list_path().is_some_and(|p| p.is_file() && Names::part(&p).is_some())) {
         // the window works without it, and says why there are no names
@@ -2418,7 +2443,7 @@ mod tests {
         let zip = std::fs::read(&z).unwrap();
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
-        let app = App { ctx: &ctx, game, exe: PathBuf::new(), names: None, jobs: Default::default(), tree: Tree::from_archives(&ctx, Vec::new()), work: dir.0.join("work"), launcher: std::sync::RwLock::new(Launcher::open(Some(root.clone()), None, None, &|_| None).unwrap()), asks: true, vodka_dialog: true, dict: HashMap::new(), cache: Mutex::new(Vec::new()), stores: Vec::new(), store: Mutex::new(None), hashes: OnceLock::new(), port, token: "t0".into(), page: String::new(), install: Default::default(), showing: Default::default(), fresh: OnceLock::new(), staging: Default::default(), adding: Default::default(), closing: Default::default(), credits: HashMap::new(), gta5: Default::default() };
+        let app = App { ctx: &ctx, game, exe: PathBuf::new(), names: None, jobs: Default::default(), tree: Tree::from_archives(&ctx, Vec::new()), work: dir.0.join("work"), launcher: std::sync::RwLock::new(Launcher::open(Some(root.clone()), None, None, &|_| None).unwrap()), asks: true, vodka_dialog: true, dict: HashMap::new(), cache: Mutex::new(Vec::new()), stores: Vec::new(), store: Mutex::new(None), hashes: OnceLock::new(), port, token: "t0".into(), page: String::new(), install: Default::default(), righted: Default::default(), showing: Default::default(), fresh: OnceLock::new(), staging: Default::default(), adding: Default::default(), closing: Default::default(), credits: HashMap::new(), gta5: Default::default() };
         let hex = |p: &Path| p.to_str().unwrap().bytes().map(|b| format!("%{b:02X}")).collect::<String>();
         let (shown, other) = (format!("&root={}", hex(&root)), format!("&root={}", hex(&dir.0.join("other"))));
         // the answer to a request that declares the whole zip and sends `body`, and how `handle` ended. `ends`: nothing more is sent
@@ -2718,6 +2743,25 @@ mod tests {
         let r = stage(9);
         assert!(r.0.starts_with("400") && r.1.contains("vicerpf is closing"), "{r:?}");
         assert_eq!(std::fs::read(app.work.join(&paths[0][1..])).unwrap(), a_map(8));
+    }
+
+    /// The page hears how its last add went: vicerpf stays one more round after it, for the answer to go out.
+    #[test]
+    fn closing_leaves_time_for_the_answer_of_an_add() {
+        for _ in 0..3 {
+            let c = Changes::default();
+            let adding = c.adding.lock().unwrap();
+            let closing = c.clone();
+            let t = std::thread::spawn(move || {
+                drop(finish(&closing, &|| false));
+                Instant::now()
+            });
+            std::thread::sleep(Duration::from_millis(250));
+            let through = Instant::now();
+            drop(adding);
+            let stayed = t.join().unwrap() - through;
+            assert!(stayed >= Duration::from_millis(100), "{stayed:?}");
+        }
     }
 
     #[test]
@@ -3196,7 +3240,7 @@ mod tests {
             port: 0,
             token: String::new(),
             page: String::new(),
-            install: Default::default(), showing: Default::default(), fresh: OnceLock::new(),
+            install: Default::default(), righted: Default::default(), showing: Default::default(), fresh: OnceLock::new(),
             staging: Default::default(),
             adding: Default::default(),
             closing: Default::default(),
@@ -3939,6 +3983,70 @@ mod tests {
             let v = get(&app, "/api/mods");
             assert!(v["leftovers"] == json!([]) && v["leftover"].is_null(), "{v}");
         }
+    }
+
+    /// vicerpf was ended in the middle of a change: the first look at the mods folder puts it right, not the next change.
+    #[test]
+    fn the_first_look_puts_right_what_a_stopped_change_left() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = vicerpf_core::temp::folder("right").unwrap();
+        let root = dir.join("mods");
+        let mut app = window(&ctx, &dir, false, &|_| None);
+        app.launcher = std::sync::RwLock::new(Launcher::open(Some(root.clone()), None, None, &|_| None).unwrap());
+        app.game = mods::tests::game(&ctx, &dir);
+        mods::install(&ctx, &app.game, &root, &mods::tests::a_mod(&dir, "m1", &[("b.rpf/lang.json", br#"{"0x7C407083": "Edit"}"#)]), false).unwrap();
+        let (rpf, packages, list) = (root.join("rpf"), root.join("vicerpf/packages"), root.join("vicerpf/mods.json"));
+        let (was, good) = (std::fs::read(rpf.join("b.rpf")).unwrap(), std::fs::read(&list).unwrap());
+        // as it is in the middle of another mod's install: one archive replaced, one added, one half written
+        let stop = || {
+            std::fs::rename(rpf.join("b.rpf"), crate::modpack::aside(&rpf.join("b.rpf"))).unwrap();
+            for f in ["b.rpf", "a.rpf", "c.rpf.1-0.partial"] {
+                std::fs::write(rpf.join(f), b"half").unwrap();
+            }
+            std::fs::create_dir_all(packages.join("m2~new")).unwrap();
+            let mut v: Value = serde_json::from_slice(&good).unwrap();
+            v["undo"] = json!([["b.rpf", true], ["a.rpf", false]]);
+            std::fs::write(&list, v.to_string()).unwrap();
+        };
+        let right = || std::fs::read(rpf.join("b.rpf")).unwrap() == was && !rpf.join("a.rpf").exists() && !rpf.join("c.rpf.1-0.partial").exists() && !packages.join("m2~new").exists();
+        stop();
+        // not while the mods change here or in another program, and not when the window is about to go. Each time nothing is said
+        let held = app.install.lock().unwrap();
+        assert!(get(&app, "/api/mods")["leftover"].is_null() && !right());
+        drop(held);
+        let held = mods::lock(&root).unwrap();
+        assert!(get(&app, "/api/mods")["leftover"].is_null() && !right());
+        drop(held);
+        app.closing.store(true, Ordering::SeqCst);
+        assert!(app.mods().unwrap()["leftover"].is_null() && !right());
+        app.closing.store(false, Ordering::SeqCst);
+        let v = get(&app, "/api/mods");
+        assert!(right() && v["leftover"].is_null() && v["mods"].as_array().unwrap().len() == 1, "{v}");
+        // once: what is there later is another program's that works on it, or the next change's
+        std::fs::write(rpf.join("c.rpf.1-0.partial"), b"half").unwrap();
+        get(&app, "/api/mods");
+        assert!(rpf.join("c.rpf.1-0.partial").exists());
+        // what can't be put right is said until a change has done it
+        app.righted.lock().unwrap().clear();
+        stop();
+        std::fs::remove_file(rpf.join("b.rpf")).unwrap();
+        std::fs::create_dir_all(rpf.join("b.rpf/x")).unwrap();
+        for _ in 0..2 {
+            let v = get(&app, "/api/mods");
+            assert!(v["leftover"].as_str().is_some_and(|s| s.contains("did not finish") && s.contains("b.rpf")), "{v}");
+        }
+        std::fs::remove_dir_all(rpf.join("b.rpf")).unwrap();
+        let (status, body) = post(&app, "/api/order?name=m1&to=1", Some(&root), b"");
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert!(status == "200 OK" && v["leftover"].is_null() && right(), "{v}");
+        // nor in a folder nobody picked
+        app.righted.lock().unwrap().clear();
+        stop();
+        app.asks = true;
+        app.launcher = std::sync::RwLock::new(Launcher::open(None, None, None, &|_| None).unwrap());
+        app.launcher.write().unwrap().root = Some(root.clone());
+        get(&app, "/api/mods");
+        assert!(!right());
     }
 
     #[test]

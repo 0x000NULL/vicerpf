@@ -86,10 +86,8 @@ impl ChangesView {
         ui.add_space(4.0);
         ui.heading(t.t("Mods"));
         self.launcher_ui(ui, ctx, b, t, true);
-        // only an archive mod needs the loader
-        if archives {
-            self.loader_ui(ui, ctx, b, t);
-        }
+        // only an archive mod needs the loader: before the first one it is no warning
+        self.loader_ui(ui, ctx, b, t, archives);
         ui.add_space(6.0);
         self.list(ui, ctx, b, t, known);
         ui.add_space(12.0);

@@ -41,6 +41,7 @@ jobs:
           - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
           - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: macos-latest, target: x86_64-apple-darwin, cross: true }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -51,6 +52,8 @@ jobs:
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev fonts-noto-cjk
       - run: cargo build --release --manifest-path app/Cargo.toml --target ${{ matrix.target }}
+      # the release packs this list: a library without a license text stops it here, not at the tag
+      - run: python3 tools/licenses.py ${{ matrix.target }} LICENSES.md Cargo.toml app/Cargo.toml
       - if: ${{ !matrix.cross }}
         run: cargo test --release --manifest-path app/Cargo.toml --target ${{ matrix.target }}
         env:

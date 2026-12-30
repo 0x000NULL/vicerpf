@@ -1329,6 +1329,11 @@ mod tests {
         let id = found(&app, &cars(&["onecar"]));
         cancel(&id, "");
         assert_eq!(add(&app, &f, &id, false, one(), &|d, w| a_car(d, w, HELLO))["at"], "done");
+        // and one that came too late does not stop the page's next try
+        let id = found(&app, &cars(&["twocar"]));
+        assert_eq!(add(&app, &f, &id, false, one(), &|_, _| bail!("no good"))["at"], "failed");
+        cancel(&id, "");
+        assert_eq!(add(&app, &f, &id, false, one(), &|d, w| a_car(d, w, HELLO))["at"], "done");
         end(app, &f);
     }
 

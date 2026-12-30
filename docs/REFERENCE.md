@@ -243,11 +243,23 @@ loader is refused). `vicerpf mod loader [--mods <folder>]` does the same from a 
 downloads (`--yes` doesn't ask), and `--from <file>` takes a loader you have, and refuses any other file. From 0.4.0 the release zips do not
 carry the loader; it is built and released, with its proof of origin, in its own repository.
 
-**Native app.** `vicerpf-app [<game folder>]` (app/, on egui) is a second window, still being built. The WebView
-window above is the one in the release zips, and new features go there. The app starts `vicerpf gui <game folder>
+**Native app (a preview, since next).** `vicerpf-app [<game folder>]` (app/, on egui) is a second window, in the same zip. The WebView
+window above stays the one that `vicerpf gui` and a double click on `vicerpf.exe` open, and `vicerpf-app.exe` opens this one. It can do
+most of what the other window can. What it can't do yet:
+
+- the search box on top of the files (it's under **Tools**), and finding a texture by its hash
+- a filter for the textures of one dictionary or store
+- dropping a file on one texture or one sound, saving a sound, and replacing one sound (textures have a **Replace…** button)
+- dragging a file out of the window (use **Extract**)
+
+Keep both files from one zip in one folder. The app starts only the `vicerpf` beside it, and only when it's the same version. If it isn't,
+the app says so and changes nothing. It starts `vicerpf gui <game folder>
 --serve --stop-on-stdin-close --ask-launcher` as its backend and calls the same local API, so vicerpf reads the package and the app only
 draws. If you close the app while the installed mods change, the window says so and goes when that is done. After 5 seconds you can
 close it again: then vicerpf finishes on its own (see `--stop-on-stdin-close` above).
+It needs a working graphics driver. Without one it says so and names the other window, which works without.
+It was tried on Windows x64 only. On Linux and Mac nobody has opened it yet: its automatic tests pass on Linux and on Macs with an
+Apple chip, and for Intel Macs and Windows on ARM it was only built. On Linux it plays sound through ALSA (`libasound.so.2`).
 
 **First run.** Started with no folder, it asks for the game folder (**Browse…** picks it) and keeps it for the next
 start (`app.json` in the vicerpf data folder). With no name list yet, it offers to build one in the background: from
@@ -2641,7 +2653,7 @@ archive they replace kept aside (`<name>.vicerpf-<number>.old`) until the mod is
 undone and the mods folder is as it was. `mod uninstall`, `order` and `redeploy` work the same way (an
 uninstall whose rebuild of the other mods fails changes nothing). `mods.json` names a change before it
 starts and is written beside and renamed; a command that was stopped half way is undone by the next `mod`
-command (`mod list` too), which says so and removes what it left (`.<number>-<number>.partial` and `.vicerpf-<number>.old` files,
+command (`mod list` too), or when a window opens the game folder again. That says so and removes what it left (`.<number>-<number>.partial` and `.vicerpf-<number>.old` files,
 packages the list does not name). `mod pack --out` keeps the archive it replaces as `<name>.vicerpf-pack-<number>.old`. If
 it was stopped there, the next `mod pack` into that folder puts the archive back. The other `mod` commands leave that file
 alone, and name it when its archive is missing. A file called `<name>.old` or `<name>.partial` is yours: no command writes
@@ -2708,7 +2720,7 @@ If a mod goes into an archive and a file of your own is already there, vicerpf r
 or `a.rpf.kept-2` if that name is taken. The game does not read it under that name. The command warns you once with the
 full path. Your file does not come back by itself: uninstall the mods that go into that archive, then rename it back.
 If the change fails, your file gets its own name back. If it is stopped halfway, the next `mod` command on that mods folder does
-that: `install`, `uninstall`, `order`, `redeploy`, `list` or `live`. After a stopped change, run `mod list` before you put
+that: `install`, `uninstall`, `order`, `redeploy`, `list` or `live`, and so does a window when it opens. After a stopped change, run `mod list` before you put
 files in the mods folder. If you replace an archive that your mods use, vicerpf cannot tell, and the next change that
 touches it writes over your file.
 

@@ -12,27 +12,81 @@ use std::time::{Duration, Instant};
 /// after that.
 const CLOSE_WAIT: Duration = Duration::from_secs(3);
 
-/// Where the backend is: starting (its last line of output), ready, or failed (why).
+/// Where the backend is: starting (its last line of output), ready, failed (why), or not started at all because the vicerpf there is not
+/// this app's (why).
 #[derive(Clone)]
 pub enum State {
     Starting(String),
     Ready,
     Failed(String),
+    Unfit(String),
+}
+
+/// What the server's reader threads and the window both use.
+struct Shared {
+    state: State,
+    /// the address and the token, once it says them
+    at: Option<(String, String)>,
+    /// the last lines of its errors since it is ready: they say why it stopped
+    errors: Vec<String>,
+    /// the window closes, so the server's end is no news
+    closed: bool,
+}
+
+impl Shared {
+    fn new(state: State, at: Option<(String, String)>) -> Arc<Mutex<Shared>> {
+        Arc::new(Mutex::new(Shared { state, at, errors: Vec::new(), closed: false }))
+    }
 }
 
 pub struct Backend {
     child: Option<Child>,
     wait: Duration,
-    shared: Arc<Mutex<(State, Option<(String, String)>)>>,
+    shared: Arc<Mutex<Shared>>,
 }
 
-/// vicerpf's program: VICERPF_BIN, else beside this app, else on the PATH.
+/// The version of the vicerpf this app is built with.
+pub const VERSION: &str = env!("VICERPF_VERSION");
+
+/// vicerpf's program: VICERPF_BIN (for checks), else the file beside this app. Never one from the PATH or the folder it is started in.
 fn program() -> PathBuf {
     if let Some(p) = std::env::var_os("VICERPF_BIN") {
         return PathBuf::from(p);
     }
-    let name = if cfg!(windows) { "vicerpf.exe" } else { "vicerpf" };
-    std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(name))).filter(|p| p.is_file()).unwrap_or_else(|| PathBuf::from(name))
+    let me = std::env::current_exe().unwrap_or_default();
+    // a link to the app can stand somewhere else than the two files (on Windows this would only put \\?\ in front)
+    #[cfg(unix)]
+    let me = me.canonicalize().unwrap_or(me);
+    me.with_file_name(if cfg!(windows) { "vicerpf.exe" } else { "vicerpf" })
+}
+
+/// `program` without a console window of its own (CREATE_NO_WINDOW): what it says shows in the app.
+fn hidden(program: &Path) -> Command {
+    #[allow(unused_mut)]
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
+    cmd
+}
+
+/// Why this app can't use `program`. What the two say to each other changes with a version, so one of another version is not started:
+/// it could take a change to the mods wrong.
+fn unfit(program: &Path) -> Option<String> {
+    const BOTH: &str = "Unpack the whole vicerpf zip into one folder and start the app there.";
+    let file = program.display();
+    if !program.is_file() {
+        return Some(format!("The app needs {file}, and it is not there. {BOTH}"));
+    }
+    let out = match hidden(program).arg("--version").stdin(Stdio::null()).output() {
+        Ok(o) => o,
+        Err(e) => return Some(format!("{file} could not be started: {e}")),
+    };
+    let said = String::from_utf8_lossy(&out.stdout);
+    match said.trim().strip_prefix("vicerpf ") {
+        Some(v) if v == VERSION => None,
+        Some(v) => Some(format!("This app is version {VERSION}, but {file} is version {v}. {BOTH}")),
+        None => Some(format!("{file} does not say its version ({}). {BOTH}", out.status)),
+    }
 }
 
 /// The address and token in the backend's output lines, as far as they have come.
@@ -46,42 +100,52 @@ fn parse(line: &str, url: &mut Option<String>, token: &mut Option<String>) {
 
 impl Backend {
     pub fn start(game: &Path) -> Backend {
-        Backend::start_with(&program(), game, CLOSE_WAIT)
+        Backend::start_own(&program(), game)
+    }
+
+    /// Starts `program` if it is of this app's version.
+    fn start_own(program: &Path, game: &Path) -> Backend {
+        match unfit(program) {
+            Some(why) => Backend { child: None, wait: CLOSE_WAIT, shared: Shared::new(State::Unfit(why), None) },
+            None => Backend::start_with(program, game, CLOSE_WAIT),
+        }
     }
 
     fn start_with(program: &Path, game: &Path, wait: Duration) -> Backend {
-        let shared = Arc::new(Mutex::new((State::Starting("starting vicerpf".into()), None)));
-        let mut cmd = Command::new(program);
+        let shared = Shared::new(State::Starting("starting vicerpf".into()), None);
+        let mut cmd = hidden(program);
         cmd.arg("gui").arg(game).args(["--serve", "--stop-on-stdin-close", "--ask-launcher"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         // for checks: a mods folder of its own, so building and installing touch no real one
         if let Some(m) = std::env::var_os("VICERPF_APP_MODS") {
             cmd.arg("--mods").arg(m);
         }
-        // no console window of its own (CREATE_NO_WINDOW): what it says shows in the app
-        #[cfg(windows)]
-        std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
         let child = cmd.spawn();
         let mut child = match child {
             Ok(c) => c,
             Err(e) => {
-                shared.lock().unwrap().0 = State::Failed(format!("{} could not be started: {e}", program.display()));
+                shared.lock().unwrap().state = State::Failed(format!("{} could not be started: {e}", program.display()));
                 return Backend { child: None, wait, shared };
             }
         };
         // what it says while it reads the archives shows in the window
-        if let Some(err) = child.stderr.take() {
+        let errors = child.stderr.take().map(|err| {
             let s = shared.clone();
             std::thread::spawn(move || {
                 for l in BufReader::new(err).lines().map_while(Result::ok) {
                     let mut g = s.lock().unwrap();
-                    match &g.0 {
-                        State::Starting(_) => g.0 = State::Starting(l),
-                        State::Failed(f) if !l.trim().is_empty() => g.0 = State::Failed(format!("{f}\n{l}")),
+                    match &g.state {
+                        State::Starting(_) => g.state = State::Starting(l),
+                        State::Ready if !l.trim().is_empty() => {
+                            g.errors.push(l);
+                            if g.errors.len() > 5 {
+                                g.errors.remove(0);
+                            }
+                        }
                         _ => {}
                     }
                 }
-            });
-        }
+            })
+        });
         let out = child.stdout.take().unwrap();
         let s = shared.clone();
         std::thread::spawn(move || {
@@ -90,19 +154,24 @@ impl Backend {
             for l in lines.by_ref().map_while(Result::ok) {
                 parse(&l, &mut url, &mut token);
                 if let (Some(u), Some(t)) = (&url, &token) {
-                    *s.lock().unwrap() = (State::Ready, Some((u.clone(), t.clone())));
+                    let mut g = s.lock().unwrap();
+                    (g.state, g.at) = (State::Ready, Some((u.clone(), t.clone())));
                     break;
                 }
             }
             // the rest of its output is not needed, but must be read so it never blocks on a full pipe
             for _ in lines {}
+            // its last errors come first
+            if let Some(e) = errors {
+                let _ = e.join();
+            }
             let mut g = s.lock().unwrap();
-            if !matches!(g.0, State::Ready) {
-                let why = match &g.0 {
+            if !g.closed {
+                let why = match &g.state {
                     State::Starting(l) => l.clone(),
-                    _ => String::new(),
+                    _ => g.errors.join("\n"),
                 };
-                g.0 = State::Failed(format!("vicerpf stopped: {why}"));
+                g.state = State::Failed(if why.is_empty() { "vicerpf stopped.".into() } else { format!("vicerpf stopped: {why}") });
             }
         });
         Backend { child: Some(child), wait, shared }
@@ -111,13 +180,13 @@ impl Backend {
     /// A server that still reads the archives and says `line`.
     #[cfg(test)]
     pub fn reading(line: &str) -> Backend {
-        Backend { child: None, wait: CLOSE_WAIT, shared: Arc::new(Mutex::new((State::Starting(line.into()), None))) }
+        Backend { child: None, wait: CLOSE_WAIT, shared: Shared::new(State::Starting(line.into()), None) }
     }
 
     /// A test's own server at `url`.
     #[cfg(test)]
     pub fn at(url: String) -> Backend {
-        Backend { child: None, wait: CLOSE_WAIT, shared: Arc::new(Mutex::new((State::Ready, Some((url, "0".into()))))) }
+        Backend { child: None, wait: CLOSE_WAIT, shared: Shared::new(State::Ready, Some((url, "0".into()))) }
     }
 
     /// Closes the server's stdin: it takes no new change, finishes the one it is making to the mods, and ends. True once it has ended.
@@ -125,17 +194,18 @@ impl Backend {
     pub fn close(&mut self) -> bool {
         self.wait = Duration::ZERO;
         let Some(c) = &mut self.child else { return true };
+        self.shared.lock().unwrap().closed = true;
         drop(c.stdin.take());
         !matches!(c.try_wait(), Ok(None))
     }
 
     pub fn state(&self) -> State {
-        self.shared.lock().unwrap().0.clone()
+        self.shared.lock().unwrap().state.clone()
     }
 
     /// A handle on the API that can be sent to a worker thread (so a slow call does not hold the window).
     pub fn api(&self) -> Result<Api, String> {
-        let (url, token) = self.shared.lock().unwrap().1.clone().ok_or("vicerpf is not ready yet")?;
+        let (url, token) = self.shared.lock().unwrap().at.clone().ok_or("vicerpf is not ready yet")?;
         Ok(Api { url, token })
     }
 
@@ -266,6 +336,134 @@ pub(crate) mod tests {
         assert!(own.status.success() && String::from_utf8_lossy(&own.stdout).contains("1 passed"), "{}", String::from_utf8_lossy(&own.stdout));
     }
 
+    /// The app starts only the vicerpf of its own version, says what to do about another one, and changes nothing with it.
+    #[test]
+    fn only_a_vicerpf_of_the_same_version_is_started() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-app-version-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (file, started) = (dir.join(if cfg!(windows) { "vicerpf.bat" } else { "vicerpf" }), dir.join("started"));
+        let write = |says: &str| {
+            let text = if cfg!(windows) {
+                format!("@echo off\r\nif not \"%1\"==\"--version\" goto start\r\n{}\r\nexit /b\r\n:start\r\necho x> \"%~dp0started\"\r\necho vicerpf gui at http://127.0.0.1:1/ (x)\r\necho token 00\r\nfindstr \"^^\" >nul\r\n", if says.is_empty() { String::new() } else { format!("echo {says}") })
+            } else {
+                format!("#!/bin/sh\nif [ \"$1\" = --version ]; then echo '{says}'; exit; fi\ntouch \"$(dirname \"$0\")/started\"\necho 'vicerpf gui at http://127.0.0.1:1/ (x)'\necho token 00\ncat >/dev/null\n")
+            };
+            script(&file, &text);
+        };
+        let why = |b: &Backend| match b.state() {
+            State::Unfit(why) => why,
+            _ => panic!("it was started"),
+        };
+        let b = Backend::start_own(&file, &dir);
+        assert!(why(&b).starts_with(&format!("The app needs {}, and it is not there. Unpack the whole", file.display())), "{}", why(&b));
+        // an old app beside a new vicerpf, the other way, and one that says nothing it knows
+        for (says, starts) in [
+            ("vicerpf 999.0.0", format!("This app is version {VERSION}, but {} is version 999.0.0. Unpack", file.display())),
+            ("vicerpf 0.0.1", format!("This app is version {VERSION}, but {} is version 0.0.1. Unpack", file.display())),
+            (&format!("vicerpf {VERSION}0"), format!("This app is version {VERSION}, but {} is version {VERSION}0. Unpack", file.display())),
+            ("", format!("{} does not say its version", file.display())),
+        ] {
+            write(says);
+            let mut b = Backend::start_own(&file, &dir);
+            assert!(why(&b).starts_with(&starts), "{}", why(&b));
+            assert!(b.api().is_err() && b.close() && !started.exists());
+            // the window says it, and asks for no game folder
+            let mut app = crate::App::start(None);
+            (app.saved, app.backend) = (true, Some(b));
+            let shown = frame(&mut app, &eframe::egui::Context::default(), false).0;
+            assert!(shown.iter().any(|t| t.starts_with(&starts)) && shown.iter().any(|t| t == "Try again") && !shown.iter().any(|t| t == "Choose the game folder"), "{shown:?}");
+        }
+        write(&format!("vicerpf {VERSION}"));
+        let b = Backend::start_own(&file, &dir);
+        let start = Instant::now();
+        while !ready(&b) {
+            assert!(start.elapsed() < Duration::from_secs(30), "the server did not start");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(started.exists());
+        drop(b);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The file beside the app is taken, never one of the PATH or of the folder it is started in.
+    #[test]
+    fn the_vicerpf_beside_the_app_is_taken() {
+        if std::env::var_os("VICERPF_BIN").is_some() {
+            return;
+        }
+        let me = std::env::current_exe().unwrap().canonicalize().unwrap();
+        let p = program();
+        assert!(p.is_absolute() && p.file_stem().unwrap() == "vicerpf", "{}", p.display());
+        assert_eq!(p.parent().unwrap().canonicalize().unwrap(), me.parent().unwrap());
+        // and it is looked at before it is started: none is beside this test
+        if !p.is_file() {
+            assert!(matches!(Backend::start(&std::env::temp_dir()).state(), State::Unfit(_)));
+        }
+    }
+
+    /// A server that ends by itself after it was ready: the window says so with its last errors, and can open the game again. One that ends
+    /// because the window closes is no news.
+    #[test]
+    fn a_server_that_stops_later_is_told() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-app-stops-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // a server that is ready once the file `read` is there, and ends once `go` is; it says what is in `go`
+        let (name, text) = if cfg!(windows) {
+            ("server.bat", "@echo off\r\necho reading the archives 1>&2\r\nfor /l %%i in (1,1,60) do if not exist \"%~2\\read\" ping -n 2 127.0.0.1 >nul\r\necho vicerpf gui at http://127.0.0.1:1/ (x)\r\necho token 00\r\nfor /l %%i in (1,1,60) do if not exist \"%~2\\go\" ping -n 2 127.0.0.1 >nul\r\ntype \"%~2\\go\" 1>&2\r\n")
+        } else {
+            ("server.sh", "#!/bin/sh\nuntil_there() { i=0; while [ ! -e \"$1\" ] && [ $i -lt 60 ]; do sleep 1; i=$((i+1)); done; }\necho reading the archives >&2\nuntil_there \"$2/read\"\necho 'vicerpf gui at http://127.0.0.1:1/ (x)'\necho token 00\nuntil_there \"$2/go\"\ncat \"$2/go\" >&2\n")
+        };
+        let (server, read, go) = (dir.join(name), dir.join("read"), dir.join("go"));
+        script(&server, text);
+        let until = |what: &str, ok: &mut dyn FnMut() -> bool| {
+            let start = Instant::now();
+            while !ok() {
+                assert!(start.elapsed() < Duration::from_secs(30), "{what}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        // its two outputs come in no order, so it is ready only after the app has read the first line
+        let started = |b: &Backend| {
+            until("the first line did not come", &mut || matches!(b.state(), State::Starting(l) if l.trim() == "reading the archives") || ready(b));
+            std::fs::write(&read, "").unwrap();
+            until("the server did not start", &mut || ready(b));
+            std::fs::remove_file(&read).unwrap();
+        };
+        // (what it says, its lines in the window, one that is too old for it)
+        for (says, shows, not) in [("", vec!["vicerpf stopped."], "one"), ("one\ntwo\n\n3\n4\n5\nthe last\n", vec!["vicerpf stopped", "two", "the last"], "one")] {
+            let _ = std::fs::remove_file(&go);
+            let (mut app, ctx) = (crate::App::start(None), eframe::egui::Context::default());
+            app.saved = true;
+            (app.langs, app.tab) = (vec![("en".into(), "English".into(), false)], crate::Tab::Tools);
+            app.backend = Some(Backend::start_with(&server, &dir, Duration::from_secs(60)));
+            started(app.backend.as_ref().unwrap());
+            std::fs::write(dir.join("new"), says).unwrap();
+            std::fs::rename(dir.join("new"), &go).unwrap();
+            let mut shown = String::new();
+            until("the window does not say that it stopped", &mut || {
+                shown = frame(&mut app, &ctx, false).0.join("|");
+                shows.iter().all(|t| shown.contains(t))
+            });
+            assert!(shown.contains("Choose the game folder") && shown.contains("Open") && !shown.contains(not), "{shown}");
+            // opened again, nothing of the one before is left
+            (app.changes.busy, app.goto) = (3, None);
+            app.browse.busy = 3;
+            app.open_game();
+            assert_eq!((app.changes.busy, app.browse.busy), (0, 0));
+            assert!(app.backend.is_some());
+        }
+        // the window closes it
+        let _ = std::fs::remove_file(&go);
+        let mut b = Backend::start_with(&server, &dir, Duration::from_secs(60));
+        started(&b);
+        assert!(!b.close());
+        std::fs::write(&go, "x").unwrap();
+        until("it did not end", &mut || b.close());
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(matches!(b.state(), State::Ready));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Closing the app closes the server's stdin and lets it finish: a short change before the app is gone, a long one after.
     #[test]
     fn closing_lets_the_server_finish() {
@@ -315,7 +513,7 @@ pub(crate) mod tests {
         match b.state() {
             State::Ready => true,
             State::Starting(_) => false,
-            State::Failed(why) => panic!("the server did not start: {why}"),
+            State::Failed(why) | State::Unfit(why) => panic!("the server did not start: {why}"),
         }
     }
 
@@ -416,7 +614,7 @@ pub(crate) mod tests {
         app.saved = true;
         (app.langs, app.tab) = (vec![("en".into(), "English".into(), false)], crate::Tab::Tools);
         app.backend = Some(Backend::start_with(&server, &dir, Duration::from_secs(60)));
-        until("the server did not start", &mut || matches!(app.backend.as_ref().unwrap().state(), State::Ready));
+        until("the server did not start", &mut || ready(app.backend.as_ref().unwrap()));
         app.changes.dropped(vec!["a.zip".into()]);
         const LEAVE: &str = "Close the window again to leave.";
         let (shown, does) = frame(&mut app, &ctx, true);

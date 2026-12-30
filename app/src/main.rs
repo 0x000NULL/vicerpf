@@ -137,6 +137,18 @@ impl App {
         });
     }
 
+    /// Starts vicerpf on the folder that was typed. What the tabs hold came from the one before it, so they read everything again.
+    fn open_game(&mut self) {
+        drop(self.backend.take()); // the old server ends first
+        self.forget();
+        self.backend = Some(Backend::start(Path::new(self.game.trim())));
+    }
+
+    fn forget(&mut self) {
+        (self.browse, self.sound, self.map, self.world, self.tools, self.names) = Default::default();
+        self.changes.forget(&self.texts);
+    }
+
     /// Asks for the game folder until the backend starts.
     fn choose_game(&mut self, ui: &mut egui::Ui) {
         ui.heading(self.texts.t("Choose the game folder"));
@@ -149,8 +161,7 @@ impl App {
                 }
             }
             if ui.button(self.texts.t("Open")).clicked() && !self.game.trim().is_empty() {
-                drop(self.backend.take()); // the old server ends first
-                self.backend = Some(Backend::start(std::path::Path::new(self.game.trim())));
+                self.open_game();
             }
         });
     }
@@ -241,6 +252,16 @@ impl App {
                 egui::CentralPanel::default().show(ui, |ui| {
                     ui.colored_label(egui::Color32::LIGHT_RED, why);
                     self.choose_game(ui);
+                    self.changes.all_waiting_ui(ui, &self.texts);
+                });
+                return;
+            }
+            Some(State::Unfit(why)) => {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ui.colored_label(egui::Color32::LIGHT_RED, why);
+                    if ui.button(self.texts.t("Try again")).clicked() {
+                        self.open_game();
+                    }
                     self.changes.all_waiting_ui(ui, &self.texts);
                 });
                 return;
@@ -399,7 +420,20 @@ fn main() -> eframe::Result {
     let game = args.first().map(PathBuf::from).or_else(|| std::env::var_os("VICERPF_GAME_DIR").map(PathBuf::from)).or_else(remembered);
     let mut opts = eframe::NativeOptions::default();
     opts.viewport = egui::ViewportBuilder::default().with_inner_size([1400.0, 900.0]).with_title("vicerpf").with_icon(icon());
-    eframe::run_native("vicerpf-app", opts, Box::new(move |cc| Ok(Box::new(App::new(cc, game)))))
+    let ended = eframe::run_native("vicerpf-app", opts, Box::new(move |cc| Ok(Box::new(App::new(cc, game)))));
+    // nobody sees what a program without a console prints (on Linux it was started from one, or its desktop keeps the text)
+    #[cfg(not(target_os = "linux"))]
+    if let Err(e) = &ended {
+        rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("vicerpf").set_description(no_window(&e.to_string())).show();
+    }
+    ended
+}
+
+/// What to do when the app gets no window from the graphics driver.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+fn no_window(why: &str) -> String {
+    let other = if cfg!(windows) { "vicerpf.exe" } else { "vicerpf gui" };
+    format!("The window could not be opened: {why}.\n\nThis app needs a working graphics driver. {other} opens the other window, and that one works without.")
 }
 
 #[cfg(test)]
