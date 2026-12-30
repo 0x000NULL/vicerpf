@@ -201,8 +201,8 @@ enum Gta5Cmd {
         #[arg(short, long)]
         out: PathBuf,
     },
-    /// A GTA V model (.ydr) as a .glb, with the diffuse textures and normal maps that are inside it. Static models
-    /// only: a prop or a piece of a building, not a ped or a car. What is not converted is listed
+    /// A GTA V model (.ydr) as a .glb, with the diffuse textures and normal maps that are inside it. For a
+    /// prop or a piece of a building, not a ped or a car: one with bones stands still. What is not converted is listed
     Model {
         /// The .ydr
         ydr: PathBuf,
@@ -339,7 +339,7 @@ enum Gta5Cmd {
     /// A GTA V map mod as one more place in GTA VI: its models under names of their own, its collision and its maps, in one
     /// pack at a spot you choose. No model of the game changes
     AddonMap {
-        /// The folder with the mod's .ymap, .ytyp, .ydr, .ytd and .ybn files, taken out of its .rpf
+        /// The folder with the mod's .ymap, .ytyp, .ydr, .yft, .ytd and .ybn files, taken out of its .rpf
         folder: PathBuf,
         /// The game folder
         #[arg(long)]
@@ -379,10 +379,10 @@ enum Gta5Cmd {
         #[arg(short, long)]
         out: PathBuf,
     },
-    /// GTA V collision (a .ybn, or what is inside a .ydr) as GTA VI's (.zbn): triangles, boxes, spheres, capsules and
+    /// GTA V collision (a .ybn, or what is inside a .ydr or .yft) as GTA VI's (.zbn): triangles, boxes, spheres, capsules and
     /// cylinders, with their materials
     Collision {
-        /// The .ybn, or a .ydr with collision inside
+        /// The .ybn, or a .ydr or .yft with collision inside
         file: PathBuf,
         /// A GTA VI model (.zdr, from `vicerpf cat --loose` or a sized resource file) to put the collision inside, as a
         /// placed prop has it; -o is then the .zdr to write

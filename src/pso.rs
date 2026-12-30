@@ -367,7 +367,7 @@ fn hex16(t: &str) -> Option<Vec<u8>> {
     unhex(t).filter(|b| b.len() == 16)
 }
 
-fn f16_to_f32(h: u16) -> f32 {
+pub(crate) fn f16_to_f32(h: u16) -> f32 {
     let (s, e, m) = ((h >> 15) as u32, ((h >> 10) & 0x1F) as u32, (h & 0x3FF) as u32);
     let bits = match (e, m) {
         (0, 0) => s << 31,

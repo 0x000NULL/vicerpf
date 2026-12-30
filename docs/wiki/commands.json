@@ -861,7 +861,7 @@
   },
   "gta5 model": {
    "since": "0.10.0",
-   "about": "A GTA V model (.ydr) as a .glb, with the diffuse textures and normal maps that are inside it. Static models only: a prop or a piece of a building, not a ped or a car. What is not converted is listed",
+   "about": "A GTA V model (.ydr) as a .glb, with the diffuse textures and normal maps that are inside it. For a prop or a piece of a building, not a ped or a car: one with bones stands still. What is not converted is listed",
    "usage": "vicerpf gta5 model [OPTIONS] --out <OUT> <YDR>",
    "arguments": [
     {
@@ -1094,7 +1094,7 @@
    "arguments": [
     {
      "name": "<FOLDER>",
-     "text": "The folder with the mod's .ymap, .ytyp, .ydr, .ytd and .ybn files, taken out of its .rpf"
+     "text": "The folder with the mod's .ymap, .ytyp, .ydr, .yft, .ytd and .ybn files, taken out of its .rpf"
     }
    ],
    "options": [
@@ -1157,12 +1157,12 @@
   },
   "gta5 collision": {
    "since": "0.11.0",
-   "about": "GTA V collision (a .ybn, or what is inside a .ydr) as GTA VI's (.zbn): triangles, boxes, spheres, capsules and cylinders, with their materials",
+   "about": "GTA V collision (a .ybn, or what is inside a .ydr or .yft) as GTA VI's (.zbn): triangles, boxes, spheres, capsules and cylinders, with their materials",
    "usage": "vicerpf gta5 collision [OPTIONS] --out <OUT> <FILE>",
    "arguments": [
     {
      "name": "<FILE>",
-     "text": "The .ybn, or a .ydr with collision inside"
+     "text": "The .ybn, or a .ydr or .yft with collision inside"
     }
    ],
    "options": [

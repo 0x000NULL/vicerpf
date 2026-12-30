@@ -20,7 +20,7 @@ use crate::bound::{self, place, then, Prim, IDENTITY};
 use crate::groundcut::{self, Near};
 use crate::place::Spot;
 use crate::world::R;
-use crate::{ydr, ytd};
+use crate::{yft, ydr, ytd};
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -317,7 +317,7 @@ fn solid(m: &[f32; 16], mut p: Prim, positions: &[[f32; 3]]) -> Result<Prim> {
     Ok(p)
 }
 
-/// The meshes of the collision in a `.ybn` or a `.ydr`, every matrix applied and `to` last.
+/// The meshes of the collision in a `.ybn`, a `.ydr` or a `.yft`, every matrix applied and `to` last.
 fn read(d: &[u8], to: &[f32; 16]) -> Result<Vec<Mesh>> {
     let (v, p) = ytd::blocks(d)?;
     let virt = v.len();
@@ -326,7 +326,8 @@ fn read(d: &[u8], to: &[f32; 16]) -> Result<Vec<Mesh>> {
     let root = match u32::from_le_bytes(d[4..8].try_into()?) {
         YBN => 0,
         ydr::YDR => r.ptr(0xC8)?.context("this .ydr has no collision inside: look for a .ybn")?,
-        v => bail!("a resource of version {v}: give a .ybn or a .ydr"),
+        yft::YFT => yft::solid(&r)?.context("this .yft has no collision inside")?,
+        v => bail!("a resource of version {v}: give a .ybn, a .ydr or a .yft"),
     };
     let mut w = Walk { r, used: 0, out: Vec::new(), simple: BTreeMap::new() };
     w.shape(root, to, MEETS[0], 0)?;
@@ -834,11 +835,12 @@ fn into_file(zdr: &[u8], d: &[u8], to: &[f32; 16]) -> Result<(Vec<u8>, Notes)> {
     Ok((write::loose_resource(&zdr[8..16], &blocks, Some(virt as u64))?, notes))
 }
 
-/// The spot of a whole map is no use for the collision in a `.ydr`, which is around the model's own zero point.
+/// The spot of a whole map is no use for the collision in a `.ydr` or a `.yft`, which is around the model's own zero point.
 fn fits(d: &[u8], into: bool, spot: Option<Spot>) -> Result<()> {
-    let model = d.get(4..8) == Some(&ydr::YDR.to_le_bytes()[..]);
-    ensure!(!(model && into && spot.is_some()), "the collision in a .ydr already fits its model: leave out --from, --at and --turn with --into");
-    ensure!(!model || spot.is_none_or(|s| s.from == [0.0; 3]), "the collision in a .ydr is around the model's own zero point, not the map's: use --into with the model's .zdr, or --from=0,0,0 with --at and --turn where the model stands");
+    let kind = [(ydr::YDR, ".ydr"), (yft::YFT, ".yft")].into_iter().find(|k| d.get(4..8) == Some(&k.0.to_le_bytes()[..]));
+    let Some((_, kind)) = kind else { return Ok(()) };
+    ensure!(!(into && spot.is_some()), "the collision in a {kind} already fits its model: leave out --from, --at and --turn with --into");
+    ensure!(spot.is_none_or(|s| s.from == [0.0; 3]), "the collision in a {kind} is around the model's own zero point, not the map's: use --into with the model's .zdr, or --from=0,0,0 with --at and --turn where the model stands");
     Ok(())
 }
 
@@ -1090,6 +1092,7 @@ pub(crate) mod tests {
         for x in [0.0, 5.0] {
             assert!(fits(&file(ydr::YDR), true, spot(x)).unwrap_err().to_string().contains("leave out"));
         }
+        assert!(fits(&file(yft::YFT), false, spot(5.0)).unwrap_err().to_string().contains("in a .yft is around"));
         fits(&file(ydr::YDR), true, None).unwrap();
         fits(&file(43), true, spot(5.0)).unwrap();
         for (v, s) in [(ydr::YDR, spot(0.0)), (ydr::YDR, None), (43, spot(5.0))] {
@@ -1401,7 +1404,7 @@ pub(crate) mod tests {
             let why = why(d);
             assert!(why.contains(what), "{o:X}: {why}");
         }
-        assert!(why(ytd::resource(13, vec![0; 0x200], Vec::new())).contains("give a .ybn or a .ydr"));
+        assert!(why(ytd::resource(13, vec![0; 0x200], Vec::new())).contains("give a .ybn, a .ydr or a .yft"));
         assert!(why(b"RSC7".to_vec()).contains("not a GTA V resource"));
     }
 

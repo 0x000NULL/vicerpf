@@ -1741,7 +1741,8 @@ Both:
 textures and normal maps that are inside the `.ydr` come with it as PNGs. `--collision bridge-collision.glb` also writes
 the collision that is inside it. It does not write over a file. Only tested offline.
 
-- Static models only: a prop or a piece of a building. One that moves with bones stops with an error.
+- A prop or a piece of a building. One that moves with bones comes out as it stands, without the bones, and the command
+  says so.
 - Only the most detailed level is read. Each geometry keeps its shader's diffuse texture and normal map (its green as it is:
   whether GTA V's points down like GTA VI's was not checked), the first set of texture coordinates and its normals. Vertex colours, tangents, the other sets and lights are left out, and listed when
   the model has them.
@@ -1999,8 +2000,8 @@ and a bridge made in the same steps by hand did the same.
 vicerpf gta5 addon-map "C:\Mods\my place" --game "C:\Games\GTA6" --name my_place --at=-2436,-5771,3.2 -o my_place
 ```
 
-1. Take the mod's `.ymap`, `.ytyp`, `.ydr`, `.ytd` and `.ybn` files out of its `.rpf` into one folder. Folders inside it
-   are read too.
+1. Take the mod's `.ymap`, `.ytyp`, `.ydr`, `.yft`, `.ytd` and `.ybn` files out of its `.rpf` into one folder. Folders
+   inside it are read too.
 2. Pick a spot with room for it, and run the command. `--at` is where it goes, and `--turn` turns it, in degrees. The
    point of the GTA V map that lands there is the middle of the map at its lowest height, or the one you give with
    `--from`.
@@ -2015,14 +2016,19 @@ vicerpf gta5 addon-map "C:\Mods\my place" --game "C:\Games\GTA6" --name my_place
 - GTA V blends up to four pictures on its ground. A prop has one, so each triangle gets the one it has most of, and you
   see hard edges between them. `gta5 model` does the same.
 - Models that are GTA V's own are left out. Many maps are built from those, so a mod can lose most of itself. Models in a
-  `.ydd` or a `.yft` are not converted yet.
+  `.ydd` are not converted yet. The command names those files and says how often the maps place each, up to 40 of them.
+  `--json` has them all under `not_converted`. A model that only a `.ytyp` has is there as its number, `0x` and 8 digits.
 - To have those too, export them from your own GTA V with a tool such as OpenIV, and give the folder with `--gta5`. It
-  reads plain `.ydr`, `.ytyp`, `.ytd` and `.ybn` files and GTA V's gtxd files, in folders inside it too, and never GTA
+  reads plain `.ydr`, `.yft`, `.ytyp`, `.ytd` and `.ybn` files and GTA V's gtxd files, in folders inside it too, and never GTA
   V's own archives. The `.ytyp` files say which pictures and collision a model has, and the gtxd files say where the rest
   of its pictures are, so take those along. A gtxd file is named `gtxd.meta` or `gtxd.ymt`, also with something in front
   or `.xml` behind. When the command can't read one it says so, and then export it as XML. That is not checked on a real
   export yet. The folder can hold more than the mod needs, because only what the maps use is taken. Keep it outside the
   mod's folder: with one inside the other, or one folder for both, the command stops.
+- A `.yft` is a prop that can break, such as a barrier or a parasol. It is placed with its cloth and the collision inside
+  it, but it stands still and doesn't break. When the mod has a `.ydr` and a `.yft` of the same name, the `.ydr` is used.
+  A part that has a model of its own, as a car's wheels do, is left out and counted. Tested offline only, not tried in
+  the game yet.
 - What the mod has itself always comes first. What you leave out with `--skip` counts as not there, so when the maps
   still use it, GTA V's own file of that name comes in its place.
 - When the folder has two files of one name that differ, and the maps need that one, the command stops and names both. It
@@ -2168,7 +2174,7 @@ from a `.ybn`. The other ways in are only tested offline.
   length, for example 1 cm over 4 km. One that lies along an axis keeps its sides.
 - `--from x,y,z --at x,y,z` moves the whole file: the first point lands on the second. `--turn` turns it about that
   point, in degrees, anticlockwise seen from above. Give a `.ybn` of the map the spot `gta5 place` prints, so both land
-  in one place. The collision inside a `.ydr` is around the model's own zero point, so there `--from` has to be 0,0,0,
+  in one place. The collision inside a `.ydr` or a `.yft` is around the model's own zero point, so there `--from` has to be 0,0,0,
   and with `--into` it takes no spot at all.
 - `--into prop.zdr -o new.zdr` puts the collision inside a GTA VI model instead, which is where a placed prop has it.
   Get the `.zdr` with `vicerpf cat --loose`, or give a sized resource file. The same kind of file comes out. The model
