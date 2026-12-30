@@ -538,8 +538,11 @@ fn models_in_one(ctx: &Ctx, names: &HashMap<u32, String>, a: &Archive, name: &st
 /// entry the first pattern matched, on the bones of the entry `skeleton` (a ped's parts on the fragment that holds the ped's
 /// skeleton). A pattern with a `/` or `\` is `<archive>/<pattern>`: parts of another archive (a ped's
 /// arms are in metapeds_hand.rpf). A pattern that matches no model is refused. A shader that names no
-/// base colour of its own gets the part's albedo (`model::part_albedo`).
-fn joined(ctx: &Ctx, a: &Archive, patterns: &[String], skeleton: &str, out: &Path, dict: &Dict) -> Result<()> {
+/// base colour of its own gets the part's albedo (`model::part_albedo`). `outfit` is what a ped's kit says of its parts. The
+/// base colours: the game sets them on every shader that has a DiffuseTex, so they come before the shader's own, in the colours of
+/// their tints. The skin that is under the clothes is left out, and strands take the place of the models that stand for hair. The
+/// skin of the arms and legs that is under the clothes, and the hair on it, come last, as parts of their own. Returns what each part is.
+pub(crate) fn joined(ctx: &Ctx, a: &Archive, patterns: &[String], skeleton: &str, out: &Path, dict: &Dict, outfit: &crate::catalog::Outfit) -> Result<Vec<Part>> {
     let (sa, se) = ctx.open(skeleton)?;
     let se = se.with_context(|| format!("{skeleton} is an archive, not an entry"))?;
     let bones = model::drawables(&sa.read(&ctx.exe, &se)?, se.virt as usize)?.into_iter().map(|d| d.bones).find(|b| b.iter().any(|b| b.parent.is_some())).with_context(|| format!("{skeleton} holds no skeleton (no bone with a parent)"))?;
@@ -560,15 +563,39 @@ fn joined(ctx: &Ctx, a: &Archive, patterns: &[String], skeleton: &str, out: &Pat
         got.map_err(|err| eprintln!("kits: {err:#}: the parts that need the kits' base colours come out without them")).ok()
     });
     let (own, mut parts, mut heads) = (bones.len(), Vec::new(), Vec::new());
+    // what each of `parts` is, and those under the clothes, which come after all others
+    let (mut of, mut bare): (Vec<Part>, Vec<(model::Drawable, Part)>) = Default::default();
     // the first entry the first pattern matched names the file; the entries a part was taken from; the stand-in boxes left out
     let (mut first, mut took, mut boxes, mut watches) = (None, Vec::new(), Vec::new(), Vec::new());
     let mut stores = STORES.lock().unwrap();
+    // the points of the skin that the clothes hide, and of the skin that is seen
+    let (mut masks, mut under, mut seen) = (Vec::new(), Vec::new(), Vec::new());
+    if let Some(g) = game.as_ref().filter(|_| !outfit.hidden.masks.is_empty()) {
+        let s = stores.get_or_insert_with(|| open_stores(&ctx.exe, g));
+        masks.extend(outfit.hidden.masks.iter().filter_map(|&h| crate::texture::read_png(&s.png(h)?).ok()));
+    }
+    let (mut palettes, mut hair) = (HashMap::new(), (Vec::new(), Vec::new()));
+    if let Some(g) = game.as_ref().filter(|_| !outfit.tints.is_empty()) {
+        palettes = crate::tint::palettes(ctx, g).map_err(|err| eprintln!("the palettes: {err:#}: the parts they tint come out in the colours of their masks")).unwrap_or_default();
+    }
+    let mut garments = None;
+    if let Some(g) = game.as_ref().filter(|_| !outfit.garments.is_empty()) {
+        garments = crate::garment::Presets::open(ctx, g).map_err(|err| eprintln!("the garments: {err:#}: the clothes come out in the colours of their texture sets")).ok();
+    }
+    if let Some(g) = game.as_ref().filter(|_| !outfit.hair.is_empty()) {
+        let s = stores.get_or_insert_with(|| open_stores(&ctx.exe, g));
+        hair = crate::strands::drawables(ctx, g, &outfit.hair, s).map_err(|err| eprintln!("the hair: {err:#}: the ped comes out without it")).unwrap_or_default();
+    }
     for &(a, globs) in &groups {
         let file = std::fs::canonicalize(&a.path).unwrap_or_else(|_| a.path.clone());
         for e in a.entries.iter().filter(|e| !a.is_archive(e) && e.virt > 0) {
-            let name = ctx.name(e);
-            if !["dr", "dd", "ft"].iter().any(|x| name.ends_with(&ctx.exe.platform.ext(x))) {
-                continue;
+            let mut name = ctx.name(e);
+            let Some(ext) = ["dr", "dd", "ft"].iter().map(|x| ctx.exe.platform.ext(x)).find(|x| name.ends_with(x)) else { continue };
+            // a pattern that is a whole name finds its entry without a name list too
+            if ctx.names.get(e.name).is_none() {
+                if let Some((_, p)) = globs.iter().find(|(_, p)| !p.contains(['*', '?']) && p.ends_with(&ext) && ctx.names_entry(p, e)) {
+                    name = p.to_string();
+                }
             }
             let hits: Vec<usize> = globs.iter().filter(|(_, p)| crate::glob(p, &name)).map(|&(i, _)| i).collect();
             hits.iter().for_each(|&i| matched[i] = true);
@@ -579,12 +606,19 @@ fn joined(ctx: &Ctx, a: &Archive, patterns: &[String], skeleton: &str, out: &Pat
             if hits.contains(&0) {
                 first.get_or_insert_with(|| name.clone());
             }
+            // its strands take its place
+            if hair.1.contains(&e.name) {
+                continue;
+            }
             let data = a.read(&ctx.exe, e).with_context(|| format!("{}/{name}", a.label))?;
             let ds = model::drawables(&data, e.virt as usize).with_context(|| format!("{}/{name}", a.label))?;
             let before = parts.len();
             // the drawables of the entry that go in keep their number, and a drawable of the bones goes before them all
             let mut faces = if face::ON.get().is_some() { face::heads(&name, &data, e.virt as usize, &ds)? } else { Vec::new() };
             let (kit, set) = (kits.as_ref().and_then(|k| model::kit_albedo(k, &name, &data)), model::part_albedo(&name, &data));
+            let garment = garments.as_ref().zip(outfit.garments.get(&e.name));
+            let solid = model::solid_shaders(&data, e.virt as usize)?;
+            let mixed = garment.map(|_| model::shader_textures(&data, e.virt as usize, [crate::garment::PLACES, crate::garment::SPECULAR])).transpose()?;
             for (k, mut d) in ds.into_iter().enumerate() {
                 if model::is_stand_in_box(&d) {
                     boxes.push(name.clone());
@@ -595,18 +629,57 @@ fn joined(ctx: &Ctx, a: &Archive, patterns: &[String], skeleton: &str, out: &Pat
                     watches.push(name.clone());
                     continue;
                 }
+                let (skin, mut gone) = (outfit.hidden.skin.get(&e.name), Vec::new());
+                if let Some(&channel) = skin {
+                    for g in &mut d.geometries {
+                        let indices = model::hide(g, &masks, channel);
+                        gone.extend((!indices.is_empty()).then(|| model::Geometry { indices, ..g.clone() }));
+                        let mut left = vec![false; g.positions.len()];
+                        g.indices.iter().for_each(|&i| left[i as usize] = true);
+                        g.positions.iter().zip(left).for_each(|(&p, left)| if left { seen.push(p) } else { under.push(p) });
+                    }
+                    d.geometries.retain(|g| !g.indices.is_empty());
+                }
                 if let Some(s) = game.as_ref().map(|g| stores.get_or_insert_with(|| open_stores(&ctx.exe, g))) {
                     // a shader's own texture first; the kit's only where the shader has a DiffuseTex
                     // (the game sets it by that name: 0x140293E90), so not on the material shaders,
                     // whose kit base colour is a black stand-in; else the texture set's
-                    for t in d.diffuse.iter_mut().filter(|t| !t.is_some_and(|h| s.holds(h))) {
-                        *t = t.and(kit).filter(|&h| s.holds(h)).or(set).or(*t);
+                    let mut colour = outfit.colours.get(&e.name).copied();
+                    // most clothes' shaders have no DiffuseTex: the game mixes their colour from materials. The set's albedo shows the
+                    // first of the garment's colours. The kit's is another one of them, where it is not the black stand-in
+                    let own = colour.is_some_and(|c| set.is_some() && picture(s, c));
+                    if let (Some(c), Some(&t)) = (colour, outfit.tints.get(&e.name)) {
+                        colour = tinted(s, &palettes, c, t).or(colour);
+                    }
+                    if let Some(c) = colour.filter(|&c| s.holds(c)) {
+                        d.diffuse.iter_mut().flatten().for_each(|t| *t = c);
+                    }
+                    if colour == Some(0) {
+                        d.diffuse.iter_mut().for_each(|t| *t = None);
+                    }
+                    for t in d.diffuse.iter_mut().filter(|t| colour != Some(0) && !t.is_some_and(|h| s.holds(h))) {
+                        *t = t.and(kit).filter(|&h| s.holds(h)).or(colour.filter(|_| own)).or(set).or(*t);
+                    }
+                    // the kit's normal map takes the place of the shader's, which many heads share. The game sets it with the base colour
+                    // (0x140293C10), and neither on clothes whose colours it mixes
+                    if let Some(&n) = outfit.reliefs.get(&e.name).filter(|&&n| !outfit.garments.contains_key(&e.name) && s.holds(n)) {
+                        d.bump = vec![Some(n); d.diffuse.len()];
+                    }
+                    d.name = format!("{}_{k}", crate::safe(&name));
+                    if let (Some((presets, &key)), Some(textures)) = (garment, mixed.as_ref().and_then(|m| m.get(k))) {
+                        crate::garment::dress(presets, s, &mut d, textures, key);
                     }
                 }
                 if let Some(i) = faces.iter().position(|h| h.drawable == k) {
                     heads.push(face::Head { drawable: parts.len() + 1, ..faces.remove(i) });
                 }
-                parts.push(model::Drawable { name: format!("{}_{k}", crate::safe(&name)), ..d });
+                let d = model::Drawable { name: format!("{}_{k}", crate::safe(&name)), ..d };
+                bare.extend((!gone.is_empty()).then(|| under_clothes(&d, gone, e.name)));
+                if !d.geometries.is_empty() {
+                    let solid = d.geometries.iter().map(|g| solid.get(k).and_then(|s| s.get(g.shader)) == Some(&true)).collect();
+                    of.push(Part { name: d.name.clone(), model: e.name, skin: skin.is_some(), solid, ..Default::default() });
+                    parts.push(d);
+                }
             }
             if parts.len() > before {
                 took.push(name);
@@ -614,6 +687,19 @@ fn joined(ctx: &Ctx, a: &Archive, patterns: &[String], skeleton: &str, out: &Pat
         }
     }
     drop(stores);
+    for ((mut d, on_body), model) in hair.0.into_iter().zip(hair.1) {
+        let mut gone = Vec::new();
+        for g in d.geometries.iter_mut().filter(|_| on_body.is_some()) {
+            let indices = crate::strands::shave(g, on_body.unwrap_or(1), &under, &seen);
+            gone.extend((!indices.is_empty()).then(|| model::Geometry { indices, ..g.clone() }));
+        }
+        bare.extend((!gone.is_empty()).then(|| under_clothes(&d, gone, model)));
+        d.geometries.retain(|g| !g.indices.is_empty());
+        if !d.geometries.is_empty() {
+            of.push(Part { name: d.name.clone(), model, skin: on_body.is_some(), ..Default::default() });
+            parts.push(d);
+        }
+    }
     // a pattern that matches nothing is refused: the ped would come out without that part
     let missed: Vec<String> = groups.iter().flat_map(|(a, g)| g.iter().filter(|(i, _)| !matched[*i]).map(|(_, p)| format!("no model of {} matches {p}", a.label))).collect();
     ensure!(missed.is_empty(), "--join: {}", missed.join("; "));
@@ -625,7 +711,19 @@ fn joined(ctx: &Ctx, a: &Archive, patterns: &[String], skeleton: &str, out: &Pat
     }
     ensure!(!parts.is_empty(), "the models {} matches hold no drawable", patterns.join(" or "));
     eprintln!("joined {} parts: {}", took.len(), took.join(", "));
-    let ds = model::join(bones, parts)?;
+    for (d, p) in bare {
+        parts.push(d);
+        of.push(p);
+    }
+    let mut ds = model::join(bones, parts)?;
+    let limbs = model::limbs(&ds[0].bones);
+    for (d, p) in ds[1..].iter_mut().zip(&mut of).filter(|x| x.1.skin) {
+        p.limbs = d.geometries.iter_mut().map(|g| model::limbs_first(g, &limbs)).collect();
+        if p.bare {
+            d.geometries.iter_mut().zip(&p.limbs).for_each(|(g, &n)| { g.indices.truncate(n); model::compact(g) });
+            d.geometries.retain(|g| !g.indices.is_empty());
+        }
+    }
     let bones = &ds[0].bones;
     if bones.len() > own {
         // the walk ends at the top bone, which is one of the skeleton's when the part's hang on it
@@ -634,7 +732,50 @@ fn joined(ctx: &Ctx, a: &Archive, patterns: &[String], skeleton: &str, out: &Pat
     }
     let mut base = out.to_path_buf();
     base.extend(a.label.split('/').chain(first.as_deref().unwrap_or_default().split('/')).map(crate::safe));
-    glb(ctx, ds, first.as_deref().unwrap_or_default(), &base, dict, None, &heads)
+    glb(ctx, ds, first.as_deref().unwrap_or_default(), &base, dict, None, &heads)?;
+    Ok(of)
+}
+
+/// What a part of `joined` is.
+#[derive(Default)]
+pub(crate) struct Part {
+    /// Its name in the glTF.
+    pub name: String,
+    /// The name64 of the model it is, or takes the place of.
+    pub model: u64,
+    /// Whether it is skin that clothes can hide, or the hair on it.
+    pub skin: bool,
+    /// Of that, how many indices the triangles on the arms and the legs have, which come first, by geometry.
+    pub limbs: Vec<usize>,
+    /// By geometry, whether the alpha of its picture is no hole (`model::solid_shaders`).
+    pub solid: Vec<bool>,
+    /// Whether it is under the clothes.
+    pub bare: bool,
+}
+
+/// What of the part `d` is under the clothes, `gone`, as a part of its own. `model` is the model it is from.
+fn under_clothes(d: &model::Drawable, gone: Vec<model::Geometry>, model: u64) -> (model::Drawable, Part) {
+    let name = format!("{}_bare", d.name);
+    let part = model::Drawable { geometries: gone, diffuse: d.diffuse.clone(), bump: d.bump.clone(), bones: d.bones.clone(), name: name.clone() };
+    (part, Part { name, model, skin: true, bare: true, ..Default::default() })
+}
+
+/// Whether `stores` has the texture `hash` and there is something in it: the stand-in of the kits is black but for 107 of its 262,144 pixels.
+fn picture(stores: &mut model::Stores, hash: u64) -> bool {
+    let img = stores.png(hash).and_then(|p| crate::texture::read_png(&p).ok());
+    img.is_some_and(|i| i.kind != crate::texture::Px::Rgba8 || i.px.chunks_exact(4).filter(|p| p[..3].iter().any(|&c| c > 8)).count() * 200 > i.px.len() / 4)
+}
+
+/// The base colour `base` in the colours of `tint`, as a texture that `stores` has from then on. None when there is no such texture or
+/// palette: a palette of 1.0.2.1's kits, 0xFCEF23E3, is not one of the game's, and what it is for was not found.
+fn tinted(stores: &mut model::Stores, palettes: &HashMap<u32, crate::tint::Palette>, base: u64, tint: crate::tint::Tint) -> Option<u64> {
+    let palette = palettes.get(&tint.palette)?;
+    let made = hash::name64(&format!("{base:016x} tinted {:08x} {:?}", tint.palette, tint.rows));
+    if !stores.holds(made) {
+        let img = crate::texture::read_png(&stores.png(base)?).ok()?;
+        stores.make(made, palette.tinted(&img, tint.rows)?.ok()?);
+    }
+    Some(made)
 }
 
 /// The kits file under the game folder `g`, the executable's: empty when the path given was relative.
@@ -879,7 +1020,7 @@ pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_t
     let dds_too = dds_too || only.is_some_and(|o| o.1);
     if let Some((patterns, skeleton)) = join {
         ensure!(e.is_none(), "--join takes an archive: {path} is an entry");
-        joined(ctx, &a, patterns, skeleton, out, &dict)?;
+        joined(ctx, &a, patterns, skeleton, out, &dict, &Default::default())?;
         n.glb += 1;
         return report(ctx, &n);
     }

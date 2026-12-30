@@ -29,7 +29,7 @@ pub struct Launcher {
 }
 
 /// The window's pages.
-const PAGES: [&str; 2] = ["player", "files"];
+const PAGES: [&str; 3] = ["player", "files", "clips"];
 
 /// The program of a launcher whose mods folder can be the one beside it, picked in the window.
 pub fn program(layer: Layer) -> Option<&'static str> {

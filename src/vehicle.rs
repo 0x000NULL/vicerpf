@@ -1079,5 +1079,10 @@ mod tests {
         put(&mut d, 0x340, &7u32.to_le_bytes());
         put(&mut d, 0x350, &GLASS.to_le_bytes());
         assert_eq!(crate::model::shader_names(&d, VIRT).unwrap(), [vec![7, GLASS]]);
+        // the first is of the solid render group, whose byte's high bit is something else; the second has no group
+        put(&mut d, 0x379, &[0x80, 0, 0, 1, 0xFF]);
+        assert_eq!(crate::model::solid_shaders(&d, VIRT).unwrap(), [vec![true, false]]);
+        put(&mut d, 0x379, &[3, 0, 0, 8, 0xFF]);
+        assert_eq!(crate::model::solid_shaders(&d, VIRT).unwrap(), [vec![false, false]]);
     }
 }

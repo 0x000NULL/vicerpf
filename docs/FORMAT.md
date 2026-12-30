@@ -1480,14 +1480,17 @@ Ropes are in 1,302 files, 1,555 of them. They have an array of points and links 
 +0x720 the points that are tied to a vertex of the cloth.
 
 **Kind 3, hair and fur** (20,046 files). The root has 0x140 bytes and the rest is in the physical block. The root has the bounds of the strands' roots at
-+0x30 and +0x40, up to three textures by name64 at +0x78, +0x80 and +0x88, the hashes of the bones at +0x98 and the parts at
++0x30 and +0x40, two joaats of presets at +0xC8 and +0xCC (next), how many hairs of a first and of a second kind are drawn at u32 +0xD0 and +0xD4 (the same at every level of detail), up to three textures by name64 at +0x78, +0x80 and +0x88, the hashes of the bones at +0x98 and the parts at
 +0xA8, 12 bytes each: u16 triangles, u16 strands, u24, u8 number, u32. The physical block starts with 0xC0 bytes. u16 +0x58 is how many strands (N), u16
 +0x5A how many triangles (G) and u32 +0x5C how many points a strand has (P). The rest are offsets from its start, 0 for none:
 
 | Offset at | Size | Meaning |
 |---|---|---|
 | +0x44 | N x P x 8 | the points, strand after strand from the root: half x, y, z and one not known |
-| +0x40 | G x 6 | triangles of three strands. The game fills in the hair between them, a guess |
+| +0x40 | G x 6 | triangles of three strands, with the hairs between them. Seen from outside the head or the skin their corners go round clockwise (90 to 100% of the hairs in 10 files of two peds, and half of them in the lashes) |
+| +0x48 | G x 4 | byte 0: how many hairs of the first kind are in the triangle. They add up to +0xD0 of the root in 592 of 594 files of the highest level of detail. Byte 1: how many of the second kind. They add up to +0xD4 in 227 |
+| +0x00 | N x 4 | byte 0: how many hairs of the second kind are around the strand. They add up to +0xD4 in 138 other files. In 160 neither does, but nearly |
+| +0x0C | N x 4 | how much of its hair is in the first of four materials, in the first two, in the first three and in all, 255 for the whole. It rises to 255 in all of 1,205 files |
 | +0x04 | N x 4 | a triangle that has the strand |
 | +0x08 | N x 4 | half u, v |
 | +0x10, +0x14 | N x 8 | 8 numbers of bones and 8 weights that add up to about 255 |
@@ -1498,8 +1501,26 @@ Ropes are in 1,302 files, 1,555 of them. They have an array of points and links 
 
 The vertices at +0x18 are not those of the head's drawable. They look like the numbers it had before its vertices were split for the
 texture. A mesh solved from half of the female files puts the roots of the others within 1.4 mm (median). For the male ones that failed, 12.6 mm.
-Bytes for each strand at +0x00, +0x0C, +0x24, +0x28, +0xB0, +0xB8 and +0xBC, for each point at +0x34 and +0x3C, and for each triangle at +0x48 and +0x4C
-are not known.
+Bytes for each strand at +0x24, +0x28, +0xB0, +0xB8 and +0xBC, for each point at +0x34 and +0x3C, and for each triangle at +0x4C are not known. Nor is where in
+its triangle a hair is.
+
+The databases of hair are in `packs/base/secondary_motion/material_databases` and `context_setup_databases`. +0xC8 names a preset of `hair_context_setup_presets_database.zmt`
+(wind, wet and the like: in 3,609 of 3,613 files) and +0xCC one of `hair_lod_presets_database.zmt` (3,585, and 28 have 0): at what distance hairs are left out, and `TargetThickness`, 1.5 for
+most and 0.25 to 1 for beards, brows and lashes. How thick a hair is, is in `hair_material_database.zmt`: `Thickness` is 0.00024 or 0.00025 in 187 of its 232 materials, in metres to go by the
+looks, with a curve along the hair (`Short_LowGloss`: 0.49 at the root, 0.96 from 0.07 to 0.9, 0.52 at the tip). `hair_material_presets_database.zmt` puts four of them together, and a kit's
+part can name such a preset in the tag 0x86A7E2F6. What gives a hair without that tag its materials was not found.
+
+How the game draws them is in its shaders (`final.fxdb`). `VS_HairStrandGeometry` makes a hair a flat strip that always faces the eye, `Thickness` wide in all (half of it on each side).
+The fewer of the hairs are drawn, the wider each is: their share divides the width. A hair thinner than a pixel, times a factor, is drawn that wide, with its own width over that one as
+its cover, and `PS_HairStrandVBuffer` leaves out pixels by that cover in a pattern of dots, which the picture's smoothing over time turns into a thin hair. `TargetThickness` above fits that factor; it was not followed there.
+Nothing like GTA V's picture of short hair on the scalp was found: of 428 characters with hair of the two shortest lengths, 337 have no part that draws on the head (below).
+
+The colour of hair is in the ped's kit (below). In the outfit, parts without a model have the tag 0xB28C2B3F with two values: what they colour (`hair`,
+`brows`, `lashes`, `beard`, `bodyhair`, `leghair`) and the joaat of a preset. The hair's own part, or the one it is a style of, can have the tag 0xF7B14EB8 with a
+preset too. That the outfit's goes first is a guess: the two differ in most kits that have both. The presets are the 483 of
+`packs/base/secondary_motion/material_databases/hair_color_presets_database.zmt`. Each names four colours of `hair_color_database.zmt`, one for
+each of the four materials. A colour is four colours again, `Color0` to `Color3`, and ten points of Bezier curves. Read as from the root to the tip they fit
+names like `Dark_Root_White_Tip_000`.
 
 **Kind 5, the shapes that cloth bumps into** (6,396 files, 21,206 shapes). An array of shapes at +0x28 and a map of a name to the numbers of shapes at
 +0x38. A shape has 0x90 bytes: the centre, a rotation at +0x10, up to four bones with a weight at +0x28, three sizes at +0x50, flags and kind at
@@ -3117,7 +3138,8 @@ dictionary's or a fragment's drawables without their own roots.
   solid, 73 see-through, 264 decal, 341 cut-out, and 2 of a group 6 whose use is not known). The names come from what
   those props are, not from the executable. A stock shader of group 1 was seen in game (2026-12-23): a wall shows
   through the panes of a door and a window. The high bit of +0x39 is set in 2,021 of the 3,470, and what it does is not
-  known.
+  known. Peds' shaders have it too: all 30 `ped_standard_eye` shaders in 60 ped files are solid, so the alpha of an eye's
+  picture, which marks the iris and is 0 in the white, is no hole.
 - The parameter table, as far as vicerpf reads it (from the vehicle and ped shaders, not from the
   executable): byte +1 is the number of texture entries and byte +4 the number of all entries (a shader
   with 23 texture entries and 75 others has 0x62 there, one with 7 and 59 has 0x42). The other entries
@@ -3454,8 +3476,37 @@ dictionary's or a fragment's drawables without their own roots.
   instead, which gives seven of these textures to 0x1404D3AF0: that makes one texture at run time
   (kept in a table under a hash of a 0xF00-byte description), stores its number at +0x74 of the
   record and a word of the description at +0x128 + 4 x part of the ped's texture object (0 when
-  no texture is made); 0x140293C10 sets nothing on a part whose word there is not 0. Clothes are drawn that way, in colours the game composes; the images
-  vicerpf writes are the parts' own (below).
+  no texture is made); 0x140293C10 sets nothing on a part whose word there is not 0. Clothes are drawn that way, in colours the game composes: next.
+- The colours of clothes. A part of a `.zkit` names a garment at 0xE13EBAF8 (a part that is a style of another, 0x080EEC39, has its own or that
+  one's). The garments are in `data.rpf/data/pedgarmentpresets_v2.zmt` (PSIN, root 0x8419AB01, four hash maps of type 117): 0xFD540657
+  has 13,070 garments (0x756AEF9C), 0x42FA4D39 7,993 fabrics (0x6CC4C278) and 0x951CF6E3 431 weaves (0x83021D7A). 9,319 of the 9,321 garments
+  that the kits name are there.
+  - A garment has flags (0xC897AF02), the fabric of each of eight kinds of place (0x4A1EBC36) and for each a weave (0x4BEE7340) that takes the place of the
+    fabric's own (0x03E52760) when it is not 0. All three have lists of values: floats 0x1652FCE8, colours 0xFC24D9C5 (0xAABBGGRR), numbers
+    0x9F6B5B03 and textures 0x0F208402. A value has what it is (0xACEC22BE, a joaat), itself (0xF4E53011), which of several it is (0x3DBCF2F4) and for which kind
+    of place (0xAADEB53E), 255 being all. The weave's are read first, then the fabric's, then the garment's, and the last one counts.
+  - The function 0x1417CBB00, which 0x1404D3AF0 comes to, fills the 0xF00-byte description. Values that come in pairs are for new clothes and worn ones,
+    and two bytes of the component (+0x24 and +0x25) say how far between. The fabric's colour is 0xF574261B: 0 and 1 (new, worn), and 2 and 3
+    where it is faded. Up to four patterns have a texture 0xD2B598E5, a weight 0x568FD269 (1), bit 2 of 0x2E48AAF6 for inside out, a scale 0x5BB20A63 (two
+    each), an offset 0xB3643800 (two each), a turn 0x3C72FD1C, and a colour 0x587B7F6D (0 to 3, and 4 to 7 where it is faded). A weave has a texture 0xC380E141, a normal
+    map 0x1B689BA7, a scale 0x01AE45D3, an offset 0x9DFE6ABF and a turn 0x8BBCE09B.
+  - A colour becomes three, as light: one of a tenth of its value (hue, saturation, value), itself, and one of 0.55 of its saturation and 0.55 of its value + 0.45.
+  - The pixel shader is `PS_DeferredPedTexturedNC`. The kind of a place is min(7, floor(63 x red)) of the texture 0x8ADB8480. Weave and patterns are laid by the second UV set
+    (scale, offset, then turn about 0.5, 0.5), the clothes' own textures by the first. With s the green of the weave's texture and G(c, s) the colour s of the way through c's
+    three, the colour is lerp(s, G(fabric, s), its alpha), and then for each pattern lerp(that, G(pattern, s), its texture's red x weight x its alpha). It is made twice, the second
+    time with the colours of faded places, and the two are mixed by the SpecularTex's red x 0x8DFFD2CD.
+  - Then, by 0x58645355, folds: with g the SpecularTex's green, t = (2 min(g, 1 - g))^0xFB7F02D8 / 2, or 1 less that where g is over 0.5, as light, and p = 0x8D9C4984 (0.5) as light, a
+    channel c becomes c t / p under p and 1 - (1 - t)(1 - c) / (1 - p) over it. Last, by the square of 0x2830B00C, 2 (the SpecularTex's blue - 0x7D578005 (0.5)) is added.
+  - Checked: of 139 garments whose part has a plain colour name among its tags (0x38E3E488: `white`, `black`, `blue`), the fabric of the first kind of place has that colour in 106. For garments picked
+    at random it is 28. A man's T-shirt tagged `white` comes out white, where its set's `_ab` is orange.
+  - Seams, hems and folds are in the clothes' BumpTex, and as lines in the SpecularTex's green (above). The weave's normal map 0x1B689BA7 goes on top, repeated 100 to 500 times across,
+    with a strength, a turn and a scale of its own. vicerpf leaves it out.
+  - A garment with bit 0 of its flags (956) has a printed picture 0xF4F6BFCC (on the first kind of place in 902) in place of the first pattern's texture, laid as that pattern is. Its
+    colours 0xDC2F61DA are three, and three more where it is faded (76 garments have only the first three), each made into its own three as above. With s the weave's shade and
+    r, g, b, a the picture: when the first colour's alpha is over 0, t = 2 s g where s is under 0.5, else 1 - 2 (1 - s)(1 - g), and the print is lerp(picture, G(first, t), its alpha),
+    then lerp(that, G(second, t), its alpha x r), then lerp(that, G(third, t), its alpha x b). Else it is the same 2 s g or 1 - 2 (1 - s)(1 - g) for each channel of the picture. It goes on
+    the fabric by 0x568FD269 x a. That the second three are the faded ones is read from the numbers, not from the code. vicerpf draws these garments without their print.
+  - Not worked out: how worn a ped's clothes are (vicerpf takes them as new), which way a pattern turns, what the three colours at 0x1C85BDF6 are for, dirt and wet.
 - Where the data names a part's textures:
   - The kits: `packs/base/data/character_kits_streamed.zmt` (PSIN) and the 2,715 resources of
     `character_kits_streamed.rpf` (PSO resources with their schemas inside: `0DRP` at +0x10, +0x20 the
@@ -3467,7 +3518,26 @@ dictionary's or a fragment's drawables without their own roots.
     texture catalogues' map 0x3F87D01A (4,961 of 7,229 non-zero ones), +0x20 a map of role (joaat)
     to a structure of more textures. The .zmt holds 17,741 of them, 7,227 with a part, 2,171
     different parts; a part has several when it comes in several colours (a hand in five skin
-    tones). Of 2,756 different (part, base colour, normal map) of parts of the ped archives, the base
+    tones). A part that is a style of another (0x080EEC39) has that one's drawable, and can have a base colour of its own beside a
+    drawable of 0: the skin of a head, a body or feet in most cases (50,864 parts, in 2,432 of the 2,715 kits). The three of a person have to come from the same place, or
+    the neck shows a seam. The normal map goes the same way: `head_mr1_base_000_m_full` and `head_fr1_base_000_m_full` name one and the same in their
+    shaders, and each face has its own in the kit. 0xD7C38241, which the game sets with the base colour (above), is the joaat of `bumpTexture`, the only normal
+    map the `ped_standard` shaders have, so the kit's takes the place of the shader's. A part can also draw on another one: its tag 0xD9F1087B is the joaat 0xACEC22BE of one of the 7,509 presets of
+    `data.rpf/data/decoration_presets.zmt`, whose 0xB53667BE is the category of the part it is for (tattoos, makeup, prints of clothes). vicerpf leaves these out. In a .zkit, a part (0xF795E8BA) has besides a hash at 0x5ECF9331 (0 for none) and three numbers at
+    0xC4D75D79, 0xF4FB3DEC and 0xAB5D2A85 (255 for none), and an outfit names the parts that go together: a cow has
+    twelve outfits. The hash is the joaat of a palette's name: a texture of 64 x 256 in `textures/graphics.rpf/graphics.ztd` of
+    textures.rpf (`animal_tint_vibrant_1` and the like). The numbers are three of its rows. The base colour of such a part is a mask: its green is the
+    place along the rows, and the colour is lerp(lerp(row 1, row 2, red), row 3, blue), with the mask's values as they are stored and the colours as light. The pixel shader `PS_TintBlend` of the
+    effect `texblend` does that. That the numbers are rows from the top, and that a palette is read as sRGB, was not traced. With it the red
+    snapper comes out red, the yellowtail snapper yellow and the bluestriped grunt with blue stripes. 21 of 258 animals wear such a part in their first
+    outfit. The palette 0xFCEF23E3 is not in that file. A part's
+    structure 0x147FDAB5 also has textures by role at 0xB70A22C1 (role at 0x6098A50E, texture at 0x7DEBA6F8). The one of
+    role 0x1A271DE4, 256 x 256 on 572 pieces of clothing in a quarter of the kits, is the skin that the piece covers, laid out
+    by the third UV set of the ped's skin: green is 0 where the torso and the arms are covered (`hand_fr1_000_nude_cull`, category
+    0x3817131D at 0xB53667BE) and blue where the legs are (`feet_fr1_000_nude_cull`, 0x44925BFD). Three tops with long sleeves
+    cover all of the arm from 0.2 to 0.4 from the middle and at most 5% of what is past 0.5, the hand; long jeans cover the legs
+    to 0.97 below the origin, which is at the hips, and short ones to 0.24. The roles 0x1D543995 and 0x46E1A048 are like it and were not
+    told apart. Of 2,756 different (part, base colour, normal map) of parts of the ped archives, the base
     colour is in 1,309 the same black 512 x 512 stand-in (the clothes', whose shaders have no
     DiffuseTex), in 106 the part's set's `_ab` (next), 768 another store texture, and 551 in no
     store; the normal map is the set's `_muv_nm` in 1,160 and `_nm` in 412. Where a part's own
@@ -3521,13 +3591,14 @@ dictionary's or a fragment's drawables without their own roots.
   `_muv_id` or `_muv_nm`. Both are stand-ins: which of a part's skin
   tones a ped has is picked at run time and was not found (the first stands in, so a ped's head,
   hands and feet can differ: a female hand is listed in four tones, the feet in three), and the
-  clothes' `_ab` is not drawn by the game (above). A part converted by itself is unchanged.
+  clothes' `_ab` is not drawn by the game (above). A part converted by itself is unchanged. The ped of the window's Animations page has a kit, so its clothes get their
+  garments' colours (src/garment.rs).
 - The game's axes are Z up; glTF's are Y up.
 
 Not read by vicerpf: tangents, colours, the lower levels of detail. A ped's part is joined to the
-ped's skeleton only when `convert` is told the fragment that holds it. The textures the game makes for
-a ped at run time (0x1404D3AF0) are not made: a part gets the base colour of its kit or set, not the
-composed one; of its other maps only the normal map is written.
+ped's skeleton only when `convert` is told the fragment that holds it. The textures the game makes for a ped at run time (0x1404D3AF0) are made only for the ped of
+the window's Animations page: a part joined with `convert` gets the base colour of its kit or set, not the composed one, since nothing says which garment it is;
+of its other maps only the normal map is written.
 
 Checked against:
 - the drawable: its base constructor 0x14054BF10 (under the root constructor 0x1452FC3F0). It tests the
@@ -3793,6 +3864,13 @@ clip_male_generic.rpf). Offsets are in the decoded entry; pointers are 0x5000000
   (sequence k starts at frame k times it; neighbours share a frame), f32 duration at +0x18 (frames - 1 over
   the rate), its name at +0x20 (`pack:/biped_q5_finger_q3@biped@0@30_0.anim`), the sequence pointers at +0x40
   (u16 count at +0x48, repeated at +0x4A) and the tracks at +0x50 (count at +0x58, repeated at +0x5A).
+- The part of an animation's name between its first two `@` says whose it is: `biped`, `female`, `male_bb`,
+  `female_bb`, `player`, `kid` or `infant` for a person. For an animal it is the name of the fragment in
+  metaped_fragments.rpf that is its skeleton, and of its kit (`crm_dog_carolina_m_00`); three of those in anim.rpf
+  have no kit (`crc_lobster_spinycaribbean_m_00`, `crm_dog_dachshund_m_00`, `crm_horse_m_00`). Six in anim.rpf are
+  shorter: `horse` (its fragment is `crm_horse_generic_m_00`), `iguana` (`crr_iguana_green_m_00`),
+  `crb_duck_mottled` and `crm_skunk_spottedeastern` (with `_m_00` after it), `crb_gallinule_purpleamerican_m`
+  and `crm_dolphin_shortbeakedcommon_m` (with `_00`). A prop's can be a name alone (`ib_book_small_paperback`).
 - A track is 12 bytes: u32 bone (joaat of the lowercase bone name: SKEL_L_Calf is joaat("skel_l_calf"), 0 for
   a track of the whole ped), u32 kind (joaat of a lowercase name: `bonerotation` 0x98E1750C, `bonetranslation`
   0xF791A95F, `bonescale` 0x7AAA9F60, `genericcontrol` 0x2DEEFADD, `generictranslation` 0xF5C3A5B6,
