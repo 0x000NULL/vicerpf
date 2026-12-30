@@ -388,22 +388,33 @@ pub fn is_stand_in_box(d: &Drawable) -> bool {
 /// u32 a shader starts with): what tells a glass shader from a paint shader. A drawable without a
 /// shader group has the first one's, as its materials do.
 pub fn shader_names(d: &[u8], virt: usize) -> Result<Vec<Vec<u32>>> {
+    each_shader(d, virt, |r, s| r.u32(s).unwrap_or(0))
+}
+
+/// Per drawable of a decoded entry, as in `shader_names`, whether each of its shaders is of the solid render group
+/// (docs/FORMAT.md, "Models"): the alpha of its picture is then no hole. An eye's marks its iris and is 0 in the white.
+pub(crate) fn solid_shaders(d: &[u8], virt: usize) -> Result<Vec<Vec<bool>>> {
+    each_shader(d, virt, |r, s| r.d.get(s + 0x39..s + 0x3E).is_some_and(|b| b[0] & 0x7F == 0 && b[3..] == [1, 0xFF]))
+}
+
+/// Per drawable of a decoded entry, in the order of `drawables`, what `of` says of each of its shaders, by where it starts.
+fn each_shader<T: Clone + Default>(d: &[u8], virt: usize, of: impl Fn(&R, usize) -> T) -> Result<Vec<Vec<T>>> {
     ensure!(virt <= d.len(), "virtual block past the end");
     let r = R { d, virt };
-    let mut out: Vec<Vec<u32>> = Vec::new();
+    let mut out: Vec<Vec<T>> = Vec::new();
     for o in (0..virt.saturating_sub(0x60)).step_by(16) {
         if r.nearest(o)?.is_none() {
             continue;
         }
-        let names = match r.v(o + 0x10) {
+        let shaders = match r.v(o + 0x10) {
             Some(sg) => match r.v(sg + 0x10) {
-                Some(a) => (0..r.u16(sg + 0x18)? as usize).map(|i| r.v(a + 8 * i).and_then(|s| r.u32(s).ok()).unwrap_or(0)).collect(),
+                Some(a) => (0..r.u16(sg + 0x18)? as usize).map(|i| r.v(a + 8 * i).map(|s| of(&r, s)).unwrap_or_default()).collect(),
                 None => Vec::new(),
             },
             None if r.u64(o + 0x10)? == 0 => out.first().cloned().unwrap_or_default(),
             None => continue,
         };
-        out.push(names);
+        out.push(shaders);
     }
     Ok(out)
 }
@@ -427,6 +438,34 @@ fn shaders(r: &R, sg: usize, param: u32) -> Result<Vec<Option<u64>>> {
             })
         })();
         out.push(found);
+    }
+    Ok(out)
+}
+
+/// For each drawable of `drawables`, in its order, the textures its shaders have for each of `params`. None for one without.
+pub(crate) fn shader_textures<const N: usize>(d: &[u8], virt: usize, params: [u32; N]) -> Result<Vec<Vec<[Option<u64>; N]>>> {
+    ensure!(virt <= d.len(), "virtual block past the end");
+    let r = R { d, virt };
+    let mut out: Vec<Vec<[Option<u64>; N]>> = Vec::new();
+    for o in (0..virt.saturating_sub(0x60)).step_by(16) {
+        if r.nearest(o)?.is_none() {
+            continue;
+        }
+        let Some(sg) = r.v(o + 0x10) else {
+            // one that shares the first's shaders
+            if r.u64(o + 0x10)? == 0 {
+                out.push(out.first().cloned().unwrap_or_default());
+            }
+            continue;
+        };
+        let mut each = Vec::new();
+        for (k, p) in params.into_iter().enumerate() {
+            for (i, h) in shaders(&r, sg, p)?.into_iter().enumerate() {
+                each.resize(each.len().max(i + 1), [None; N]);
+                each[i][k] = h.filter(|&h| h != NO_TEXTURE);
+            }
+        }
+        out.push(each);
     }
     Ok(out)
 }
@@ -824,6 +863,60 @@ fn names(data: &[u8], hash: u64) -> bool {
     data.chunks_exact(8).any(|c| c == hash.to_le_bytes())
 }
 
+/// Takes the triangles out of a ped's skin `g` that its clothes hide: those with all three corners where `channel` of one of the
+/// clothes' `masks` is below half. The masks are laid out by the skin's third UV set. Returns the indices of what it took out.
+pub fn hide(g: &mut Geometry, masks: &[crate::texture::Image], channel: usize) -> Vec<u32> {
+    let Some(Some(uvs)) = g.more_uvs.get(1) else { return Vec::new() };
+    let masks: Vec<_> = masks.iter().filter(|m| m.kind == crate::texture::Px::Rgba8).collect();
+    let under: Vec<bool> = uvs.iter().map(|uv| masks.iter().any(|m| {
+        let at = |x: f32, n: u32| ((x.rem_euclid(1.0) * n as f32) as usize).min(n as usize - 1);
+        m.px[4 * (at(uv[1], m.height) * m.width as usize + at(uv[0], m.width)) + channel] < 128
+    })).collect();
+    take_out(g, |t| t.iter().all(|&i| under[i as usize]))
+}
+
+/// Takes the triangles out of `g` that `out` says, and returns their indices.
+pub(crate) fn take_out(g: &mut Geometry, out: impl Fn(&[u32]) -> bool) -> Vec<u32> {
+    let (gone, left): (Vec<&[u32]>, Vec<&[u32]>) = g.indices.chunks_exact(3).partition(|t| out(t));
+    let (gone, left) = (gone.concat(), left.concat());
+    g.indices = left;
+    gone
+}
+
+/// Which of a ped's `bones` are of its arms and legs: the ones under its upper arms and its thighs. The hips, the buttocks and the
+/// armpits hang on the pelvis and the spine.
+pub(crate) fn limbs(bones: &[Bone]) -> Vec<bool> {
+    let tops = ["skel_l_upperarm", "skel_r_upperarm", "skel_l_thigh", "skel_r_thigh"].map(vicerpf_core::hash::joaat);
+    (0..bones.len()).map(|i| std::iter::successors(Some(i), |&i| bones[i].parent).any(|i| tops.contains(&bones[i].hash))).collect()
+}
+
+/// Puts the triangles of `g` first that have all three corners on `limbs`, by the bone each follows most. Returns how many indices they have.
+pub(crate) fn limbs_first(g: &mut Geometry, limbs: &[bool]) -> usize {
+    let on: Vec<bool> = g.joints.iter().zip(&g.weights).map(|(j, w)| (0..8).max_by_key(|&k| w[k]).is_some_and(|k| limbs.get(j[k] as usize) == Some(&true))).collect();
+    let mut first = take_out(g, |t| t.iter().all(|&i| on.get(i as usize) == Some(&true)));
+    let n = first.len();
+    first.append(&mut g.indices);
+    g.indices = first;
+    n
+}
+
+/// Takes the vertices out of `g` that no triangle has. The others keep their order.
+pub(crate) fn compact(g: &mut Geometry) {
+    let mut used = vec![false; g.positions.len()];
+    g.indices.iter().for_each(|&i| used[i as usize] = true);
+    fn keep<T>(v: &mut Vec<T>, used: &[bool]) {
+        let mut u = used.iter();
+        v.retain(|_| u.next() != Some(&false));
+    }
+    keep(&mut g.positions, &used);
+    keep(&mut g.normals, &used);
+    keep(&mut g.joints, &used);
+    keep(&mut g.weights, &used);
+    g.uvs.iter_mut().chain(g.more_uvs.iter_mut().flatten()).for_each(|v| keep(v, &used));
+    let to: Vec<u32> = used.iter().scan(0, |n, &u| { *n += u as u32; Some(*n - u as u32) }).collect();
+    g.indices.iter_mut().for_each(|i| *i = to[*i as usize]);
+}
+
 /// The package's texture stores, by texture hash. Only a store's tables are read (src/ttpf.rs, which
 /// `convert` of a store uses too), and then the chunks a wanted texture covers.
 pub struct Stores {
@@ -902,9 +995,14 @@ impl Stores {
         got
     }
 
-    /// Whether a store holds the texture `hash`, under its own hash or through a duplicates table.
+    /// Whether a store holds the texture `hash`, under its own hash or through a duplicates table, or `make` gave it.
     pub fn holds(&self, hash: u64) -> bool {
-        self.index.contains_key(&self.stored(hash))
+        self.index.contains_key(&self.stored(hash)) || self.png.get(&hash).is_some_and(|p| p.is_some())
+    }
+
+    /// Adds a texture that is in no store, as PNG.
+    pub(crate) fn make(&mut self, hash: u64, png: Vec<u8>) {
+        self.png.insert(hash, Some(png));
     }
 
     /// The hash the stores hold the texture `hash` under: its own, else the one a duplicates table names.
@@ -936,12 +1034,7 @@ fn for_gltf(png: &[u8], turn: bool) -> Option<Vec<u8>> {
             p[2] = (((1.0 - x * x - y * y).max(0.0).sqrt() + 1.0) * 127.5).round() as u8;
         }
     }
-    let mut out = Vec::new();
-    let mut enc = png::Encoder::new(&mut out, img.width, img.height);
-    enc.set_color(png::ColorType::Rgba);
-    enc.set_depth(png::BitDepth::Eight);
-    enc.write_header().ok()?.write_image_data(&img.px).ok()?;
-    Some(out)
+    crate::tint::png(img.width, img.height, &img.px).ok()
 }
 
 /// glTF binary of the drawables: a node and mesh per drawable, a primitive per geometry, a material
@@ -1159,6 +1252,49 @@ fn glb_of(name: &str, ds: &[Drawable], tex: &mut dyn FnMut(u64) -> Option<Vec<u8
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// The arms and the legs come first, by the bone each corner follows most, and what is left of them alone has no other vertices.
+    #[test]
+    fn arms_and_legs_are_told_from_the_body() {
+        let bone = |name: &str, parent| Bone { name: name.into(), hash: vicerpf_core::hash::joaat(name), parent, on: 0, translation: [0.0; 3], rotation: [0.0, 0.0, 0.0, 1.0], scale: [1.0; 3], inverse_bind: [0.0; 16] };
+        // a part's own bones can come before the ones they hang on
+        let bones = [bone("SKEL_Pelvis", None), bone("BM_L_Butt", Some(0)), bone("BM_L_Calf", Some(3)), bone("SKEL_L_Calf", Some(4)), bone("SKEL_L_Thigh", Some(0))];
+        let on = limbs(&bones);
+        assert_eq!(on, [false, false, true, true, true]);
+        // three triangles: on the buttock, on the calf, and on both
+        let (butt, calf) = ([1, 2, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 2, 0, 0, 0]);
+        let mut g = Geometry {
+            positions: (0..7).map(|i| [i as f32, 0.0, 0.0]).collect(), uvs: Some((0..7).map(|i| [i as f32, 1.0]).collect()), more_uvs: vec![None], normals: Vec::new(), indices: vec![0, 1, 2, 3, 4, 5, 2, 3, 6], shader: 0,
+            joints: vec![butt, butt, butt, calf, calf, calf, calf], weights: vec![[200, 55, 0, 0, 0, 0, 0, 0], [200, 55, 0, 0, 0, 0, 0, 0], [200, 55, 0, 0, 0, 0, 0, 0], [55, 0, 0, 0, 200, 0, 0, 0], [0, 0, 0, 0, 255, 0, 0, 0], [0, 0, 0, 0, 255, 0, 0, 0], [0, 0, 0, 0, 255, 0, 0, 0]],
+        };
+        assert_eq!((limbs_first(&mut g, &on), &g.indices[..]), (3, &[3, 4, 5, 0, 1, 2, 2, 3, 6][..]));
+        g.indices.truncate(3);
+        compact(&mut g);
+        assert_eq!((&g.indices[..], g.positions[0], g.positions.len(), g.uvs.unwrap()[2], g.joints, g.weights.len(), g.normals.len()), (&[0, 1, 2][..], [3.0, 0.0, 0.0], 3, [5.0, 1.0], vec![calf; 3], 3, 0));
+    }
+
+    /// Of a ped's skin, a triangle goes when a mask is black in the skin's channel under all three of its corners.
+    #[test]
+    fn clothes_hide_the_skin_under_them() {
+        use crate::texture::{Image, Px};
+        // two by two: green is black at the top left, blue on the whole left side
+        let mask = Image { width: 2, height: 2, kind: Px::Rgba8, px: [[255, 0, 0, 255], [255; 4], [255, 255, 0, 255], [255; 4]].concat() };
+        // corners 0 to 2 are at the top left (one of them a whole turn away), 3 at the bottom left and 4 at the right
+        let uvs = vec![[0.1, 0.1], [0.4, 0.4], [1.2, -0.9], [0.2, 0.8], [0.9, 0.1]];
+        let skin = |third: Option<Vec<[f32; 2]>>| Geometry { positions: vec![[0.0; 3]; 5], uvs: None, more_uvs: vec![None, third], normals: Vec::new(), indices: vec![0, 1, 2, 0, 1, 3, 2, 3, 4], shader: 0, joints: Vec::new(), weights: Vec::new() };
+        let left = |channel, masks: &[Image], third| {
+            let mut g = skin(third);
+            hide(&mut g, masks, channel);
+            g.indices
+        };
+        let one = std::slice::from_ref(&mask);
+        assert_eq!(left(1, one, Some(uvs.clone())), [0, 1, 3, 2, 3, 4]);
+        assert_eq!(left(2, one, Some(uvs.clone())), [2, 3, 4]);
+        // white hides nothing, nor does a mask on skin without its layout
+        assert_eq!(left(0, one, Some(uvs.clone())).len(), 9);
+        assert_eq!(left(1, one, None).len(), 9);
+        assert_eq!(left(1, &[], Some(uvs)).len(), 9);
+    }
 
     /// A model built by hand, one triangle whose shader names the texture `tex` as its diffuse map, and its virtual
     /// block's size. The physical block is `phys` bytes, with the vertices (36 bytes) at `at` and the meshlet (40)

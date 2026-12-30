@@ -426,7 +426,7 @@ mod tests {
         use crate::clip::tests::{body_and_fingers, one_clip, slower, three_bones};
         let (s, parts) = body_and_fingers();
         let d = one_clip(s, &parts);
-        let glb = crate::clip::add_to_glb(&three_bones(), &crate::clip::animations(&d).unwrap(), "walk", Some(s)).unwrap().0;
+        let glb = crate::clip::add_to_glb(&three_bones(), &crate::clip::animations(&d).unwrap(), "walk", Some(s), false).unwrap().0;
         let p = std::env::temp_dir().join(format!("vicerpf-length-{}.glb", std::process::id()));
         std::fs::write(&p, slower(&glb, 2.0)).unwrap();
         let made = |d: &[u8], name: &str| {

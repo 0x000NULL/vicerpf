@@ -103,6 +103,33 @@ pub fn animations(d: &[u8]) -> Result<Vec<Animation>> {
     }).collect()
 }
 
+/// How many animations a decoded clip has, how many values they hold and how long the longest is in seconds, from
+/// their heads alone: no value is decoded.
+pub fn measure(d: &[u8]) -> Result<(usize, usize, f32)> {
+    heads(d)?.into_iter().try_fold((0, 0usize, 0f32), |(n, size, long), (x, _)| {
+        let values = u16_at(d, x + 0x14)? as usize * u16_at(d, x + 0x58)? as usize * 4;
+        Ok((n + 1, size + values, long.max(f32_at(d, x + 0x18)?)))
+    })
+}
+
+/// The name of each animation of a decoded clip and the bones it turns, from their heads alone.
+pub fn turns(d: &[u8]) -> Result<Vec<(String, std::collections::HashSet<u32>)>> {
+    let mut out = Vec::new();
+    for (x, _) in heads(d)? {
+        let name = d.get(ptr(d, x + 0x20).context("an animation without a name")?..).context("an animation's name past the end")?;
+        let name = name.split(|b| *b == 0).next().unwrap_or_default();
+        let mut of = std::collections::HashSet::new();
+        let at = ptr(d, x + 0x50).context("no tracks")?;
+        for t in (0..u16_at(d, x + 0x58)? as usize).map(|i| at + 12 * i) {
+            if u32_at(d, t + 4)? == ROTATION {
+                of.insert(u32_at(d, t)?);
+            }
+        }
+        out.push((String::from_utf8_lossy(name).into_owned(), of));
+    }
+    Ok(out)
+}
+
 /// Adds the values of `a` to `size`, which has to stay under `MOST`.
 pub(crate) fn add(size: &mut usize, a: &Animation) -> Result<()> {
     *size += a.frames * a.tracks.len() * 4;
@@ -843,11 +870,11 @@ pub(crate) fn cut_name(n: &str, want: &str) -> bool {
 
 /// `glb` (a model with named bone nodes, as `convert` writes it) with `anims` added as a glTF animation named
 /// `name`, and more (`2#name`) when they move one bone more than once (`takes`): each bone rotation and
-/// translation track of a bone the model has (but the root's and the mover's), the game's axes (z up) turned to
+/// translation track of a bone the model has (but the mover's, and the root's unless `hips`), the game's axes (z up) turned to
 /// glTF's (y up) as `convert` turns the bones, each quaternion kept in the hemisphere of the frame before it.
 /// `own` is the seconds of a `.zcd` with one clip (`length`): all its parts then end with it. Returns the new file and how
 /// many channels went in.
-pub fn add_to_glb(glb: &[u8], anims: &[Animation], name: &str, own: Option<f32>) -> Result<(Vec<u8>, usize)> {
+pub fn add_to_glb(glb: &[u8], anims: &[Animation], name: &str, own: Option<f32>, hips: bool) -> Result<(Vec<u8>, usize)> {
     let (mut j, mut bin) = split_glb(glb)?;
     let nodes: std::collections::HashMap<u32, usize> = j["nodes"].as_array().into_iter().flatten().enumerate().filter_map(|(i, n)| Some((vicerpf_core::hash::joaat(&n["name"].as_str()?.to_ascii_lowercase()), i))).collect();
     let takes = takes(anims)?;
@@ -882,9 +909,9 @@ pub fn add_to_glb(glb: &[u8], anims: &[Animation], name: &str, own: Option<f32>)
         let times: Vec<f32> = (0..a.frames).map(|f| due.time(f) as f32).collect();
         let mut input = None;
         for (i, &(bone, kind, fmt)) in a.tracks.iter().enumerate() {
-            // the root and the mover carry the clip's facing and root motion, not the body's pose: applied to a
-            // model's skeleton they turn it 180 degrees from its parts, so the model animates in place
-            if [vicerpf_core::hash::joaat("skel_root"), vicerpf_core::hash::joaat("oh_mover")].contains(&bone) {
+            // the mover is not the body's pose: in nearly every clip it is half a turn, which turns a model's skeleton
+            // from its parts. The root is the hips: how they sway, sink and lean from where the ped is
+            if bone == vicerpf_core::hash::joaat("oh_mover") || bone == vicerpf_core::hash::joaat("skel_root") && !hips {
                 continue;
             }
             let Some(&node) = nodes.get(&bone) else { continue };
@@ -1183,7 +1210,7 @@ pub fn add_to_written(ctx: &crate::Ctx, entry: &str) -> Result<()> {
     let models = std::mem::take(&mut *ctx.models.lock().unwrap());
     ensure!(!models.is_empty(), "no model was written to add {name} to (one that is there is written again with --overwrite)");
     for p in models {
-        let (glb, channels) = add_to_glb(&std::fs::read(&p)?, &anims, &name, own).with_context(|| p.display().to_string())?;
+        let (glb, channels) = add_to_glb(&std::fs::read(&p)?, &anims, &name, own, false).with_context(|| p.display().to_string())?;
         crate::put_new(&p, &glb, true)?;
         println!("{}: animation {name}, {channels} channels ({} parts, {:.2} s)", p.display(), anims.len(), own.unwrap_or_else(|| anims.iter().map(|a| a.duration).fold(0.0, f32::max)));
     }
@@ -1550,7 +1577,7 @@ pub(crate) mod tests {
         glb.extend(b"JSON");
         glb.extend(json);
         let plain = glb;
-        let (glb, n) = add_to_glb(&plain, &[anim()], "walk", None).unwrap();
+        let (glb, n) = add_to_glb(&plain, &[anim()], "walk", None, false).unwrap();
         assert_eq!(n, 2);
         let mut back = [anim()];
         back[0].slots.iter_mut().for_each(|r| r[..7].fill(0.5));
@@ -1569,7 +1596,7 @@ pub(crate) mod tests {
             o
         };
         let long = "walk".repeat(20);
-        let (two, n) = add_to_glb(&plain, &[anim(), other()], &long, None).unwrap();
+        let (two, n) = add_to_glb(&plain, &[anim(), other()], &long, None, false).unwrap();
         assert_eq!(n, 3);
         let names = |g: &[u8]| -> Vec<String> {
             let jl = u32::from_le_bytes(g[12..16].try_into().unwrap()) as usize;
@@ -1607,7 +1634,7 @@ pub(crate) mod tests {
         // one bone twice in one animation has no way to say which
         let mut twice = anim();
         twice.tracks[1] = twice.tracks[0];
-        assert!(add_to_glb(&plain, &[twice], "walk", None).is_err());
+        assert!(add_to_glb(&plain, &[twice], "walk", None, false).is_err());
 
         // the glTF part changed: a second animation of one name, one channel twice, keys that hold until the next one
         let with = |g: &[u8], f: &dyn Fn(&mut Value)| {
@@ -1637,13 +1664,40 @@ pub(crate) mod tests {
             let mut a = anim();
             a.slots = a.slots.into_iter().step_by(2).collect();
             a.frames = 3;
-            let (g, _) = add_to_glb(&plain, &[a], "walk", None).unwrap();
+            let (g, _) = add_to_glb(&plain, &[a], "walk", None, false).unwrap();
             let g = with(&g, &|j| if step { j["animations"][0]["samplers"].as_array_mut().unwrap().iter_mut().for_each(|s| s["interpolation"] = json!("STEP")) });
             let mut back = [anim()];
             from_glb(&g, &mut back, "walk", None).unwrap();
             back[0].slots.iter().map(|r| r[4].round() as i32).collect::<Vec<_>>()
         };
         assert_eq!((half(false), half(true)), (vec![1, 2, 3, 4, 5], vec![1, 1, 3, 3, 5]));
+    }
+
+    /// The root moves a model's hips only when asked for, and the mover never does. The hips read back as any bone does.
+    #[test]
+    fn the_hips_move_when_asked_for() {
+        let h = vicerpf_core::hash::joaat;
+        let anim = || Animation {
+            frames: 2,
+            duration: 1.0,
+            tracks: vec![(h("skel_root"), ROTATION, 0), (h("skel_root"), TRANSLATION, 2), (h("oh_mover"), ROTATION, 0), (h("skel_l_calf"), ROTATION, 0)],
+            slots: vec![vec![0.0, 0.0, 0.6, 0.8, 0.1, 0.2, -0.3, f32::NAN, 0.0, 0.0, 1.0, 0.0, 0.6, 0.0, 0.0, 0.8]; 2],
+        };
+        let model = whole_glb(json!({ "asset": { "version": "2.0" }, "nodes": [{ "name": "OH_Mover" }, { "name": "SKEL_ROOT" }, { "name": "SKEL_L_Calf" }] }), Vec::new()).unwrap();
+        let moved = |hips| {
+            let (g, n) = add_to_glb(&model, &[anim()], "walk", None, hips).unwrap();
+            let j = split_glb(&g).unwrap().0;
+            let to: Vec<String> = j["animations"][0]["channels"].as_array().unwrap().iter().map(|c| format!("{} {}", c["target"]["node"], c["target"]["path"].as_str().unwrap())).collect();
+            assert_eq!(n, to.len());
+            (g, to)
+        };
+        assert_eq!(moved(false).1, ["2 rotation"]);
+        let (g, to) = moved(true);
+        assert_eq!(to, ["1 rotation", "1 translation", "2 rotation"]);
+        let mut back = [anim()];
+        back[0].slots.iter_mut().for_each(|r| r[..7].fill(0.5));
+        assert_eq!(from_glb(&g, &mut back, "walk", None).unwrap().0, 3);
+        assert!(back[0].slots[1][..7].iter().zip([0.0, 0.0, 0.6, 0.8, 0.1, 0.2, -0.3]).all(|(a, b)| (a - b).abs() < 1e-5));
     }
 
     /// With VICERPF_GAME_DIR: the female walk's values put back unchanged give the clip's own bytes; with one
@@ -1885,10 +1939,10 @@ pub(crate) mod tests {
         assert_eq!(length(&d).unwrap(), Ok(s));
         assert_eq!(rules(&d), 2);
         let stock = animations(&d).unwrap();
-        let (glb, _) = add_to_glb(&three_bones(), &stock, "walk", Some(s)).unwrap();
+        let (glb, _) = add_to_glb(&three_bones(), &stock, "walk", Some(s), false).unwrap();
         // both parts end with the clip in the glTF, and one that vicerpf up to 0.18.0 wrote, where the fingers end later, is
         // no other length
-        let old = add_to_glb(&three_bones(), &stock, "walk", None).unwrap().0;
+        let old = add_to_glb(&three_bones(), &stock, "walk", None, false).unwrap().0;
         for (g, end) in [(&glb, s), (&old, 1.4)] {
             let (j, bin) = split_glb(g).unwrap();
             let inputs: Vec<&Value> = j["accessors"].as_array().unwrap().iter().filter(|a| a["type"] == "SCALAR").collect();
@@ -1992,7 +2046,7 @@ pub(crate) mod tests {
             let first = a.slots[3].clone();
             a.slots.fill(first);
         }
-        let g = slower(&add_to_glb(&three_bones(), &pose, "walk", Some(s)).unwrap().0, 0.1);
+        let g = slower(&add_to_glb(&three_bones(), &pose, "walk", Some(s), false).unwrap().0, 0.1);
         let mut anims = animations(&d).unwrap();
         assert_eq!(from_glb(&g, &mut anims, "walk", Some(s)).unwrap().2, None);
         near(&anims[0].slots[40], &stock[0].slots[3], &stock[0].tracks[..2], "held");
@@ -2028,8 +2082,8 @@ pub(crate) mod tests {
             let got = from_glb(g, &mut anims, "walk", Some(s)).unwrap();
             (got.2, got.3, anims)
         };
-        let new = add_to_glb(&three_bones(), &parts, "walk", Some(s)).unwrap().0;
-        let old = add_to_glb(&three_bones(), &parts, "walk", None).unwrap().0;
+        let new = add_to_glb(&three_bones(), &parts, "walk", Some(s), false).unwrap().0;
+        let old = add_to_glb(&three_bones(), &parts, "walk", None, false).unwrap().0;
         for g in [&new, &old] {
             let (l, notes, anims) = read(g);
             assert_eq!((l, notes), (None, vec![]));
@@ -2042,7 +2096,7 @@ pub(crate) mod tests {
         let last = parts[0].slots[40].clone();
         let baked = Animation { frames: 61, duration: 2.0, tracks: parts[0].tracks.clone(), slots: (0..61).map(|f| parts[0].slots.get(f).unwrap_or(&last).clone()).collect() };
         let fingers = Animation { frames: 3, duration: 2.0, tracks: parts[1].tracks.clone(), slots: parts[1].slots.clone() };
-        let (l, notes, anims) = read(&add_to_glb(&three_bones(), &[baked, fingers], "walk", None).unwrap().0);
+        let (l, notes, anims) = read(&add_to_glb(&three_bones(), &[baked, fingers], "walk", None, false).unwrap().0);
         assert_eq!((l, notes.len(), anims[0].frames), (None, 1, 41));
         assert!(notes[0].starts_with("the glTF animation ends at 2.00 s. The clip keeps its 1.33 s"), "{notes:?}");
     }
@@ -2051,7 +2105,7 @@ pub(crate) mod tests {
     #[test]
     fn a_held_key_a_hair_late_is_its_frames() {
         let (s, parts) = body_and_fingers();
-        let (mut j, bin) = split_glb(&slower(&add_to_glb(&three_bones(), &parts, "walk", Some(s)).unwrap().0, 1.0 + 1e-6)).unwrap();
+        let (mut j, bin) = split_glb(&slower(&add_to_glb(&three_bones(), &parts, "walk", Some(s), false).unwrap().0, 1.0 + 1e-6)).unwrap();
         j["animations"][0]["samplers"].as_array_mut().unwrap().iter_mut().for_each(|x| x["interpolation"] = json!("STEP"));
         let mut anims = parts.clone();
         assert_eq!(from_glb(&whole_glb(j, bin).unwrap(), &mut anims, "walk", Some(s)).unwrap().2, None);
@@ -2085,7 +2139,7 @@ pub(crate) mod tests {
         let (s, [body, _]) = body_and_fingers();
         let again = Animation { tracks: body.tracks.clone(), slots: body.slots.clone(), ..body };
         let mut anims = [body, again];
-        let glb = add_to_glb(&three_bones(), &anims, "walk", Some(s)).unwrap().0;
+        let glb = add_to_glb(&three_bones(), &anims, "walk", Some(s), false).unwrap().0;
         assert_eq!(from_glb(&glb, &mut anims, "walk", Some(s)).unwrap(), (6 - 2, vec![], None, vec![]));
         let (mut j, mut bin) = split_glb(&glb).unwrap();
         // the second one's keys go twice as fast

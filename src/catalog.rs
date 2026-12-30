@@ -9,6 +9,7 @@
 //! magazines), all in data.rpf's `models/weapons.rpf`. A weapon whose data names no label is not one a player
 //! holds (vehicle weapons, animals, damage kinds such as drowning) and is listed with that reason.
 
+use crate::tint::Tint;
 use crate::Ctx;
 use anyhow::{Context, Result};
 use std::collections::HashMap;
@@ -625,11 +626,123 @@ fn kit_text_hash(t: &str) -> Option<u32> {
     t.strip_prefix("0x").map_or(Some(joaat(t)), |h| u32::from_str_radix(h, 16).ok())
 }
 
-/// The name64 of the first drawable under a kit's record (0x41ACF8EB, written as its 8 bytes), None for 0.
-fn kit_drawable(n: roxmltree::Node) -> Option<u64> {
-    let t = n.descendants().find(|c| c.has_tag_name("_0x41ACF8EB"))?.text()?;
+/// The name64 of the first drawable under a kit's record (0x41ACF8EB, written as its 8 bytes), None for 0, and of the base
+/// colour beside it (0xEAD733FC), 0 for none.
+fn kit_drawable(n: roxmltree::Node) -> Option<(u64, u64)> {
+    let d = n.descendants().find(|c| c.has_tag_name("_0x41ACF8EB"))?;
+    let colour = d.parent().and_then(|p| p.children().find(|c| c.has_tag_name("_0xEAD733FC"))).and_then(kit_name64);
+    Some((kit_name64(d).filter(|&d| d != 0)?, colour.unwrap_or(0)))
+}
+
+/// The name64 of the first texture `tag` under a kit's record: 0xEAD733FC is its base colour, 0xD689B17F its normal map. 0 for none.
+fn kit_texture(n: roxmltree::Node, tag: &str) -> u64 {
+    n.descendants().find(|c| c.has_tag_name(tag)).and_then(kit_name64).unwrap_or(0)
+}
+
+/// The name64 a kit's text is: its 8 bytes in hex.
+fn kit_name64(n: roxmltree::Node) -> Option<u64> {
+    let t = n.text()?;
     let b: Vec<u8> = (0..t.len()).step_by(2).filter_map(|i| u8::from_str_radix(t.get(i..i + 2)?, 16).ok()).collect();
-    Some(u64::from_le_bytes(b.try_into().ok()?)).filter(|&d| d != 0)
+    Some(u64::from_le_bytes(b.try_into().ok()?))
+}
+
+/// What a ped's clothes hide of its skin.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Hidden {
+    /// The clothes' masks, by texture hash. Where one is black in a channel, that skin is not drawn.
+    pub masks: Vec<u64>,
+    /// The channel that is for each part of the skin, by the part's name64.
+    pub skin: HashMap<u64, usize>,
+}
+
+/// What hides what among the drawables `worn` (with their base colours, as `kit_drawables` gives them) of a kit. A piece of
+/// clothing has its mask in the texture of the role 0x1A271DE4. Its green is for the torso and the arms (a part of the category
+/// 0x3817131D, `hand_fr1_000_nude_cull`) and its blue for the legs (0x44925BFD, `feet_fr1_000_nude_cull`).
+fn hidden(xml: &str, worn: &[(u64, u64)]) -> Result<Hidden> {
+    let doc = roxmltree::Document::parse(xml).context("the kit's XML")?;
+    let mut left: std::collections::HashSet<_> = worn.iter().copied().collect();
+    let mut out = Hidden::default();
+    for p in doc.descendants().filter(|n| n.attribute("type") == Some("_0xF795E8BA")) {
+        for r in p.descendants().filter(|n| n.has_tag_name("_0xE7CB9E1B")) {
+            let Some(d) = kit_drawable(r).filter(|d| left.remove(d)) else { continue };
+            match kit_hash(p, "_0xB53667BE") {
+                Some(0x3817_131D) => { out.skin.insert(d.0, 1); }
+                Some(0x4492_5BFD) => { out.skin.insert(d.0, 2); }
+                // a watch is left out (convert.rs, `joined`): the wrist under it is seen
+                Some(c) if c == joaat("watches") => continue,
+                _ => {}
+            }
+            let mask = r.descendants().find(|t| kit_hash(*t, "_0x6098A50E") == Some(0x1A27_1DE4));
+            out.masks.extend(mask.and_then(|t| t.descendants().find(|c| c.has_tag_name("_0x7DEBA6F8"))).and_then(kit_name64));
+        }
+    }
+    Ok(out)
+}
+
+/// What tints a kit's part: the joaat of a palette's name (0x5ECF9331), and the rows of its three colours. None when it has no palette or
+/// no row (255 each). The base colour of a tinted part is red, green and blue areas, not a picture of it.
+fn tint(part: roxmltree::Node) -> Option<Tint> {
+    let row = |tag: &str| part.children().find(|c| c.has_tag_name(tag))?.text()?.parse().ok();
+    let rows = [row("_0xC4D75D79")?, row("_0xF4FB3DEC")?, row("_0xAB5D2A85")?];
+    let palette = kit_hash(part, "_0x5ECF9331").filter(|&p| p != 0)?;
+    (rows != [255; 3]).then_some(Tint { palette, rows })
+}
+
+/// The colour a kit's part gives to parts of another category, as (category, colour preset): the tag 0xB28C2B3F of the parts that are
+/// only a colour, those of the categories `haircolor`, `browscolor` and the like.
+fn colour_of(part: roxmltree::Node) -> Option<(u32, u32)> {
+    let tag = part.descendants().find(|t| kit_hash(*t, "_0x6098A50E") == Some(0xB28C_2B3F))?;
+    let mut values = tag.children().find(|c| c.has_tag_name("_0x063FA3F2"))?.children().filter(|v| v.is_element()).filter_map(|v| kit_text_hash(v.text()?));
+    Some((values.next()?, values.next()?))
+}
+
+/// The colour preset that a kit's hair names itself, for an outfit that has none for it: the tag 0xF7B14EB8 of the part, or of the one it
+/// is a style of.
+fn own_colour(parts: &HashMap<u32, roxmltree::Node>, key: u32) -> Option<u32> {
+    let mut at = key;
+    for _ in 0..parts.len() {
+        let p = *parts.get(&at)?;
+        let tag = p.children().find(|c| c.has_tag_name("_0x12F85293")).and_then(|l| l.children().find(|t| kit_hash(*t, "_0x6098A50E") == Some(0xF7B1_4EB8)));
+        if let Some(v) = tag.and_then(|t| t.children().find(|c| c.has_tag_name("_0x063FA3F2"))).and_then(|l| l.children().find(|v| v.is_element())) {
+            return kit_text_hash(v.text()?);
+        }
+        at = kit_hash(p, "_0x080EEC39")?;
+    }
+    None
+}
+
+/// The garment (0xE13EBAF8) of a kit's part, or of the one it is a style of.
+fn garment(parts: &HashMap<u32, roxmltree::Node>, key: u32) -> Option<u32> {
+    let mut at = key;
+    for _ in 0..parts.len() {
+        let p = *parts.get(&at)?;
+        if let Some(g) = kit_hash(p, "_0xE13EBAF8").filter(|&g| g != 0) {
+            return Some(g);
+        }
+        at = kit_hash(p, "_0x080EEC39")?;
+    }
+    None
+}
+
+/// What a kit's ped wears.
+#[derive(Debug, Default, PartialEq)]
+struct Worn {
+    /// The drawables by name64, each with its base colour, 0 for none. None is something the kit does not have.
+    drawables: Vec<Option<(u64, u64)>>,
+    /// The base colour that a part gives itself to the drawable of the part it is a style of: the skin of a head or a body, as a rule.
+    own: HashMap<u64, u64>,
+    /// The normal map of each, by the drawable's name64: a face has its own, as it has its own skin.
+    reliefs: HashMap<u64, u64>,
+    /// What tints them, by the drawable's name64.
+    tints: HashMap<u64, Tint>,
+    /// Those that stand for hair whose colour the kit says: their name64 and the joaat of the colour preset.
+    hair: Vec<(u64, u32)>,
+    /// The garment each piece of clothing is, by the drawable's name64: what mixes its colours (src/garment.rs).
+    garments: HashMap<u64, u32>,
+    /// The category of each, by the drawable's name64: the joaat of `hair`, `shoes`, `heads` and the like.
+    kinds: HashMap<u64, u32>,
+    /// Whether it is a person: the kit has a `character`.
+    person: bool,
 }
 
 /// A kit's parts (0xF795E8BA) by the joaat of their names (0x65121749).
@@ -643,30 +756,39 @@ fn kit_parts<'a, 'i>(doc: &'a roxmltree::Document<'i>) -> HashMap<u32, roxmltree
     parts
 }
 
-/// The drawable of a kit's part, by name64. A part lists its shapes (0xEBACF18C, each with its name in 0x3EADDCD7): the
-/// one asked for, or `Base`, or the first with a drawable. A part with none is a style of another part (0x080EEC39),
-/// which can be a style of a third, and takes that one's.
-fn part_drawable(parts: &HashMap<u32, roxmltree::Node>, key: u32, shape: u32) -> Option<u64> {
-    let mut at = key;
+/// The drawable of a kit's part, by name64, and its base colour. A part lists its shapes (0xEBACF18C, each with its
+/// name in 0x3EADDCD7): the one asked for, or `Base`, or the first with a drawable. A part with none is a style of
+/// another part (0x080EEC39), which can be a style of a third, and takes that one's. Its own shape can still name a base colour, which is
+/// then the one that counts: the third value, 0 for none. The fourth is the normal map, found the same way. A body or a head is there
+/// once, with a style for each skin.
+fn part_drawable(parts: &HashMap<u32, roxmltree::Node>, key: u32, shape: u32) -> Option<(u64, u64, u64, u64)> {
+    let (mut at, mut own, mut relief) = (key, 0, 0);
     // no chain is longer than the kit has parts, unless it is a ring
     for _ in 0..parts.len() {
         let p = *parts.get(&at)?;
         let shapes: Vec<_> = p.children().find(|c| c.has_tag_name("_0xEBACF18C")).into_iter().flat_map(|l| l.children().filter(|c| c.is_element())).collect();
-        let named = |h: u32| shapes.iter().find(|s| kit_hash(**s, "_0x3EADDCD7") == Some(h)).and_then(|s| kit_drawable(*s));
-        if let Some(d) = named(shape).or_else(|| named(joaat("Base"))).or_else(|| shapes.iter().find_map(|s| kit_drawable(*s))) {
-            return Some(d);
+        let of = |h: u32| shapes.iter().find(|s| kit_hash(**s, "_0x3EADDCD7") == Some(h)).copied();
+        let has_one = |s: &roxmltree::Node| kit_drawable(*s).is_some();
+        let with = of(shape).filter(has_one).or_else(|| of(joaat("Base")).filter(has_one)).or_else(|| shapes.iter().copied().find(has_one));
+        let texture = |tag: &str| with.or_else(|| of(shape)).or_else(|| of(joaat("Base"))).map_or(0, |s| kit_texture(s, tag));
+        if relief == 0 {
+            relief = texture("_0xD689B17F");
+        }
+        if let Some((d, colour)) = with.and_then(kit_drawable) {
+            return Some((d, colour, own, relief));
+        }
+        if own == 0 {
+            own = texture("_0xEAD733FC");
         }
         at = kit_hash(p, "_0x080EEC39")?;
     }
     None
 }
 
-/// The drawables a kit wears, by name64. The kit's outfits (0x9BCF5F90) are lists (0xFB5BB20D) of parts by the joaat of
-/// their names. The one worn is the first tagged as a `character`, or else the first. A person's names more outfits of
-/// the kit in its list, a head and a body, which are worn too. None is something the kit does not have, or a part of an
-/// animal with no drawable; a character's part with none (a skin tone, makeup, no hat) is left out. With them, whether
-/// the kit is a person's: it has a `character`.
-fn kit_drawables(xml: &str) -> Result<(Vec<Option<u64>>, bool)> {
+/// What a kit's ped wears. The kit's outfits (0x9BCF5F90) are lists (0xFB5BB20D) of parts by the joaat of their names. The one worn is
+/// the first tagged as a `character`, or else the first. A person's names more outfits of the kit in its list, a head and a body, which
+/// are worn too. A part of an animal with no drawable is None; a character's part with none (a skin tone, makeup, no hat) is left out.
+fn kit_drawables(xml: &str) -> Result<Worn> {
     let doc = roxmltree::Document::parse(xml).context("the kit's XML")?;
     let parts = kit_parts(&doc);
     let lists: Vec<_> = doc.descendants().find(|n| n.has_tag_name("_0x9BCF5F90")).into_iter().flat_map(|o| o.descendants().filter(|n| n.has_tag_name("_0xFB5BB20D"))).collect();
@@ -676,7 +798,9 @@ fn kit_drawables(xml: &str) -> Result<(Vec<Option<u64>>, bool)> {
         tags.into_iter().flat_map(|t| t.children()).any(|t| kit_hash(t, "_0x6098A50E") == Some(joaat("kittype")) && t.descendants().filter_map(|v| v.text()).any(|v| kit_text_hash(v) == Some(joaat("character"))))
     };
     let character = lists.iter().position(is_character);
-    let mut out = Vec::new();
+    let mut out = Worn { person: character.is_some(), ..Default::default() };
+    // the drawables by their parts' category, and the colours some of the parts give to a category
+    let (mut categories, mut colours) = (Vec::new(), HashMap::new());
     let mut worn = std::collections::HashSet::new();
     let mut todo: Vec<_> = lists.get(character.unwrap_or(0)).into_iter().copied().collect();
     while let Some(list) = todo.pop() {
@@ -685,44 +809,79 @@ fn kit_drawables(xml: &str) -> Result<(Vec<Option<u64>>, bool)> {
         }
         for i in list.children().filter(|i| i.is_element()) {
             let Some(key) = kit_hash(i, "_0x65121749") else {
-                out.push(None);
+                out.drawables.push(None);
                 continue;
             };
             let other = || lists.iter().find(|l| l.parent().and_then(|o| kit_hash(o, "_0x65121749")) == Some(key));
-            if parts.contains_key(&key) {
+            if let Some(&p) = parts.get(&key) {
                 let d = part_drawable(&parts, key, kit_hash(i, "_0x3EADDCD7").unwrap_or(0));
-                out.extend((d.is_some() || character.is_none()).then_some(d));
+                if let Some(d) = d {
+                    out.own.extend((d.2 != 0).then_some((d.0, d.2)));
+                    out.reliefs.extend((d.3 != 0).then_some((d.0, d.3)));
+                    out.tints.extend(tint(p).map(|t| (d.0, t)));
+                    out.garments.extend(garment(&parts, key).map(|g| (d.0, g)));
+                    if let Some(c) = kit_hash(p, "_0xB53667BE") {
+                        out.kinds.insert(d.0, c);
+                        categories.push((c, d.0, own_colour(&parts, key)));
+                    }
+                }
+                colours.extend(colour_of(p));
+                out.drawables.extend((d.is_some() || !out.person).then_some(d.map(|d| (d.0, d.1))));
             } else if let Some(o) = other() {
                 todo.push(*o);
             } else {
-                out.push(None);
+                out.drawables.push(None);
             }
         }
     }
-    Ok((out, character.is_some()))
+    out.hair = categories.into_iter().filter_map(|(c, d, own)| Some((d, colours.get(&c).copied().or(own)?))).collect();
+    Ok(out)
 }
 
 /// The drawable of a player kit's part `key`, by name64. A shop's item is a part with no drawable of its own: it names
 /// the part it is a style of. None when the kit has no such part.
 fn item_drawable(xml: &str, key: u32) -> Result<Option<u64>> {
     let doc = roxmltree::Document::parse(xml).context("the kit's XML")?;
-    Ok(part_drawable(&kit_parts(&doc), key, joaat("Base")))
+    Ok(part_drawable(&kit_parts(&doc), key, joaat("Base")).map(|d| d.0))
 }
 
-/// The drawables of the ped `key` (a kit of character_kits_streamed.rpf by its name64): what `kit_drawables` says it
-/// wears, as paths of the metapeds archives. An animal's are its body, head, eyes, teeth and fur; a person's their body,
-/// head, hair and clothes. A ped with something missing gets no model rather than some of one. With them, whether it is
-/// a person.
-fn ped_drawables(ctx: &Ctx, exe: &Path, game: &Path, key: u64) -> Result<(Vec<String>, bool)> {
-    let xml = kit_xml(ctx, exe, game, key)?.with_context(|| format!("no ped has the key {key:016x}"))?;
-    let (worn, person) = kit_drawables(&xml)?;
-    let want: Vec<u64> = worn.into_iter().collect::<Option<_>>().filter(|w: &Vec<u64>| !w.is_empty()).with_context(|| format!("ped {key:016x}: its kit has no outfit, or names a part that is not in it"))?;
-    Ok((metaped_paths(ctx, game, &want).with_context(|| format!("ped {key:016x}"))?, person))
+/// How a ped is dressed: its models and what to do with them.
+#[derive(Default)]
+pub(crate) struct Outfit {
+    /// The models, as paths of the metapeds archives.
+    pub parts: Vec<String>,
+    /// The base colour the kit gives each, by name64, 0 for an animal's part with none, and what tints it.
+    pub colours: HashMap<u64, u64>,
+    pub tints: HashMap<u64, Tint>,
+    /// The normal map the kit gives each that has one, by name64.
+    pub reliefs: HashMap<u64, u64>,
+    /// What of the skin the clothes hide.
+    pub hidden: Hidden,
+    /// The models that stand for hair, by name64, with the joaat of its colour's preset.
+    pub hair: Vec<(u64, u32)>,
+    /// The garments its clothes are, by the models' name64.
+    pub garments: HashMap<u64, u32>,
+    /// The kit's category of each, by the models' name64.
+    pub kinds: HashMap<u64, u32>,
+    pub person: bool,
+}
+
+/// What the ped `key` (a kit of character_kits_streamed.rpf by its name64) wears, as `kit_drawables` says. An animal's models are its
+/// body, head, eyes, teeth and fur; a person's their body, head, hair and clothes. A ped with something missing gets no model rather
+/// than some of one.
+pub(crate) fn ped_drawables(ctx: &Ctx, game: &Path, key: u64) -> Result<Outfit> {
+    let xml = kit_xml(ctx, game, key)?.with_context(|| format!("no ped has the key {key:016x}"))?;
+    let Worn { drawables, own, reliefs, tints, hair, garments, kinds, person } = kit_drawables(&xml)?;
+    let worn: Vec<(u64, u64)> = drawables.into_iter().collect::<Option<_>>().filter(|w: &Vec<_>| !w.is_empty()).with_context(|| format!("ped {key:016x}: its kit has no outfit, or names a part that is not in it"))?;
+    let want: Vec<u64> = worn.iter().map(|w| w.0).collect();
+    let hidden = hidden(&xml, &worn)?;
+    let parts = metaped_paths(ctx, game, &want).with_context(|| format!("ped {key:016x}"))?;
+    Ok(Outfit { parts, colours: worn.into_iter().filter(|w| w.1 != 0 || !person).chain(own).collect(), tints, reliefs, hidden, hair, garments, kinds, person })
 }
 
 /// Refuses a ped's model with nothing to see in it. Some kits wear only a hidden polygon of two triangles, and one
 /// person's is a mask and nothing under it (26 cm). The fewest triangles in a real one are 899, and a baby is 63 cm.
-fn has_a_body(glb: &[u8], person: bool) -> Result<()> {
+pub(crate) fn has_a_body(glb: &[u8], person: bool) -> Result<()> {
     let len = u32::from_le_bytes(glb[12..16].try_into()?) as usize;
     let j: serde_json::Value = serde_json::from_slice(&glb[20..20 + len])?;
     let (mut triangles, mut lo, mut hi) = (0, [f64::MAX; 3], [f64::MIN; 3]);
@@ -741,7 +900,7 @@ fn has_a_body(glb: &[u8], person: bool) -> Result<()> {
 }
 
 /// The entry that holds the skeleton of the ped `key`: the fragment (0x93124EBD) its definition in metapeds names.
-fn ped_skeleton(ctx: &Ctx, game: &Path, key: u64) -> Result<String> {
+pub(crate) fn ped_skeleton(ctx: &Ctx, game: &Path, key: u64) -> Result<String> {
     let (a, e) = open_top(ctx, game, "packs", &format!("packs/base/data/metapeds{}", ctx.exe.platform.ext("mt")))?;
     let xml = crate::convert::psin_xml(&a.read(&ctx.exe, &e.context("metapeds is not an entry")?)?, &crate::psin::Dict(&|_| None)).context("metapeds")?;
     let want = definition_fragment(&xml, key).with_context(|| format!("ped {key:016x} has no definition in metapeds"))?;
@@ -784,7 +943,7 @@ fn clothing_drawable(ctx: &Ctx, exe: &Path, game: &Path, key: u32) -> Result<Vec
     let clothing = GROUPS.iter().find(|g| g.1 == "clothing").map(|g| g.0);
     anyhow::ensure!(database_items(ctx, game, &crate::psin::Dict(&lookup))?.iter().any(|i| i.0 == key && Some(i.1) == clothing), "no clothing item has the key {key:08x}");
     for kit in ["player_story000_00", "player_story000_01"] {
-        let xml = kit_xml(ctx, exe, game, vicerpf_core::hash::name64(kit))?.with_context(|| format!("the game has no kit {kit}"))?;
+        let xml = kit_xml(ctx, game, vicerpf_core::hash::name64(kit))?.with_context(|| format!("the game has no kit {kit}"))?;
         if let Some(d) = item_drawable(&xml, key)? {
             return metaped_paths(ctx, game, &[d]).with_context(|| format!("clothing {key:08x}"));
         }
@@ -792,13 +951,11 @@ fn clothing_drawable(ctx: &Ctx, exe: &Path, game: &Path, key: u32) -> Result<Vec
     anyhow::bail!("clothing {key:08x}: neither player kit has a part with that key and a drawable (most items' models are not followed yet)")
 }
 
-/// The kit of character_kits_streamed.rpf with the name64 `key`, as XML. None when there is no such kit.
-fn kit_xml(ctx: &Ctx, exe: &Path, game: &Path, key: u64) -> Result<Option<String>> {
+/// The kit of character_kits_streamed.rpf with the name64 `key`, as XML with every name as its hash. None when there is no such kit.
+fn kit_xml(ctx: &Ctx, game: &Path, key: u64) -> Result<Option<String>> {
     let (kits, _) = open_top(ctx, game, "packs", "packs/base/data/character_kits_streamed.rpf")?;
     let Some(e) = kits.entries.iter().find(|e| e.name == key) else { return Ok(None) };
-    let names = xml_names(exe)?;
-    let lookup = |h: u32| names.get(&h).cloned();
-    crate::pso::to_xml(&kits.read(&ctx.exe, e)?, e.virt, &crate::psin::Dict(&lookup))?.with_context(|| format!("the kit {key:016x} is not PSO data")).map(Some)
+    crate::pso::to_xml(&kits.read(&ctx.exe, e)?, e.virt, &crate::psin::Dict(&|_| None))?.with_context(|| format!("the kit {key:016x} is not PSO data")).map(Some)
 }
 
 /// The drawables `want` (by name64) as paths of the metapeds archives, in that order, each once. An error when one is
@@ -937,7 +1094,7 @@ pub fn glb_one(ctx: &mut Ctx, exe: &Path, game: &Path, kind: &str, key: &str, ou
         }
         "weapon" => weapon_parts(ctx, exe, game, u32::from_str_radix(key, 16).ok().filter(|_| key.len() == 8).with_context(|| format!("a weapon's key is 8 hex digits, not {key}"))?)?,
         "ped" => {
-            let (worn, p) = ped_drawables(ctx, exe, game, u64::from_str_radix(key, 16).ok().filter(|_| key.len() == 16).with_context(|| format!("a ped's key is 16 hex digits, not {key}"))?)?;
+            let Outfit { parts: worn, person: p, .. } = ped_drawables(ctx, game, u64::from_str_radix(key, 16).ok().filter(|_| key.len() == 16).with_context(|| format!("a ped's key is 16 hex digits, not {key}"))?)?;
             person = p;
             worn
         }
@@ -1611,7 +1768,8 @@ mod tests {
         );
         // head_00 is the part written by its joaat
         assert_eq!(super::joaat("crm_tiger_bengal_m_00_head_00"), 0x8B98_0FD7);
-        assert_eq!(super::kit_drawables(&xml).unwrap(), (vec![Some(0xF8F8_0C6B_643E_07F0), None, Some(vicerpf_core::hash::name64("crm_tiger_bengal_m_00_body_00"))], false));
+        let got = super::kit_drawables(&xml).unwrap();
+        assert_eq!((got.drawables, got.person), (vec![Some((0xF8F8_0C6B_643E_07F0, 0)), None, Some((vicerpf_core::hash::name64("crm_tiger_bengal_m_00_body_00"), 0))], false));
     }
 
     /// A person wears the kit's character, not its first outfit, with the head and body it names by their ids. A part
@@ -1639,12 +1797,92 @@ mod tests {
                 outfit(0xA4, "0x4F31C2D3", character),
             )
         };
-        let (mut got, person) = super::kit_drawables(&kit(&[0xA1, 3, 6, 7, 0xA3, 0xA4])).unwrap();
+        let super::Worn { drawables: mut got, person, .. } = super::kit_drawables(&kit(&[0xA1, 3, 6, 7, 0xA3, 0xA4])).unwrap();
         assert!(person);
         got.sort();
-        assert_eq!(got, [Some(1), Some(2), Some(5)]);
+        assert_eq!(got, [Some((1, 0)), Some((2, 0)), Some((5, 0))]);
         // something the kit does not have
-        assert_eq!(super::kit_drawables(&kit(&[3, 9])).unwrap().0, [Some(5), None]);
+        assert_eq!(super::kit_drawables(&kit(&[3, 9])).unwrap().drawables, [Some((5, 0)), None]);
+    }
+
+    /// A body has a style for each skin, which names the body and its own base colour: that one is worn, and the body's own is kept beside it
+    /// (`hidden` finds the body by it). The colour nearest to the part counts, of the shape that is worn.
+    #[test]
+    fn a_style_keeps_its_own_skin() {
+        let shape = |name: &str, drawable: u8, colour: u8| format!(r#"<Item><_0x3EADDCD7>{name}</_0x3EADDCD7><_0xE7CB9E1B><_0x41ACF8EB hex="1">{drawable:02x}00000000000000</_0x41ACF8EB><_0xEAD733FC hex="1">{colour:02x}00000000000000</_0xEAD733FC></_0xE7CB9E1B></Item>"#);
+        let part = |key: u32, of: u32, shapes: &str| format!(r#"<Item type="_0xF795E8BA"><_0x65121749>0x{key:08X}</_0x65121749><_0x080EEC39>0x{of:08X}</_0x080EEC39><_0xEBACF18C>{shapes}</_0xEBACF18C></Item>"#);
+        let parts = part(1, 0, &shape("Base", 7, 20)) + &part(2, 1, &(shape("0x337B1E77", 0, 99) + &shape("Base", 0, 21))) + &part(3, 0, &shape("Base", 8, 30)) + &part(4, 3, "") + &part(5, 0, &shape("Base", 9, 40)) + &part(6, 5, &shape("Base", 0, 41)) + &part(7, 6, &shape("Base", 0, 0));
+        let list: String = [2, 4, 7].map(|n| format!("<Item><_0x65121749>0x{n:08X}</_0x65121749><_0x3EADDCD7>Base</_0x3EADDCD7></Item>")).concat();
+        let got = super::kit_drawables(&format!("<k>{parts}<_0x9BCF5F90><Item><_0xFB5BB20D>{list}</_0xFB5BB20D></Item></_0x9BCF5F90></k>")).unwrap();
+        assert_eq!((got.drawables, got.own), (vec![Some((7, 20)), Some((8, 30)), Some((9, 40))], [(7, 21), (9, 41)].into()));
+    }
+
+    /// A face is a style of a head many share, and has a normal map of its own. A style that names none has the one of what it is a style of.
+    #[test]
+    fn a_style_keeps_its_own_relief() {
+        let shape = |drawable: u8, relief: u8| format!(r#"<Item><_0x3EADDCD7>Base</_0x3EADDCD7><_0xE7CB9E1B><_0x41ACF8EB hex="1">{drawable:02x}00000000000000</_0x41ACF8EB><_0xEAD733FC hex="1">6300000000000000</_0xEAD733FC><_0xD689B17F hex="1">{relief:02x}00000000000000</_0xD689B17F></_0xE7CB9E1B></Item>"#);
+        let part = |key: u32, of: u32, shapes: &str| format!(r#"<Item type="_0xF795E8BA"><_0x65121749>0x{key:08X}</_0x65121749><_0x080EEC39>0x{of:08X}</_0x080EEC39><_0xEBACF18C>{shapes}</_0xEBACF18C></Item>"#);
+        let parts = part(1, 0, &shape(7, 20)) + &part(2, 1, &shape(0, 21)) + &part(3, 0, &shape(8, 30)) + &part(4, 3, &shape(0, 0)) + &part(5, 0, &shape(9, 0));
+        let list: String = [2, 4, 5].map(|n| format!("<Item><_0x65121749>0x{n:08X}</_0x65121749><_0x3EADDCD7>Base</_0x3EADDCD7></Item>")).concat();
+        let got = super::kit_drawables(&format!("<k>{parts}<_0x9BCF5F90><Item><_0xFB5BB20D>{list}</_0xFB5BB20D></Item></_0x9BCF5F90></k>")).unwrap();
+        assert_eq!(got.reliefs, [(7, 21), (8, 30)].into());
+    }
+
+    /// Clothes that are worn give their masks, and the skin the channel that is for it. A part that is not worn, or that is with another
+    /// base colour, gives nothing.
+    #[test]
+    fn clothes_say_what_skin_they_hide() {
+        let part = |category: &str, drawable: u8, colour: u8, tags: &str| format!(r#"<Item type="_0xF795E8BA"><_0xEBACF18C><Item><_0xE7CB9E1B><_0x41ACF8EB hex="1">{drawable:02x}00000000000000</_0x41ACF8EB><_0xEAD733FC hex="1">{colour:02x}00000000000000</_0xEAD733FC><_0xB70A22C1>{tags}</_0xB70A22C1></_0xE7CB9E1B></Item></_0xEBACF18C><_0xB53667BE>{category}</_0xB53667BE></Item>"#);
+        let tag = |role: &str, texture: u8| format!(r#"<Item><_0x6098A50E>{role}</_0x6098A50E><_0x063FA3F2><_0x7DEBA6F8 hex="1">{texture:02x}00000000000000</_0x7DEBA6F8></_0x063FA3F2></Item>"#);
+        let kit = [
+            part("0x44925BFD", 1, 0, ""),
+            part("0x3817131D", 2, 9, &tag("0x2633887D", 40)),
+            part("pants", 3, 0, &(tag("0x1D543995", 41) + &tag("0x1A271DE4", 42))),
+            part("pants", 4, 7, &tag("0x1A271DE4", 43)),
+            part("pants", 4, 8, &tag("0x1A271DE4", 44)),
+            part("pants", 5, 0, &tag("0x1A271DE4", 45)),
+            part("watches", 6, 0, &tag("0x1A271DE4", 46)),
+        ].concat();
+        let got = super::hidden(&format!("<k>{kit}</k>"), &[(1, 0), (2, 9), (3, 0), (4, 8), (6, 0)]).unwrap();
+        assert_eq!(got, super::Hidden { masks: vec![42, 44], skin: [(1, 2), (2, 1)].into() });
+    }
+
+    /// A part says what tints it by a palette and three rows, 255 for none.
+    #[test]
+    fn a_tinted_part_says_its_palette_and_rows() {
+        let part = |key: u32, drawable: u8, palette: u32, tints: [u32; 3]| {
+            let [a, b, c] = tints;
+            format!(r#"<Item type="_0xF795E8BA"><_0x65121749>0x{key:08X}</_0x65121749><_0xEBACF18C><Item><_0xE7CB9E1B><_0x41ACF8EB hex="1">{drawable:02x}00000000000000</_0x41ACF8EB><_0xEAD733FC hex="1">1000000000000000</_0xEAD733FC></_0xE7CB9E1B></Item></_0xEBACF18C><_0x5ECF9331>0x{palette:08X}</_0x5ECF9331><_0xC4D75D79>{a}</_0xC4D75D79><_0xF4FB3DEC>{b}</_0xF4FB3DEC><_0xAB5D2A85>{c}</_0xAB5D2A85></Item>"#)
+        };
+        let parts = part(1, 7, 0xC171_3805, [2, 45, 255]) + &part(2, 8, 0, [2, 45, 255]) + &part(3, 9, 0xC171_3805, [255; 3]) + &part(4, 10, 0xC171_3805, [1, 2, 3]);
+        let list: String = (1..4).map(|n| format!("<Item><_0x65121749>0x{n:08X}</_0x65121749></Item>")).collect();
+        let horse = super::kit_drawables(&format!("<k>{parts}<_0x9BCF5F90><Item><_0xFB5BB20D>{list}</_0xFB5BB20D></Item></_0x9BCF5F90></k>")).unwrap();
+        assert_eq!(horse, super::Worn { drawables: vec![Some((7, 16)), Some((8, 16)), Some((9, 16))], tints: [(7, super::Tint { palette: 0xC171_3805, rows: [2, 45, 255] })].into(), ..Default::default() });
+    }
+
+    /// A piece of clothing says which garment it is, or is a style of one that does; a style's own counts.
+    #[test]
+    fn clothes_say_which_garment_they_are() {
+        let part = |key: u32, of: u32, drawable: u8, garment: &str| {
+            let shape = if drawable == 0 { String::new() } else { format!(r#"<Item><_0x41ACF8EB hex="1">{drawable:02x}00000000000000</_0x41ACF8EB></Item>"#) };
+            format!(r#"<Item type="_0xF795E8BA"><_0x65121749>0x{key:08X}</_0x65121749><_0xEBACF18C>{shape}</_0xEBACF18C><_0x080EEC39>0x{of:08X}</_0x080EEC39><_0xE13EBAF8>{garment}</_0xE13EBAF8></Item>"#)
+        };
+        let parts = part(1, 0, 7, "0x3D00F171") + &part(2, 6, 0, "0x00000000") + &part(3, 8, 0, "0x00000033") + &part(4, 0, 10, "0x00000000") + &part(6, 0, 8, "0x00000066") + &part(8, 0, 9, "0x00000088");
+        let list: String = (1..5).map(|n| format!("<Item><_0x65121749>0x{n:08X}</_0x65121749></Item>")).collect();
+        let got = super::kit_drawables(&format!("<k>{parts}<_0x9BCF5F90><Item><_0xFB5BB20D>{list}</_0xFB5BB20D></Item></_0x9BCF5F90></k>")).unwrap();
+        assert_eq!(got.garments, [(7, 0x3D00_F171), (8, 0x66), (9, 0x33)].into());
+    }
+
+    /// Hair gets the colour that another part of the outfit has for it, or else its own. Brows with neither are not told one.
+    #[test]
+    fn hair_takes_the_colour_the_outfit_has_for_it() {
+        let tag = |name: &str, values: &[&str]| format!("<Item><_0x6098A50E>{name}</_0x6098A50E><_0x063FA3F2>{}</_0x063FA3F2></Item>", values.iter().map(|v| format!("\n  <Item>{v}</Item>")).collect::<String>());
+        let part = |key: u32, category: &str, drawable: u8, tags: &str| format!(r#"<Item type="_0xF795E8BA"><_0x65121749>0x{key:08X}</_0x65121749><_0xEBACF18C><Item><_0x41ACF8EB hex="1">{drawable:02x}00000000000000</_0x41ACF8EB></Item></_0xEBACF18C><_0xB53667BE>{category}</_0xB53667BE><_0x12F85293>{tags}</_0x12F85293></Item>"#);
+        let parts = part(1, "hair", 7, &tag("0xF7B14EB8", &["0x11111111"])) + &part(2, "brows", 8, "") + &part(5, "beard", 9, &tag("0xF7B14EB8", &["0x22222222"])) + &part(3, "haircolor", 0, &tag("0xB28C2B3F", &["hair", "0xBA6DFF29"])) + &part(4, "browscolor", 0, &tag("0xB28C2B3F", &["brows", "0x4C5CEDD0"]));
+        let list: String = [1, 2, 3, 5].map(|n| format!("<Item><_0x65121749>0x{n:08X}</_0x65121749></Item>")).concat();
+        let got = super::kit_drawables(&format!("<k>{parts}<_0x9BCF5F90><Item><_0x12F85293>{}</_0x12F85293><_0xFB5BB20D>{list}</_0xFB5BB20D></Item></_0x9BCF5F90></k>", tag("kittype", &["character"]))).unwrap();
+        assert_eq!((got.drawables, got.hair, got.person), (vec![Some((7, 0)), Some((8, 0)), Some((9, 0))], vec![(7, 0xBA6D_FF29), (9, 0x2222_2222)], true));
+        assert_eq!(got.kinds, [(7, joaat("hair")), (8, joaat("brows")), (9, joaat("beard"))].into());
     }
 
     /// A ped's model with next to no triangles is refused, and a person's no bigger than a mask; a small fish is not.

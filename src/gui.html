@@ -35,7 +35,7 @@
   .row:hover { background: #20242e; }
   .row.sel { background: var(--sel); }
   .row.drop { outline: 2px dashed var(--accent); }
-  .row .size { margin-left: auto; color: var(--dim); font-size: 11px; }
+  .row .size { margin-left: auto; color: var(--dim); font-size: 11px; white-space: nowrap; overflow-wrap: normal; }
   .tw { width: 12px; color: var(--dim); text-align: center; flex: none; }
   .ic { width: 16px; flex: none; text-align: center; }
   main { overflow: auto; padding: 16px 20px; }
@@ -86,6 +86,20 @@
                  color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px; white-space: pre; tab-size: 2; }
   textarea.xml.edited { border-color: var(--warn); }
   canvas.model { width: 100%; height: calc(100vh - 270px); background: radial-gradient(#2a2e38, #15171c); border-radius: 8px; cursor: grab; display: block; }
+  .clip { align-items: center; }
+  .clip input[type=range] { flex: 1; min-width: 160px; }
+  .clip #cplay { min-width: 64px; }
+  .clip .parts { position: relative; margin-left: auto; }
+  .clip .parts > div { position: absolute; right: 0; top: calc(100% + 6px); z-index: 5; padding: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 24px #0008; }
+  .clip .parts label { display: flex; align-items: center; gap: 10px; padding: 6px 14px 6px 8px; border-radius: 6px; white-space: nowrap; cursor: pointer; }
+  .clip .parts label + label { padding-left: 34px; }
+  .clip .parts label:hover { background: #20242e; }
+  .clip .parts label:has(:disabled) { opacity: .45; background: none; cursor: default; }
+  .clip .parts input { appearance: none; flex: none; width: 16px; height: 16px; margin: 0; padding: 0; border-radius: 4px; position: relative; cursor: inherit; }
+  .clip .parts input:checked { background: #1f7f86; border-color: #1f7f86; }
+  .clip .parts input:checked::after { content: ''; position: absolute; left: 4px; top: 1px; width: 4px; height: 8px; border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+  .clip #cnow { margin: 0; min-width: 96px; text-align: right; font-variant-numeric: tabular-nums; }
+  .clip + .meta + canvas.model { height: calc(100vh - 320px); }
   #tools { position: fixed; right: 16px; top: 52px; width: 620px; max-height: 80vh; overflow: auto; background: var(--panel);
            border: 1px solid var(--line); border-radius: 10px; padding: 14px; box-shadow: 0 10px 40px #0008; display: none; }
   #tools pre { max-height: 40vh; font-size: 11px; }
@@ -121,7 +135,15 @@
   #g5 .opts b { grid-column: 1 / 3; }
   #g5 .differs { margin: 16px 0 0; padding-left: 20px; color: var(--dim); }
   /* the Player page: one list with lines, for people who do not open the game's files */
-  body[data-page=player] :is(#names, #tree, #view, #q, #qmode), body[data-page=files] #player { display: none; }
+  body[data-page=player] :is(#names, #tree, #clips, #view, #q, #qmode), body[data-page=files] :is(#player, #clips), body[data-page=clips] :is(#player, #tree, #q, #qmode) { display: none; }
+  /* the Animations page: the clips by category on the left, and the one picked plays where an entry is shown */
+  #clips { grid-row: 3; grid-column: 1; display: flex; flex-direction: column; overflow: hidden; }
+  #clips input { margin: 4px 10px 6px; }
+  #clips .meta { margin: 0 10px 6px; }
+  #clip-list { overflow: auto; flex: 1; }
+  #clip-list .row { white-space: normal; overflow-wrap: anywhere; }
+  body[data-page=clips] #g5 { display: none; }
+  body[data-page=clips] #view:has(> #g5)::before { content: 'Click an animation on the left to see it.'; color: var(--dim); }
   #pages { display: flex; gap: 2px; margin-right: 4px; }
   #pages button { background: none; border-color: transparent; color: var(--dim); }
   #pages button[aria-current] { background: var(--sel); color: var(--text); }
@@ -157,7 +179,7 @@
 <body data-page="__PAGE__">
 <header>
   <b>vicerpf</b>
-  <div id="pages"><button data-to="player">Player</button><button data-to="files">Files</button></div>
+  <div id="pages"><button data-to="player">Player</button><button data-to="files">Files</button><button data-to="clips">Animations</button></div>
   <select id="qmode" title="Search entry names, or the text inside entries (the full-text index)"><option value="names">Names</option><option value="text">Text</option></select>
   <input id="q" placeholder="Search entries (name contains), or a texture's hash…" autocomplete="off">
   <button id="g5-btn" class="primary">Add a GTA V mod</button>
@@ -166,6 +188,7 @@
 </header>
 <div id="names" hidden><span></span><button hidden></button></div>
 <nav id="tree"></nav>
+<nav id="clips"><input id="clip-find" placeholder="Filter by words of the name (walk female)…" autocomplete="off"><div class="meta" id="clip-count"></div><div id="clip-list"></div></nav>
 <main id="view"><div id="g5"></div></main>
 <main id="player" class="none">
   <h1>Mods</h1>
@@ -221,7 +244,7 @@ const enc = encodeURIComponent;
 // every request to the server carries the token this page was served with (an address that is not fetched, an image or a download, too)
 const TOKEN = document.querySelector('meta[name=vicerpf-token]').content;
 const u = s => s + (s.includes('?') ? '&' : '?') + 't=' + TOKEN;
-const api = (url, o) => fetch(u(url), o).then(async r => { if (!r.ok) throw new Error(await r.text()); return r; });
+const api = (url, o) => fetch(u(url), o).then(async r => { if (!r.ok) throw Object.assign(new Error(await r.text()), { status: r.status }); return r; });
 const fmt = n => n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 let selected = null, staged = [];
@@ -567,6 +590,7 @@ function showPage(page, keep) {
   document.querySelectorAll('#pages button').forEach(b => b.toggleAttribute('aria-current', b.dataset.to === page));
   // what both pages have goes along: the launcher, the mod loader's warning, and what an install said
   for (const id of ['launcher', 'loader', 'modmsgs']) $(`${onPlayer() ? '#player' : '#changes'} [data-for=${id}]`).append($('#' + id));
+  if (page === 'clips') loadClips();
 }
 document.querySelectorAll('#pages button').forEach(b => b.onclick = () => { showPage(b.dataset.to, true); if (onPlayer()) { loader(); installed(); } });
 const P_KINDS = { archive: 'Archive', asi: '.asi', lua: 'Lua' };
@@ -986,14 +1010,14 @@ async function select(row, path, only = '') {
   info.only = only;
   const name = path.split('/').pop();
   const store = info.what === 'texture store';   // its bytes are not served and it is not replaced whole: no Extract, Hex, Replace or drop zone
-  const kinds = { xml: 'game data', table: 'text table', textures: 'texture dictionary', audio: 'audio (AWC)', model: 'model', text: 'text', binary: 'binary' };
+  const kinds = { xml: 'game data', table: 'text table', textures: 'texture dictionary', audio: 'audio (AWC)', model: 'model', clip: 'animation clip', text: 'text', binary: 'binary' };
   v.innerHTML = `<h2>${esc(path.slice(1))}</h2>
     <div class="meta">${info.what || kinds[info.kind]} · ${fmt(info.size)}</div>
     <div class="bar">
       ${store ? '' : `<a href="${u('/api/raw?p=' + enc(path))}" download="${esc(name)}"><button>Extract</button></a>`}
       ${info.resource ? `<a href="${u('/api/raw?p=' + enc(path) + '&loose=1')}" download="${esc(name)}" title="A loose streamed resource: the entry under the 16-byte RSC8 header (virtual block ${fmt(info.resource.virtual)}, physical block ${fmt(info.resource.physical)})"><button>Extract with RSC8 header</button></a>` : ''}
       ${['xml', 'table'].includes(info.kind) ? `<a href="${u('/api/text?p=' + enc(path))}" download="${esc(name)}.${info.kind === 'xml' ? 'xml' : 'json'}"><button>Extract as ${info.kind === 'xml' ? 'XML' : 'JSON'}</button></a>` : ''}
-      ${info.kind === 'model' ? `<a href="${u('/api/glb?p=' + enc(path))}" download="${esc(name)}.glb"><button>Export glTF</button></a>` : ''}
+      ${['model', 'clip'].includes(info.kind) ? `<a id="xglb" href="${u('/api/glb?p=' + enc(path) + (info.kind === 'clip' ? '&ped=' + (info.clip.ped ? clipPed : '') + '&whole=1' : ''))}" download="${esc(name)}.glb"><button>Export glTF</button></a>` : ''}
       ${store ? '' : '<button id="replace">Replace…</button>'}
     </div>
     <div class="tabs"><button class="on" data-t="preview">Preview</button>${info.plugin ? `<button data-t="plugin">${esc(info.plugin.name)}</button>` : ''}${store ? '' : '<button data-t="hex">Hex</button>'}<button data-t="refs">Used by</button></div>
@@ -1143,13 +1167,203 @@ async function showPreview(path, info, pane) {
     pane.innerHTML = '<div class="meta">Drag to turn, wheel to zoom.</div><canvas class="model"></canvas>';
     try { await viewModel(pane.querySelector('canvas'), await (await api('/api/glb?p=' + enc(path))).arrayBuffer()); }
     catch (e) { pane.innerHTML = '<div class="meta">' + esc(e.message) + '</div>'; }
+  } else if (info.kind === 'clip') {
+    await playClip(path, info, pane, left);
   } else if (info.kind === 'text') {
     const t = await (await api('/api/text?p=' + enc(path))).text();
     pane.innerHTML = '<pre></pre>'; pane.firstChild.textContent = t.length > 400000 ? t.slice(0, 400000) + '\n…' : t;
   } else hex(path);
 }
 
-// ---- model viewer: the glTF binary convert writes, drawn with WebGL2 (every mesh, its base-colour texture and its normal map) ----
+// ---- Animations: every clip of the game by category ----
+// the categories are the parts of a clip's own name (gameplay@locomotion@male_generic@…). A name without parts goes by its folder
+const clipParts = path => { const name = path.split('/').pop().replace(/\.[^.]*$/, ''); return name.includes('@') ? name.split('@') : [...path.split('/').slice(1, -1), name]; };
+// a category: its categories by name (`kids`), the clips right in it (`own`: what is left of the name, and the path) and how many
+// clips it has in all (`n`)
+function byCategory(paths) {
+  const none = () => ({ kids: new Map(), own: [], n: 0 }), top = none();
+  for (const path of paths) {
+    const parts = clipParts(path), last = parts.pop();
+    let at = top;
+    at.n++;
+    for (const p of parts) { if (!at.kids.has(p)) at.kids.set(p, none()); at = at.kids.get(p); at.n++; }
+    at.own.push([last, path]);
+  }
+  return top;
+}
+let clipPaths = null;
+async function loadClips() {
+  if (clipPaths) return;
+  $('#clip-count').textContent = 'Reading the list…';
+  try { clipPaths = (await (await api('/api/clips')).json()).flatMap(([dir, names]) => names.map(n => dir + '/' + n)); }
+  catch (e) { $('#clip-count').textContent = e.message; return; }
+  showClips();
+}
+function showClips() {
+  if (!clipPaths) return;
+  const words = $('#clip-find').value.toLowerCase().split(/\s+/).filter(Boolean);
+  const hits = clipPaths.filter(p => { const name = p.slice(p.lastIndexOf('/') + 1).toLowerCase(); return words.every(w => name.includes(w)); });
+  $('#clip-count').textContent = words.length ? `${hits.length} of ${clipPaths.length} animations` : clipPaths.length ? `${clipPaths.length} animations` : 'This game folder has no animations.';
+  const list = $('#clip-list');
+  list.innerHTML = '';
+  const line = (box, depth, mark, name, count, title) => {
+    const r = document.createElement('div');
+    r.className = 'row'; r.style.paddingLeft = 10 + depth * 14 + 'px'; r.title = title;
+    r.innerHTML = `<span class="tw">${mark}</span><span class="nm">${esc(name)}</span><span class="size">${count}</span>`;
+    box.append(r);
+    return r;
+  };
+  const clip = (box, depth, name, path) => {
+    const r = line(box, depth, '', name, '', path.slice(1));
+    r.classList.toggle('sel', path === selected);
+    r.onclick = () => select(r, path);
+  };
+  const fill = (box, cat, depth, open) => {
+    for (let [name, kid] of [...cat.kids].sort((a, b) => a[0].localeCompare(b[0]))) {
+      // a category with only one in it is shown as one line
+      while (!kid.own.length && kid.kids.size === 1) { const [k] = kid.kids; name += '@' + k[0]; kid = k[1]; }
+      if (kid.n === 1) { clip(box, depth, name + '@' + kid.own[0][0], kid.own[0][1]); continue; }
+      const r = line(box, depth, '▸', name, kid.n, name), below = document.createElement('div');
+      below.hidden = true;
+      box.append(below);
+      r.onclick = () => {
+        if (!below.firstChild) fill(below, kid, depth + 1, open);
+        below.hidden = !below.hidden;
+        r.firstChild.textContent = below.hidden ? '▸' : '▾';
+      };
+      if (open) r.onclick();
+    }
+    for (const [name, path] of cat.own.sort((a, b) => a[0].localeCompare(b[0]))) clip(box, depth, name, path);
+  };
+  fill(list, byCategory(hits), 0, words.length > 0 && hits.length <= 200);
+}
+let clipTimer;
+$('#clip-find').oninput = () => { clearTimeout(clipTimer); clipTimer = setTimeout(showClips, 150); };
+
+// ---- clip player: a clip on a ped made of the game's parts (src/player.rs), both in one glTF binary ----
+let clipPed = '';   // who was picked (woman or man), kept from clip to clip. Empty: the ped the clip is for
+const PARTS = [['clothes', 'Clothes'], ['accessories', 'Accessories'], ['hair', 'Hair'], ['body hair', 'Beard and body hair']];   // of a person, as src/player.rs calls them
+const clipOff = new Set();   // what of a ped is not shown, kept from clip to clip: some of PARTS, or `ped`, which leaves its skeleton
+let noPed = '';     // why the game folder gives no ped, once that is known: the skeleton alone is shown then
+const clipEye = { yaw: Math.PI - 0.6, pitch: 0.15, zoom: 1 };   // where a ped is looked at from, kept from clip to clip: from the front
+// `at` is the moment to go on from when the clip is on already: { take, now, runs }
+async function playClip(path, info, pane, left, at) {
+  // an animal that was picked is for this clip only, and a ped for the next ones too
+  const { animals = [], unknown = [], ped: theirs } = info.clip, bones = a => a + ' skeleton';
+  const animal = info.clip.pick ?? (theirs ? '' : animals[0] || ''), why = animal ? info.clip.bare : clipPed ? '' : noPed;
+  // a child's movement comes on the child's skeleton
+  const child = !animal && !clipPed && theirs === 'skeleton';
+  const alone = child || clipOff.has('ped') || !!why, ask = animal ? (alone ? bones(animal) : animal) : alone ? 'skeleton' : clipPed;
+  if (!at) pane.innerHTML = '<div class="meta">Putting a ped together for the clip…</div>';
+  // another tab, ped or entry that was picked meanwhile has put something else in the pane
+  const note = pane.firstChild;
+  let buf;
+  try { buf = await (await api('/api/glb?p=' + enc(path) + '&ped=' + enc(ask))).arrayBuffer(); }
+  catch (e) {
+    if (!note.isConnected) return;
+    // 400: it is the clip that cannot be shown
+    if (e.status === 400 || alone) throw e;
+    if (animal) info.clip.bare = e.message;
+    else { noPed = e.message; clipPed = ''; }
+    return playClip(path, info, pane, left, at);
+  }
+  if (left() || !note.isConnected) return;
+  // the file to edit has everybody's animations, as it takes them all to go back in
+  $('#xglb').href = u('/api/glb?p=' + enc(path) + '&ped=' + enc(ask) + '&whole=1');
+  const who = animal || clipPed || theirs, people = theirs ? [['woman', 'Woman'], ['man', 'Man']].concat(theirs === 'skeleton' ? [['skeleton', 'Child']] : []) : [], option = (v, t, on) => `<option value="${v}"${on ? ' selected' : ''}>${esc(t)}</option>`;
+  const tick = (part, text, on, off) => `<label><input type="checkbox" data-part="${part}"${on ? ' checked' : ''}${off ? ' disabled' : ''}>${text}</label>`;
+  pane.innerHTML = `<div class="bar clip"><button class="primary" id="cplay">Pause</button>
+      <input id="ctime" type="range" min="0" step="any" value="0" aria-label="Time"><span class="meta" id="cnow"></span>
+      <select id="cspeed" title="Speed">${[0.1, 0.25, 0.5, 1, 2].map(s => option(s, s + '×', s === 1)).join('')}</select>
+      <select id="ctake" title="The animations of this clip"></select>
+      <select id="cped" title="Who the clip is shown on">${people.concat(animals.map(a => [a, a])).map(([v, t]) => option(v, t, v === who)).join('')}</select>
+      <div class="parts"><button id="cparts" title="What is shown" aria-label="What is shown" aria-expanded="false">⋯</button>
+        <div hidden>${tick('ped', animal ? 'Animal' : 'Ped', !alone, child)}${animal ? '' : PARTS.map(([p, text]) => tick(p, text, !clipOff.has(p), alone)).join('')}</div></div></div>
+    <div class="meta">Drag to turn, wheel to zoom. The ped stays in its place: the clip's own way through the world is left out.${alone ? ' Blue is its left side, orange its right.' : ''}${unknown.length ? ` Also in this clip, but the game has no skeleton of it: ${esc(unknown.join(', '))}.` : ''}${why ? ` This is the skeleton alone, because ${esc(why)}.` : ''}</div><canvas class="model"></canvas>`;
+  const el = id => pane.querySelector('#' + id), canvas = pane.querySelector('canvas');
+  el('cped').onchange = () => {
+    const picked = el('cped').value;
+    info.clip.pick = animals.includes(picked) ? picked : '';
+    info.clip.bare = noPed = '';
+    if (!info.clip.pick) clipPed = picked === 'skeleton' ? '' : picked;
+    preview(path, info);
+  };
+  const parts = pane.querySelector('.parts'), open = on => { parts.lastElementChild.hidden = !on; el('cparts').setAttribute('aria-expanded', on); };
+  el('cparts').onclick = () => open(parts.lastElementChild.hidden);
+  parts.onkeydown = e => { if (e.key === 'Escape') { open(false); el('cparts').focus(); } };
+  // a click anywhere else puts the menu away
+  const away = e => { if (!parts.isConnected) document.removeEventListener('pointerdown', away); else if (!parts.contains(e.target)) open(false); };
+  document.addEventListener('pointerdown', away);
+  if (at) open(true);
+  const view = await viewModel(canvas, buf, clipEye);
+  if (left() || !canvas.isConnected) return view.close();
+  let take = 0, now = 0, runs = true, last = null;
+  parts.onchange = async e => {
+    const { part } = e.target.dataset, on = e.target.checked;
+    if (on) clipOff.delete(part); else clipOff.add(part);
+    if (part !== 'ped') { view.without(clipOff); return show(); }
+    // the skeleton is another file. The clip goes on from the same moment in it
+    info.clip.bare = noPed = '';
+    parts.querySelectorAll('input').forEach(i => i.disabled = true);
+    try { await playClip(path, info, pane, left, { get take() { return take; }, get now() { return now; }, get runs() { return runs; } }); }
+    catch (err) { if (parts.isConnected) pane.innerHTML = '<div class="meta">' + esc(err.message) + '</div>'; }
+  };
+  const total = () => view.takes[take].seconds;
+  const show = () => { el('ctime').value = now; el('cnow').textContent = `${now.toFixed(2)} / ${total().toFixed(2)} s`; view.pose(take, now); };
+  const run = on => { runs = on; last = null; el('cplay').textContent = on ? 'Pause' : 'Play'; };
+  const choose = i => { take = i; now = 0; el('ctime').max = total(); el('ctime').disabled = !total(); view.frame(take); show(); };
+  el('ctake').innerHTML = view.takes.map((t, i) => option(i, t.name)).join('');
+  el('ctake').hidden = view.takes.length < 2;
+  el('ctake').onchange = () => choose(+el('ctake').value);
+  el('cplay').onclick = () => run(!runs);
+  // moving the bar holds the clip at that moment
+  el('ctime').oninput = () => { run(false); now = Math.min(+el('ctime').value, total()); show(); };
+  view.without(clipOff);
+  const from = at && { take: Math.min(at.take, view.takes.length - 1), now: at.now, runs: at.runs };
+  choose(from ? from.take : 0);
+  if (from) { el('ctake').value = take; now = Math.min(from.now, total()); run(from.runs); show(); }
+  const step = ms => {
+    // another entry or tab took the pane: what the graphics card holds for this one is let go
+    if (!canvas.isConnected) return view.close();
+    const seen = canvas.offsetParent !== null;
+    if (runs && seen && total()) {
+      if (last !== null) { now = (now + (ms - last) / 1000 * el('cspeed').value) % total(); show(); }
+      last = ms;
+    } else last = null;
+    requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
+// `n` values at second `t` from keys (`times`, and `n` of `values` for each): between two keys on the straight line. A rotation
+// (n = 4) goes the short way and comes out at unit length
+function keyed(times, values, n, t) {
+  let a = 0, b = times.length - 1;
+  while (b - a > 1) { const m = (a + b) >> 1; if (times[m] <= t) a = m; else b = m; }
+  const k = b > a ? Math.max(0, Math.min(1, (t - times[a]) / (times[b] - times[a]))) : 0;
+  const x = values.subarray(a * n, a * n + n), y = values.subarray(b * n, b * n + n);
+  const way = n === 4 && x[0] * y[0] + x[1] * y[1] + x[2] * y[2] + x[3] * y[3] < 0 ? -1 : 1;
+  const out = Array.from(x, (v, i) => v * (1 - k) + way * y[i] * k);
+  if (n !== 4) return out;
+  const l = Math.hypot(...out) || 1;
+  return out.map(v => v / l);
+}
+
+// where every node is, parents before children (`order`: [node, its parent or -1]), with the values of `moved` (by node, a part of
+// { translation, rotation, scale }) in place of the file's
+function placed(nodes, order, moved) {
+  const at = [];
+  for (const [i, up] of order) {
+    const n = nodes[i], m = moved.get(i);
+    const own = n.matrix && !m ? new Float32Array(n.matrix) : M4.trs(m?.translation ?? n.translation, m?.rotation ?? n.rotation, m?.scale ?? n.scale);
+    at[i] = up < 0 ? own : M4.mul(at[up], own);
+  }
+  return at;
+}
+
+// ---- model viewer: the glTF binary convert writes, drawn with WebGL2 (every mesh, its base-colour texture and its normal map).
+// A file with animations also moves: `pose(take, second)` puts its bones there, and `frame(take)` has the view hold all of what that
+// one shows. `takes` names them. `eye` is where it is looked at from, and follows the mouse ----
 const M4 = {
   mul: (a, b) => { const o = new Float32Array(16); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) { let s = 0; for (let k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k]; o[c * 4 + r] = s; } return o; },
   id: () => new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
@@ -1185,7 +1399,35 @@ function rightward(pos, uv, idx) {
   return out;
 }
 
-async function viewModel(canvas, buf) {
+// how far each vertex of a ped's hairs `pos` is from the middle of its hair, as x, y, z and 0: a hair is a strip, its vertices two by two
+function halfway(pos) {
+  const out = new Float32Array(pos.length / 3 * 4);
+  for (let v = 0; v < pos.length / 3; v++) for (let k = 0; k < 3; k++) out[4 * v + k] = (pos[3 * v + k] - pos[3 * (v ^ 1) + k]) / 2;
+  return out;
+}
+
+// what the view needs to know of a ped's hairs at `pos`, strips of two triangles of `idx` a piece: how many indices each has, how wide the
+// widest is, and how many layers of hair there are on the skin they grow on. Where these are more than three the hairs come in another
+// order, in which the first ones are spread over all: from afar the view draws only those
+function strands(pos, idx, order = true) {
+  const skin = new Set(), far = (a, b) => Math.sqrt((pos[3 * a] - pos[3 * b]) ** 2 + (pos[3 * a + 1] - pos[3 * b + 1]) ** 2 + (pos[3 * a + 2] - pos[3 * b + 2]) ** 2);
+  let each = 6, wide = 0, area = 0;
+  while (each < idx.length && idx[each] === idx[each - 4]) each += 6;
+  for (let i = 0; i < idx.length; i += 6) {
+    const across = far(idx[i], idx[i + 1]), cm = k => Math.floor(100 * pos[3 * idx[i] + k]);
+    wide = Math.max(wide, across); area += across * far(idx[i], idx[i + 2]);
+    if (i % each === 0) skin.add(cm(0) + 1e4 * (cm(1) + 1e4 * cm(2)));
+  }
+  const hairs = idx.length / each, layers = area / (skin.size * 1e-4), shared = (a, b) => b ? shared(b, a % b) : a > 1;
+  if (layers <= 3 || !order) return { idx, each, wide, layers: Math.min(layers, 3) };
+  const out = new Uint32Array(idx.length);
+  let step = Math.max(1, Math.round(0.618 * hairs));
+  while (shared(hairs, step)) step++;
+  for (let h = 0; h < hairs; h++) { const from = h * step % hairs * each; out.set(idx.subarray(from, from + each), h * each); }
+  return { idx: out, each, wide, layers };
+}
+
+async function viewModel(canvas, buf, eye = { yaw: 0.7, pitch: 0.35, zoom: 1 }) {
   const dv = new DataView(buf);
   if (dv.getUint32(0, true) !== 0x46546C67) throw new Error('not a glTF binary');
   let json, bin, o = 12;
@@ -1197,7 +1439,7 @@ async function viewModel(canvas, buf) {
   }
   const gl = canvas.getContext('webgl2', { antialias: true });
   if (!gl) throw new Error('this window has no WebGL2: use Export glTF and open it in Blender');
-  const SIZE = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4 }, TYPES = { 5120: Int8Array, 5121: Uint8Array, 5122: Int16Array, 5123: Uint16Array, 5125: Uint32Array, 5126: Float32Array };
+  const SIZE = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT4: 16 }, TYPES = { 5120: Int8Array, 5121: Uint8Array, 5122: Int16Array, 5123: Uint16Array, 5125: Uint32Array, 5126: Float32Array };
   // an accessor read into a packed array (floats for attributes, integers for indices), its stride and normalisation applied
   const read = (i, asIndex) => {
     const a = json.accessors[i], v = json.bufferViews[a.bufferView], n = SIZE[a.type], T = TYPES[a.componentType];
@@ -1210,10 +1452,29 @@ async function viewModel(canvas, buf) {
     return out;
   };
   const vs = `#version 300 es
-    in vec3 p, n; in vec2 t; in vec4 r; uniform mat4 mvp, model; out vec3 w, out_of; out vec4 right; out vec2 uv;
-    void main() { w = (model * vec4(p, 1.0)).xyz; out_of = mat3(model) * n; right = vec4(mat3(model) * r.xyz, r.w); uv = t; gl_Position = mvp * vec4(p, 1.0); }`;
+    precision highp float; precision highp int; precision highp sampler2D;
+    in vec3 p, n; in vec2 t; in vec4 r, j0, j1, w0, w1; uniform mat4 mvp, model, vp; uniform vec3 from; uniform float pixel, hair; uniform bool solid; uniform sampler2D bones; uniform int skin; out vec3 w, out_of; out vec4 right; out vec2 uv; out float part;
+    // a bone's matrix is four texels in a row, 256 bones a line
+    mat4 bone(float j) { int i = skin + int(j); ivec2 o = ivec2((i & 255) * 4, i >> 8);
+      return mat4(texelFetch(bones, o, 0), texelFetch(bones, o + ivec2(1, 0), 0), texelFetch(bones, o + ivec2(2, 0), 0), texelFetch(bones, o + ivec2(3, 0), 0)); }
+    void main() {
+      vec4 q = vec4(p, 1.0); vec3 a = n, b = r.xyz;
+      if (skin >= 0) {
+        mat4 s = mat4(0.0);
+        for (int k = 0; k < 4; k++) { if (w0[k] > 0.0) s += w0[k] * bone(j0[k]); if (w1[k] > 0.0) s += w1[k] * bone(j1[k]); }
+        if (s[3].w > 0.0) { q = vec4((s * q).xyz / s[3].w, 1.0); a = mat3(s) * n; b = mat3(s) * b; }
+      }
+      w = (model * q).xyz; out_of = mat3(model) * a; right = vec4(mat3(model) * b, r.w); uv = t; part = 1.0; gl_Position = mvp * q;
+      if (hair > 0.0) {
+        // as the game's HairStrandGeometry shader has it: a hair faces the eye, and is as many times wider as it stands for others that aren't
+        // drawn. One thinner than a pixel gets as wide as a pixel, and covers as much less of it: it would be a few dots
+        vec3 mid = w - right.xyz, over = cross(cross(out_of, right.xyz), from - mid);
+        float wide = length(right.xyz) * hair, least = 0.5 * pixel * gl_Position.w;
+        if (dot(over, over) > 0.0) { part = solid ? 1.0 : min(wide / least, 1.0); w = mid + normalize(over) * max(wide, least); gl_Position = vp * vec4(w, 1.0); }
+      }
+    }`;
   const fs = `#version 300 es
-    precision highp float; in vec3 w, out_of; in vec4 right; in vec2 uv; uniform sampler2D tex, bump; uniform vec4 col; uniform vec3 sun; uniform bool hasTex, hasBump; out vec4 o;
+    precision highp float; in vec3 w, out_of; in vec4 right; in vec2 uv; in float part; uniform sampler2D tex, bump; uniform vec4 col; uniform vec3 sun; uniform float hair; uniform bool whole, hasTex, hasBump; out vec4 o;
     void main() {
       // the triangle's own direction, which is towards the eye; the model's, where it has one, is smooth from a triangle to the next
       vec3 face = normalize(cross(dFdx(w), dFdy(w))), n = dot(out_of, out_of) > 0.0 ? normalize(out_of) : face;
@@ -1223,11 +1484,11 @@ async function viewModel(canvas, buf) {
         vec3 x = right.xyz - n * dot(n, right.xyz), m = texture(bump, uv).xyz * 2.0 - 1.0;
         if (dot(x, x) > 0.0) { x = normalize(x); n = normalize(x * m.x + cross(n, x) * right.w * m.y + n * m.z); }
       }
-      if (seen < -0.5) n = -n; // seen from behind; at a hem the two are only at an angle
+      if (seen < -0.5 && hair <= 0.0) n = -n; // seen from behind; at a hem the two are only at an angle, and a hair has no other side
       vec4 c = col * (hasTex ? texture(tex, uv) : vec4(1.0));
-      if (c.a < 0.3) discard;
+      if (!whole && c.a < 0.3) discard; // the alpha of a solid part is no hole: an eye's marks its iris
       float l = 0.25 + 0.75 * pow(0.5 + 0.5 * dot(n, sun), 1.5);
-      o = vec4(c.rgb * l, 1.0);
+      o = vec4(c.rgb * l, part);
     }`;
   const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; };
   const prog = gl.createProgram(); gl.attachShader(prog, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(prog);
@@ -1236,16 +1497,31 @@ async function viewModel(canvas, buf) {
   const bumps = new Set((json.materials || []).filter(m => m.normalTexture).map(m => json.textures[m.normalTexture.index].source));
   const images = await Promise.all((json.images || []).map((im, i) => {
     const v = json.bufferViews[im.bufferView];
-    return createImageBitmap(new Blob([bin.subarray(v.byteOffset || 0, (v.byteOffset || 0) + v.byteLength)], { type: im.mimeType }), bumps.has(i) ? { premultiplyAlpha: 'none', colorSpaceConversion: 'none' } : {}).then(b => {
+    return createImageBitmap(new Blob([bin.subarray(v.byteOffset || 0, (v.byteOffset || 0) + v.byteLength)], { type: im.mimeType }), { premultiplyAlpha: 'none', ...bumps.has(i) && { colorSpaceConversion: 'none' } }).then(b => {
       const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, b); gl.generateMipmap(gl.TEXTURE_2D);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
       return t;
     }, () => null);
   }));
+  // only a file with animations has its meshes follow their bones: at rest they stand where the file has them
+  const PATHS = { translation: 3, rotation: 4, scale: 3 };
+  const takes = (json.animations || []).map(a => {
+    const keys = a.channels.filter(c => PATHS[c.target.path] && c.target.node !== undefined).map(c => ({ node: c.target.node, path: c.target.path, times: read(a.samplers[c.sampler].input), values: read(a.samplers[c.sampler].output) }));
+    return { name: a.name || 'animation', keys, seconds: keys.reduce((s, k) => Math.max(s, k.times[k.times.length - 1]), 0) };
+  });
+  const order = [];
+  let joints = 0;
+  const skins = takes.length ? (json.skins || []).map(s => { const first = joints; joints += s.joints.length; return { first, joints: s.joints, inverse: s.inverseBindMatrices !== undefined ? read(s.inverseBindMatrices) : null }; }) : [];
+  const boneData = new Float32Array(4096 * Math.max(1, Math.ceil(joints / 256))), boneTex = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, boneTex);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 1024, boneData.length / 4096, 0, gl.RGBA, gl.FLOAT, boneData);
+  gl.activeTexture(gl.TEXTURE0);
   const draws = [], lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
-  const visit = (ni, parent) => {
+  const visit = (ni, parent, up = -1) => {
     const nd = json.nodes[ni];
+    order.push([ni, up]);
     const m = M4.mul(parent, nd.matrix ? new Float32Array(nd.matrix) : M4.trs(nd.translation, nd.rotation, nd.scale));
     if (nd.mesh !== undefined) for (const pr of json.meshes[nd.mesh].primitives) {
       if (pr.attributes.POSITION === undefined || (pr.mode !== undefined && pr.mode !== 4)) continue;
@@ -1255,48 +1531,119 @@ async function viewModel(canvas, buf) {
       const attr = (name, data, n) => { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); const l = gl.getAttribLocation(prog, name); gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, n, gl.FLOAT, false, 0, 0); };
       attr('p', pos, 3); attr('t', uv, 2);
       if (pr.attributes.NORMAL !== undefined) attr('n', read(pr.attributes.NORMAL), 3);
-      const idx = pr.indices !== undefined ? read(pr.indices, true) : Uint32Array.from({ length: pos.length / 3 }, (_, i) => i);
+      const skin = pr.attributes.JOINTS_0 !== undefined ? skins[nd.skin] : undefined;
+      // some of its points, each with the bone it follows most, for `frame`
+      const some = [], step = 3 * Math.ceil(pos.length / 1200), near = skin && read(pr.attributes.JOINTS_0), much = skin && read(pr.attributes.WEIGHTS_0);
+      for (let k = 0; takes.length && k < pos.length; k += step) {
+        const v = k / 3 * 4, most = skin ? [0, 1, 2, 3].reduce((a, b) => much[v + b] > much[v + a] ? b : a) : 0;
+        some.push([[pos[k], pos[k + 1], pos[k + 2]], skin ? skin.first + near[v + most] : -1]);
+      }
+      if (skin) for (const set of [0, 1]) if (pr.attributes['JOINTS_' + set] !== undefined) { attr('j' + set, read(pr.attributes['JOINTS_' + set]), 4); attr('w' + set, read(pr.attributes['WEIGHTS_' + set]), 4); }
+        else gl.vertexAttrib4f(gl.getAttribLocation(prog, 'w' + set), 0, 0, 0, 0);
+      let idx = pr.indices !== undefined ? read(pr.indices, true) : Uint32Array.from({ length: pos.length / 3 }, (_, i) => i);
+      // of a ped's skin and the hair on it: how many indices are on the arms and legs, which come first, and whether it is under the clothes
+      const { limbs } = pr.extras || {}, { part, bare = false } = json.meshes[nd.mesh].extras || {};
+      // a mesh made from one of the game's hair files
+      const hair = /\.[xyz]sm(_|$)/.test(json.meshes[nd.mesh].name) && pr.attributes.NORMAL !== undefined ? strands(pos, idx, limbs === undefined) : null;
+      if (hair) { idx = hair.idx; attr('r', halfway(pos), 4); }
       const ib = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
       const mat = pr.material !== undefined ? json.materials[pr.material] : {}, pbr = mat.pbrMetallicRoughness || {};
       const ti = pbr.baseColorTexture ? json.textures[pbr.baseColorTexture.index].source : undefined;
       const bump = mat.normalTexture && pr.attributes.TEXCOORD_0 !== undefined && pr.attributes.NORMAL !== undefined ? images[json.textures[mat.normalTexture.index].source] : null;
       if (bump) attr('r', rightward(pos, uv, idx), 4);
-      draws.push({ vao, n: idx.length, m, tex: ti !== undefined ? images[ti] : null, bump, col: pbr.baseColorFactor || [0.8, 0.8, 0.82, 1] });
+      draws.push({ vao, some, part, bare, limbs, whole: !!(pr.extras && pr.extras.solid), n: idx.length, m, node: ni, skin: skin ? skin.first : -1, tex: ti !== undefined ? images[ti] : null, bump, hair, col: pbr.baseColorFactor || [0.8, 0.8, 0.82, 1] });
     }
-    for (const c of nd.children || []) visit(c, m);
+    for (const c of nd.children || []) visit(c, m, ni);
   };
   const scene = json.scenes ? json.scenes[json.scene || 0] : { nodes: json.nodes.map((_, i) => i) };
   for (const n of scene.nodes) visit(n, M4.id());
   if (!draws.length) throw new Error('nothing to draw in this model');
-  const centre = lo.map((v, i) => (v + hi[i]) / 2), radius = Math.max(Math.hypot(...hi.map((v, i) => v - lo[i])) / 2, 0.01);
-  let yaw = 0.7, pitch = 0.35, dist = radius * 2.6;
+  let centre, radius, off = new Set();
+  const hold = () => { centre = lo.map((v, i) => (v + hi[i]) / 2); radius = Math.max(Math.hypot(...hi.map((v, i) => v - lo[i])) / 2, 0.01); };
+  hold();
   const draw = () => {
     const w = canvas.clientWidth * devicePixelRatio, h = canvas.clientHeight * devicePixelRatio;
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
     gl.viewport(0, 0, w, h); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.enable(gl.DEPTH_TEST);
-    const eye = [centre[0] + dist * Math.cos(pitch) * Math.sin(yaw), centre[1] + dist * Math.sin(pitch), centre[2] + dist * Math.cos(pitch) * Math.cos(yaw)];
-    const vp = M4.mul(M4.persp(0.8, w / h, radius / 100, radius * 50), M4.look(eye, centre, [0, 1, 0]));
+    const { yaw, pitch } = eye, dist = radius * 2.6 * eye.zoom;
+    const from = [centre[0] + dist * Math.cos(pitch) * Math.sin(yaw), centre[1] + dist * Math.sin(pitch), centre[2] + dist * Math.cos(pitch) * Math.cos(yaw)];
+    const vp = M4.mul(M4.persp(0.8, w / h, radius / 100, radius * 50), M4.look(from, centre, [0, 1, 0]));
     gl.useProgram(prog);
+    gl.uniform1i(U('bones'), 1);
     // the light is above the eye, a little to its right
     const sun = [Math.cos(pitch) * Math.sin(yaw) + 0.5 * Math.cos(yaw), Math.sin(pitch) + 0.7, Math.cos(pitch) * Math.cos(yaw) - 0.5 * Math.sin(yaw)], far = Math.hypot(...sun);
     gl.uniform3fv(U('sun'), sun.map(c => c / far));
-    for (const d of draws) {
+    const pixel = 2 * Math.tan(0.4) / h;
+    gl.uniformMatrix4fv(U('vp'), false, vp); gl.uniform3fv(U('from'), from); gl.uniform1f(U('pixel'), pixel);
+    // how many of a mesh's hairs side by side make a pixel. Hairs in many layers, and ones that are wide on the screen, hide what is behind
+    // them; of the first, each stands for as many as make it a pixel wide
+    const beside = d => {
+      const at = d.some[0], w = at ? M4.apply(at[1] < 0 ? d.m : boneData.subarray(16 * at[1], 16 * at[1] + 16), at[0]) : centre;
+      return pixel * (vp[3] * w[0] + vp[7] * w[1] + vp[11] * w[2] + vp[15]) / d.hair.wide;
+    };
+    const solid = d => !d.hair || d.hair.layers > 3 || beside(d) < 0.7;
+    // without the clothes the arms and legs are whole, and the rest of the body is left out
+    const dressed = !off.has('clothes');
+    const show = d => {
+      const fewer = !d.hair ? 0 : d.hair.layers > 3 ? Math.max(1, Math.min(beside(d), d.hair.layers)) : 1;
+      gl.uniform1f(U('hair'), fewer); gl.uniform1i(U('solid'), solid(d) ? 1 : 0);
+      gl.uniform1i(U('skin'), d.skin);
       gl.uniformMatrix4fv(U('mvp'), false, M4.mul(vp, d.m)); gl.uniformMatrix4fv(U('model'), false, d.m);
-      gl.uniform4fv(U('col'), d.col); gl.uniform1i(U('hasTex'), d.tex ? 1 : 0);
+      gl.uniform4fv(U('col'), d.col); gl.uniform1i(U('hasTex'), d.tex ? 1 : 0); gl.uniform1i(U('whole'), d.whole ? 1 : 0);
       if (d.tex) { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, d.tex); gl.uniform1i(U('tex'), 0); }
       gl.uniform1i(U('bump'), 2); gl.uniform1i(U('hasBump'), d.bump ? 1 : 0);
       if (d.bump) { gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, d.bump); gl.activeTexture(gl.TEXTURE0); }
-      gl.bindVertexArray(d.vao); gl.drawElements(gl.TRIANGLES, d.n, gl.UNSIGNED_INT, 0);
-    }
+      const n = dressed ? d.n : d.limbs ?? d.n;
+      gl.bindVertexArray(d.vao); gl.drawElements(gl.TRIANGLES, d.hair ? Math.ceil(n / d.hair.each / fewer) * d.hair.each : n, gl.UNSIGNED_INT, 0);
+    };
+    const seen = draws.filter(d => !off.has(d.part) && !(dressed && d.bare));
+    seen.filter(solid).forEach(show);
+    // the others let through what is behind them
+    gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
+    seen.filter(d => !solid(d)).forEach(show);
+    gl.disable(gl.BLEND); gl.depthMask(true);
   };
   let drag = null;
   canvas.onpointerdown = e => { drag = [e.clientX, e.clientY]; canvas.setPointerCapture(e.pointerId); };
-  canvas.onpointermove = e => { if (!drag) return; yaw -= (e.clientX - drag[0]) * 0.01; pitch = Math.max(-1.5, Math.min(1.5, pitch + (e.clientY - drag[1]) * 0.01)); drag = [e.clientX, e.clientY]; draw(); };
+  canvas.onpointermove = e => { if (!drag) return; eye.yaw -= (e.clientX - drag[0]) * 0.01; eye.pitch = Math.max(-1.5, Math.min(1.5, eye.pitch + (e.clientY - drag[1]) * 0.01)); drag = [e.clientX, e.clientY]; draw(); };
   canvas.onpointerup = () => drag = null;
-  canvas.onwheel = e => { e.preventDefault(); dist = Math.max(radius * 0.2, Math.min(radius * 20, dist * (e.deltaY > 0 ? 1.12 : 0.89))); draw(); };
+  canvas.onwheel = e => { e.preventDefault(); eye.zoom = Math.max(0.08, Math.min(8, eye.zoom * (e.deltaY > 0 ? 1.12 : 0.89))); draw(); };
   new ResizeObserver(draw).observe(canvas);
+  // every bone, and every mesh without any, where animation `take` has it at second `t`
+  const bend = (take, t) => {
+    const moved = new Map();
+    for (const k of takes[take].keys) {
+      if (!moved.has(k.node)) moved.set(k.node, {});
+      moved.get(k.node)[k.path] = keyed(k.times, k.values, PATHS[k.path], t);
+    }
+    const at = placed(json.nodes, order, moved);
+    for (const s of skins) s.joints.forEach((n, i) => boneData.set(s.inverse ? M4.mul(at[n], s.inverse.subarray(16 * i, 16 * i + 16)) : at[n], 16 * (s.first + i)));
+    // a mesh with a skin is where its bones are, any other where its node is
+    for (const d of draws) d.m = d.skin < 0 ? at[d.node] : M4.id();
+  };
+  const frame = take => {
+    lo.fill(Infinity); hi.fill(-Infinity);
+    for (let k = 0; k <= 16; k++) {
+      bend(take, takes[take].seconds * k / 16);
+      for (const d of draws) for (const [p, bone] of d.some) {
+        const w = M4.apply(bone < 0 ? d.m : boneData.subarray(16 * bone, 16 * bone + 16), p);
+        for (let c = 0; c < 3; c++) { lo[c] = Math.min(lo[c], w[c]); hi[c] = Math.max(hi[c], w[c]); }
+      }
+    }
+    hold();
+  };
+  const pose = (take, t) => {
+    bend(take, t);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, boneTex);
+    // a new image each time: written into the one the last picture was drawn with (texSubImage2D), an Intel Iris Xe drew the
+    // next picture with some corners at the origin
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 1024, boneData.length / 4096, 0, gl.RGBA, gl.FLOAT, boneData);
+    gl.activeTexture(gl.TEXTURE0);
+    draw();
+  };
   draw();
-  return { draws: draws.length, radius };
+  // `without(parts)` leaves out the meshes that are one of these from the next picture on
+  return { draws: draws.length, radius, takes, pose, frame, without: parts => { off = parts; }, close: () => gl.getExtension('WEBGL_lose_context')?.loseContext() };
 }
 
 async function refs(path) {
@@ -1370,7 +1717,7 @@ async function showNames() {
 
 names();
 loadRoot();
-showPage(location.hash.startsWith('#/') ? 'files' : document.body.dataset.page);
+showPage(location.hash.startsWith('#/') && document.body.dataset.page === 'player' ? 'files' : document.body.dataset.page);
 loadLauncher().then(async () => {
   loader();
   if (onPlayer()) installed();
