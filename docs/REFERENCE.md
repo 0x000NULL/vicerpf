@@ -2685,7 +2685,7 @@ afterwards. If you did, run `mod redeploy` with this version.
 `mod live` can write a saved file into a copy while the game runs. If you save the list in `common.rpf` that names the
 copy, it asks you to start `mod live` again.
 
-Tried in the game with larp: one prop, one building and one car. Not tried with VODKA. Those were edited models. Added files
+Tried in the game with larp: one prop, one building and one car. With VODKA: one prop, one sign and one car. Those were edited models. Added files
 and edited map data in a copy were not tried.
 
 Windows does not let vicerpf delete an archive that the game has open. The archive then stays, and the game still reads
