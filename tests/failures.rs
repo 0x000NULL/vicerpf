@@ -140,6 +140,21 @@ fn mod_list_names_the_or_loader_mods_it_cannot_read() {
     std::fs::remove_dir_all(&d).unwrap();
 }
 
+/// `mod init` writes down the pack in the mod folder's own `own`, and says nothing of it as a file it left out.
+#[test]
+fn mod_init_takes_the_pack_in_the_mod_folder() {
+    let d = scratch("init-pack");
+    for f in ["a.rpf/hello.txt", "own/rpf/pack/q/q.rpf"] {
+        std::fs::create_dir_all(d.join(f).parent().unwrap()).unwrap();
+        std::fs::write(d.join(f), "x").unwrap();
+    }
+    let (code, err) = run(&["mod", "init", "--name", "m", "--build", "1.0.2.1", d.to_str().unwrap()]);
+    assert!(code == 0 && !err.contains("left out"), "{code} {err}");
+    let m: serde_json::Value = serde_json::from_slice(&std::fs::read(d.join("vicerpf-mod.json")).unwrap()).unwrap();
+    assert!(m["files"] == serde_json::json!(["a.rpf/hello.txt"]) && m["pack"].is_string(), "{m}");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
 /// `fit` leaves a file that is there as it is: it needs `--overwrite`, and that gets as far as reading the donor.
 #[test]
 fn fit_needs_overwrite_for_a_file_that_is_there() {

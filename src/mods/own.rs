@@ -188,7 +188,7 @@ pub(super) type Change = (String, Option<(PathBuf, String)>);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mods::tests::{a_mod, a_zip, game, link, one_temp, snapshot, with_its_pack};
+    use crate::mods::tests::{a_mod, a_stream, a_zip, game, link, one_temp, snapshot, with_its_pack};
 
     const Q: &str = PLACES[0];
     const V: &str = PLACES[1];
@@ -223,7 +223,9 @@ mod tests {
             assert!(r.errors.is_empty(), "{}: {:?}", src.display(), r.errors);
             assert!(!r.warnings.iter().any(|w| w.contains("own/rpf")), "{:?}", r.warnings);
         }
-        install_from(ctx, g, root, src, false).unwrap()
+        let done = install_from(ctx, g, root, src, false).unwrap();
+        assert!(!done.notes.iter().any(|n| n.contains("own/rpf")), "{:?}", done.notes);
+        done
     }
 
     const HELLO: &[(&str, &[u8])] = &[("a.rpf/hello.txt", b"new")];
@@ -237,7 +239,12 @@ mod tests {
         install(&ctx, &g, &root, &a_mod(&dir, "plain", &[("a.rpf/w.xml", b"<x/>")]), false).unwrap();
         let made = || with_its_pack(&dir.join("made"), "peds", Q, b"the pack", HELLO);
         let own = dir.join("made/own");
-        let no = |why: &str, src: &Path| refused(&ctx, &g, &root, src, why);
+        let no = |why: &str, src: &Path| {
+            refused(&ctx, &g, &root, src, why);
+            // the check says it without a mods folder too
+            let says = modpack::check_report(&ctx, &g, src, None).unwrap().1.errors;
+            assert!(says.iter().any(|e| e.contains(why)), "without a mods folder the check says {says:?}, not {why}");
+        };
 
         let src = made();
         std::fs::write(own.join(Q), b"another pack").unwrap();
@@ -334,6 +341,24 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// The pack's folder in the mods folder leads into the game: the pack is not put among the game's files.
+    #[test]
+    fn a_pack_never_goes_into_the_game() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = scratch("ingame");
+        let (g, root) = (game(&ctx, &dir), dir.join("mods"));
+        let src = with_its_pack(&dir.join("made"), "peds", Q, b"pack", HELLO);
+        let (theirs, pack) = (g.join("pack"), root.join("rpf/pack"));
+        std::fs::create_dir_all(theirs.join("q")).unwrap();
+        link(&theirs, &pack);
+        let e = format!("{:#}", install_from(&ctx, &g, &root, &src, false).err().unwrap());
+        assert!(e.contains("the output folder is the game's"), "{e}");
+        assert!(State::load(&root).unwrap().mods.is_empty());
+        assert_eq!(std::fs::read_dir(theirs.join("q")).unwrap().count(), 0);
+        std::fs::remove_dir(&pack).or_else(|_| std::fs::remove_file(&pack)).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A mod of an older vicerpf does not say which pack it has. The one it came with is written down, so it goes with the mod.
     #[test]
     fn an_older_mods_pack_goes_with_it_too() {
@@ -353,11 +378,45 @@ mod tests {
         std::fs::rename(dir.join("made/away"), dir.join("made/own")).unwrap();
         goes_in(&ctx, &g, &root, &src);
         assert_eq!(came_with(&root, "PEDS").unwrap(), Some((root.join(Q), Q)));
+        // the mod's own copy of the manifest says it like the list does
+        assert_eq!(read_json(&root.join("vicerpf/packages/peds").join(MANIFEST)).unwrap()["pack"], json!(sha256(b"pack")));
         uninstall(&ctx, &g, &root, "peds").unwrap();
         assert!(!root.join("rpf/pack").exists());
         // the copy is what the hash was made of, or the change ends there
         let e = copy(&dir.join("made/own").join(Q), &dir.join("to"), &"0".repeat(64)).unwrap_err().to_string();
         assert!(e.contains("changed while it was read"), "{e}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The check says what an install would stop at in the mods folder, for a mod without a pack too: here a folder of the person's own.
+    #[test]
+    fn a_folder_of_your_own_in_loose_is_said_by_the_check() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = scratch("loose");
+        let (g, root) = (game(&ctx, &dir), dir.join("mods"));
+        install(&ctx, &g, &root, &a_mod(&dir, "plain", &[("a.rpf/w.xml", b"<x/>")]), false).unwrap();
+        let mine = root.join("loose/models/stream/mine.zft");
+        std::fs::create_dir_all(mine.parent().unwrap()).unwrap();
+        std::fs::write(&mine, b"mine").unwrap();
+        let src = a_mod(&dir, "models", &[("stream/x.zft", &a_stream(1, 16))]);
+        refused(&ctx, &g, &root, &src, "is there and not from vicerpf. Move that folder away first");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// With `rpf` a link into the game folder an uninstall removes nothing there: the mod's pack is named with its archives, to delete by hand.
+    #[test]
+    fn a_pack_left_behind_a_link_is_named() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = scratch("behind");
+        let (g, root) = (game(&ctx, &dir), dir.join("mods"));
+        install(&ctx, &g, &root, &a_mod(&dir, "plain", &[("b.rpf/new.txt", b"new")]), false).unwrap();
+        install(&ctx, &g, &root, &with_its_pack(&dir.join("made"), "peds", Q, b"pack", HELLO), false).unwrap();
+        std::fs::rename(root.join("rpf"), g.join("moved")).unwrap();
+        link(&g.join("moved"), &root.join("rpf"));
+        let notes = uninstall(&ctx, &g, &root, "peds").unwrap();
+        let its = [rel(Q), "a.rpf".into()].map(|f| root.join("rpf").join(f).display().to_string());
+        assert!(notes.iter().any(|n| n.contains("left as they are: ") && its.iter().all(|f| n.contains(f))), "{notes:?}");
+        assert_eq!(std::fs::read(g.join("moved").join(rel(Q))).unwrap(), b"pack");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -458,6 +517,7 @@ mod tests {
         std::fs::rename(dir.join("made/own"), package.join("own")).unwrap();
         init_with(&package, json!({}), Some(&g)).unwrap();
         assert_eq!(read_json(&package.join(MANIFEST)).unwrap()["files"], json!(["a.rpf/hello.txt"]));
+        goes_in(&ctx, &g, &root, &package);
         std::fs::remove_dir_all(package.join("own")).unwrap();
         let e = zip(&package, Some(&dir.join("none.zip"))).unwrap_err().to_string();
         assert!(e.contains("its pack is missing"), "{e}");

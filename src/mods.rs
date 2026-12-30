@@ -6978,6 +6978,25 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
+    /// `mod list` says which installed mod has lost its pack.
+    #[test]
+    fn the_list_says_that_a_pack_is_gone() {
+        if let Some(d) = std::env::var_os("VICERPF_TEST_AGAIN").map(PathBuf::from) {
+            return list(false, &d.join("mods"), Some(&d.join("game")), &[]).unwrap();
+        }
+        let dir = std::env::temp_dir().join(format!("vicerpf-listgone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ctx = crate::modpack::tests::ctx();
+        let (g, root, q) = (game(&ctx, &dir), dir.join("mods"), own::PLACES[0]);
+        install(&ctx, &g, &root, &with_its_pack(&dir.join("made"), "peds", q, b"pack", &[("a.rpf/hello.txt", b"new")]), false).unwrap();
+        let said = || again("the_list_says_that_a_pack_is_gone", &dir);
+        assert!(!said().contains("the pack of peds"));
+        std::fs::remove_file(root.join(q)).unwrap();
+        let now = said();
+        assert!(now.contains("warning: the pack of peds is not in "), "{now}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// `uninstall` with a linked `rpf` names the archive left there, whatever letter case the mod has it in.
     #[cfg(windows)]
     #[test]
@@ -7335,6 +7354,11 @@ pub(crate) mod tests {
             uninstall(&f.ctx, &f.g, &f.root, "v").unwrap();
             assert!(snapshot(&f.dir) == before, "{v}: a file outside the mod changed");
         }
+        // a folder `own` of another tool's package holds no pack: the check passes it like the install, and nothing of it goes in
+        let src = f.package(&[("mod.json", &or("files/own/rpf/common.rpf")), ("b.txt", "evil"), ("data/a/hello.txt", "new")]);
+        mod_check(&f.ctx, &f.g, &src).unwrap();
+        install(&f.ctx, &f.g, &f.root, &src, false).unwrap();
+        assert!(!f.root.join("rpf/common.rpf").exists());
     }
 
     /// A `target_archive` with a `..` in it is refused, and nothing is written for it.
@@ -7504,7 +7528,7 @@ pub(crate) mod tests {
     }
 
     /// A streamed file with `len` (a multiple of 16) bytes `b`, with the header the loader reads.
-    fn a_stream(b: u8, len: usize) -> Vec<u8> {
+    pub(crate) fn a_stream(b: u8, len: usize) -> Vec<u8> {
         write::loose_resource(&[5, 0, 0, 0, 0, 0, 0, 0], &vec![b; len], Some(len as u64)).unwrap()
     }
 
@@ -7990,6 +8014,8 @@ pub(crate) mod tests {
         let none = unlocked(&root);
         let (one, two, three) = (made("1", q, b"pack one", b"1"), made("2", q, b"pack two", b"2"), made("3", v, b"pack three", b"3"));
         fails_at_each_step(&ctx, &g, &root, &one, &dir);
+        // the pack's folders go with it
+        assert!((1..=4).all(|n| !dir.join(format!("stopped-{n}/rpf/pack")).exists()) && !root.join("rpf/pack").exists());
         at_every_stop(&ctx, &root, &dir, "first", || install(&ctx, &g, &root, &one, false).map(drop).unwrap());
         assert_eq!(there(), [Some(b"pack one".to_vec()), None]);
         fails_at_each_step(&ctx, &g, &root, &two, &dir);
