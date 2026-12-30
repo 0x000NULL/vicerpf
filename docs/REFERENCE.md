@@ -1804,8 +1804,9 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   the game with a test loader. When a car's wheelbase is closer to the boxville's, the command says so.
 - `--donor stanier` still works, but it isn't right yet. On a test car in the game the windows couldn't be
   seen. The wheels move more in a crash than the stock car's. How its trim and rims look has not been checked yet.
-- The tail lamps of a converted car stay dark or glow weakly at night. Its turn signals, brake lights and reverse lights
-  haven't been tested.
+- The tail lamps of a converted car stay dark or glow weakly at night. On a two-door car in the game the tail and brake
+  lamps stayed dark, only the red light on the road came on when it braked. We don't know yet why. Turn signals can be
+  weak or dark too. Reverse lights haven't been tested.
 - A motorbike goes on the `double`. It has to have two wheels, on the bones `wheel_lf` and `wheel_lr`. The handlebars and
   fork follow the donor's steering, and the swingarm follows the donor's. The parts the shop sells for the double are in
   other files, and this command does not change them. The collision and the rider's place stay the double's too, and the
@@ -1824,7 +1825,8 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   cage ends before a wheel's new place, it says how far the wheel can jump at most.
 - Each vertex of the body gets its own place in the donor's crash cage, in the cells of the part it is on. Where a part
   is more than 5 cm outside those cells, it goes with its bone there and can't bend. So does a part that can't bend on the
-  donor, or that the donor doesn't have. This has not been tried in the game yet.
+  donor, or that the donor doesn't have. In the game two four-door cars stayed whole after a hard hit. One made without
+  this had torn doors, a torn bonnet and a torn boot.
 - This works on all five car donors. The bones of the suspension that belongs to one wheel move with it, and so
   does their collision. The donor's visible suspension is folded away with its body. An axle that two wheels share, like both
   of the boxville's and the stanier's at the back, stays where the donor has it. The banshee's, the
@@ -1836,35 +1838,38 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   that is on it, and what hangs on it, such as a mirror, stays in place and turns around the new hinge. Nothing you see
   moves until it opens. The donor says which way each one opens, so when the car has a hinge at the other end, the donor's
   stays. The banshee's bonnet is one: its hinge is at the front. It says why for each one that stays, and how far off it
-  is. What turns on a bike stays the donor's. This has not been tried in the game yet.
+  is. What turns on a bike stays the donor's. In the game the doors, the bonnet and the boot of two four-door cars opened
+  and looked right.
 - The game has the light of a lamp at the lamp's bone, so these bones go to the middle of the car's own lamps. When a lamp
   has two pieces that don't touch, the bone goes on the larger one. A lamp of the donor that the car has none for goes on
   the closest lamp on its side: a brake or reverse light on a tail lamp, a front turn signal on a head lamp. One in the
-  middle stays where the donor has it, and it names those. This has not been tried in the game yet.
+  middle stays where the donor has it, and it names those. In the game the lights were at the lamps on two four-door
+  cars, but beside or below them on two two-door cars.
 - The donor's near files list how large each lamp is, and the car's own lamps have other sizes. So each lamp gets its own
   size there, and so does what the lamps have on the body or the boot. One the car has no lamp for keeps the donor's. It
-  names lamps that aren't in the list, which can stay dark. When the list can't be changed, it says why. This has not been
-  tried in the game yet.
+  names lamps that aren't in the list, which can stay dark. When the list can't be changed, it says why. In the game the
+  head lamps of two cars and a van lit up with it. The tail and brake lamps of one car stayed dark with and without it.
 - The paint, trim, glass and lamps go into geometries of the donor that have the same job. The donor's other geometries
   don't draw. Each keeps one flat triangle. One that can't be written that way keeps all its vertices, folded flat. The
-  line `only folded flat` says how many did. This has not been tried in the game yet. The donor's materials and the look
-  of its wheels stay. So do its bones and collision, except those that move with the wheels, the hinges, the lamps and
+  line `only folded flat` says how many did. Three cars and a van made this way looked whole in
+  the game. The donor's materials and the look of its wheels stay. So do its bones and collision, except those that move with the wheels, the hinges, the lamps and
   the number plates.
 - The number plates are the game's own. The game hangs them on two of the donor's bones, `plate_r` and `plate_f`, so these
   go where the car has its own plates. The small box each plate has in the collision goes with it, and so do the lamps of
   the rear one. At an end where the car has no plate, it goes straight in or out until it is on the body. On a bike that
   place can be inside the rear wheel, and then the plate goes under the tail and its lamp. A plate keeps the size and the
   lean it has on the donor. It hangs on the same part as on the donor, so a rear plate on a car's boot stays behind when
-  the boot opens. A bike has a rear one only. When the plates can't be moved, it says why. This has not been tried in the
-  game yet.
+  the boot opens. A bike has a rear one only. When the plates can't be moved, it says why. All six we tried in the
+  game had one at the back: four cars, a van and a bike.
 - A new car has one layout, the donor's first one. When that has no number plate and another layout of the donor does, the
   new car gets that one's plate and frame. 25 of the game's cars need this, the feroci and the boxville among them. It
-  goes for `vicerpf car copy` too. This and the plate under a bike's tail have not been tried in the game yet.
+  goes for `vicerpf car copy` too. In the game it worked for cars from `gta5 addon` on the feroci and the boxville. With
+  `car copy` it has not been tried yet.
 - All paint counts as one plain panel, so the car has one colour. It was even on the three cars driven in the game. The
   donor's zones for stripes and other markings don't fit another body. A second colour the car had in GTA V is lost.
 - Parts with a trim material that GTA V draws in the main colour of the body go to the paint. On the premier
   these are the edges of the doors and the frame around them. When the paint of a level then has more triangles than
-  fit, they stay with the trim. This has not been tried in the game yet.
+  fit, they stay with the trim. In the game two four-door cars had these edges in the colour of the body.
 - The trim, the glass and the lamps each take one spot of the donor's textures, so they have no pictures of their own.
   For glass and lamps it is the spot that covers the most of the donor's. Badges, decals and dials are left out.
   In the second texture set, each lamp takes the spot of the donor's lamp on the same bone. Before this the tail lamps of
@@ -1886,8 +1891,8 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
 - Trim, glass and lamps that don't fit are made with fewer triangles too. It says from how many to how many. That part
   gets a little rougher. What still doesn't fit is left out, and it says how much.
 - On a car, the paint, trim, glass and lamps of one level get at most 206,000 triangles together. What is over that comes
-  off the trim first and then the paint, and neither loses more than half this way. One car with about 277,000 had doors
-  that came apart in the game. We don't know yet if that was the reason, and the smaller one has not been tried.
+  off the trim first and then the paint, and neither loses more than half this way. This is not what
+  keeps the doors whole in a crash, the places in the crash cage do that.
 - A car with only one level uses it in every file where it fits.
 - The far file gets at most about 14,000 vertices: 12,000 for the paint, the trim and the wheels, and 1,000 each for the
   glass and the lamps. The 160 largest far files of stock cars have up to 14,828. What is over that is made with fewer

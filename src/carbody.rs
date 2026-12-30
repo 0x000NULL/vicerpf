@@ -41,8 +41,8 @@ const MOST_VERTICES: usize = 65_000;
 const MOST_TRIANGLES: usize = 65_000;
 /// A job with more triangles than this is not made lighter, as that takes too long. What doesn't fit is left out.
 const MANY: usize = 1_000_000;
-/// The most triangles the jobs of one level get together, for a car and outside the far file. A car with about 277,000 of
-/// them had doors that came apart in the game, and one with 205,195 was right. That this number is why is not proven.
+/// The most triangles the jobs of one level get together, for a car and outside the far file. More
+/// of them is not why doors came apart in the game, that was the crash cage (carcage.rs).
 const MOST_LEVEL: usize = 206_000;
 /// The most vertices the far file gets: for the paint, the trim and the wheels together, and for the glass and the lamps
 /// each. Of the 160 largest far files of stock cars none has more than 14,828 in a level.
@@ -2059,7 +2059,7 @@ fn looks(donor: &Donor, done: &Done, roof: bool) -> Vec<String> {
         format!("the collision {}is the donor's, so you can hit or walk through places where the two {} differ", if done.wheels.is_ok() { "of the body " } else { "" }, if donor.bike { "bikes" } else { "cars" }),
     ];
     if !donor.bike {
-        out.push("the tail lamps stay dark or glow weakly at night. Turn signals, brake lights and reverse lights haven't been tested".to_string());
+        out.push("the tail lamps stay dark or glow weakly at night. Brake lights and turn signals can be dark or weak too, and reverse lights haven't been tested".to_string());
     }
     if donor.name == ROUGH {
         out.insert(0, "cars on the stanier are not right yet: on a test car in the game the windows couldn't be seen, and hits move the wheels more than on the stock car. The banshee looks better".to_string());
@@ -2095,7 +2095,7 @@ fn looks(donor: &Donor, done: &Done, roof: bool) -> Vec<String> {
     }
     match &done.lamps.moved {
         Ok(Some(stay)) => {
-            out.push("the light of each lamp is at the original's own lamp, which has not been tried in the game yet".to_string());
+            out.push("the light of each lamp is at the original's own lamp. On some cars it was beside or below the lamp in the game".to_string());
             if !stay.is_empty() {
                 out.push(format!("these lamps shine where the {} has them, as the original has no lamp for them: {}", donor.name, stay.join(", ")));
             }
@@ -2106,16 +2106,16 @@ fn looks(donor: &Donor, done: &Done, roof: bool) -> Vec<String> {
     match &done.lamps.areas {
         Ok(areas) => {
             if areas.wrote > 0 {
-                out.push("each lamp has the brightness for its own size, which has not been tried in the game yet".to_string());
+                out.push("each lamp has its own size in the donor's list of lamps".to_string());
             }
             for &f in &areas.kept {
-                out.push(format!("but in {0}{1} lamps can be too bright or too dark, as a level there still shows the {0}'s own body", donor.name, ENDS[f]));
+                out.push(format!("but in {0}{1} the lamps keep the {0}'s sizes, as a level there still shows its own body", donor.name, ENDS[f]));
             }
             if !areas.missing.is_empty() {
                 out.push(format!("these lamps can stay dark, as the {} has no size for them: {}", donor.name, areas.missing.iter().cloned().collect::<Vec<_>>().join(", ")));
             }
         }
-        Err(why) => out.push(format!("lamps can be too bright or too dark, as they have the brightness for the sizes of the {}'s. That could not be changed: {why}", donor.name)),
+        Err(why) => out.push(format!("the lamps keep the sizes of the {}'s in the list of lamps. That could not be changed: {why}", donor.name)),
     }
     if done.lamps.cage > carwheels::LOOSE {
         out.push(format!("after a hit the light of a lamp can jump by up to {:.1} cm, as the donor's crash cage ends before its place", 100.0 * done.lamps.cage));
@@ -2128,7 +2128,7 @@ fn looks(donor: &Donor, done: &Done, roof: bool) -> Vec<String> {
     } else if !donor.bike {
         let own: Vec<_> = done.hinges.iter().filter(|h| h.moved.is_ok()).map(|h| h.name.as_str()).collect();
         if !own.is_empty() {
-            out.push(format!("these open around the original's own hinges, which has not been tried in the game yet: {}", own.join(", ")));
+            out.push(format!("these open around the original's own hinges: {}", own.join(", ")));
         }
         for h in &done.hinges {
             if let Err(why) = &h.moved {
@@ -2903,7 +2903,7 @@ mod tests {
         assert!(same == bad && why.iter().all(|h| h.moved.is_err()));
         let said = |donor: &str, hinges| looks(named(donor).unwrap(), &Done { files: Vec::new(), spare: BTreeSet::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges, shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0, plates: bare(), lamps: dark() }, false).join("\n");
         let text = said("banshee", hinges);
-        assert!(text.contains("own hinges, which has not been tried in the game yet: door_dside_f\n"), "{text}");
+        assert!(text.contains("own hinges: door_dside_f\n"), "{text}");
         assert!(text.contains("bonnet opens around the donor's hinge, off by 40.0 cm. It could not be moved: the original has its hinge at the other end"), "{text}");
         assert!(!text.contains("after a hit a door"), "{text}");
         let one = |moved| vec![Hinge { name: "boot".to_string(), off: [0.0, 0.1, 0.0], moved }];
@@ -3058,14 +3058,14 @@ mod tests {
         let said = |lamps| looks(&DONORS[0], &Done { files: Vec::new(), spare: BTreeSet::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new(), shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0, plates: bare(), lamps }, false).join("\n");
         assert!(said(why).contains("the light of each lamp is where the banshee has it"));
         assert!(!said(dark()).contains("the light of"));
-        assert!(!said(dark()).contains("brightness"));
+        assert!(!said(dark()).contains("list of lamps"));
         let text = said(Lamps { moved: Ok(Some(stay)), cage: 0.05, areas: Ok(Areas { wrote: 3, ..Areas::default() }) });
-        assert!(text.contains("at the original's own lamp") && text.contains("no lamp for them: brakelight_m, taillight_r") && text.contains("can jump by up to 5.0 cm") && text.contains("the brightness for its own size"), "{text}");
-        assert!(!text.contains("can stay dark") && !text.contains("too dark"), "{text}");
+        assert!(text.contains("at the original's own lamp") && text.contains("no lamp for them: brakelight_m, taillight_r") && text.contains("can jump by up to 5.0 cm") && text.contains("each lamp has its own size"), "{text}");
+        assert!(!text.contains("can stay dark") && !text.contains("lamps keep"), "{text}");
         let text = said(Lamps { areas: Ok(Areas { wrote: 3, missing: ["indicator_lf", "taillight_r"].map(str::to_string).into(), kept: vec![1] }), ..dark() });
-        assert!(text.contains("in banshee_mid lamps can be too bright") && text.contains("the banshee has no size for them: indicator_lf, taillight_r"), "{text}");
+        assert!(text.contains("in banshee_mid the lamps keep the banshee's sizes") && text.contains("the banshee has no size for them: indicator_lf, taillight_r"), "{text}");
         let text = said(Lamps { areas: Err("no list".to_string()), ..dark() });
-        assert!(text.contains("for the sizes of the banshee's. That could not be changed: no list"), "{text}");
+        assert!(text.contains("the lamps keep the sizes of the banshee's in the list of lamps. That could not be changed: no list"), "{text}");
     }
 
     /// The list of a file gets the size of a lamp in all its levels together.
