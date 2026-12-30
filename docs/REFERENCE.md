@@ -301,6 +301,7 @@ and each tab starts from the new paths. On Windows neither the app nor its backe
   wgpu from one buffer. Here (RTX 5060 Ti) the map opens 0.23 s after the backend is ready, and 100 frames of
   panning take 3.1 ms a frame on average (6 ms at most; `VICERPF_APP_MAPTIME=<file>` measures it). It reads
   `map.bin`, which **Build the map index** or `vicerpf map build <game folder>` writes once (1 min 43 s here, 69 MB).
+  The PS5 build 01.002.001 gives the same 2,628,003 entities in 157,050 map files (a run by the author of #30, not by us).
   Models are not drawn, only their places. Under a clicked entity, **New place** and **Move here**, **Copy here**
   or **Delete** edit its map file: the edit goes into that file's XML in Changes (the one already there, else the
   file's own), and Changes builds it into a mod. A copy gets an ID of its own, keeps its model's name64
@@ -1236,6 +1237,9 @@ has a texture on 11 of its 37 materials, not on all 37, and the command says so.
 kind by the prefix of its name: 330 in 1.0.2.1, 122 mammals (crm_), 77 birds (crb_), 57 fish (crf_), 31 reptiles
 (crr_), 22 human bodies (ambient_), 7 amphibians (cra_), 6 crustaceans (crc_), 6 animals of the older naming
 (a_c_) and 2 insects or spiders (cri_). `--glb <folder>` converts each one there, for `tools/render_glb.py`.
+
+`catalog weapons`, `catalog items` and `catalog peds` read the PS5 build 01.002.001 too, with the same counts (a run by the
+author of #29 with a name list from `vicerpf names build`, not by us).
 
 `vicerpf catalog props <game folder>` lists every prop model, the `.zft` fragments and `.zdr` drawables of the
 archives under levels.rpf's `levels/americas/props/<category>/`, each with its category (the folder), its archive and
