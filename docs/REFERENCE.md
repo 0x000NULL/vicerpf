@@ -243,7 +243,7 @@ loader is refused). `vicerpf mod loader [--mods <folder>]` does the same from a 
 downloads (`--yes` doesn't ask), and `--from <file>` takes a loader you have, and refuses any other file. From 0.4.0 the release zips do not
 carry the loader; it is built and released, with its proof of origin, in its own repository.
 
-**Native app (a preview, since next).** `vicerpf-app [<game folder>]` (app/, on egui) is a second window, in the same zip. The WebView
+**Native app (a preview, since 0.18.0).** `vicerpf-app [<game folder>]` (app/, on egui) is a second window, in the same zip. The WebView
 window above stays the one that `vicerpf gui` and a double click on `vicerpf.exe` open, and `vicerpf-app.exe` opens this one. It can do
 most of what the other window can. What it can't do yet:
 
