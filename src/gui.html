@@ -1138,7 +1138,7 @@ async function showPreview(path, info, pane) {
   } else hex(path);
 }
 
-// ---- model viewer: the glTF binary convert writes, drawn with WebGL2 (every mesh, its base-colour texture, lit by its faces) ----
+// ---- model viewer: the glTF binary convert writes, drawn with WebGL2 (every mesh and its base-colour texture) ----
 const M4 = {
   mul: (a, b) => { const o = new Float32Array(16); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) { let s = 0; for (let k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k]; o[c * 4 + r] = s; } return o; },
   id: () => new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
@@ -1182,15 +1182,17 @@ async function viewModel(canvas, buf) {
     return out;
   };
   const vs = `#version 300 es
-    in vec3 p; in vec2 t; uniform mat4 mvp, model; out vec3 w; out vec2 uv;
-    void main() { w = (model * vec4(p, 1.0)).xyz; uv = t; gl_Position = mvp * vec4(p, 1.0); }`;
+    in vec3 p, n; in vec2 t; uniform mat4 mvp, model; out vec3 w, out_of; out vec2 uv;
+    void main() { w = (model * vec4(p, 1.0)).xyz; out_of = mat3(model) * n; uv = t; gl_Position = mvp * vec4(p, 1.0); }`;
   const fs = `#version 300 es
-    precision highp float; in vec3 w; in vec2 uv; uniform sampler2D tex; uniform vec4 col; uniform bool hasTex; out vec4 o;
+    precision highp float; in vec3 w, out_of; in vec2 uv; uniform sampler2D tex; uniform vec4 col; uniform vec3 sun; uniform bool hasTex; out vec4 o;
     void main() {
-      vec3 n = normalize(cross(dFdx(w), dFdy(w)));
+      // the triangle's own direction, which is towards the eye; the model's, where it has one, is smooth from a triangle to the next
+      vec3 face = normalize(cross(dFdx(w), dFdy(w))), n = dot(out_of, out_of) > 0.0 ? normalize(out_of) : face;
+      if (dot(n, face) < -0.5) n = -n; // seen from behind; at a hem the two are only at an angle
       vec4 c = col * (hasTex ? texture(tex, uv) : vec4(1.0));
       if (c.a < 0.3) discard;
-      float l = 0.35 + 0.65 * abs(dot(n, normalize(vec3(0.4, 0.8, 0.5))));
+      float l = 0.25 + 0.75 * pow(0.5 + 0.5 * dot(n, sun), 1.5);
       o = vec4(c.rgb * l, 1.0);
     }`;
   const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; };
@@ -1217,6 +1219,7 @@ async function viewModel(canvas, buf) {
       const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
       const attr = (name, data, n) => { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); const l = gl.getAttribLocation(prog, name); gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, n, gl.FLOAT, false, 0, 0); };
       attr('p', pos, 3); attr('t', uv, 2);
+      if (pr.attributes.NORMAL !== undefined) attr('n', read(pr.attributes.NORMAL), 3);
       const idx = pr.indices !== undefined ? read(pr.indices, true) : Uint32Array.from({ length: pos.length / 3 }, (_, i) => i);
       const ib = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
       const mat = pr.material !== undefined ? json.materials[pr.material] : {}, pbr = mat.pbrMetallicRoughness || {};
@@ -1237,6 +1240,9 @@ async function viewModel(canvas, buf) {
     const eye = [centre[0] + dist * Math.cos(pitch) * Math.sin(yaw), centre[1] + dist * Math.sin(pitch), centre[2] + dist * Math.cos(pitch) * Math.cos(yaw)];
     const vp = M4.mul(M4.persp(0.8, w / h, radius / 100, radius * 50), M4.look(eye, centre, [0, 1, 0]));
     gl.useProgram(prog);
+    // the light is above the eye, a little to its right
+    const sun = [Math.cos(pitch) * Math.sin(yaw) + 0.5 * Math.cos(yaw), Math.sin(pitch) + 0.7, Math.cos(pitch) * Math.cos(yaw) - 0.5 * Math.sin(yaw)], far = Math.hypot(...sun);
+    gl.uniform3fv(U('sun'), sun.map(c => c / far));
     for (const d of draws) {
       gl.uniformMatrix4fv(U('mvp'), false, M4.mul(vp, d.m)); gl.uniformMatrix4fv(U('model'), false, d.m);
       gl.uniform4fv(U('col'), d.col); gl.uniform1i(U('hasTex'), d.tex ? 1 : 0);
