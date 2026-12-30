@@ -117,7 +117,23 @@ players, text tables as an editable list, PSIN data,
 PSO resources (map files among them) and RBF0 layouts as XML in an editor (**Stage edits** stages the
 `.xml`; values change, and items are added to an array or a map by copying an `<Item>` and raising
 `n`, as for `mod pack`), models (`.zdr`, `.zdd`, `.zft`, a vehicle with its wheels) in a 3D view (WebGL2:
-drag to turn, wheel to zoom; **Export glTF** gives the file `convert` writes), text, and hex. A store's texture is replaced as a dictionary's
+drag to turn, wheel to zoom; **Export glTF** gives the file `convert` writes), animation clips (`.zcd`, and `.zad`) playing in the
+same view on a ped (**Play** and **Pause**, a bar for the moment, the speed from 0.1 to 2, and
+which animation when the clip has several for the same bones; `/api/glb?p=<clip>&ped=woman`, src/player.rs: what `convert --join
+--clip` writes, and the root's track with it, which is how the hips sway, sink and lean. A clip of more than 33,554,432 values is
+refused. Whose an animation is, its own name says (`pack:/mammal_q7@crm_dog_carolina_m_00@0@30_0.anim`; `biped`, `female`, `male_bb`,
+`female_bb`, `player`, `kid` and `infant` are people). A fragment of that name in `metaped_fragments.rpf` is its skeleton
+(`ambient_malebody` and the like for people), and the kit of that name has the parts it wears, as for `catalog glb`, their
+tints (src/tint.rs), the colours of its clothes (src/garment.rs) and a person's hair (src/strands.rs: strips between the strands of the `.zsm` files, evenly spread, as many and as thick as the game's up to 400,000 points a file, and none on skin the clothes hide. The view turns them to the eye, and draws one thinner than a pixel a pixel wide and as much fainter; of hair in more than
+three layers it draws fewer and wider ones instead). The meshes of a person say what they are in `extras.part`, by the category
+their kit gives them: `clothes`, `hair` or `body hair` (beard, brows and lashes too), and nothing for the body. The **⋯** menu leaves them out by that. The skin of the arms and legs that the clothes hide,
+and the hair on it, is there as meshes with `extras.bare`, which only a ped without clothes shows, and of the skin the clothes leave to
+see it shows the first `extras.limbs` indices of each primitive: the bones under the upper arms and the thighs. **Export glTF** has no `bare` meshes. `ped=woman` and
+`ped=man` are two passers-by of the game, `ped=crm_dog_carolina_m_00` is an animal that moves in the clip, and `ped=skeleton` and
+`ped=crm_dog_carolina_m_00 skeleton` are their bones alone, as sticks. Only the animations of the one that is picked are played
+(`&whole=1`, which **Export glTF** asks for, gives them all). `/api/info` lists the animals under `clip.animals`, and under
+`clip.unknown` the ones the game has no skeleton of. A clip where nobody else moves is refused.
+The Animations page lists the clips of `/api/clips` by the parts of their names), text, and hex. A store's texture is replaced as a dictionary's
 (Replace... or a dropped PNG or DDS); a store itself is not extracted or replaced whole (its row has no
 Extract, Replace... or drag). A resource (a model, a texture dictionary, ...) also gets **Extract with RSC8 header**: the
 entry as a loose streamed resource, as `cat --loose` writes it (`/api/raw?p=...&loose=1`; `/api/info` gives its blocks'
@@ -179,7 +195,7 @@ requests, not other programs of the same user. `--serve` only serves it, for any
 new change then, finishes the one it is making to the installed mods (for up to 15 minutes, then it stops it), removes its
 temporary files and exits.
 
-At the top left you pick the page: **Player** or **Files**. The window opens on Player the first time, and after that on
+At the top left you pick the page: **Player**, **Files** or **Animations**. The window opens on Player the first time, and after that on
 the page you were on last. **Files** has the tree, the search and the previews. **Player** has one list of the mods in your mods folder, each
 with a switch:
 
@@ -760,7 +776,8 @@ What it writes depends on what the entry holds:
   set's base colour is taken only when the part itself names a texture of the set. In the game
   clothes take their colours from a material system at run time (a material ID map and material
   textures), not from that image; the set's base colour is its own, so a shirt shows the colour of
-  its set. Joined whole, the player's 110 high-detail parts have 99 objects with an image (7 before)
+  its set. (The window's Animations page takes its peds from the kits, which name the garments, so
+  those have the game's colours.) Joined whole, the player's 110 high-detail parts have 99 objects with an image (7 before)
   and the 465 parts of one garment archive 414 (16 before); 1.3 s for the player in a T-shirt,
   jeans, boots, arms and hands. Not textured: a head whose shaders name no texture, that
   no kit lists and whose set has no `_ab` (the player's head, and nearly every cutscene ped's head

@@ -61,6 +61,7 @@ Click a file. The right side shows what it is and how big it is. The **Preview**
 | Text table | Every text with its label, and a filter box |
 | Data and menu files | XML |
 | Model | The model in 3D. Drag to turn it, use the wheel to zoom. A car comes with its wheels. |
+| Animation clip | The clip, playing on a ped. [Play a clip](#play-a-clip) has the rest. |
 | Plain text | The first 400,000 characters |
 | Anything else | The bytes |
 
@@ -70,6 +71,20 @@ The other tabs:
 
 - **Hex** shows the raw bytes.
 - **Used by** lists the files that mention this one. It needs **Build reference index** under [Tools](window-tools.md) first.
+
+## Play a clip
+
+**Animations** at the top left lists every clip of the game by category. The categories are the parts of the clips' own names, like `gameplay`, `locomotion` and `female_generic`. The number is how many clips are in it. The box above takes words of the name, such as `walk female`.
+
+Click a clip, and a ped does the movement. The first one takes longer, because vicerpf dresses the ped with the parts, the hair and the colours the game's own list gives it. Under **Files** a clip plays too. Clips end in `.zcd` and are in `anim.rpf`. A cutscene's animations end in `.zad`.
+
+- **Pause** stops it and **Play** goes on. Move the bar to look at one moment.
+- The list with **1×** sets the speed.
+- **Woman** or **Man** picks the ped, one of the game's passers-by. vicerpf starts with the one the clip was made for.
+- **⋯** has a tick for everything that is shown. Take one off to hide the **Clothes**, the **Accessories** (hat, glasses, jewellery), the **Hair** or the **Beard and body hair**. Without **Ped** only the skeleton is left, down to the fingers. What you hide stays hidden in the next clips.
+- An animal's clip plays on that animal. When people and animals move in one clip, or an animal and its prey, the same list has each of them to pick. **⋯** shows its skeleton.
+- A clip with more than one animation for the same bones gets a list to pick one.
+- **Export glTF** saves the ped with the clip on it, for Blender. [Animations](animations.md) shows how to change it and put it back.
 
 ## Save a copy
 
@@ -81,7 +96,7 @@ The buttons above the preview save the file to your PC. On Windows it goes to yo
 | **Extract with RSC8 header** | The form [loose mods](loose-files.md) use |
 | **Extract as XML** | A data or menu file you can edit |
 | **Extract as JSON** | A text table you can edit |
-| **Export glTF** | A model for Blender |
+| **Export glTF** | A model, or a clip on a ped, for Blender |
 | **PNG** | One texture |
 | **WAV** or **Ogg Opus** | One sound |
 
@@ -96,6 +111,13 @@ A texture store has no **Extract**. Save its textures one at a time with **PNG**
 ## Limits
 
 - The 3D view needs WebGL2. Without it, use **Export glTF** and open the model in Blender.
+- A clip plays on the spot. The hips move, but the way it goes through the world is left out. So are the face and the clothes' own movement.
+- A ped's hair is close to the game's, but not the same. The files say how many hairs there are and in which colours. Where each one grows wasn't found, so vicerpf spreads them evenly. A full head of hair is a lot to draw: the first clip can take 10 to 15 seconds.
+- Without **Clothes** you see the head, the arms and the legs. The rest of the body isn't drawn.
+- Clothes have the colours the game mixes for them, as if they were new, with their folds and seams. Prints and dirt aren't drawn.
+- An animal's fur is flat. Its strands aren't drawn.
+- A clip for a face, a car or a camera doesn't play. The window says so.
+- A very long cutscene animation doesn't play here. `vicerpf convert --clip` takes it.
 - XML over 8 MB can't be edited in the window. Use **Extract as XML**, edit it and drop it back.
 - **PNG** always saves the game's own texture, also after you replaced it.
 - The window has no map. [Map edits](map-edits.md) shows how you move and add objects.

@@ -112,6 +112,33 @@ pub fn animations(d: &[u8]) -> Result<Vec<Animation>> {
     }).collect()
 }
 
+/// How many animations a decoded clip has, how many values they hold and how long the longest is in seconds, from
+/// their heads alone: no value is decoded.
+pub fn measure(d: &[u8]) -> Result<(usize, usize, f32)> {
+    heads(d)?.into_iter().try_fold((0, 0usize, 0f32), |(n, size, long), (x, _)| {
+        let values = u16_at(d, x + 0x14)? as usize * u16_at(d, x + 0x58)? as usize * 4;
+        Ok((n + 1, size + values, long.max(f32_at(d, x + 0x18)?)))
+    })
+}
+
+/// The name of each animation of a decoded clip and the bones it turns, from their heads alone.
+pub fn turns(d: &[u8]) -> Result<Vec<(String, std::collections::HashSet<u32>)>> {
+    let mut out = Vec::new();
+    for (x, _) in heads(d)? {
+        let name = d.get(ptr(d, x + 0x20).context("an animation without a name")?..).context("an animation's name past the end")?;
+        let name = name.split(|b| *b == 0).next().unwrap_or_default();
+        let mut of = std::collections::HashSet::new();
+        let at = ptr(d, x + 0x50).context("no tracks")?;
+        for t in (0..u16_at(d, x + 0x58)? as usize).map(|i| at + 12 * i) {
+            if u32_at(d, t + 4)? == ROTATION {
+                of.insert(u32_at(d, t)?);
+            }
+        }
+        out.push((String::from_utf8_lossy(name).into_owned(), of));
+    }
+    Ok(out)
+}
+
 /// Adds the values of `a` to `size`, which has to stay under `MOST`.
 pub(crate) fn add(size: &mut usize, a: &Animation) -> Result<()> {
     *size += a.frames * a.tracks.len() * 4;
@@ -857,6 +884,11 @@ pub(crate) fn cut_name(n: &str, want: &str) -> bool {
 /// `own` is the seconds of a `.zcd` with one clip (`length`): all its parts then end with it. Returns the new file and how
 /// many channels went in.
 pub fn add_to_glb(glb: &[u8], anims: &[Animation], name: &str, own: Option<f32>) -> Result<(Vec<u8>, usize)> {
+    add_to_ped(glb, anims, name, own, false)
+}
+
+/// `add_to_glb`, and with `hips` the root's tracks too, for a ped that plays the clip in the window.
+pub fn add_to_ped(glb: &[u8], anims: &[Animation], name: &str, own: Option<f32>, hips: bool) -> Result<(Vec<u8>, usize)> {
     let (mut j, mut bin) = split_glb(glb)?;
     let nodes: std::collections::HashMap<u32, usize> = j["nodes"].as_array().into_iter().flatten().enumerate().filter_map(|(i, n)| Some((vicerpf_core::hash::joaat(&n["name"].as_str()?.to_ascii_lowercase()), i))).collect();
     let takes = takes(anims)?;
@@ -891,9 +923,9 @@ pub fn add_to_glb(glb: &[u8], anims: &[Animation], name: &str, own: Option<f32>)
         let times: Vec<f32> = (0..a.frames).map(|f| due.time(f) as f32).collect();
         let mut input = None;
         for (i, &(bone, kind, fmt)) in a.tracks.iter().enumerate() {
-            // the root and the mover carry the clip's facing and root motion, not the body's pose: applied to a
-            // model's skeleton they turn it 180 degrees from its parts, so the model animates in place
-            if [vicerpf_core::hash::joaat("skel_root"), vicerpf_core::hash::joaat("oh_mover")].contains(&bone) {
+            // the mover is not the body's pose: in nearly every clip it is half a turn, which turns a model's skeleton
+            // from its parts. The root is the hips: how they sway, sink and lean from where the ped is
+            if bone == vicerpf_core::hash::joaat("oh_mover") || bone == vicerpf_core::hash::joaat("skel_root") && !hips {
                 continue;
             }
             let Some(&node) = nodes.get(&bone) else { continue };
@@ -1653,6 +1685,33 @@ pub(crate) mod tests {
             back[0].slots.iter().map(|r| r[4].round() as i32).collect::<Vec<_>>()
         };
         assert_eq!((half(false), half(true)), (vec![1, 2, 3, 4, 5], vec![1, 1, 3, 3, 5]));
+    }
+
+    /// The root moves a model's hips only when asked for, and the mover never does. The hips read back as any bone does.
+    #[test]
+    fn the_hips_move_when_asked_for() {
+        let h = vicerpf_core::hash::joaat;
+        let anim = || Animation {
+            frames: 2,
+            duration: 1.0,
+            tracks: vec![(h("skel_root"), ROTATION, 0), (h("skel_root"), TRANSLATION, 2), (h("oh_mover"), ROTATION, 0), (h("skel_l_calf"), ROTATION, 0)],
+            slots: vec![vec![0.0, 0.0, 0.6, 0.8, 0.1, 0.2, -0.3, f32::NAN, 0.0, 0.0, 1.0, 0.0, 0.6, 0.0, 0.0, 0.8]; 2],
+        };
+        let model = whole_glb(json!({ "asset": { "version": "2.0" }, "nodes": [{ "name": "OH_Mover" }, { "name": "SKEL_ROOT" }, { "name": "SKEL_L_Calf" }] }), Vec::new()).unwrap();
+        let moved = |hips| {
+            let (g, n) = add_to_ped(&model, &[anim()], "walk", None, hips).unwrap();
+            let j = split_glb(&g).unwrap().0;
+            let to: Vec<String> = j["animations"][0]["channels"].as_array().unwrap().iter().map(|c| format!("{} {}", c["target"]["node"], c["target"]["path"].as_str().unwrap())).collect();
+            assert_eq!(n, to.len());
+            (g, to)
+        };
+        assert_eq!(moved(false).1, ["2 rotation"]);
+        let (g, to) = moved(true);
+        assert_eq!(to, ["1 rotation", "1 translation", "2 rotation"]);
+        let mut back = [anim()];
+        back[0].slots.iter_mut().for_each(|r| r[..7].fill(0.5));
+        assert_eq!(from_glb(&g, &mut back, "walk", None).unwrap().0, 3);
+        assert!(back[0].slots[1][..7].iter().zip([0.0, 0.0, 0.6, 0.8, 0.1, 0.2, -0.3]).all(|(a, b)| (a - b).abs() < 1e-5));
     }
 
     /// With VICERPF_GAME_DIR: the female walk's values put back unchanged give the clip's own bytes; with one

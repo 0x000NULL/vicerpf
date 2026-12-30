@@ -141,44 +141,72 @@ pub(crate) mod tests {
 
     /// A made-up dictionary of one animation: a still bone and a moving value over five frames.
     pub(crate) fn made_up() -> Vec<u8> {
-        const B: u64 = 0x5000_0000;
         let tracks = [(joaat("skel_head"), ROTATION, 0), (0, joaat("genericcontrol"), 4)];
         let nan = f32::NAN;
         let rows: Vec<Vec<f32>> = (0..5).map(|f| vec![0.0, 0.0, 0.0, 1.0, f as f32 * 0.5, nan, nan, nan]).collect();
+        of(&tracks, &rows, 4.0 / 60.0)
+    }
+
+    /// A made-up dictionary of one animation of `tracks`, `rows` its frames over `seconds`, all in one sequence.
+    pub(crate) fn of(tracks: &[(u32, u32, u32)], rows: &[Vec<f32>], seconds: f32) -> Vec<u8> {
+        of_body("made_up", tracks, rows, seconds)
+    }
+
+    /// `of`, for the body of the name `body`.
+    pub(crate) fn of_body(body: &str, tracks: &[(u32, u32, u32)], rows: &[Vec<f32>], seconds: f32) -> Vec<u8> {
+        const B: u64 = 0x5000_0000;
         let mut hdr = vec![0u8; 0x20];
         hdr[0x1E] = 11;
-        let seq = write_sequence(&hdr, &tracks, &rows).unwrap();
-        let mut d = vec![0u8; 0x300];
+        let seq = write_sequence(&hdr, tracks, rows).unwrap();
+        // the sequence comes after the tracks
+        let at = (0x270 + 12 * tracks.len()).div_ceil(0x100) * 0x100;
+        let mut d = vec![0u8; at];
         let mut put = |o: usize, b: &[u8]| d[o..o + b.len()].copy_from_slice(b);
         let name = "cin@made_up_t01";
-        let path = "pack:/cinematic@made_up@60_0.anim";
+        let stem = format!("cinematic@{body}@60_0");
+        let path = format!("pack:/{stem}.anim");
+        // the names have 0x40 bytes, and a zero ends them
+        assert!(path.len() < 0x40);
         put(0x38, &(B + 0x200).to_le_bytes());
         put(0x40, &(name.len() as u16).to_le_bytes());
         put(0x48, &(B + 0x80).to_le_bytes());
         put(0x50, &3u32.to_le_bytes());
         put(0x58, &1u32.to_le_bytes());
         put(0x68, &joaat(name).to_le_bytes());
-        let key = joaat("cinematic@made_up@60_0");
+        let key = joaat(&stem);
         put(0x80 + 8 * (key as usize % 3), &(B + 0xA0).to_le_bytes());
         put(0xA0, &key.to_le_bytes());
         put(0xA8, &(B + 0xC0).to_le_bytes());
         let o = 0xC0;
         put(o + 0x18, &B.to_le_bytes());
-        put(o + 0x24, &5u16.to_le_bytes());
-        put(o + 0x26, &16u16.to_le_bytes());
-        put(o + 0x28, &(4.0f32 / 60.0).to_le_bytes());
+        put(o + 0x24, &(rows.len() as u16).to_le_bytes());
+        put(o + 0x26, &(rows.len().max(16) as u16).to_le_bytes());
+        put(o + 0x28, &seconds.to_le_bytes());
         put(o + 0x30, &(B + 0x220).to_le_bytes());
         put(o + 0x50, &(B + 0x260).to_le_bytes());
         put(o + 0x58, &[1, 0, 1, 0]);
         put(o + 0x60, &(B + 0x270).to_le_bytes());
-        put(o + 0x68, &[2, 0, 2, 0]);
+        put(o + 0x68, &[(tracks.len() as u16).to_le_bytes(); 2].concat());
         put(0x200, name.as_bytes());
         put(0x220, path.as_bytes());
-        put(0x260, &(B + 0x300).to_le_bytes());
+        put(0x260, &(B + at as u64).to_le_bytes());
         for (i, t) in tracks.iter().enumerate() {
             put(0x270 + 12 * i, &[t.0.to_le_bytes(), t.1.to_le_bytes(), t.2.to_le_bytes()].concat());
         }
         d.extend(seq);
+        d
+    }
+
+    /// The bytes of two made-up dictionaries after each other, which a clip's animations are found in as in one with both.
+    pub(crate) fn both(a: &[u8], b: &[u8]) -> Vec<u8> {
+        const B: u64 = 0x5000_0000;
+        let mut d = a.to_vec();
+        d.resize(a.len().next_multiple_of(0x100), 0);
+        let by = d.len() as u64;
+        d.extend(b.chunks(8).flat_map(|c| match <[u8; 8]>::try_from(c).map(u64::from_le_bytes) {
+            Ok(p) if (B..B + b.len() as u64).contains(&p) => (p + by).to_le_bytes().to_vec(),
+            _ => c.to_vec(),
+        }));
         d
     }
 

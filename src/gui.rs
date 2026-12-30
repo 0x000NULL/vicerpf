@@ -17,7 +17,7 @@
 //! RSC8 header), /api/text?p= (table JSON, PSIN XML, or the text), /api/plugin?p= (the output of the plugin that takes the entry), /api/tex?p=&i= (PNG; with
 //! &staged=1 the staged replacement, a staged DDS's level 0; with &ev= an HDR texture at that exposure, in stops), /api/audio?p=&i= (Ogg Opus, WAV for a PCM sound or an impulse response, or an XMA2 sound's .xma), /api/staged,
 //! /api/loader (why the mod loader is missing, or null, and whether it lies beside the program), /api/mods (the installed
-//! mods, and what a removed one left), /api/launcher (the launcher they are installed for, and the ones to pick from), /api/staged-file?f=, /api/glb?p= (a model as glTF binary; p=/world/<tile>/<kind> a terrain tile's collision,
+//! mods, and what a removed one left), /api/launcher (the launcher they are installed for, and the ones to pick from), /api/staged-file?f=, /api/glb?p= (a model as glTF binary; a clip on a ped, &ped=woman, man or skeleton, src/player.rs; /api/clips lists them; p=/world/<tile>/<kind> a terrain tile's collision,
 //! navmesh, lights, water or height, src/world.rs), /api/world (the terrain tiles), /api/search?q= (full-text hits), /api/jobs,
 //! /api/job-log?id=&from=; POST /api/stage?p=&as= (body: the file), /api/unstage?f=, /api/loader (copy it from beside the program, or the file
 //! in the body), /api/build?name=&version=&author=&description=, /api/install?name=[&force=1] (body: a mod's zip;
@@ -39,7 +39,7 @@
 
 use crate::dav::{pct_decode, Node, Tree};
 use crate::gta5texts::{BUSY, CLOSING, LIST_CHANGED, NO_LAUNCHER};
-use crate::{awc, convert, launcher::Launcher, map, mods, modpack, search, texttable, texture, ttpf, unconvert, Ctx};
+use crate::{awc, convert, launcher::Launcher, map, mods, modpack, player, search, texttable, texture, ttpf, unconvert, Ctx};
 use anyhow::{bail, ensure, Context, Result};
 use vicerpf_core::names::Names;
 use serde_json::{json, Value};
@@ -121,6 +121,10 @@ struct App<'a> {
     credits: HashMap<String, String>,
     /// the mod made for GTA V that the page shows
     gta5: gta5add::Sets,
+    /// the peds clips were shown on
+    peds: Mutex<HashMap<Ped, Arc<Vec<u8>>>>,
+    /// the skeletons looked up so far, by the animations' name for whose they are. None: the game has none of it
+    skeletons: Mutex<HashMap<String, Option<Arc<Vec<crate::model::Bone>>>>>,
 }
 
 /// The data folder's credits.tsv (a line a song: station, artist and title, tab-separated; a list the user
@@ -247,6 +251,31 @@ fn hits(tree: &Tree, q: &str) -> Vec<Value> {
         }
     }
     out
+}
+
+/// A ped a clip was shown on: the name of its kit, or of its skeleton (`player::skeleton`) when it is that alone, whether it is, and
+/// how many bone names there were to give when it was made.
+type Ped = (String, bool, usize);
+
+/// The files whose names end with one of `ends`, by folder: `[["/anim.rpf/..", ["walk.zcd", ..]], ..]`.
+fn by_folder(tree: &Tree, ends: &[String]) -> Value {
+    let mut out: Vec<(String, Vec<&str>)> = Vec::new();
+    let mut stack = vec![(0usize, String::new())];
+    while let Some((n, path)) = stack.pop() {
+        let Node::Dir(c) = &tree.nodes[n] else { continue };
+        let mut here = Vec::new();
+        for (k, &v) in c {
+            match tree.nodes[v] {
+                Node::Dir(_) => stack.push((v, format!("{path}/{k}"))),
+                Node::File { archive, .. } => if archive != STORE && ends.iter().any(|e| k.ends_with(e)) { here.push(k.as_str()) },
+            }
+        }
+        if !here.is_empty() {
+            out.push((path, here));
+        }
+    }
+    out.sort();
+    json!(out)
 }
 
 impl App<'_> {
@@ -549,6 +578,14 @@ impl App<'_> {
             "table"
         } else if ["dr", "dd", "ft"].iter().any(|x| p.ends_with(&pf.ext(x))) && self.virt(p)? > 0 {
             "model"
+        } else if self.is_clip(p)? {
+            let (n, _, seconds) = crate::clip::measure(&d)?;
+            v["clip"] = json!({ "animations": n, "seconds": seconds });
+            // without the skeletons it is still a file to look at, and playing it says why it does not
+            if let Ok(cast) = self.cast(p, &d) {
+                (v["clip"]["ped"], v["clip"]["animals"], v["clip"]["unknown"]) = (json!(cast.ped), json!(cast.animals()), json!(cast.unknown()));
+            }
+            "clip"
         } else if p.ends_with(&self.ctx().exe.platform.ext("td")) && self.virt(p)? > 0 {
             let texs = texture::dictionary(self.ctx().exe.platform, &d, self.virt(p)? as usize)?;
             v["textures"] = texs.iter().enumerate().map(|(i, t)| json!({ "i": i, "name": t.name, "file": crate::safe(&t.name), "w": t.width, "h": t.height, "dxgi": t.format.dxgi, "levels": t.levels })).collect();
@@ -977,6 +1014,93 @@ impl App<'_> {
         Ok(Reply { status: "200 OK", kind: "model/gltf-binary", body: glb?, name: Some(name) })
     }
 
+    /// Whether `p` is an animation clip or a cutscene's animations.
+    fn is_clip(&self, p: &str) -> Result<bool> {
+        let pf = self.ctx().exe.platform;
+        Ok(["cd", "ad"].iter().any(|x| p.ends_with(&pf.ext(x))) && self.virt(p)? > 0)
+    }
+
+    /// Every animation clip and cutscene's animations of the game, by folder.
+    fn clips(&self) -> Value {
+        let pf = self.ctx().exe.platform;
+        by_folder(self.tree(), &["cd", "ad"].map(|x| pf.ext(x)))
+    }
+
+    /// The skeleton of who the animations call `rig` (`player::skeleton`), kept once read.
+    fn skeleton(&self, rig: &str) -> Result<Option<Arc<Vec<crate::model::Bone>>>> {
+        if let Some(s) = self.skeletons.lock().unwrap_or_else(|e| e.into_inner()).get(rig) {
+            return Ok(s.clone());
+        }
+        let s = player::skeleton(self.ctx(), &self.tree().archives, rig)?.map(Arc::new);
+        self.skeletons.lock().unwrap_or_else(|e| e.into_inner()).insert(rig.into(), s.clone());
+        Ok(s)
+    }
+
+    /// Who moves in the clip `p`, whose bytes are `d`.
+    fn cast(&self, p: &str, d: &[u8]) -> Result<player::Cast> {
+        player::cast(p, &crate::clip::turns(d)?, |rig| self.skeleton(rig))
+    }
+
+    /// The clip `p` on a ped, as glTF binary. `ped` is who it is shown on: `woman` or `man`, or an animal that moves in it by the game's
+    /// name for it. `skeleton`, or that name and `skeleton`, is their bones alone. Without one it comes on the ped or the animal it is
+    /// for. It has the animations of people or of that animal only, and all of the clip's when it is `whole`: as `convert --join --clip`
+    /// writes it, and with the movement of the hips, so an edited one goes back in as `<clip>.glb`.
+    fn clip_glb(&self, p: &str, ped: Option<&str>, whole: bool) -> Result<Reply> {
+        let d = self.bytes(p)?;
+        let (n, values, seconds) = crate::clip::measure(&d)?;
+        ensure!(n > 0, Refused("it holds no animation vicerpf reads".into()));
+        ensure!(values <= player::MOST, Refused(format!("it is too long to play here ({seconds:.0} seconds, {n} animations). vicerpf convert --clip puts it on a ped for Blender")));
+        let cast = self.cast(p, &d)?;
+        let (animals, unknown) = (cast.animals(), cast.unknown().join(", "));
+        ensure!(cast.ped.is_some() || !animals.is_empty() || !unknown.is_empty(), Refused("it moves no part of a body (it can be for a face, a camera, a vehicle or a prop)".into()));
+        let asked = ped.unwrap_or_default();
+        let (name, mut alone) = asked.strip_suffix("skeleton").map_or((asked, false), |n| (n.trim_end(), true));
+        let animal = animals.iter().copied().find(|a| *a == name || name.is_empty() && cast.ped.is_none());
+        ensure!(animal.is_some() || cast.ped.is_some(), Refused(if animals.is_empty() {
+            format!("the game has no skeleton of the one it moves ({unknown})")
+        } else {
+            format!("it moves {}, and no person", animals.join(", "))
+        }));
+        let name = animal.or(Some(name).filter(|n| !n.is_empty())).or(cast.ped).unwrap_or_default();
+        alone |= name == "skeleton";
+        // whose skeleton or whose kit it is
+        let id = match (animal, alone) {
+            (Some(a), _) => a,
+            (None, true) => cast.person,
+            (None, false) => player::PEDS.iter().find(|p| p.0 == name).map(|p| p.1).ok_or_else(|| Refused(format!("{name}: no ped of that name (woman or man)")))?,
+        };
+        let theirs = animal.map_or(player::Who::Person, |a| player::Who::Animal(a.into()));
+        let anims: Vec<_> = crate::clip::animations(&d)?.into_iter().zip(&cast.who).filter(|x| whole || *x.1 == theirs).map(|x| x.0).collect();
+        let key = (id.to_string(), alone, self.dict().len());
+        let ped = {
+            // held while the ped is made, so that two clips opened at once make it once
+            let mut peds = self.peds.lock().unwrap_or_else(|e| e.into_inner());
+            match peds.get(&key) {
+                Some(g) => g.clone(),
+                None => {
+                    let lookup = |h: u32| self.dict().get(&h).cloned();
+                    let g = Arc::new(if alone {
+                        player::draw(&self.skeleton(id)?.context("no skeleton")?)?
+                    } else {
+                        player::ped(self.ctx(), &self.game, id, &crate::psin::Dict(&lookup))?
+                    });
+                    // a few megabytes each
+                    if peds.len() >= 16 {
+                        peds.clear();
+                    }
+                    peds.retain(|k, _| k.2 == key.2);
+                    peds.insert(key, g.clone());
+                    g
+                }
+            }
+        };
+        let file = p.rsplit('/').next().unwrap_or("clip");
+        let ped = if whole { Arc::new(player::dressed(&ped)?) } else { ped };
+        let own = crate::clip::length(d.get(..self.virt(p)? as usize).unwrap_or(&d)).ok().and_then(|l| l.ok());
+        let (glb, _) = crate::clip::add_to_ped(&ped, &anims, file.rsplit_once('.').map_or(file, |f| f.0), own, true)?;
+        Ok(Reply { status: "200 OK", kind: "model/gltf-binary", body: glb, name: Some(format!("{file}.glb")) })
+    }
+
     /// The terrain tiles: the archives `map/terrain/<group>/<tile>.rpf` whose name is a tile's (src/world.rs).
     fn tiles(&self) -> Value {
         let mut t: Vec<&str> = self.tree().archives.iter().filter(|a| a.label.contains("/map/terrain/")).filter_map(|a| a.label.rsplit('/').next()?.strip_suffix(".rpf")).filter(|n| crate::world::tile_box(n).is_some()).collect();
@@ -1324,6 +1448,7 @@ impl App<'_> {
                 ok_json(json!(p))
             }
             ("GET", "/api/ls") => ok_json(self.ls(p)?),
+            ("GET", "/api/clips") => ok_json(self.clips()),
             ("GET", "/api/find") => ok_json(self.find(q.get("q").map(String::as_str).unwrap_or(""))),
             ("GET", "/api/info") => ok_json(self.info(p)?),
             // with &loose=1 a resource under its RSC8 header, as the mod loader's stream folder takes it
@@ -1380,6 +1505,7 @@ impl App<'_> {
             }
             // a tile's world data (/world/<tile>/<kind>) comes as a model, so the model view draws it
             ("GET", "/api/glb") if p.starts_with("/world/") => self.world_glb(p),
+            ("GET", "/api/glb") if self.is_clip(p)? => self.clip_glb(p, q.get("ped").map(String::as_str), q.contains_key("whole")),
             ("GET", "/api/glb") => self.glb(p),
             // the terrain tiles the World tab offers
             ("GET", "/api/world") => ok_json(self.tiles()),
@@ -1905,7 +2031,7 @@ pub fn run(ctx: &Ctx, game: &Path, exe: &Path, names: Option<PathBuf>, first: bo
     let port = listener.local_addr()?.port();
     let token = new_token();
     let page = PAGE.replace("__TOKEN__", &token);
-    let app = App { ctx, game: game.to_path_buf(), exe: exe.to_path_buf(), names, jobs: Default::default(), tree, work, launcher: std::sync::RwLock::new(launcher), asks, vodka_dialog: !serves || !asks, dict, cache: Mutex::new(Vec::new()), stores, store: Mutex::new(None), hashes: OnceLock::new(), port, token, page, install: Default::default(), righted: Default::default(), showing: Default::default(), fresh: OnceLock::new(), staging: Default::default(), adding: Default::default(), closing: Default::default(), credits: credits(), gta5: Default::default() };
+    let app = App { ctx, game: game.to_path_buf(), exe: exe.to_path_buf(), names, jobs: Default::default(), tree, work, launcher: std::sync::RwLock::new(launcher), asks, vodka_dialog: !serves || !asks, dict, cache: Mutex::new(Vec::new()), stores, store: Mutex::new(None), hashes: OnceLock::new(), port, token, page, install: Default::default(), righted: Default::default(), showing: Default::default(), fresh: OnceLock::new(), staging: Default::default(), adding: Default::default(), closing: Default::default(), credits: credits(), gta5: Default::default(), peds: Default::default(), skeletons: Default::default() };
     let _ = changes.set(app.changes());
     if first && (app.ctx.names.len() == 0 || app.list_path().is_some_and(|p| p.is_file() && Names::part(&p).is_some())) {
         // the window works without it, and says why there are no names
@@ -2456,7 +2582,7 @@ mod tests {
         let zip = std::fs::read(&z).unwrap();
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
-        let app = App { ctx: &ctx, game, exe: PathBuf::new(), names: None, jobs: Default::default(), tree: Tree::from_archives(&ctx, Vec::new()), work: dir.0.join("work"), launcher: std::sync::RwLock::new(Launcher::open(Some(root.clone()), None, None, &|_| None).unwrap()), asks: true, vodka_dialog: true, dict: HashMap::new(), cache: Mutex::new(Vec::new()), stores: Vec::new(), store: Mutex::new(None), hashes: OnceLock::new(), port, token: "t0".into(), page: String::new(), install: Default::default(), righted: Default::default(), showing: Default::default(), fresh: OnceLock::new(), staging: Default::default(), adding: Default::default(), closing: Default::default(), credits: HashMap::new(), gta5: Default::default() };
+        let app = App { ctx: &ctx, game, exe: PathBuf::new(), names: None, jobs: Default::default(), tree: Tree::from_archives(&ctx, Vec::new()), work: dir.0.join("work"), launcher: std::sync::RwLock::new(Launcher::open(Some(root.clone()), None, None, &|_| None).unwrap()), asks: true, vodka_dialog: true, dict: HashMap::new(), cache: Mutex::new(Vec::new()), stores: Vec::new(), store: Mutex::new(None), hashes: OnceLock::new(), port, token: "t0".into(), page: String::new(), install: Default::default(), righted: Default::default(), showing: Default::default(), fresh: OnceLock::new(), staging: Default::default(), adding: Default::default(), closing: Default::default(), credits: HashMap::new(), gta5: Default::default(), peds: Default::default(), skeletons: Default::default() };
         let hex = |p: &Path| p.to_str().unwrap().bytes().map(|b| format!("%{b:02X}")).collect::<String>();
         let (shown, other) = (format!("&root={}", hex(&root)), format!("&root={}", hex(&dir.0.join("other"))));
         // the answer to a request that declares the whole zip and sends `body`, and how `handle` ended. `ends`: nothing more is sent
@@ -2931,6 +3057,211 @@ mod tests {
         assert_eq!(app.info("/data/s.ttpf").unwrap()["textures"][0]["hash"], json!(hashes[0]));
     }
 
+    /// A window on one archive that holds one clip, `d`, and with a made-up ped in the place of the game's.
+    fn window_on_a_clip<'a>(ctx: &'a Ctx, dir: &Path, d: &[u8]) -> App<'a> {
+        window_on_the_clip(ctx, dir, "walk.zcd", d)
+    }
+
+    fn window_on_the_clip<'a>(ctx: &'a Ctx, dir: &Path, name: &str, d: &[u8]) -> App<'a> {
+        // a resource has whole 16 bytes in its virtual block, and a physical block too
+        let mut whole = d.to_vec();
+        whole.resize(d.len().next_multiple_of(16), 0);
+        let virt = whole.len() as u64;
+        whole.extend([0; 16]);
+        modpack::tests::resource_archive(&dir.join("x.rpf"), name, 67, &whole, virt);
+        let mut a = vicerpf_core::rpf::Archive::open(&ctx.exe, &dir.join("x.rpf")).unwrap();
+        a.label = "x.rpf".into();
+        let mut app = window(ctx, dir, false, &|_| None);
+        app.tree = Tree::from_archives(ctx, vec![a]);
+        app.peds.lock().unwrap().insert((player::PEDS[1].1.into(), false, 0), Arc::new(player::tests::mannequin()));
+        let cat = player::tests::chain(&["SKEL_ROOT", "SKEL_Spine_Root", "SKEL_L_Thigh"]);
+        app.skeletons = Mutex::new([("biped", Some(player::tests::limbs())), ("crm_cat_big", Some(cat)), ("crm_fox_big", None)].map(|(n, b)| (n.to_string(), b.map(Arc::new))).into());
+        app
+    }
+
+    /// Type 67 is a clip, and entry `walk` has its name.
+    fn ctx_with_clips() -> Ctx {
+        let mut exts = vec![""; 68];
+        exts[67] = "zcd";
+        let mut ctx = Ctx { exe: vicerpf_core::exe::Exe::with_exts(&exts), ..no_game() };
+        assert!(ctx.names.add("walk"));
+        ctx
+    }
+
+    /// A clip opens as a clip and comes on a ped, with a glTF animation of its name for every bone it turns. A ped there is
+    /// none of, a clip that is too long to show and a game without the ped's parts each say so.
+    #[test]
+    fn a_clip_comes_on_a_ped() {
+        let ctx = ctx_with_clips();
+        let dir = vicerpf_core::temp::folder("clip-on-ped").unwrap();
+        let walk = player::tests::walk();
+        let app = window_on_a_clip(&ctx, &dir, &walk);
+        let info = get(&app, "/api/info?p=/x.rpf/walk.zcd");
+        assert_eq!((&info["kind"], &info["clip"]), (&json!("clip"), &json!({ "animations": 1, "seconds": 1.0, "ped": "man", "animals": [], "unknown": [] })));
+        for ask in ["", "&ped=", "&ped=man"] {
+            let r = app.route("GET", &format!("/api/glb?p=/x.rpf/walk.zcd{ask}"), b"").unwrap();
+            assert_eq!((r.status, r.name.as_deref()), ("200 OK", Some("walk.zcd.glb")), "{ask}");
+            let (j, _) = crate::clip::split_glb(&r.body).unwrap();
+            assert_eq!(j["animations"].as_array().unwrap().len(), 1);
+            assert_eq!(j["animations"][0]["name"], "walk");
+            // nine bones turn, the root (the hips) with them
+            assert_eq!(j["animations"][0]["channels"].as_array().unwrap().len(), 9);
+            assert_eq!(j["skins"][0]["joints"].as_array().unwrap().len(), 16);
+        }
+        // the list the Animations page makes its categories from
+        assert_eq!(get(&app, "/api/clips"), json!([["/x.rpf", ["walk.zcd"]]]));
+        let no = |app: &App, ask: &str| app.route("GET", &format!("/api/glb?p=/x.rpf/walk.zcd{ask}"), b"").map(|r| r.status).map_err(|e| (status_of(&e), format!("{e:#}"))).unwrap_err();
+        let (status, why) = no(&app, "&ped=horse");
+        assert!(status.starts_with("400") && why.contains("horse"), "{status} {why}");
+        // the game folder of this window is empty, and the skeleton is known
+        assert!(no(&app, "&ped=woman").1.contains("packs"));
+        let r = app.route("GET", "/api/glb?p=/x.rpf/walk.zcd&ped=skeleton", b"").unwrap();
+        assert_eq!(crate::clip::split_glb(&r.body).unwrap().0["animations"][0]["channels"].as_array().unwrap().len(), 9);
+        app.skeletons.lock().unwrap().clear();
+        assert_eq!(get(&app, "/api/info?p=/x.rpf/walk.zcd")["clip"], json!({ "animations": 1, "seconds": 1.0 }));
+        assert!(no(&app, "").1.contains("metaped_fragments.rpf"));
+
+        // 65,535 frames of 129 tracks: said from the clip's head, not decoded
+        let mut long = walk;
+        long[0xC0 + 0x24..0xC0 + 0x26].copy_from_slice(&u16::MAX.to_le_bytes());
+        long[0xC0 + 0x68..0xC0 + 0x6C].copy_from_slice(&[129, 0, 129, 0]);
+        let dir = vicerpf_core::temp::folder("clip-too-long").unwrap();
+        let (status, why) = no(&window_on_a_clip(&ctx, &dir, &long), "");
+        assert!(status.starts_with("400") && why.contains("too long"), "{status} {why}");
+    }
+
+    /// An animal's clip comes on the skeleton of the animal that its animation names, and on no person. One without a skeleton says so.
+    #[test]
+    fn an_animals_clip_comes_on_its_skeleton() {
+        let mut ctx = ctx_with_clips();
+        let of = |a: &str| format!("ambient@creatures@land@mammal@{a}@sit");
+        let turn = |b: &str| (vicerpf_core::hash::joaat(b), crate::clip::ROTATION, 0);
+        ["cat", "fox"].iter().for_each(|a| assert!(ctx.names.add(&of(a))));
+        let window = |a: &str| {
+            let dir = vicerpf_core::temp::folder("clip-on-animal").unwrap();
+            let d = crate::animdict::tests::of_body(&format!("crm_{a}_big"), &[turn("skel_spine_root"), turn("skel_l_thigh")], &vec![vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.6, 0.8]; 3], 1.0);
+            (window_on_the_clip(&ctx, &dir, &format!("{}.zcd", of(a)), &d), dir)
+        };
+        let no = |app: &App, ask: String| app.route("GET", &ask, b"").map(|r| r.status).map_err(|e| (status_of(&e), format!("{e:#}"))).unwrap_err();
+        let (app, _dir) = window("cat");
+        let p = format!("/x.rpf/{}.zcd", of("cat"));
+        let who = |app: &App, p: &str| { let c = app.info(p).unwrap()["clip"].take(); (c["ped"].clone(), c["animals"].clone(), c["unknown"].clone()) };
+        assert_eq!(who(&app, &p), (Value::Null, json!(["crm_cat_big"]), json!([])));
+        // the cat's own model is of the game, and this window's game folder is empty
+        for ped in ["", "&ped=crm_cat_big"] {
+            assert!(no(&app, format!("/api/glb?p={p}{ped}")).1.contains("packs"));
+        }
+        for ped in ["&ped=skeleton", "&ped=crm_cat_big+skeleton", "&ped=crm_cat_big%20skeleton"] {
+            let r = app.route("GET", &format!("/api/glb?p={p}{ped}"), b"").unwrap();
+            let j = crate::clip::split_glb(&r.body).unwrap().0;
+            assert_eq!((j["skins"][0]["joints"].as_array().unwrap().len(), j["animations"][0]["channels"].as_array().unwrap().len()), (3, 2));
+        }
+        let (status, why) = no(&app, format!("/api/glb?p={p}&ped=man"));
+        assert!(status.starts_with("400") && why.contains("crm_cat_big, and no person"), "{status} {why}");
+        let (app, _dir) = window("fox");
+        let p = format!("/x.rpf/{}.zcd", of("fox"));
+        assert_eq!(who(&app, &p), (Value::Null, json!([]), json!(["crm_fox_big"])));
+        let (status, why) = no(&app, format!("/api/glb?p={p}"));
+        assert!(status.starts_with("400") && why.contains("no skeleton of the one it moves (crm_fox_big)"), "{status} {why}");
+    }
+
+    /// Of a clip with a man and a cat, each one is shown with its own animations. The file to edit has them all, and goes back in.
+    #[test]
+    fn a_clip_of_a_man_and_a_cat_shows_each() {
+        let ctx = ctx_with_clips();
+        let turn = |b: &str| (vicerpf_core::hash::joaat(b), crate::clip::ROTATION, 0);
+        let cat = crate::animdict::tests::of_body("crm_cat_big", &[turn("skel_spine_root"), turn("skel_l_thigh")], &vec![vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.6, 0.8]; 3], 1.0);
+        let d = crate::animdict::tests::both(&player::tests::walk(), &cat);
+        let dir = vicerpf_core::temp::folder("clip-of-two").unwrap();
+        let app = window_on_a_clip(&ctx, &dir, &d);
+        assert_eq!(get(&app, "/api/info?p=/x.rpf/walk.zcd")["clip"], json!({ "animations": 2, "seconds": 1.0, "ped": "man", "animals": ["crm_cat_big"], "unknown": [] }));
+        let glb = |ask: &str| app.route("GET", &format!("/api/glb?p=/x.rpf/walk.zcd{ask}"), b"").unwrap().body;
+        let of = |g: &[u8]| {
+            let j = crate::clip::split_glb(g).unwrap().0;
+            j["animations"].as_array().unwrap().iter().map(|a| (a["name"].as_str().unwrap().to_string(), a["channels"].as_array().unwrap().len())).collect::<Vec<_>>()
+        };
+        assert_eq!((of(&glb("")), of(&glb("&ped=crm_cat_big%20skeleton"))), (vec![("walk".into(), 9)], vec![("walk".into(), 2)]));
+        // the cat's thigh is the man's too, so the cat's movement is a second one in the file
+        let whole = glb("&ped=crm_cat_big%20skeleton&whole=1");
+        assert_eq!(of(&whole), [("walk".to_string(), 2), ("2#walk".into(), 2)]);
+        let mut back = crate::clip::animations(&d).unwrap();
+        back.iter_mut().flat_map(|a| &mut a.slots).for_each(|r| r.fill(0.5));
+        assert_eq!(crate::clip::from_glb(&whole, &mut back, "walk", None).unwrap(), (4, vec![], None, vec![]));
+        assert!(back[1].slots[1].iter().zip([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.6, 0.8]).all(|(a, b)| (a - b).abs() < 1e-5), "{:?}", back[1].slots[1]);
+    }
+
+    /// Fingers that end a little after their clip end with it in the window too, as in what `convert --clip` writes.
+    #[test]
+    fn all_of_a_clip_ends_with_it() {
+        let ctx = ctx_with_clips();
+        let turn = |bone: &str, frames: usize, duration: f32| crate::clip::Animation {
+            frames,
+            duration,
+            tracks: vec![(vicerpf_core::hash::joaat(bone), crate::clip::ROTATION, 0)],
+            slots: (0..frames).map(|f| (0.02 * f as f32).sin_cos()).map(|(s, c)| vec![s, 0.0, 0.0, c]).collect(),
+        };
+        let s = 4.0 / 3.0;
+        let mut d = crate::clip::tests::one_clip(s, &[turn("skel_l_thigh", 41, s), turn("skel_l_calf", 15, 1.4)]);
+        // the names say whom the two animations are for
+        let name = 0x5000_0000 + d.len() as u64;
+        d.extend(b"pack:/cinematic@biped@60_0.anim\0");
+        [0x330, 0x3B0].iter().for_each(|&at| d[at..at + 8].copy_from_slice(&name.to_le_bytes()));
+        let dir = vicerpf_core::temp::folder("clip-of-one-end").unwrap();
+        let app = window_on_a_clip(&ctx, &dir, &d);
+        for ask in ["", "&whole=1"] {
+            let g = app.route("GET", &format!("/api/glb?p=/x.rpf/walk.zcd{ask}"), b"").unwrap().body;
+            let j = crate::clip::split_glb(&g).unwrap().0;
+            let ends: Vec<f64> = j["animations"][0]["samplers"].as_array().unwrap().iter().map(|c| j["accessors"][c["input"].as_u64().unwrap() as usize]["max"][0].as_f64().unwrap()).collect();
+            assert!(ends.len() == 2 && ends.iter().all(|e| (e - s as f64).abs() < 1e-5), "{ask}: {ends:?}");
+        }
+    }
+
+    /// Not a test: the window's page with a made-up ped and a made-up walk, to see the clip player without the game. It prints
+    /// the address and ends after VICERPF_SHOW seconds. With VICERPF_GAME_DIR it has the game's own clips (anim.rpf alone is
+    /// read), and with VICERPF_SHOW_PED that .glb is the ped.
+    #[test]
+    #[ignore = "to look at: VICERPF_SHOW=600 cargo test --release show_a_clip -- --ignored --nocapture"]
+    fn show_a_clip() {
+        let Some(secs) = std::env::var("VICERPF_SHOW").ok().and_then(|s| s.parse().ok()) else { return };
+        let (game, ctx) = match crate::tests::game() {
+            Some((g, ctx)) => (Some(g), Ctx { names: vicerpf_core::names::Names::load(vicerpf_core::names::Names::default_path()).unwrap(), ..ctx }),
+            None => (None, ctx_with_clips()),
+        };
+        let dir = vicerpf_core::temp::folder("show-a-clip").unwrap();
+        let mut app = match &game {
+            Some(g) => {
+                let mut a = vicerpf_core::rpf::Archive::open(&ctx.exe, &g.join("anim.rpf")).unwrap();
+                a.label = "anim.rpf".into();
+                let mut app = window(&ctx, &dir, false, &|_| None);
+                app.tree = Tree::from_archives(&ctx, ctx.with_nested(vec![a]));
+                app.game = g.clone();
+                app
+            }
+            None => window_on_a_clip(&ctx, &dir, &player::tests::walk()),
+        };
+        let ped = Arc::new(std::env::var("VICERPF_SHOW_PED").map_or_else(|_| player::tests::mannequin(), |p| std::fs::read(p).unwrap()));
+        for (_, kit) in player::PEDS {
+            app.peds.lock().unwrap().insert((kit.into(), false, 0), ped.clone());
+        }
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        app.port = listener.local_addr().unwrap().port();
+        app.token = new_token();
+        app.page = PAGE.replace("__TOKEN__", &app.token);
+        println!("http://127.0.0.1:{}/{}", app.port, if game.is_some() { "" } else { "#/x.rpf/walk.zcd" });
+        std::thread::scope(|scope| {
+            let app = &app;
+            scope.spawn(move || {
+                for s in listener.incoming().flatten() {
+                    scope.spawn(move || app.handle(s));
+                }
+            });
+            std::thread::sleep(Duration::from_secs(secs));
+            // nothing else ends the listener
+            drop(dir);
+            std::process::exit(0);
+        });
+    }
+
     /// Not a test of its own: the server that the next one starts as a program, in the folder VICERPF_TEST_SERVE.
     #[test]
     #[ignore = "started by a_server_outlives_the_program_that_started_it"]
@@ -3264,6 +3595,8 @@ mod tests {
             closing: Default::default(),
             credits: HashMap::new(),
             gta5: Default::default(),
+            peds: Default::default(),
+            skeletons: Default::default(),
         }
     }
 
@@ -3951,6 +4284,8 @@ mod tests {
         assert!(opens().contains("<body data-page=\"player\">"));
         assert_eq!(post(&app, "/api/page?p=files", None, b"").0, "200 OK");
         assert!(opens().contains("<body data-page=\"files\">"));
+        assert_eq!(post(&app, "/api/page?p=clips", None, b"").0, "200 OK");
+        assert!(opens().contains("<body data-page=\"clips\">"));
         assert_ne!(post(&app, "/api/page?p=x", None, b"").0, "200 OK");
     }
 
