@@ -588,8 +588,8 @@ What it writes depends on what the entry holds:
   entry, every UV set it has (up to eight, `TEXCOORD_0` and on), and a material for each shader a primitive uses, with its diffuse texture and its
   normal map (BumpTex), taken from the texture stores beside the executable (`data/ttdb`) and embedded as PNG. Of
   the normal maps models name, 47,488 are BC1 and 1,937 BC7, which hold z in blue; the 1,818 BC5 ones hold x and
-  y only, and get z = sqrt(1 - x^2 - y^2) for glTF. Green is as the game stores it (not checked against glTF's
-  +Y). Specular maps are not written: their channels are not glTF's metallic and roughness. A texture the stores lack
+  y only, and get z = sqrt(1 - x^2 - y^2) for glTF. The game's green points down the picture and glTF's up, so it is
+  turned over. Specular maps are not written: their channels are not glTF's metallic and roughness. A texture the stores lack
   under the hash the model names is looked up in the game's duplicates tables
   (`ttdb/globalduplicates.ztdup` of textures.rpf and the packs), which give the hash it is stored
   under. A flags archive: 402 models
@@ -1738,8 +1738,8 @@ textures and normal maps that are inside the `.ydr` come with it as PNGs. `--col
 the collision that is inside it. It does not write over a file. Only tested offline.
 
 - Static models only: a prop or a piece of a building. One that moves with bones stops with an error.
-- Only the most detailed level is read. Each geometry keeps its shader's diffuse texture and normal map, the first set of
-  texture coordinates and its normals. Vertex colours, tangents, the other sets and lights are left out, and listed when
+- Only the most detailed level is read. Each geometry keeps its shader's diffuse texture and normal map (its green as it is:
+  whether GTA V's points down like GTA VI's was not checked), the first set of texture coordinates and its normals. Vertex colours, tangents, the other sets and lights are left out, and listed when
   the model has them.
 - Every other texture inside is listed with why it was left out: a specular map, one in a format that isn't converted, or
   one of more pixels than 8192 x 8192. `vicerpf gta5 textures` takes the same `.ydr` and converts the specular maps too.

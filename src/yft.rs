@@ -855,7 +855,7 @@ fn write_up_to(car: &mut Car, name: &str, most: usize) -> Result<(Vec<u8>, Textu
     // None when they are full
     let mut room = Some(most);
     let ds: Vec<Drawable> = car.parts.iter_mut().map(|p| std::mem::replace(&mut p.drawable, part(Vec::new(), String::new()))).collect();
-    let glb = model::glb(name, &ds, &mut |h| {
+    let glb = model::glb_gta5(name, &ds, &mut |h| {
         let t = inside.get(h)?;
         let png = if room.is_some() { ytd::as_png(t) } else { Err(String::new()) };
         // one that has no PNG form takes no room

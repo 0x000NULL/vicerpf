@@ -3098,6 +3098,10 @@ dictionary's or a fragment's drawables without their own roots.
   (0xC8E8C282 `DiffuseTex`, 0x1E77BF4C `BumpTex`, 0xC6F46E79 `SpecularTex`). A texture object's +0x30
   points to its name record, whose +8 is the hash the texture stores are keyed by; 0x5D7A3A87CC19967D
   stands for no texture.
+- A normal map's red points to its right and its green down the picture (+v), the other way up from glTF's. The clothes' pixel shader
+  `PS_DeferredPedTexturedNC` makes n = normalize(T (2 red - 1) + B (2 green - 1) + N sqrt(max(0.0001, 1 - x^2 - y^2))), B the way v grows. The
+  pictures say the same: read as slopes, those of a surface have no curl, and in the 24 of 27 normal maps of a man, a dog, a
+  deer, an alligator, a chair, a barrel, a bench grinder and a helmet where that tells the two ways apart, green is down. vicerpf turns it over for glTF.
 - A shader's render group is the low 7 bits of its byte +0x39: 0 solid, 1 see-through, 2 decal, 3 cut-out. The byte
   +0x3C is 1 << group and +0x3D is 0xFF. It is so in all 3,470 shaders of 2,118 prop files from 16 archives (2,790
   solid, 73 see-through, 264 decal, 341 cut-out, and 2 of a group 6 whose use is not known). The names come from what
