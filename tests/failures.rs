@@ -97,6 +97,39 @@ fn a_file_another_program_holds_exits_3() {
     assert!(code == 3 && last.starts_with("error: a game file is open in another program, most likely the running game"), "exit {code}: {err}");
 }
 
+/// With `--json` a `mod` command that failed says so on stdout too, in one last object with a short code, and stderr is as without
+/// it. The other commands add nothing to stdout.
+#[test]
+fn a_failed_mod_command_has_a_json_line_with_a_code() {
+    let d = scratch("json-error");
+    let s = |n: &str| d.join(n).to_string_lossy().into_owned();
+    std::fs::create_dir_all(d.join("mods")).unwrap();
+    std::fs::create_dir_all(d.join("empty")).unwrap();
+    std::fs::write(d.join("x.dll"), "MZ").unwrap();
+    let (game, mods, dll, none, empty) = (s("game"), s("mods"), s("x.dll"), s("none"), s("empty"));
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_vicerpf")).args(args).env_remove("VICERPF_NAMES").output().unwrap();
+        (out.status.code().unwrap_or(-1), String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
+    };
+    for (args, code) in [
+        (vec!["mod", "loader", "--mods", &mods, "--from", &dll], "not_the_loader"),
+        (vec!["mod", "loader", "--mods", &mods, "--from", &none], "failed"),
+        (vec!["mod", "zip", &empty], ""),
+    ] {
+        let (exit, out, err) = run(&args);
+        assert_eq!((exit, out.as_str()), (1, ""), "{args:?}: {err}");
+        let with = [&["--json"], &args[..]].concat();
+        let (exit, out, err2) = run(&with);
+        assert_eq!((exit, &err2), (1, &err), "{args:?}");
+        let line: serde_json::Value = serde_json::from_str(out.trim_end()).unwrap_or_else(|e| panic!("{args:?}: {out}: {e}"));
+        assert_eq!(Some(line["error"].as_str().unwrap()), last_line(&err).strip_prefix("error: "), "{args:?}");
+        assert!(line["code"].as_str().is_some_and(|c| c == code || code.is_empty()), "{args:?}: {line}");
+    }
+    let (exit, out, err) = run(&["--json", "ls", &format!("{game}/x.rpf")]);
+    assert_eq!((exit, out.as_str()), (1, ""), "{err}");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
 /// `mod list --game` names each or_loader mod it can't read: on stderr, or with `--json` as a line of its own that is
 /// not a mod (it has no `name`). The list is still a list, so the exit code is 0.
 #[test]
