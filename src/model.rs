@@ -314,14 +314,18 @@ pub(crate) fn skeleton(r: &R, s: usize) -> Result<Vec<Bone>> {
 }
 
 /// Adds the bones of the other skeletons of the drawable at `o`, a ped's part: +0xA0 points to their pointers and u32
-/// +0x9C is how many there are.
+/// +0x9C is how many there are. None is added when one cannot be read, or when there would be more than 65,536 bones, the most
+/// `join` takes: a broken file can name one skeleton over and over.
 fn more_bones(r: &R, o: usize, bones: &mut Vec<Bone>) -> Result<()> {
     let Some(list) = r.v(o + 0xA0) else { return Ok(()) };
+    let mut more = Vec::new();
     for i in 0..r.u32(o + 0x9C)? as usize {
-        let first = bones.len();
-        let more = skeleton(r, r.v(list + 8 * i).with_context(|| format!("no skeleton {i}"))?)?;
-        bones.extend(more.into_iter().map(|b| Bone { parent: b.parent.map(|p| first + p), ..b }));
+        let first = bones.len() + more.len();
+        let next = skeleton(r, r.v(list + 8 * i).with_context(|| format!("no skeleton {i}"))?)?;
+        ensure!(first + next.len() <= 1 << 16, "more than 65,536 bones");
+        more.extend(next.into_iter().map(|b| Bone { parent: b.parent.map(|p| first + p), ..b }));
     }
+    bones.append(&mut more);
     Ok(())
 }
 
@@ -1520,6 +1524,36 @@ pub(crate) mod tests {
         let step = [1.0, 0.0, 0.0, 9.0, 0.0, 1.0, 0.0, 9.0, 0.0, 0.0, 1.0, 9.0, 1.0, 0.0, 0.0, 9.0];
         assert_eq!(&affine(&turn, &step)[12..15], &[0.0, 1.0, 0.0]);
         assert_eq!(&affine(&turn, &step)[..3], &[0.0, 1.0, 0.0]);
+    }
+
+    /// A skeleton of 30,000 bones that a drawable names twice is added twice. Named three times it is not added at all: that would
+    /// be more than 65,536 bones.
+    #[test]
+    fn a_skeleton_named_over_and_over_is_left_out() {
+        let mut d = vec![0u8; 0x200 + 0x50 * 30_000];
+        let mut put = |at: usize, b: &[u8]| d[at..at + b.len()].copy_from_slice(b);
+        let v = |o: u64| (0x5000_0000 + o).to_le_bytes();
+        // the drawable at 0, its list at 0xB0, the skeleton at 0x100, whose bones are read as its matrices too
+        put(0x9C, &2u32.to_le_bytes());
+        put(0xA0, &v(0xB0));
+        for i in 0..3 {
+            put(0xB0 + 8 * i, &v(0x100));
+        }
+        put(0x128, &v(0x200));
+        put(0x130, &v(0x200));
+        put(0x16C, &30_000u16.to_le_bytes());
+        for i in 0..30_000 {
+            put(0x200 + 0x50 * i + 0x46, &(-1i16).to_le_bytes());
+        }
+        let mut bones = Vec::new();
+        more_bones(&R { d: &d, virt: d.len() }, 0, &mut bones).unwrap();
+        assert_eq!(bones.len(), 60_000);
+
+        d[0x9C] = 3;
+        bones.clear();
+        let e = more_bones(&R { d: &d, virt: d.len() }, 0, &mut bones).unwrap_err();
+        assert!(e.to_string().contains("65,536"), "{e:#}");
+        assert!(bones.is_empty());
     }
 
     /// Each bone of a ped's part names a bone of a ped's skeleton, the same one as the bone it is under, and the bones
