@@ -619,8 +619,11 @@ fn joined(ctx: &Ctx, a: &Archive, patterns: &[String], skeleton: &str, out: &Pat
     ensure!(!parts.is_empty(), "the models {} matches hold no drawable", patterns.join(" or "));
     eprintln!("joined {} parts: {}", took.len(), took.join(", "));
     let ds = model::join(bones, parts)?;
-    if ds[0].bones.len() > own {
-        eprintln!("{} bones of the parts are not in {skeleton}: they stay where the parts put them", ds[0].bones.len() - own);
+    let bones = &ds[0].bones;
+    if bones.len() > own {
+        // the walk ends at the top bone, which is one of the skeleton's when the part's hang on it
+        let stay = (own..bones.len()).filter(|&i| std::iter::successors(Some(i), |&b| bones[b].parent).last().is_some_and(|top| top >= own)).count();
+        eprintln!("{} bones of the parts are not in {skeleton}: {} hang on its bones and move with them, {stay} stay where the parts put them", bones.len() - own, bones.len() - own - stay);
     }
     let mut base = out.to_path_buf();
     base.extend(a.label.split('/').chain(first.as_deref().unwrap_or_default().split('/')).map(crate::safe));
