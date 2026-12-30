@@ -50,7 +50,7 @@ Only share files you made or may share. Don't upload the game's own archives.
 
 ## If you make the zip yourself
 
-Any zip program works. Put `vicerpf-mod.json` at the top of the zip or in one folder, and only one of them. For new peds or a converted map, put the folders `own` and `package` in the zip, side by side. Without `own` vicerpf refuses the mod, because the peds or the map are in it. If there's one at the top, any other is left out with a warning. Links are refused, and so are paths that go out of the folder.
+Any zip program works. Put `vicerpf-mod.json` at the top of the zip or in one folder, and only one of them. If there's one at the top, any other is left out with a warning. For new peds or a converted map, put the folders `own` and `package` in the zip, side by side. Without `own` vicerpf refuses the mod, because the peds or the map are in it. Links are refused, and so are paths that go out of the folder.
 
 A zip without `vicerpf-mod.json` is refused, unless it's a mod for [another tool vicerpf knows](install-a-mod.md).
 
