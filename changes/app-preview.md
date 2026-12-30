@@ -1,4 +1,6 @@
 - New: a preview of vicerpf's native window, `vicerpf-app.exe`, in the same zip. Keep it beside `vicerpf.exe` and double-click it.
+  - It was tried on Windows x64 only. The Linux and Mac downloads have it too, as `vicerpf-app`, but nobody has opened it there yet.
+    Its automatic tests pass on Linux and on Macs with an Apple chip. For Intel Macs and Windows on ARM it was only built.
   - The Player tab has every mod of your launcher in one list, archive mods, .asi files and Lua mods, each with a switch. "Install a
     mod..." takes a .zip, and so does dropping one anywhere on the window. "Add a GTA V mod..." is there too.
   - It asks which launcher you play with before it changes a mods folder, and offers the mod loader when it's missing.

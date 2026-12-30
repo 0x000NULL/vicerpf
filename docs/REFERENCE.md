@@ -258,6 +258,8 @@ the app says so and changes nothing. It starts `vicerpf gui <game folder>
 draws. If you close the app while the installed mods change, the window says so and goes when that is done. After 5 seconds you can
 close it again: then vicerpf finishes on its own (see `--stop-on-stdin-close` above).
 It needs a working graphics driver. Without one it says so and names the other window, which works without.
+It was tried on Windows x64 only. On Linux and Mac nobody has opened it yet: its automatic tests pass on Linux and on Macs with an
+Apple chip, and for Intel Macs and Windows on ARM it was only built. On Linux it plays sound through ALSA (`libasound.so.2`).
 
 **First run.** Started with no folder, it asks for the game folder (**Browse…** picks it) and keeps it for the next
 start (`app.json` in the vicerpf data folder). With no name list yet, it offers to build one in the background: from
