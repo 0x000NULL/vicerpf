@@ -2,6 +2,8 @@
 
 How to change one of the game's animation clips in Blender. Clips end in `.zcd` and are in `anim.rpf`.
 
+Only want to see a clip? [The window plays it](window.md#play-a-clip) on a ped.
+
 Type the commands on this page in the vicerpf folder. [Open a command line](install-from-a-command-line.md#open-a-command-line) shows how.
 
 ## Get a clip out

@@ -63,6 +63,17 @@ pub struct Hair {
     pub follow: Option<(usize, &'static str)>,
     /// Whether it says what triangle of the head each strand stands on.
     pub on_head: bool,
+    /// Of each strand: a triangle it is in, and the bones (places in `bones`) that move it with their weights.
+    pub within: Vec<u32>,
+    pub joints: Vec<[u8; 8]>,
+    pub weights: Vec<[u8; 8]>,
+    /// How many hairs are drawn: of the first kind and of the second. A triangle has a number for both, and a strand one for the second,
+    /// which adds up in about half of the files. In the lower levels of detail neither does.
+    pub hairs: [usize; 2],
+    pub fill: Vec<[u8; 2]>,
+    pub around: Vec<u8>,
+    /// Which part of the hairs at each strand is in the first of four materials, in the first two, the first three and all: 255 for the whole.
+    pub shares: Vec<[u8; 4]>,
 }
 
 pub struct Part {
@@ -506,10 +517,18 @@ fn hair(f: &mut File) -> Result<Hair> {
         ensure!(parts.last().is_none_or(|l| l.number < p.number), "the parts are not in order");
         parts.push(p);
     }
+    let within = u32s(section(0x04)?);
+    let eight = |o: usize| Ok::<_, anyhow::Error>(section(o)?.chunks_exact(8).map(|b| std::array::from_fn(|k| b[k])).collect::<Vec<[u8; 8]>>());
+    let (joints, weights) = (eight(0x10)?, eight(0x14)?);
+    let hairs = [u32_at(d, 0xD0)? as usize, u32_at(d, 0xD4)? as usize];
+    let fill = section(0x48)?.chunks_exact(4).map(|b| [b[0], b[1]]).collect();
+    let around = section(0x00)?.chunks_exact(4).map(|b| b[0]).collect();
+    let shares: Vec<[u8; 4]> = section(0x0C)?.chunks_exact(4).map(|b| [b[0], b[1], b[2], b[3]]).collect();
+    ensure!(shares.iter().all(|s| s.is_sorted() && s[3] == 255), "a strand's shares of the materials do not go up to the whole");
     let sum = |f: &dyn Fn(&Part) -> u32| parts.iter().map(|p| f(p) as usize).sum::<usize>();
     ensure!(!parts.is_empty() && sum(&|p| p.triangles) <= g && sum(&|p| p.strands) <= n, "parts of more than there is");
     ensure!(sum(&|p| p.counts[0]) == u32_at(d, 0xD0)? as usize && sum(&|p| p.counts[1]) == u32_at(d, 0xD4)? as usize, "the parts do not add up");
-    Ok(Hair { each, points, triangles, parts, bones, textures: [u64_at(d, 0x78)?, u64_at(d, 0x80)?, u64_at(d, 0x88)?], follow, on_head: has(0x18) })
+    Ok(Hair { each, points, triangles, parts, bones, textures: [u64_at(d, 0x78)?, u64_at(d, 0x80)?, u64_at(d, 0x88)?], follow, on_head: has(0x18), within, joints, weights, hairs, fill, around, shares })
 }
 
 /// By the number the game has for each: its name, and the low bits of the byte at +5C that go with it.
@@ -1047,9 +1066,9 @@ mod tests {
         m.pointer(buffer + 0x28, &[0; 0x20]);
         let points: Vec<f32> = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]].iter().flat_map(|p| [p[0], p[1], 0.0, 0.0, p[0], p[1], 1.0, 0.0]).collect();
         let mut block = vec![0; 0xC0];
-        for (o, bytes) in [(0x00, vec![0; 12]), (0x04, vec![0; 12]), (0x08, vec![0; 12]), (0x0C, vec![0; 12]), (0x10, vec![0; 24]), (0x14, [[255u8, 0, 0, 0, 0, 0, 0, 0]; 3].concat()),
+        for (o, bytes) in [(0x00, [[2, 5, 9, 255]; 3].concat()), (0x04, vec![0; 12]), (0x08, vec![0; 12]), (0x0C, [[64, 128, 191, 255]; 3].concat()), (0x10, vec![0; 24]), (0x14, [[255u8, 0, 0, 0, 0, 0, 0, 0]; 3].concat()),
             (0x20, vec![0; 8]), (0x24, vec![0; 12]), (0x28, vec![0; 12]), (0x30, half_floats(&[1.0; 3])), (0x3C, vec![0; 12]), (0x40, shorts(&[0, 1, 2])), (0x44, half_floats(&points)),
-            (0x48, vec![0; 4]), (0x4C, vec![0; 1])] {
+            (0x48, vec![5, 6, 1, 5]), (0x4C, vec![0; 1])] {
             let at = block.len() as u32;
             block[o..o + 4].copy_from_slice(&at.to_le_bytes());
             block.extend(bytes);
@@ -1061,6 +1080,8 @@ mod tests {
         let virt = m.0.len();
         m.0.extend(block);
         let a = read(&m.0, virt).unwrap();
+        let Kind::Hair(h) = &a.kind else { panic!() };
+        assert_eq!((h.hairs, &h.fill[..], &h.around[..], h.shares[0], h.weights[2][0]), ([5, 6], &[[5, 6]][..], &[2, 2, 2][..], [64, 128, 191, 255], 255));
         let v = json_of(&a);
         assert_eq!((&v["strands"], &v["points_per_strand"], &v["bones"], &v["on_head"]), (&json!(3), &json!(2), &json!(["tail"]), &json!(false)));
         assert_eq!(v["parts"], json!([{ "number": 0, "triangles": 1, "strands": 3, "+4": 5, "+8": 6 }]));
