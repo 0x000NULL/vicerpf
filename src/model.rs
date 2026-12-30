@@ -64,7 +64,10 @@ pub struct Bone {
     /// joaat of the name.
     pub hash: u32,
     pub parent: Option<usize>,
-    /// Relative to the parent, in the game's axes; the rotation is a quaternion (x, y, z, w).
+    /// In a ped's part: joaat of the name of the ped's bone that this bone hangs on, or the top bone it is under; else 0.
+    pub on: u32,
+    /// Relative to the parent, in the game's axes; the rotation is a quaternion (x, y, z, w). A bone without a parent
+    /// is relative to the bone `on`.
     pub translation: [f32; 3],
     pub rotation: [f32; 4],
     pub scale: [f32; 3],
@@ -170,6 +173,9 @@ pub fn drawables(d: &[u8], virt: usize) -> Result<Vec<Drawable>> {
             }),
             None => Vec::new(),
         };
+        if models.iter().any(|&m| bone_list(&r, m).is_some()) {
+            more_bones(&r, o, &mut bones).unwrap_or_else(|e| eprintln!("the other skeletons of the drawable at 0x{o:x}: {e:#}"));
+        }
         let mut geometries = Vec::new();
         for m in models {
             let (ga, gn) = (r.v(m + 8).unwrap(), r.u16(m + 0x36)? as usize);
@@ -297,6 +303,7 @@ pub(crate) fn skeleton(r: &R, s: usize) -> Result<Vec<Bone>> {
             name,
             hash: r.u32(b + 0x1C)?,
             parent: usize::try_from(parent).ok(),
+            on: r.u32(b + 0x2C)?,
             translation: floats(b + 0x10, 3)?.try_into().unwrap(),
             rotation: floats(b, 4)?.try_into().unwrap(),
             scale: floats(b + 0x20, 3)?.try_into().unwrap(),
@@ -306,17 +313,31 @@ pub(crate) fn skeleton(r: &R, s: usize) -> Result<Vec<Bone>> {
     Ok(out)
 }
 
+/// Adds the bones of the other skeletons of the drawable at `o`, a ped's part: +0xA0 points to their pointers and u32
+/// +0x9C is how many there are.
+fn more_bones(r: &R, o: usize, bones: &mut Vec<Bone>) -> Result<()> {
+    let Some(list) = r.v(o + 0xA0) else { return Ok(()) };
+    for i in 0..r.u32(o + 0x9C)? as usize {
+        let first = bones.len();
+        let more = skeleton(r, r.v(list + 8 * i).with_context(|| format!("no skeleton {i}"))?)?;
+        bones.extend(more.into_iter().map(|b| Bone { parent: b.parent.map(|p| first + p), ..b }));
+    }
+    Ok(())
+}
+
+/// The list of name hashes (their count at +0x14) of a model that names its bones by hash: +0x28 points to it when +0x31
+/// has bit 2 and neither bit 4 nor 5 (0x05 and 0x0D: the parts of peds); with bit 4 the pointer leads to something else,
+/// and with bit 5 alone it is null.
+fn bone_list(r: &R, m: usize) -> Option<usize> {
+    r.d.get(m + 0x31).filter(|f| *f & 0x34 == 4).and_then(|_| r.v(m + 0x28))
+}
+
 /// Turns the bone numbers of a geometry of the model at `m` into indices of `bones`. They are the
-/// skeleton's own, except in a model that names its bones by hash: +0x28 then points to a sorted
-/// list of name hashes (their count at +0x14) and a number is a place in that list. Such a list is
-/// there when +0x31 has bit 2 and neither bit 4 nor 5 (0x05 and 0x0D: the parts of peds); with bit
-/// 4 the pointer leads to something else, and with bit 5 alone it is null. A hash the skeleton
-/// lacks (a ped's skeleton is in another entry) becomes a bone without a place.
+/// skeleton's own, except in a model that names its bones by hash, where a number is a place in the
+/// sorted list of them (`bone_list`). A hash the skeleton lacks (a ped's skeleton is in another
+/// entry) becomes a bone without a place.
 pub(crate) fn bind(r: &R, m: usize, bones: &mut Vec<Bone>, g: &mut Geometry) -> Result<()> {
-    let list = match r.d.get(m + 0x31) {
-        Some(f) if f & 0x34 == 4 => r.v(m + 0x28),
-        _ => None,
-    };
+    let list = bone_list(r, m);
     if list.is_none() && bones.is_empty() {
         // no skeleton to count in: a drawable without one, or a lower level of detail that the
         // search took for a drawable (its skeleton is not at +0x18)
@@ -335,7 +356,7 @@ pub(crate) fn bind(r: &R, m: usize, bones: &mut Vec<Bone>, g: &mut Geometry) -> 
                 let hash = r.u32(list + 4 * *j as usize)?;
                 *place = Some(bones.iter().position(|b| b.hash == hash).unwrap_or_else(|| {
                     let unit = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
-                    bones.push(Bone { name: String::new(), hash, parent: None, translation: [0.0; 3], rotation: [0.0, 0.0, 0.0, 1.0], scale: [1.0; 3], inverse_bind: unit });
+                    bones.push(Bone { name: String::new(), hash, parent: None, on: 0, translation: [0.0; 3], rotation: [0.0, 0.0, 0.0, 1.0], scale: [1.0; 3], inverse_bind: unit });
                     bones.len() - 1
                 }));
             }
@@ -668,8 +689,8 @@ pub fn vertex_sets(d: &[u8], virt: usize) -> Result<Vec<Drawable>> {
 /// of a part is the skeleton's bone of the same name hash; the game's skeletons hold a table from
 /// that hash to the bone (+0x20). A bone the skeleton lacks is added after the skeleton's, with
 /// the place and the parent the part gives it, or without a place when no part has it in a
-/// skeleton of its own. The face rig's top bone, which no part gives a parent, is hung on the head
-/// bone (`FACE_ROOT`).
+/// skeleton of its own. One that no part gives a parent (a garment's bones, the top of a face rig)
+/// is hung on the bone of the skeleton that it names (`Bone::on`).
 pub fn join(mut bones: Vec<Bone>, mut parts: Vec<Drawable>) -> Result<Vec<Drawable>> {
     let skeleton = bones.len();
     for d in &mut parts {
@@ -700,23 +721,25 @@ pub fn join(mut bones: Vec<Bone>, mut parts: Vec<Drawable>) -> Result<Vec<Drawab
             }
         }
     }
-    let (face, head) = (FACE_ROOT.0, FACE_ROOT.1);
-    if let (Some(f), Some(h)) = (bones.iter().position(|b| b.hash == face && b.parent.is_none()), bones[..skeleton].iter().position(|b| b.hash == head)) {
-        // the rig is given in the head bone's frame: its model space is the head bone's space
-        let to_head = bones[h].inverse_bind;
-        bones[f].parent = Some(h);
-        let rig: Vec<usize> = (0..bones.len()).filter(|&i| under(&bones, i, f)).collect();
-        for i in rig {
-            bones[i].inverse_bind = affine(&bones[i].inverse_bind, &to_head);
+    let (body, own) = bones.split_at(skeleton);
+    let holders: Vec<Option<usize>> = own.iter().map(|b| body.iter().position(|s| b.parent.is_none() && b.on != 0 && s.hash == b.on)).collect();
+    for i in skeleton..bones.len() {
+        // the parents here are still the part's: the walk ends at the top bone
+        let mut top = i;
+        while let Some(p) = bones[top].parent {
+            top = p;
         }
+        if let Some(h) = top.checked_sub(skeleton).and_then(|t| holders[t]) {
+            // the part gives its bones in that bone's frame: their model space is its space
+            bones[i].inverse_bind = affine(&bones[i].inverse_bind, &bones[h].inverse_bind);
+        }
+    }
+    for (b, h) in bones[skeleton..].iter_mut().zip(holders).filter(|(_, h)| h.is_some()) {
+        b.parent = h;
     }
     parts.insert(0, Drawable { geometries: Vec::new(), diffuse: Vec::new(), bump: Vec::new(), bones, name: String::new() });
     Ok(parts)
 }
-
-/// joaat of the face rig's top bone and of the head bone, its parent in the 45 fragments that hold
-/// it; the eye bones lie 0.001 from their vertices hung there (docs/FORMAT.md, "A ped's skeleton").
-const FACE_ROOT: (u32, u32) = (0x5453_2D85, 0x34C5_3E77);
 
 /// Whether bone `i` is `top` or under it.
 fn under(bones: &[Bone], mut i: usize, top: usize) -> bool {
@@ -1438,6 +1461,7 @@ pub(crate) mod tests {
             name: name.into(),
             hash,
             parent,
+            on: 0,
             translation: [x, 0.0, 0.0],
             rotation: [0.0, 0.0, 0.0, 1.0],
             scale: [1.0; 3],
@@ -1476,12 +1500,14 @@ pub(crate) mod tests {
         let bad = part("bad", vec![bone("", 2, None, 0.0)], [1, 0, 0, 0, 0, 0, 0, 0]);
         assert!(join(vec![bone("root", 1, None, 0.0)], vec![bad]).is_err());
 
-        // the face rig's top bone hangs on the head bone, and the rig's inverse bind matrices take the head's
-        let skeleton = vec![bone("root", 1, None, 0.0), bone("head", FACE_ROOT.1, Some(0), 1.0)];
-        let eyes = part("eyes", vec![bone("face", FACE_ROOT.0, None, 0.0), bone("eye", 5, Some(0), 2.0)], [1, 0, 0, 0, 0, 0, 0, 0]);
+        // a part's top bone hangs on the skeleton's bone it names, and the inverse bind matrices of the bones under it
+        // take that bone's; one that names a bone the skeleton lacks stays
+        let skeleton = vec![bone("root", 1, None, 0.0), bone("head", 2, Some(0), 1.0)];
+        let on = |on: u32, b: Bone| Bone { on, ..b };
+        let eyes = part("eyes", vec![on(2, bone("face", 3, None, 0.0)), on(2, bone("eye", 5, Some(0), 2.0)), on(9, bone("tail", 6, None, 4.0))], [1, 0, 0, 0, 0, 0, 0, 0]);
         let ds = join(skeleton, vec![eyes]).unwrap();
-        assert_eq!(ds[0].bones.iter().map(|b| b.parent).collect::<Vec<_>>(), [None, Some(0), Some(1), Some(2)]);
-        assert_eq!((ds[0].bones[2].inverse_bind[12], ds[0].bones[3].inverse_bind[12]), (-1.0, -3.0));
+        assert_eq!(ds[0].bones.iter().map(|b| b.parent).collect::<Vec<_>>(), [None, Some(0), Some(1), Some(2), None]);
+        assert_eq!([2, 3, 4].map(|i| ds[0].bones[i].inverse_bind[12]), [-1.0, -3.0, -4.0]);
 
         // a later part's parent under the bone it would place is not taken: that would be a loop
         let a = part("a", vec![bone("", 4, None, 0.0), bone("c", 6, Some(0), 1.0)], [0; 8]);
@@ -1494,6 +1520,50 @@ pub(crate) mod tests {
         let step = [1.0, 0.0, 0.0, 9.0, 0.0, 1.0, 0.0, 9.0, 0.0, 0.0, 1.0, 9.0, 1.0, 0.0, 0.0, 9.0];
         assert_eq!(&affine(&turn, &step)[12..15], &[0.0, 1.0, 0.0]);
         assert_eq!(&affine(&turn, &step)[..3], &[0.0, 1.0, 0.0]);
+    }
+
+    /// Each bone of a ped's part names a bone of a ped's skeleton, the same one as the bone it is under, and the bones
+    /// of those skeletons name none.
+    #[test]
+    #[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
+    fn a_part_names_the_bone_it_hangs_on() {
+        use rayon::prelude::*;
+        let Some((dir, ctx)) = crate::tests::game() else { return };
+        let read = |archive: &str| -> Vec<Vec<Bone>> {
+            let (a, _) = ctx.open(&format!("{}/packs.rpf/packs/base/models/{archive}.rpf", dir.display())).unwrap();
+            let entries: Vec<_> = a.entries.iter().filter(|e| !a.is_archive(e) && e.virt > 0 && ["dr", "dd", "ft"].iter().any(|x| ctx.name(e).ends_with(&ctx.exe.platform.ext(x)))).collect();
+            entries.par_iter().flat_map_iter(|e| {
+                let d = a.read(&ctx.exe, e).unwrap();
+                let r = R { d: &d, virt: e.virt as usize };
+                locate(&d, r.virt).unwrap().into_iter().map(|(o, _)| {
+                    let mut bones = r.v(o + 0x18).map(|s| skeleton(&r, s).unwrap()).unwrap_or_default();
+                    more_bones(&r, o, &mut bones).unwrap();
+                    bones
+                }).filter(|b| !b.is_empty()).collect::<Vec<_>>()
+            }).collect()
+        };
+        let bodies = read("metaped_fragments");
+        assert!(bodies.iter().flatten().all(|b| b.on == 0));
+        let names: std::collections::HashSet<u32> = bodies.iter().flatten().map(|b| b.hash).collect();
+        let (mut skeletons, mut tops, mut under) = (0, 0, 0);
+        for letter in "a b c d e f g h j l m n p r s t u v w hair hand player animals head_fb head_fo head_fr head_mb head_mo head_mr cutscene_a_f cutscene_g_l cutscene_m_r cutscene_s_z".split(' ') {
+            for bones in read(&format!("metapeds_{letter}")) {
+                skeletons += 1;
+                for b in &bones {
+                    match b.parent {
+                        Some(p) => {
+                            assert_eq!(b.on, bones[p].on, "{letter}: {}", b.name);
+                            under += 1;
+                        }
+                        None => {
+                            assert!(names.contains(&b.on), "{letter}: {} {:08x} is on {:08x}", b.name, b.hash, b.on);
+                            tops += 1;
+                        }
+                    }
+                }
+            }
+        }
+        eprintln!("{skeletons} parts with bones of their own: {tops} top bones on a bone of the {} skeletons of peds, {under} bones under them", bodies.len());
     }
 
     /// A drawable writes a material for each shader a primitive uses (named by the shader's place), and

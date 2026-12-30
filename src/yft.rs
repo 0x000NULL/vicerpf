@@ -229,7 +229,7 @@ pub(crate) fn skeleton(r: &R, drawable: usize) -> Result<Skeleton> {
             t[0], t[1], t[2], 1.0,
         ]);
         out.tags.push(r.u16(b + 0x44)?);
-        out.bones.push(Bone { hash: joaat(&name), name, parent: usize::try_from(parent).ok(), translation: t, rotation: q, scale: s, inverse_bind: IDENTITY });
+        out.bones.push(Bone { hash: joaat(&name), name, parent: usize::try_from(parent).ok(), on: 0, translation: t, rotation: q, scale: s, inverse_bind: IDENTITY });
     }
     for i in 0..n {
         let (mut m, mut at, mut steps) = (own[i], out.bones[i].parent, 0);

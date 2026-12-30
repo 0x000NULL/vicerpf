@@ -443,7 +443,7 @@ pub(crate) mod tests {
             let mut inverse_bind = [0.0f32; 16];
             (0..4).for_each(|i| inverse_bind[5 * i] = 1.0);
             (0..3).for_each(|i| inverse_bind[12 + i] = -p[i] as f32);
-            Bone { name: name.clone(), hash: joaat(name), parent: None, translation: [0.0; 3], rotation: [0.0, 0.0, 0.0, 1.0], scale: [1.0; 3], inverse_bind }
+            Bone { name: name.clone(), hash: joaat(name), parent: None, on: 0, translation: [0.0; 3], rotation: [0.0, 0.0, 0.0, 1.0], scale: [1.0; 3], inverse_bind }
         };
         list.iter().map(bone).collect()
     }
