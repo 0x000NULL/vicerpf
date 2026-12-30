@@ -113,8 +113,8 @@ fn a_failed_mod_command_has_a_json_line_with_a_code() {
     };
     for (args, code) in [
         (vec!["mod", "loader", "--mods", &mods, "--from", &dll], "not_the_loader"),
-        (vec!["mod", "loader", "--mods", &mods, "--from", &none], "failed"),
-        (vec!["mod", "zip", &empty], ""),
+        (vec!["mod", "loader", "--mods", &mods, "--from", &none], "not_found"),
+        (vec!["mod", "zip", &empty], "no_mod"),
     ] {
         let (exit, out, err) = run(&args);
         assert_eq!((exit, out.as_str()), (1, ""), "{args:?}: {err}");
@@ -123,7 +123,7 @@ fn a_failed_mod_command_has_a_json_line_with_a_code() {
         assert_eq!((exit, &err2), (1, &err), "{args:?}");
         let line: serde_json::Value = serde_json::from_str(out.trim_end()).unwrap_or_else(|e| panic!("{args:?}: {out}: {e}"));
         assert_eq!(Some(line["error"].as_str().unwrap()), last_line(&err).strip_prefix("error: "), "{args:?}");
-        assert!(line["code"].as_str().is_some_and(|c| c == code || code.is_empty()), "{args:?}: {line}");
+        assert!(line["code"].as_str().is_some_and(|c| c == code), "{args:?}: {line}");
     }
     let (exit, out, err) = run(&["--json", "ls", &format!("{game}/x.rpf")]);
     assert_eq!((exit, out.as_str()), (1, ""), "{err}");
@@ -333,4 +333,55 @@ fn new_models_on_the_command_line() {
     let (code, err) = run(&["--exe", &exe, "add", "--out", &s(&d.join("no.rpf")), &rpf, "a.txt", &s(&model)]);
     assert!(code == 1 && last_line(&err).contains("given as a resource"), "{code} {err}");
     let _ = std::fs::remove_dir_all(d);
+}
+
+/// A file that is a mod loader for vicerpf: a DLL that names itself.
+fn a_loader(at: &Path) {
+    std::fs::write(at, [b"MZ".to_vec(), "vicerpf_mods".encode_utf16().flat_map(u16::to_le_bytes).collect()].concat()).unwrap();
+}
+
+/// A program that closes our stdout early does not stop a change half way.
+#[test]
+fn a_closed_stdout_is_no_error_of_a_change() {
+    let d = scratch("closed");
+    a_loader(&d.join("x.dll"));
+    for json in [&["--json"][..], &[]] {
+        let mods = d.join(format!("mods{}", json.len()));
+        let mut c = Command::new(env!("CARGO_BIN_EXE_vicerpf"));
+        c.args(json).args(["mod", "loader", "--mods"]).arg(&mods).arg("--from").arg(d.join("x.dll"));
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let out = c.stdout(writer).stderr(std::process::Stdio::piped()).spawn().unwrap().wait_with_output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.code() == Some(0) && !err.contains("panicked"), "{json:?}: {:?} {err}", out.status);
+        assert!(mods.join("vicerpf_mods.dll").is_file());
+    }
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// A path that is not UTF-8 is said as well as it can be: the file is written by then.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_path_that_is_not_utf_8_is_no_error_of_a_change() {
+    use std::os::unix::ffi::OsStrExt;
+    let d = scratch("odd-path");
+    a_loader(&d.join("x.dll"));
+    let odd = d.join(std::ffi::OsStr::from_bytes(b"odd-\xFF"));
+    std::fs::create_dir_all(odd.join("data.rpf")).unwrap();
+    std::fs::write(odd.join("data.rpf/a.txt"), "x").unwrap();
+    let (game, dll, zip) = (d.join("game"), d.join("x.dll"), d.join(std::ffi::OsStr::from_bytes(b"odd-\xFF.zip")));
+    std::fs::create_dir_all(&game).unwrap();
+    let cases: [Vec<&std::ffi::OsStr>; 3] = [
+        vec!["loader".as_ref(), "--mods".as_ref(), odd.as_ref(), "--from".as_ref(), dll.as_ref()],
+        vec!["init".as_ref(), odd.as_ref(), "--name".as_ref(), "one".as_ref(), "--build".as_ref(), "1.0.2.1".as_ref()],
+        vec!["zip".as_ref(), odd.as_ref(), "-o".as_ref(), zip.as_ref()],
+    ];
+    for args in cases {
+        for json in [&["--json"][..], &[]] {
+            let out = Command::new(env!("CARGO_BIN_EXE_vicerpf")).args(json).arg("mod").args(&args).output().unwrap();
+            let (said, err) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.code() == Some(0) && said.contains("odd-\u{FFFD}"), "{args:?}: {:?} {said} {err}", out.status);
+        }
+    }
+    std::fs::remove_dir_all(&d).unwrap();
 }

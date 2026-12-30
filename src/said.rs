@@ -16,19 +16,28 @@ fn json() -> bool {
     JSON.load(Ordering::Relaxed) && !crate::quiet()
 }
 
+/// `text` as a line on stdout. A reader that closed it does not stop a change half way, as `println!` would.
+pub fn line(text: impl std::fmt::Display) {
+    // (the tests' own output is only shown when one fails)
+    #[cfg(test)]
+    println!("{text}");
+    #[cfg(not(test))]
+    let _ = std::io::Write::write_fmt(&mut std::io::stdout(), format_args!("{text}\n"));
+}
+
 /// The line for a finished change: `text`, or with `--json` the object `line` with `text` in it.
-pub fn done(line: Value, text: &str) {
+pub fn done(o: Value, text: &str) {
     if json() {
-        println!("{}", with_text(line, text));
+        line(with_text(o, text));
     } else {
-        println!("{text}");
+        line(text);
     }
 }
 
 /// `done` of a command that says nothing at its end without `--json`.
-pub fn done_json(line: Value, text: &str) {
+pub fn done_json(o: Value, text: &str) {
     if json() {
-        println!("{}", with_text(line, text));
+        line(with_text(o, text));
     }
 }
 
@@ -104,7 +113,7 @@ pub struct Progress<W> {
 
 impl<W> Progress<W> {
     pub fn new(to: W, rel: &str, part: (usize, usize), size: u64) -> Self {
-        Self { to, rel: rel.to_string(), part, size, written: 0, percent: 0, last: Instant::now(), say: json().then_some(|v| println!("{v}")) }
+        Self { to, rel: rel.to_string(), part, size, written: 0, percent: 0, last: Instant::now(), say: json().then_some(|v| line(v)) }
     }
 
     /// The next line, when there is something new to say after `since`.

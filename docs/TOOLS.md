@@ -39,12 +39,12 @@ another program, the exit code is 3 too, and the line starts with the zip's path
 program: close whatever has it open and run this again`. Warnings and notes go to stderr before it,
 as `warning: ` and `note: ` lines.
 
-With `--json`, a `mod` command also prints the error as its last line on stdout, with a short code that stays the same when
+With `--json`, a `mod` command also prints the error as its last line on stdout (not for a mistake in the command line, exit code 2), with a short code that stays the same when
 the words change (from the next release on): [LAUNCHERS.md](LAUNCHERS.md#errors) has the codes.
 
 ## JSON
 
-`--json` goes anywhere on the command line. Lists are one JSON object per line, so an empty list is no output at all;
+`--json` goes anywhere on the command line. Lists are one JSON object per line, so an empty list is no output at all (but `mod list` always has its line about the loader);
 a summary is one object. Skip a line that has no field you know: a later version can add new ones. These give JSON:
 
 - `ls --json <archive>`: one object per entry: `path`, `hash`, `name` (null when the name list doesn't have it),

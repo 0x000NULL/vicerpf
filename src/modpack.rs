@@ -1795,9 +1795,10 @@ fn build_from(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path,
     let mut built: Vec<Built> = Vec::new();
     let mut made: Vec<PathBuf> = Vec::new();
     let r = (|| -> Result<()> {
-        // (by name: `CHANGES` comes before the others, so a line that is not there is found before the long part)
+        // (`CHANGES` first, so a line that is not there is found before the long part)
         let parts = plan.len();
-        for (part, (key, (archive, rel, files))) in plan.into_iter().enumerate() {
+        let first = plan.remove_entry(CHANGES);
+        for (part, (key, (archive, rel, files))) in first.into_iter().chain(plan).enumerate() {
             let dest = out.join(&rel);
             make_folder(&dest, game, &rel, goes, &mut made)?;
             let mut r = Report { stored, folders: folders.clone(), copies: copies.clone(), ..Report::default() };
@@ -1847,6 +1848,8 @@ fn build_from(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path,
             // as it is on disk: a map of an earlier file of this path would be read otherwise
             open_unmapped(ctx, &tmp).context("reading back the archive written")?;
         }
+        // they are put in place by name
+        built.sort_by_key(|b| b.rel.to_ascii_lowercase());
         Ok(())
     })();
     if let Err(e) = r {
@@ -2081,9 +2084,9 @@ fn commit_as(ctx: &Ctx, mut built: Vec<Built>, by: By) -> Result<Vec<String>> {
         done.push((&b.dest, had));
         if crate::quiet() {
         } else if ctx.json {
-            println!("{}", serde_json::json!({ (if is_store(&b.rel) { "store" } else { "archive" }): b.rel, "written": b.dest, "files": b.files, "signed": b.signed }));
+            crate::said::line(serde_json::json!({ (if is_store(&b.rel) { "store" } else { "archive" }): b.rel, "written": b.dest.display().to_string(), "files": b.files, "signed": b.signed }));
         } else {
-            println!("{}: {} files -> {}{}", b.rel, b.files, b.dest.components().collect::<PathBuf>().display(), if b.signed { " (in place: its signature still holds)" } else { "" });
+            crate::said::line(format!("{}: {} files -> {}{}", b.rel, b.files, b.dest.components().collect::<PathBuf>().display(), if b.signed { " (in place: its signature still holds)" } else { "" }));
         }
         written.push(b.rel.clone());
     }
@@ -2168,7 +2171,7 @@ fn check_as(ctx: &Ctx, game: &Path, src: &Path, name: Option<(&str, &str)>, mods
         let tmp = vicerpf_core::temp::folder("check-zip")?;
         let r = match crate::mods::unzip(src, &tmp) {
             // refused for what is in it. A file that is no zip has no mod to check
-            Err(e) if std::fs::File::open(src).is_ok_and(|z| zip::ZipArchive::new(z).is_ok()) => found(Err(e)),
+            Err(e) if std::fs::File::open(src).is_ok_and(|z| zip::ZipArchive::new(z).is_ok()) => found(Err(e), None),
             r => r.and_then(|_| {
                 let (dir, name, from) = crate::mods::package_in(&tmp, src)?;
                 check_as(ctx, game, &dir, Some((&name, from)), mods).map(clean)
@@ -2186,22 +2189,27 @@ fn check_as(ctx: &Ctx, game: &Path, src: &Path, name: Option<(&str, &str)>, mods
     if crate::foreign::kind(src).is_some() {
         let tmp = vicerpf_core::temp::folder("foreign-check")?;
         let r = crate::foreign::convert(ctx, game, src, name, &tmp.join("mod"), &mut Vec::new());
-        let r = r.and_then(|d| check_own(ctx, game, &d, name, true, mods)?.with_context(|| format!("{} holds no files", src.display()))).map(clean);
-        return found(r);
+        let r = r.and_then(|d| found(check_own(ctx, game, &d, name, true, mods).and_then(|r| r.with_context(|| format!("{} holds no files", src.display()))), Some(&d))).map(clean);
+        return found(r, None);
     }
     match check_own(ctx, game, src, name, false, mods).transpose() {
-        Some(r) => found(r),
+        Some(r) => found(r, Some(src)),
         None => bail!("{} holds no files", src.display()),
     }
 }
 
 /// A mod that is refused is a finding like the others, so a launcher gets it as one. A file held open by another
-/// program says nothing about the mod: that stays an error, with its own exit code.
-fn found(r: Result<(usize, Report)>) -> Result<(usize, Report)> {
-    match r {
-        Err(e) if !crate::held(&e) => Ok((0, Report { errors: vec![crate::failure(&e).1], ..Default::default() })),
-        r => r,
+/// program says nothing about the mod: that stays an error, with its own exit code. With the mod's folder `dir`, a refused
+/// one still says which mod it is.
+fn found(r: Result<(usize, Report)>, dir: Option<&Path>) -> Result<(usize, Report)> {
+    let (n, mut r) = match r {
+        Err(e) if !crate::held(&e) => (0, Report { errors: vec![crate::failure(&e).1], ..Default::default() }),
+        r => r?,
+    };
+    if let Some(m) = dir.and_then(|d| crate::mods::manifest_json(d).ok()) {
+        r.about = Some(m);
     }
+    Ok((n, r))
 }
 
 /// Why `mod install` would refuse the mod folder `src` with the manifest `m`, apart from its files: for the pack that comes with
@@ -2230,10 +2238,7 @@ fn check_own(ctx: &Ctx, game: &Path, src: &Path, name: Option<(&str, &str)>, mad
     if src.join(crate::mods::MANIFEST).is_file() {
         match crate::mods::manifest(src) {
             Err(e) => r.errors.push(format!("{e:#}")),
-            Ok(m) => {
-                r.errors.extend(cannot_go_in(game, src, &m, name, made, mods)?);
-                r.about = Some(m);
-            }
+            Ok(m) => r.errors.extend(cannot_go_in(game, src, &m, name, made, mods)?),
         }
     }
     let list = match mod_files(src, &mut r.warnings) {
@@ -4683,7 +4688,13 @@ pub(crate) mod tests {
             let (r, text) = run(src);
             let j: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
             let errors = j["errors"].as_array().map_or(0, Vec::len);
-            if errors == 0 || !j["files"].is_u64() || !j["warnings"].is_array() || !matches!(r, Ok(false)) || text.contains("SECRET") || ["vicerpf-check-zip", "vicerpf-foreign"].iter().any(|t| text.contains(t)) {
+            // the name of a refused one too, where its manifest is there to read
+            let named = match what {
+                "folder, name" => "../m".into(),
+                "folder, path" | "folder, link" | "zip, listed path" => "m".into(),
+                _ => serde_json::Value::Null,
+            };
+            if errors == 0 || j["name"] != named || !j["files"].is_u64() || !j["warnings"].is_array() || !matches!(r, Ok(false)) || text.contains("SECRET") || ["vicerpf-check-zip", "vicerpf-foreign"].iter().any(|t| text.contains(t)) {
                 wrong.push(format!("{what}: {text:?} {:?}", r.map_err(|e| format!("{e:#}"))));
             }
         }

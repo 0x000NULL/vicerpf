@@ -328,7 +328,10 @@ pub fn write_loader(root: &Path, bytes: &[u8]) -> Result<PathBuf> {
 pub fn loader(root: &Path, from: Option<&Path>, yes: bool) -> Result<()> {
     let old = std::fs::read(root.join(LOADER)).ok();
     let bytes = match from {
-        Some(f) => std::fs::read(f).with_context(|| format!("reading {}", f.display()))?,
+        Some(f) => {
+            there(f)?;
+            std::fs::read(f).with_context(|| format!("reading {}", f.display()))?
+        }
         None => {
             if !yes {
                 eprint!("Download the mod loader from {LOADER_URL} and check its SHA-256? [y/N] ");
@@ -345,7 +348,7 @@ pub fn loader(root: &Path, from: Option<&Path>, yes: bool) -> Result<()> {
     if from.is_some() && sha256(&bytes) != LOADER_SHA256 {
         text += &format!("\n(it is not the release this vicerpf downloads, {LOADER_URL})");
     }
-    crate::said::done(json!({ "done": "loader", "written": to, "loader": loader_version(&bytes) }), &text);
+    crate::said::done(json!({ "done": "loader", "written": to.display().to_string(), "loader": loader_version(&bytes) }), &text);
     if let Some(w) = second_loader(root, |k| std::env::var_os(k)) {
         eprintln!("warning: {w}");
     }
@@ -568,7 +571,9 @@ fn stays_inside(f: &str) -> bool {
 /// and present, and the load order position, when it asks for one, a number from 1.
 pub(crate) fn manifest(dir: &Path) -> Result<Value> {
     own_file(&dir.join(MANIFEST))?;
-    ensure!(dir.join(MANIFEST).exists(), "{} has no {MANIFEST}, so it is not a mod yet: `vicerpf mod init` writes one", dir.display());
+    if !dir.join(MANIFEST).exists() {
+        return Err(coded("no_mod", format!("{} has no {MANIFEST}, so it is not a mod yet: `vicerpf mod init` writes one", dir.display())));
+    }
     checked(dir, manifest_json(dir)?).map_err(|e| mistake(dir, format!("{e:#}")))
 }
 
@@ -806,7 +811,7 @@ fn write_manifest(dir: &Path, mut m: Value, game: Option<&Path>) -> Result<()> {
     let m = checked(dir, m)?;
     write_json(&dir.join(MANIFEST), &m)?;
     let text = format!("{}: {} files{}", dir.join(MANIFEST).display(), files.len(), if pack.is_some() { " and its pack" } else { "" });
-    crate::said::done(json!({ "done": "manifest", "written": dir.join(MANIFEST), "files": files.len() }), &text);
+    crate::said::done(json!({ "done": "manifest", "written": dir.join(MANIFEST).display().to_string(), "files": files.len() }), &text);
     if let Some(why) = own::wrong(&m, pack.as_ref(), &[]) {
         eprintln!("warning: {why}");
     }
@@ -2088,21 +2093,34 @@ fn deploy(ctx: &Ctx, game: &Path, st: &mut State, from: Option<(&str, &Path)>, t
     notes.append(&mut st.told);
     let files = mod_files(st, from);
     let mut small = goes_small(&files);
-    let (mut cars, mut levels) = (files.iter().any(|f| car_file(&f.0)), files.iter().any(|f| modpack::level_of(&f.0).is_some()));
     loop {
-        if cars && !small.cars {
-            note(notes, format!("the added cars go into a copy of the game's whole {}, which takes longer and more room: these mods, or this version of the game, don't allow the small way", newcar::METADATA.split('/').next().unwrap()), "");
-            cars = false;
-        }
-        if let Some(x) = files.iter().filter(|_| levels).filter_map(|f| modpack::level_of(&f.0)).find(|x| !small.levels.contains(x)) {
-            note(notes, format!("what changes {0}/{x} goes into a copy of the game's whole {0}, which takes longer and more room: these mods, or this version of the game, don't allow the small way", modpack::LEVELS), "");
-            levels = false;
-        }
         match deploy_as(ctx, game, st, from, touched, notes, &small) {
             // (nothing is changed then)
             Err(e) if e.downcast_ref::<modpack::NoLine>().is_some_and(|no| small.take_out(&no.0)) => {}
             r => return r,
         }
+    }
+}
+
+/// Says which of `files`, the ones that are built now, go into a copy of a whole big archive: once for the car lists and once
+/// for `LEVELS`, also when `deploy` starts over.
+fn tell_whole(files: &[(String, PathBuf)], small: &Small, notes: &mut Vec<String>) {
+    let mut tell = |what: String, whole: &str| {
+        let goes = format!(" a copy of the game's whole {whole}, which takes longer and more room");
+        if !notes.iter().any(|n| n.contains(&goes)) {
+            note(notes, what + &goes + ": these mods, or this version of the game, don't allow the small way", "");
+        }
+    };
+    if !small.cars && files.iter().any(|f| car_file(&f.0)) {
+        tell("the added cars go into".into(), newcar::METADATA.split('/').next().unwrap());
+    }
+    // (also a whole archive in there, and a file in none)
+    let whole = |f: &str| match modpack::level_of(f) {
+        Some(x) => (!small.levels.contains(&x)).then(|| format!("what changes {}/{x}", modpack::LEVELS)),
+        None => f.split_once('/').filter(|p| p.0.eq_ignore_ascii_case(modpack::LEVELS)).map(|_| f.to_string()),
+    };
+    if let Some(what) = files.iter().find_map(|f| whole(&f.0)) {
+        tell(what + " goes into", modpack::LEVELS);
     }
 }
 
@@ -2154,6 +2172,7 @@ fn deploy_as(ctx: &Ctx, game: &Path, st: &mut State, from: Option<(&str, &Path)>
         let a = archives_for(game, f, small);
         a.is_empty() || a.iter().any(|a| rebuilt(a))
     });
+    tell_whole(&files, small, notes);
     for (rel, _) in &st.packs {
         modpack::not_the_games(&rpf.join(rel), game, rel, Some(&st.root))?;
     }
@@ -3021,7 +3040,7 @@ pub fn zip(dir: &Path, out: Option<&Path>) -> Result<PathBuf> {
     }
     let n = m["files"].as_array().unwrap().len();
     let text = format!("{name}: {n} files{} -> {}", if pack.is_some() { " and its pack" } else { "" }, out.display());
-    crate::said::done(json!({ "done": "zipped", "name": name, "version": m["version"], "written": out, "files": n }), &text);
+    crate::said::done(json!({ "done": "zipped", "name": name, "version": m["version"], "written": out.display().to_string(), "files": n }), &text);
     Ok(out)
 }
 
@@ -8998,7 +9017,8 @@ pub(crate) mod tests {
             let src = a_mod(&dir, &format!("m{i}"), &[(path, b"new")]);
             SAID.take();
             install(&ctx, &g, &root, &src, false).unwrap();
-            assert_eq!(SAID.take().iter().any(|s| s.contains("a copy of the game's whole levels.rpf")), i < 2, "{path}");
+            let told = || SAID.take().iter().filter(|s| s.contains("a copy of the game's whole levels.rpf")).count();
+            assert_eq!(told(), 1, "{path}");
             assert_eq!(archives_there(&root), ["levels.rpf"], "{path}");
             let old = dir.join(format!("old{i}"));
             modpack::pack_files(&ctx, &g, vec![(path.clone(), src.join(path))], &old).unwrap();
@@ -9006,12 +9026,32 @@ pub(crate) mod tests {
             // one that can be a copy, beside it
             at_every_stop(&ctx, &root, &dir, path, || install(&ctx, &g, &root, &a_level_mod(&dir, "props", &[PROPS], "hello.txt", "props"), false).map(drop).unwrap());
             assert_eq!(archives_there(&root), ["common.rpf", "levels.rpf", "script.rpf"], "{path}");
+            // (`levels.rpf` stays as it is then, so it's not said again)
+            assert_eq!(told(), 0, "{path}");
             assert_eq!(level_file(&ctx, &g, &root, PROPS, "hello.txt"), ("props".into(), true));
             assert!(std::fs::read(old.join("levels.rpf")).unwrap() == std::fs::read(root.join("rpf/levels.rpf")).unwrap(), "{path}");
             uninstall(&ctx, &g, &root, &format!("m{i}")).unwrap();
             assert_eq!(archives_there(&root), TWO, "{path}");
             assert_eq!(level_file(&ctx, &g, &root, PROPS, "hello.txt"), ("props".into(), true));
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// That no list names an archive is found before anything else is built.
+    #[test]
+    fn a_list_without_the_line_is_found_before_the_long_part() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-levelfirst-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (ctx, g) = level_game(&dir);
+        // (before `common.rpf` by name)
+        std::fs::copy(g.join("data.rpf"), g.join("audio.rpf")).unwrap();
+        let src = a_mod(&dir, "m", &[(&format!("levels.rpf/{UNNAMED}/hello.txt"), b"new"), ("audio.rpf/hello.txt", b"x")]);
+        let first = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let f = first.clone();
+        SAID.take();
+        modpack::tests::WRITTEN.set(Some(Box::new(move || *f.borrow_mut() = Some(SAID.with_borrow(|s| s.iter().any(|s| s.contains("a copy of the game's whole levels.rpf")))))));
+        install(&ctx, &g, &dir.join("mods"), &src, false).unwrap();
+        assert_eq!(*first.borrow(), Some(true));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -9059,7 +9099,9 @@ pub(crate) mod tests {
         let root = dir.join("mods-whole");
         install(&ctx, &g, &root, &a_level_mod(&dir, "map", &[MAP], "hello.txt", "new"), false).unwrap();
         let src = a_mod(&dir, "archive", &[(&format!("levels.rpf/{PROPS}"), &std::fs::read(&inner).unwrap())]);
+        SAID.take();
         install(&ctx, &g, &root, &src, false).unwrap();
+        assert!(SAID.take().iter().any(|s| s.starts_with(&format!("levels.rpf/{PROPS} goes into a copy of the game's whole levels.rpf"))));
         assert_eq!((level_file(&ctx, &g, &root, PROPS, "hello.txt").1, level_file(&ctx, &g, &root, MAP, "hello.txt")), (false, ("new".into(), true)));
         assert_eq!(archives_there(&root).len(), 3);
         let with = unlocked(&root);

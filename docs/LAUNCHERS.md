@@ -35,7 +35,8 @@ game's package: `data.rpf/data/lang/american_final.rpf/global.zldbmt.json`, `dat
 
    It exits non-zero on errors and prints `{"name": <text>, "version": <text>, "author": <text>, "files": n,
    "errors": [...], "warnings": [...]}`. `name`, `version` and `author` come from the mod's manifest and need the next
-   release. Each is null when the manifest doesn't say it or can't be read. A mod that is refused
+   release. Each is null when the manifest doesn't say it or can't be read, and for
+   a package of another tool that is refused. A mod that is refused
    (a file name Windows can't hold, a file outside its folder or behind a link) has the reason in `errors`, and
    `files` is 0. The texts in `errors` have no codes. When there is no mod to check (nothing at the path, not a zip, two
    mods in it), it prints an error line instead ([Errors](#errors)). It does the same when another program has a file
@@ -54,8 +55,8 @@ game's package: `data.rpf/data/lang/american_final.rpf/global.zldbmt.json`, `dat
    Up to 0.17.1 that last line is the plain text alone, not JSON.
    An archive that takes longer than half a second says how far it is:
    `{"progress": "audio.rpf", "percent": 40, "part": 1, "parts": 3}`. `part` and `parts` count the archives of this
-   command. It never says 100: the archive's own line comes when it is checked and in place. An archive that is
-   written in place and a texture store have no progress lines.
+   command. It never says 100: the archive's own line comes when it is checked and in place. A texture store has
+   no progress lines.
    The command exits non-zero and leaves the mods folder as it was when anything fails, with the reason in an
    error line ([Errors](#errors)).
 5. List what is installed, in load order (later ones win where two change the same thing):
@@ -99,12 +100,13 @@ game's package: `data.rpf/data/lang/american_final.rpf/global.zldbmt.json`, `dat
    | `mod init` | `{"done": "manifest", "written": <path>, "files": n}` |
    | `mod zip` | `{"done": "zipped", "name": ..., "version": ..., "written": <path>, "files": n}` |
 
-   All of them have the line's words in `text` too. A file of the user's own that a mod had replaced gets
-   `{"own_file": <path>}` when it is back in place.
+   All of them have the line's words in `text` too. When `mod live` ends, a file of the user's own that it had put aside
+   gets `{"own_file": <path>}` once it is back in place.
 
 ## Errors
 
-With `--json`, a `mod` command that fails prints one last line on stdout, from the next release on:
+With `--json`, a `mod` command that fails prints one last line on stdout, from the next release on (not for a mistake in the
+command line itself, which exits with 2):
 `{"error": "...", "code": "needs_mod"}`. `error` is the text of the last line on stderr, without `error: ` in front. Show it
 to the user as it is. The words can change with a version, `code` does not:
 
