@@ -102,8 +102,8 @@ pub(crate) fn wrong(m: &Value, found: Option<&Pack>, there: &[(&'static str, Str
         (Some(p), Some(w)) if p.hash != *w => Some(format!("its pack {} is not the one this mod was made with: download the mod again", p.file.display())),
         (Some(_), _) => None,
         (None, Some(w)) if there.iter().any(|t| t.1 == *w) => None,
-        // (a mod of an older vicerpf does not say which pack it has)
-        (None, None) if !there.is_empty() || m["peds"].as_array().is_none_or(Vec::is_empty) => None,
+        // (a mod of an older vicerpf does not say which pack it has, and those with one had peds)
+        (None, None) if there.iter().any(|t| t.0 == PLACES[0]) || m["peds"].as_array().is_none_or(Vec::is_empty) => None,
         _ => Some("its pack is missing, so its peds or its place would not be in the game. The pack is in the folder own, beside the folder package: install the whole zip, or the folder that has both".into()),
     }
 }
@@ -119,6 +119,13 @@ pub(crate) fn came_with(root: &Path, name: &str) -> Result<Option<(PathBuf, &'st
     let st = State::load(root)?;
     let Some(hash) = st.position(name).and_then(|i| asked(&st.mods[i])) else { return Ok(None) };
     Ok(there(root)?.into_iter().find(|t| t.1 == hash).map(|(at, _)| (root.join(at), at)))
+}
+
+/// Whether another installed mod has the pack that came with the mod `name`, which can be off.
+pub(crate) fn shared(root: &Path, name: &str) -> Result<bool> {
+    let st = State::load(root)?;
+    let its = st.every().into_iter().map(|(m, _)| m).find(|m| State::name(m).eq_ignore_ascii_case(name));
+    Ok(its.is_some_and(|m| asked(&m).is_some_and(|h| st.whose(&h, State::name(&m)).is_some())))
 }
 
 /// The packs in the mods folder `root`: the place and the SHA-256 of each.
@@ -172,12 +179,16 @@ impl State {
         Ok(there(&self.root)?.into_iter().filter(|t| t.1 == hash).map(|t| (rel(t.0), None)).collect())
     }
 
-    /// What `mod list` says of the installed mods whose pack is not there. (It does not read them: they can be big.)
+    /// What `mod list` says of the installed mods whose pack is not there. The packs can be big, so it only reads them when
+    /// there are fewer than the mods came with.
     pub(super) fn packs_gone(&self) -> Vec<String> {
-        if PLACES.iter().any(|at| self.root.join(at).is_file()) {
-            return Vec::new();
+        let mut here: Vec<_> = PLACES.into_iter().filter(|at| self.root.join(at).is_file()).map(|at| (at, String::new())).collect();
+        let fewer = here.len() < self.mods.iter().filter_map(asked).collect::<std::collections::BTreeSet<_>>().len();
+        if fewer {
+            let Ok(read) = there(&self.root) else { return Vec::new() };
+            here = read;
         }
-        let gone = self.mods.iter().filter(|m| wrong(m, None, &[]).is_some()).map(State::name);
+        let gone = self.mods.iter().filter(|m| (fewer || asked(m).is_none()) && wrong(m, None, &here).is_some()).map(State::name);
         gone.map(|n| format!("the pack of {n} is not in {}, so its peds or its place are not in the game: install the mod again", self.root.join("rpf").join("pack").display())).collect()
     }
 }
@@ -378,6 +389,7 @@ mod tests {
         std::fs::rename(dir.join("made/away"), dir.join("made/own")).unwrap();
         goes_in(&ctx, &g, &root, &src);
         assert_eq!(came_with(&root, "PEDS").unwrap(), Some((root.join(Q), Q)));
+        assert!(!shared(&root, "peds").unwrap());
         // the mod's own copy of the manifest says it like the list does
         assert_eq!(read_json(&root.join("vicerpf/packages/peds").join(MANIFEST)).unwrap()["pack"], json!(sha256(b"pack")));
         uninstall(&ctx, &g, &root, "peds").unwrap();
@@ -524,6 +536,30 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A map's pack is not the one that an older mod with peds needs: that mod is refused, and `mod list` names it.
+    #[test]
+    fn a_maps_pack_is_not_the_one_of_older_peds() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = scratch("oldpeds");
+        let (g, root) = (game(&ctx, &dir), dir.join("mods"));
+        goes_in(&ctx, &g, &root, &with_its_pack(&dir.join("map"), "house", V, b"map", &[("a.rpf/w.xml", b"<x/>")]));
+        let peds = with_its_pack(&dir.join("made"), "peds", Q, b"pack", HELLO);
+        change(&peds, |m| {
+            m.as_object_mut().unwrap().remove("pack");
+            m["peds"] = json!([{ "name": "anna", "from": "x", "own": true }]);
+        });
+        std::fs::remove_dir_all(dir.join("made/own")).unwrap();
+        refused(&ctx, &g, &root, &peds, "its pack is missing");
+        std::fs::create_dir_all(root.join(Q).parent().unwrap()).unwrap();
+        std::fs::write(root.join(Q), b"pack").unwrap();
+        install(&ctx, &g, &root, &peds, false).unwrap();
+        let gone = || State::load(&root).unwrap().packs_gone();
+        assert_eq!(gone(), Vec::<String>::new());
+        std::fs::remove_file(root.join(Q)).unwrap();
+        assert!(gone().len() == 1 && gone()[0].starts_with("the pack of peds is not in"), "{:?}", gone());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// `mod list` names an installed mod whose pack was taken away by hand.
     #[test]
     fn a_pack_that_is_gone_is_said() {
@@ -538,6 +574,11 @@ mod tests {
         assert!(gone().len() == 1 && gone()[0].starts_with("the pack of peds is not in"), "{:?}", gone());
         goes_in(&ctx, &g, &root, &package);
         assert_eq!(gone(), Vec::<String>::new());
+        // with the pack of another mod there, only the mod without its own is named
+        goes_in(&ctx, &g, &root, &with_its_pack(&dir.join("map"), "house", V, b"map", &[("a.rpf/w.xml", b"<x/>")]));
+        assert_eq!(gone(), Vec::<String>::new());
+        std::fs::remove_file(root.join(Q)).unwrap();
+        assert!(gone().len() == 1 && gone()[0].starts_with("the pack of peds is not in"), "{:?}", gone());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

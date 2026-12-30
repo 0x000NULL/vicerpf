@@ -7,7 +7,7 @@
 //! The lists of assets and of peds add up over the files the game reads. The table of outfits does not: the last file
 //! read replaces it, so the pack holds the whole table with our peds added, and there is one pack for all of them.
 use crate::catalog;
-use crate::mods::own::{PLACES, came_with, hash_of};
+use crate::mods::own::{PLACES, came_with, hash_of, shared};
 use crate::mods::{WithPeds, sha256, with_peds};
 use crate::psin::Dict;
 use crate::{Ctx, modpack, pso};
@@ -1278,12 +1278,14 @@ fn no_empty_folders(pack: &Path) {
     }
 }
 
-/// `mods::off::turn_off`, and the pack that came with the mod is kept with it until the mod is on again.
+/// `mods::off::turn_off`, and the pack that came with the mod is kept with it until the mod is on again. It stays in its
+/// place too while another installed mod has the same one.
 pub(crate) fn turn_off(ctx: &Ctx, game: &Path, root: &Path, name: &str) -> Result<Vec<String>> {
     let pack = came_with(root, name)?;
     let mut notes = crate::mods::off::turn_off(ctx, game, root, name, pack.as_ref().map(|(p, at)| (p.as_path(), *at)))?;
     // last: without its mod the game does not look for it, and the mod without its pack would not work
-    if let Some((p, _)) = pack {
+    // (when that can't be read, the pack stays)
+    if let Some((p, _)) = pack.filter(|_| shared(root, name).is_ok_and(|s| !s)) {
         if crate::mods::patiently(|| std::fs::remove_file(&p)).is_err() {
             notes.push(format!("{} was only for {name} and is still there: close the program that has it open, then delete it", p.display()));
         }
@@ -1695,6 +1697,37 @@ mod tests {
             std::fs::remove_file(&to).unwrap();
             turn_on(&ctx, &g, &root, name).unwrap();
             assert!(snapshot(&root) == was, "{at}, again");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The pack that two mods came with stays while one of them is on, and comes back with either.
+    #[test]
+    fn a_pack_two_mods_have_goes_off_with_the_last() {
+        use crate::mods::tests::{game, snapshot, with_its_pack};
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-offshared-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (g, root, pack) = (game(&ctx, &dir), dir.join("mods"), dir.join("mods").join(PLACES[0]));
+        let one = with_its_pack(&dir.join("made1"), "one", PLACES[0], b"pack", &[("a.rpf/hello.txt", b"new")]);
+        let two = with_its_pack(&dir.join("made2"), "two", PLACES[0], b"pack", &[("a.rpf/w.xml", b"<x/>")]);
+        crate::mods::install(&ctx, &g, &root, &one, false).unwrap();
+        // the pack is there already, so the second goes in without it
+        std::fs::remove_dir_all(dir.join("made2/own")).unwrap();
+        crate::mods::install(&ctx, &g, &root, &two, false).unwrap();
+        let was = snapshot(&root);
+        for (first, last) in [("one", "two"), ("two", "one")] {
+            turn_off(&ctx, &g, &root, first).unwrap();
+            assert_eq!(std::fs::read(&pack).unwrap(), b"pack", "{last} needs it");
+            turn_on(&ctx, &g, &root, first).unwrap();
+            assert!(snapshot(&root) == was, "{first}");
+            turn_off(&ctx, &g, &root, first).unwrap();
+            turn_off(&ctx, &g, &root, last).unwrap();
+            assert!(!pack.exists(), "both are off");
+            turn_on(&ctx, &g, &root, last).unwrap();
+            assert_eq!(std::fs::read(&pack).unwrap(), b"pack");
+            turn_on(&ctx, &g, &root, first).unwrap();
+            assert!(snapshot(&root) == was, "{first}, then {last}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
