@@ -2649,7 +2649,7 @@ archive they replace kept aside (`<name>.vicerpf-<number>.old`) until the mod is
 undone and the mods folder is as it was. `mod uninstall`, `order` and `redeploy` work the same way (an
 uninstall whose rebuild of the other mods fails changes nothing). `mods.json` names a change before it
 starts and is written beside and renamed; a command that was stopped half way is undone by the next `mod`
-command (`mod list` too), which says so and removes what it left (`.<number>-<number>.partial` and `.vicerpf-<number>.old` files,
+command (`mod list` too), or when a window opens the game folder again. That says so and removes what it left (`.<number>-<number>.partial` and `.vicerpf-<number>.old` files,
 packages the list does not name). `mod pack --out` keeps the archive it replaces as `<name>.vicerpf-pack-<number>.old`. If
 it was stopped there, the next `mod pack` into that folder puts the archive back. The other `mod` commands leave that file
 alone, and name it when its archive is missing. A file called `<name>.old` or `<name>.partial` is yours: no command writes
@@ -2685,7 +2685,7 @@ If a mod goes into an archive and a file of your own is already there, vicerpf r
 or `a.rpf.kept-2` if that name is taken. The game does not read it under that name. The command warns you once with the
 full path. Your file does not come back by itself: uninstall the mods that go into that archive, then rename it back.
 If the change fails, your file gets its own name back. If it is stopped halfway, the next `mod` command on that mods folder does
-that: `install`, `uninstall`, `order`, `redeploy`, `list` or `live`. After a stopped change, run `mod list` before you put
+that: `install`, `uninstall`, `order`, `redeploy`, `list` or `live`, and so does a window when it opens. After a stopped change, run `mod list` before you put
 files in the mods folder. If you replace an archive that your mods use, vicerpf cannot tell, and the next change that
 touches it writes over your file.
 

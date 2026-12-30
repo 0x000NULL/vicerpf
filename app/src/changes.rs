@@ -1802,6 +1802,34 @@ mod tests {
         std::fs::remove_dir_all(f[0].parent().unwrap()).unwrap();
     }
 
+    /// vicerpf stopped while a zip waited for a launcher to be picked, and is opened again on another tab: the new one is asked for
+    /// its launcher before anything is said of the zip.
+    #[test]
+    fn a_zip_that_waits_for_a_launcher_asks_another_vicerpf() {
+        let mut tab = Tab::new(launcher(None, ""));
+        let mut other = Tab::new(launcher(Some("victory"), VICTORY));
+        let f = files("other", &["a.zip"]);
+        tab.view.dropped(f.clone());
+        let until = |tab: &mut Tab, ok: &dyn Fn(&ChangesView) -> bool| {
+            for _ in 0..1000 {
+                tab.view.install_next(&tab.ctx, &tab.backend, &tab.texts);
+                if ok(&tab.view) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            panic!("it never came to that");
+        };
+        until(&mut tab, &|v| v.busy == 0 && v.launcher.as_ref().is_some_and(|l| !l.chosen));
+        assert_eq!((tab.view.given.len(), tab.view.look), (1, false));
+        tab.view.forget(&tab.texts);
+        std::mem::swap(&mut tab.backend, &mut other.backend);
+        std::mem::swap(&mut tab.fake, &mut other.fake);
+        until(&mut tab, &|v| v.zips.first().is_some_and(|z| matches!(z.at, At::Done(..))));
+        assert_eq!(tab.posts(), [sent("a.zip", VICTORY, false)]);
+        std::fs::remove_dir_all(f[0].parent().unwrap()).unwrap();
+    }
+
     /// The server says nothing about the launcher: the zip is named as not installed, and nothing is sent.
     #[test]
     fn a_zip_with_no_launcher_read_says_so() {
