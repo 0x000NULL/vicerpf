@@ -418,6 +418,8 @@
   "text": "テキスト",
   "binary": "バイナリ",
   "The index the Used by tab uses": "「使用元」タブが使うインデックス",
-  "{n} of {m} textures": "{m} 件中 {n} 件のテクスチャ"
+  "{n} of {m} textures": "{m} 件中 {n} 件のテクスチャ",
+  "impulse response": "インパルス応答",
+  "can't be replaced": "置き換えできません"
  }
 }

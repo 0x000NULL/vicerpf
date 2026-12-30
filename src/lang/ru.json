@@ -418,6 +418,8 @@
   "text": "текст",
   "binary": "двоичный файл",
   "The index the Used by tab uses": "Индекс для вкладки «Используется в»",
-  "{n} of {m} textures": "Текстуры: {n} из {m}"
+  "{n} of {m} textures": "Текстуры: {n} из {m}",
+  "impulse response": "импульсная характеристика",
+  "can't be replaced": "нельзя заменить"
  }
 }

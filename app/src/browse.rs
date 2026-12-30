@@ -10,6 +10,7 @@ use crate::Texts;
 use eframe::egui;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
 /// BC6H and the float formats hold more than 0 to 1: their pictures are drawn at an exposure (/api/tex &ev=).
@@ -19,7 +20,7 @@ const HDR: [u64; 6] = [95, 96, 10, 34, 41, 54];
 const EDIT_MAX: usize = 1 << 20;
 /// A text, hex or plugin output longer than this is shown cut.
 const SHOW_MAX: usize = 1 << 20;
-const WARN: egui::Color32 = egui::Color32::from_rgb(0xf0, 0xb4, 0x29);
+pub(crate) const WARN: egui::Color32 = egui::Color32::from_rgb(0xf0, 0xb4, 0x29);
 
 /// One item of a folder: its name, whether it is a folder (and how many items it holds), its size.
 #[derive(Clone)]
@@ -118,6 +119,68 @@ struct Entry {
     plugin: Option<Result<Out<egui::TextureHandle>, String>>,
 }
 
+/// A file that is dragged over the window or was just dropped on it, and where the pointer is, when that is known.
+struct Drag {
+    at: Option<egui::Pos2>,
+    file: Option<PathBuf>,
+}
+
+impl Drag {
+    fn new(ctx: &egui::Context, pointer: fn(&egui::Context) -> Option<egui::Pos2>) -> Drag {
+        // (a .zip is a mod, wherever it is dropped)
+        let (over, file) = ctx.input(|i| (i.raw.hovered_files.iter().any(|f| f.path.as_ref().is_some_and(|p| !crate::changes::is_zip(p))), i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).find(|p| p.is_file())));
+        if over {
+            // no pointer events come in meanwhile: the mark moves with the next frame
+            ctx.request_repaint();
+        }
+        Drag { at: (over || file.is_some()).then(|| pointer(ctx)).flatten(), file }
+    }
+
+    /// Marks the card at `rect` when the pointer is on it. The file, when it was dropped there.
+    fn on(&mut self, ui: &egui::Ui, rect: egui::Rect) -> Option<PathBuf> {
+        if !self.at.is_some_and(|p| rect.intersect(ui.clip_rect()).contains(p)) {
+            return None;
+        }
+        ui.painter().rect_stroke(rect, 4.0, egui::Stroke::new(2.0, WARN), egui::StrokeKind::Inside);
+        self.file.take()
+    }
+}
+
+/// Where the pointer is in the window while a file is dragged: the window library gives no place then, and Windows does.
+#[cfg(windows)]
+pub(crate) fn pointer(ctx: &egui::Context) -> Option<egui::Pos2> {
+    #[repr(C)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetCursorPos(p: *mut Point) -> i32;
+    }
+    let window = ctx.input(|i| i.viewport().inner_rect)?;
+    let mut p = Point { x: 0, y: 0 };
+    // SAFETY: it only writes the point
+    (unsafe { GetCursorPos(&mut p) } != 0).then(|| in_window((p.x, p.y), ctx.pixels_per_point(), window))
+}
+
+/// Not known: a file dropped on a card replaces the whole entry, and the card's Replace… replaces the one.
+#[cfg(not(windows))]
+pub(crate) fn pointer(_: &egui::Context) -> Option<egui::Pos2> {
+    None
+}
+
+/// The place in the window (in points) of a pixel of the screen, `window` being where it is on the screen (in points).
+#[cfg(any(windows, test))]
+fn in_window(px: (i32, i32), scale: f32, window: egui::Rect) -> egui::Pos2 {
+    egui::pos2(px.0 as f32 / scale - window.min.x, px.1 as f32 / scale - window.min.y)
+}
+
+/// The `as` of a file for the texture `file`: a DDS is taken as it is (the texture's own size and format), a PNG is encoded.
+fn texture_as(file: &str, f: &Path) -> String {
+    format!("/{file}.{}", if f.extension().is_some_and(|x| x.eq_ignore_ascii_case("dds")) { "dds" } else { "png" })
+}
+
 /// What a worker thread sends back.
 enum Got {
     Entry { info: Result<Value, String>, staged: Result<Vec<String>, String>, text: Option<Result<String, String>>, mine: Option<Result<String, String>> },
@@ -139,6 +202,9 @@ enum Act {
     Save(String, String),
     Replace,
     ReplaceTex(String),
+    ReplaceSound(String),
+    /// a file for one texture or sound
+    File(String, PathBuf),
     Stage(String, Vec<u8>),
 }
 
@@ -152,7 +218,7 @@ pub struct BrowseView {
     /// the box above the tree
     search: Search,
     /// the staged files (`<entry path><as>`, without the leading /)
-    staged: Vec<String>,
+    pub staged: Vec<String>,
     model: ModelView,
     note: Option<Result<String, String>>,
     tx: Sender<(u64, Got)>,
@@ -160,12 +226,14 @@ pub struct BrowseView {
     /// counts the entries chosen: a reply for an earlier one is dropped
     gen: u64,
     pub busy: usize,
+    /// where the pointer is while a file is dragged (a test has its own)
+    pub pointer: fn(&egui::Context) -> Option<egui::Pos2>,
 }
 
 impl Default for BrowseView {
     fn default() -> Self {
         let (tx, rx) = channel();
-        BrowseView { folders: HashMap::new(), open: HashSet::new(), entry: None, kept: HashMap::new(), search: Search::default(), staged: Vec::new(), model: ModelView::default(), note: None, tx, rx, gen: 0, busy: 0 }
+        BrowseView { folders: HashMap::new(), open: HashSet::new(), entry: None, kept: HashMap::new(), search: Search::default(), staged: Vec::new(), model: ModelView::default(), note: None, tx, rx, gen: 0, busy: 0, pointer }
     }
 }
 
@@ -180,7 +248,7 @@ fn items(v: &Value) -> Vec<Item> {
 }
 
 /// A JSON list of strings (/api/staged, /api/refs).
-fn strings(v: &Value) -> Vec<String> {
+pub(crate) fn strings(v: &Value) -> Vec<String> {
     v.as_array().into_iter().flatten().filter_map(|s| Some(s.as_str()?.to_string())).collect()
 }
 
@@ -605,10 +673,13 @@ impl BrowseView {
             }
             Act::ReplaceTex(file) => {
                 let Some(f) = rfd::FileDialog::new().pick_file() else { return };
-                // a DDS is taken as it is (the texture's own size and format), a PNG is encoded
-                let dds = f.extension().is_some_and(|x| x.eq_ignore_ascii_case("dds"));
-                self.stage(b, format!("/{file}.{}", if dds { "dds" } else { "png" }), false, move || std::fs::read(&f));
+                self.stage(b, texture_as(&file, &f), false, move || std::fs::read(&f));
             }
+            Act::ReplaceSound(as_) => {
+                let Some(f) = crate::sound::pick(&as_) else { return };
+                self.stage(b, as_, false, move || std::fs::read(&f));
+            }
+            Act::File(as_, f) => self.stage(b, as_, false, move || std::fs::read(&f)),
             Act::Stage(as_, body) => self.stage(b, as_, false, move || Ok(body)),
         }
     }
@@ -673,13 +744,6 @@ impl BrowseView {
 
     /// Whether the text search's index is to be built.
     pub fn ui(&mut self, ui: &mut egui::Ui, b: &Backend, t: &Texts) -> bool {
-        // a file dropped on the window replaces the chosen entry, as Replace… does
-        let dropped = ui.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).find(|p| p.is_file()));
-        if let (Some(f), Some(e)) = (dropped, &self.entry) {
-            let one = e.info.as_ref().and_then(|i| i.as_ref().ok()).and_then(|i| i["streams"].as_array()).is_some_and(|s| s.len() == 1);
-            let as_ = replace_as(e.kind, &f.file_name().unwrap_or_default().to_string_lossy(), one);
-            self.stage(b, as_, true, move || std::fs::read(&f));
-        }
         self.replies(ui.ctx(), b, t);
         if self.busy > 0 {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
@@ -702,7 +766,14 @@ impl BrowseView {
             None => {}
         }
         let mut acts = Vec::new();
-        egui::CentralPanel::default().show(ui, |ui| self.view(ui, b, t, &mut acts));
+        let mut drag = Drag::new(ui.ctx(), self.pointer);
+        egui::CentralPanel::default().show(ui, |ui| self.view(ui, b, t, &mut acts, &mut drag));
+        // a file dropped on no card replaces the chosen entry, as Replace… does
+        if let (Some(f), Some(e)) = (drag.file, &self.entry) {
+            let one = e.info.as_ref().and_then(|i| i.as_ref().ok()).and_then(|i| i["streams"].as_array()).is_some_and(|s| s.len() == 1);
+            let as_ = replace_as(e.kind, &f.file_name().unwrap_or_default().to_string_lossy(), one);
+            self.stage(b, as_, true, move || std::fs::read(&f));
+        }
         for a in acts {
             self.act(b, t, a);
         }
@@ -717,7 +788,7 @@ impl BrowseView {
         }
     }
 
-    fn view(&mut self, ui: &mut egui::Ui, b: &Backend, t: &Texts, acts: &mut Vec<Act>) {
+    fn view(&mut self, ui: &mut egui::Ui, b: &Backend, t: &Texts, acts: &mut Vec<Act>, drag: &mut Drag) {
         let Some(e) = &mut self.entry else {
             ui.label(t.t("Choose an entry on the left."));
             return;
@@ -828,11 +899,11 @@ impl BrowseView {
                 },
             },
             Pane::Preview => match e.kind {
-                Kind::Textures => textures_pane(ui, e, &self.staged, t, acts),
+                Kind::Textures => textures_pane(ui, e, &self.staged, t, acts, drag),
                 Kind::Table if e.table.is_some() => table_pane(ui, e.table.as_mut().unwrap(), t, acts),
                 Kind::Xml if e.xml.is_some() => xml_pane(ui, e.xml.as_mut().unwrap(), t, acts),
                 Kind::Model => self.model.ui(ui, b, t, &path),
-                Kind::Audio => drop(ui.label(t.t("Open it in the Sound tab."))),
+                Kind::Audio => sounds_pane(ui, &path, info, &self.staged, t, acts, drag),
                 _ => match &e.text {
                     Some(Ok(s)) => {
                         if e.kind == Kind::Xml {
@@ -848,8 +919,29 @@ impl BrowseView {
     }
 }
 
+/// A sound pack: a line for each sound, with the button that saves it and Replace…. They play in the Sound tab.
+fn sounds_pane(ui: &mut egui::Ui, path: &str, info: &Value, staged: &[String], t: &Texts, acts: &mut Vec<Act>, drag: &mut Drag) {
+    ui.label(t.t("Open it in the Sound tab."));
+    let sounds = info["streams"].as_array().map_or(&[][..], Vec::as_slice);
+    let h = 24.0;
+    egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, h, sounds.len(), |ui, rows| {
+        for s in &sounds[rows] {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), egui::Sense::hover());
+            let row = egui::UiBuilder::new().id_salt(s["i"].as_u64()).max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center));
+            match ui.scope_builder(row, |ui| crate::sound::line(ui, path, s, staged, t)).inner {
+                Some(crate::sound::Ask::Save(url, name)) => acts.push(Act::Save(url, name)),
+                Some(crate::sound::Ask::Replace(as_)) => acts.push(Act::ReplaceSound(as_)),
+                None => {}
+            }
+            if let Some(as_) = crate::sound::staged_as(s) {
+                acts.extend(drag.on(ui, rect).map(|f| Act::File(as_, f)));
+            }
+        }
+    });
+}
+
 /// A texture dictionary or store: a grid of its pictures (only the rows in view are read), each with PNG and Replace….
-fn textures_pane(ui: &mut egui::Ui, e: &mut Entry, staged: &[String], t: &Texts, acts: &mut Vec<Act>) {
+fn textures_pane(ui: &mut egui::Ui, e: &mut Entry, staged: &[String], t: &Texts, acts: &mut Vec<Act>, drag: &mut Drag) {
     let rel = e.path.trim_start_matches('/');
     let q = format!("?p={}", enc(&e.path));
     let rep = |x: &Tex| [".png", ".dds"].iter().any(|ext| staged.iter().any(|s| *s == format!("{rel}/{}{ext}", x.file)));
@@ -889,7 +981,7 @@ fn textures_pane(ui: &mut egui::Ui, e: &mut Entry, staged: &[String], t: &Texts,
                         slot.0 = ev;
                         acts.push(Act::Tex(x.i, ev, url));
                     }
-                    ui.allocate_ui(egui::vec2(w - 8.0, h), |ui| {
+                    let card = ui.allocate_ui(egui::vec2(w - 8.0, h), |ui| {
                         ui.vertical(|ui| {
                             let (rect, _) = ui.allocate_exact_size(egui::vec2(196.0, 196.0), egui::Sense::hover());
                             match &slot.1 {
@@ -917,6 +1009,7 @@ fn textures_pane(ui: &mut egui::Ui, e: &mut Entry, staged: &[String], t: &Texts,
                             });
                         });
                     });
+                    acts.extend(drag.on(ui, card.response.rect).map(|f| Act::File(texture_as(&x.file, &f), f)));
                 }
             });
         }
@@ -1004,8 +1097,13 @@ fn xml_pane(ui: &mut egui::Ui, x: &mut Xml, t: &Texts, acts: &mut Vec<Act>) {
         }
     });
     ui.label(t.t("Values can change; in an array, copy the last <Item> to add one and raise n."));
+    let id = ui.scope_id().with("xml");
+    if ui.memory(|m| m.has_focus(id)) {
+        // Tab is two spaces, as the XML has them: the field itself puts in a tab character
+        ui.input_mut(|i| i.events.iter_mut().filter(|e| matches!(e, egui::Event::Key { key: egui::Key::Tab, pressed: true, modifiers, .. } if modifiers.is_none())).for_each(|e| *e = egui::Event::Text("  ".into())));
+    }
     egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
-        if ui.add(egui::TextEdit::multiline(&mut x.text).code_editor().desired_width(f32::INFINITY)).changed() {
+        if ui.add(egui::TextEdit::multiline(&mut x.text).id(id).code_editor().desired_width(f32::INFINITY)).changed() {
             x.dirty = true;
         }
     });
@@ -1022,13 +1120,13 @@ fn size(n: u64) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A server for the view: the replies by address (status, body), changed as a test goes on.
-    type Replies = std::sync::Arc<std::sync::Mutex<HashMap<String, (u16, String)>>>;
+    pub(crate) type Replies = std::sync::Arc<std::sync::Mutex<HashMap<String, (u16, String)>>>;
 
-    fn server(replies: &[(&str, u16, &str)]) -> (Backend, Replies) {
+    pub(crate) fn server(replies: &[(&str, u16, &str)]) -> (Backend, Replies) {
         use std::io::{BufRead, BufReader, Read, Write};
         let all: Replies = Default::default();
         all.lock().unwrap().extend(replies.iter().map(|(p, s, b)| (p.to_string(), (*s, b.to_string()))));
@@ -1052,6 +1150,7 @@ mod tests {
                 c.read_exact(&mut vec![0; len]).unwrap();
                 let path = first.split(' ').nth(1).unwrap().rsplit_once("t=").unwrap().0.trim_end_matches(['?', '&']).to_string();
                 let (status, body) = shown.lock().unwrap().get(&path).cloned().unwrap_or((404, format!("no {path}")));
+                shown.lock().unwrap().insert(format!("asked {path}"), (0, String::new()));
                 write!(c.get_mut(), "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             }
         });
@@ -1212,21 +1311,28 @@ mod tests {
         ctx: egui::Context,
         /// the index was asked for
         build: bool,
+        /// the files over the window and the ones dropped on it, for one frame
+        over: Vec<egui::HoveredFile>,
+        dropped: Vec<PathBuf>,
+        /// how many cards were marked in the last frame
+        marked: usize,
     }
 
     impl Page {
         fn new(b: Backend) -> Page {
-            Page { v: BrowseView::default(), b, ctx: egui::Context::default(), build: false }
+            Page { v: BrowseView::default(), b, ctx: egui::Context::default(), build: false, over: vec![], dropped: vec![], marked: 0 }
         }
 
         fn frame(&mut self, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
-            let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), events, ..Default::default() };
+            let dropped_files = self.dropped.drain(..).map(|p| std::sync::Arc::new(crate::tests::File(p)) as _).collect();
+            let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), events, hovered_files: std::mem::take(&mut self.over), dropped_files, ..Default::default() };
             let (v, b, build) = (&mut self.v, &self.b, &mut self.build);
             let mut o = self.ctx.run_ui(raw, |ui| {
                 v.replies(&ui.ctx().clone(), b, &Texts::default());
                 *build |= v.ui(ui, b, &Texts::default());
             });
             o.textures_delta.clear(); // nothing draws them here
+            self.marked = o.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.stroke.color == WARN && r.stroke.width == 2.0)).count();
             let mut now = Vec::new();
             o.shapes.iter().for_each(|s| texts_of(&s.shape, &mut now));
             now
@@ -1415,6 +1521,121 @@ mod tests {
         w.click("a.ymt  1.0 KB");
         w.shows("a.ymt  1.0 KB");
         assert!(w.v.kept.is_empty());
+    }
+
+    /// Drops the file `f` where `label` is shown (nowhere: the pointer is not known), and what the note says then.
+    fn drop_on(w: &mut Page, label: Option<&str>, f: &Path) -> String {
+        let at = label.map(|l| {
+            w.shows(l);
+            w.frame(vec![]).iter().find(|(t, _)| t == l).unwrap().1.center()
+        });
+        w.ctx.data_mut(|d| d.insert_temp(egui::Id::unique("pointer"), at));
+        w.v.pointer = |c| c.data(|d| d.get_temp(egui::Id::unique("pointer")).flatten());
+        w.v.note = None;
+        w.dropped = vec![f.to_path_buf()];
+        w.frame(vec![]);
+        settle(&mut w.v, &w.b);
+        match w.v.note.take() {
+            Some(Ok(n)) | Some(Err(n)) => n,
+            None => "nothing".into(),
+        }
+    }
+
+    /// A file dropped on one texture or sound replaces that one. Beside them, or where the pointer isn't known, it replaces the entry.
+    #[test]
+    fn a_file_dropped_on_a_card_replaces_that_one() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-app-drop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = |name: &str| {
+            std::fs::write(dir.join(name), "x").unwrap();
+            dir.join(name)
+        };
+        let (dds, png, wav, ytd) = (f("a.DDS"), f("a.png"), f("a.wav"), f("a.ytd"));
+        let sounds = r#"{"kind":"audio","streams":[{"i":0,"hash":"0000000a","samples":48000,"codec":0,"rate":48000,"packets":0,"n":4},{"i":1,"hash":"0000000b","samples":48000,"codec":11,"rate":48000,"packets":50,"n":4},
+            {"i":2,"hash":"0000000c","samples":0,"codec":5,"rate":48000,"packets":0,"n":4},{"i":3,"hash":"0000000d","samples":0,"codec":2,"rate":48000,"packets":0,"n":4}]}"#;
+        let (b, all) = server(&[TREE, ("/api/info?p=/d.ytd", 200, STORE), ("/api/info?p=/p.awc", 200, sounds), ("/api/staged", 200, "[]"),
+            ("/api/stage?p=/d.ytd&as=/wall.png", 200, r#"["d.ytd/wall.png"]"#), ("/api/stage?p=/d.ytd&as=/wall.dds", 200, r#"["d.ytd/wall.dds"]"#), ("/api/stage?p=/d.ytd&as=", 200, r#"["d.ytd"]"#),
+            ("/api/stage?p=/p.awc&as=/000_0000000a.wav", 200, r#"["p.awc/000_0000000a.wav"]"#), ("/api/stage?p=/p.awc&as=/001_0000000b.opus", 200, r#"["p.awc/001_0000000b.opus"]"#), ("/api/stage?p=/p.awc&as=", 400, "whole")]);
+        let mut w = Page::new(b);
+        w.v.select(&w.b, "/d.ytd".into());
+        w.shows("wall");
+        assert_eq!(drop_on(&mut w, Some("wall"), &png), "Staged: d.ytd/wall.png");
+        assert_eq!(drop_on(&mut w, Some("wall"), &dds), "Staged: d.ytd/wall.dds");
+        assert!(!all.lock().unwrap().contains_key("asked /api/stage?p=/d.ytd&as="), "the entry too");
+        w.shows("wall");
+        // the card is marked while a file is over it, and not for a .zip, which is a mod
+        let over = |p: &str| vec![egui::HoveredFile { path: Some(p.into()), ..Default::default() }];
+        w.over = over("a.png");
+        w.frame(vec![]);
+        assert_eq!(w.marked, 1);
+        w.over = over("a.zip");
+        w.frame(vec![]);
+        assert_eq!(w.marked, 0);
+        w.frame(vec![]);
+        assert_eq!(w.marked, 0);
+        assert_eq!(drop_on(&mut w, Some("Details"), &ytd), "Staged: d.ytd");
+        w.shows("wall");
+        assert_eq!(drop_on(&mut w, None, &ytd), "Staged: d.ytd");
+
+        w.v.select(&w.b, "/p.awc".into());
+        assert_eq!(drop_on(&mut w, Some("000 · 0000000a"), &wav), "Staged: p.awc/000_0000000a.wav");
+        w.shows("replaced");
+        assert_eq!(drop_on(&mut w, Some("001 · 0000000b"), &wav), "Staged: p.awc/001_0000000b.opus");
+        // one that can't be replaced is no place to drop on
+        for l in ["002 · 0000000c", "003 · 0000000d"] {
+            assert_eq!(drop_on(&mut w, Some(l), &wav), "Not staged: whole", "{l}");
+        }
+        let now = w.shows("XMA");
+        assert_eq!(now.iter().filter(|t| *t == "Replace…").count(), 3, "the entry's and two sounds': {now:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Each button of a sound's line in Browse asks for that sound: its own file, or the file to replace it with.
+    #[test]
+    fn a_sound_s_buttons_in_browse_ask_for_that_sound() {
+        let info = serde_json::json!({ "streams": [{ "i": 0, "hash": "0000000a", "samples": 0, "codec": 5, "n": 2 }, { "i": 1, "hash": "0000000b", "samples": 9, "codec": 0, "rate": 48000, "n": 2 }] });
+        let click = |label: &str| {
+            let (ctx, t, mut acts, mut at) = (egui::Context::default(), Texts::default(), vec![], None);
+            for step in 0..4 {
+                let button = |pressed| egui::Event::PointerButton { pos: at.unwrap(), button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+                let events = match step {
+                    0 => vec![],
+                    1 => vec![egui::Event::PointerMoved(at.unwrap())],
+                    _ => vec![button(step == 2)],
+                };
+                let mut o = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| sounds_pane(ui, "/p.awc", &info, &[], &t, &mut acts, &mut Drag { at: None, file: None }));
+                o.textures_delta.clear();
+                let mut now = vec![];
+                o.shapes.iter().for_each(|s| texts_of(&s.shape, &mut now));
+                at = at.or_else(|| now.iter().find(|(x, _)| x == label).map(|x| x.1.center()));
+            }
+            acts
+        };
+        assert!(matches!(&click("WAV")[..], [Act::Save(url, name)] if url == "/api/audio?p=/p.awc&i=1" && name == "001_0000000b.wav"));
+        assert!(matches!(&click("XMA")[..], [Act::Save(url, name)] if url == "/api/audio?p=/p.awc&i=0" && name == "000_0000000a.xma"));
+        assert!(matches!(&click("Replace…")[..], [Act::ReplaceSound(as_)] if as_ == "/001_0000000b.wav"));
+    }
+
+    #[test]
+    fn a_pixel_of_the_screen_has_its_place_in_the_window() {
+        let window = egui::Rect::from_min_size(egui::pos2(100.0, 40.0), egui::vec2(800.0, 600.0));
+        assert_eq!(in_window((300, 120), 1.0, window), egui::pos2(200.0, 80.0));
+        assert_eq!(in_window((300, 120), 1.5, window), egui::pos2(100.0, 40.0));
+        assert_eq!(in_window((-1000, 120), 1.0, window.translate(egui::vec2(-1200.0, 0.0))), egui::pos2(100.0, 80.0));
+    }
+
+    /// Tab puts two spaces into the XML and the next letter goes behind them: it doesn't leave the box and puts in no tab character.
+    #[test]
+    fn tab_in_the_xml_editor_is_two_spaces() {
+        let (b, _) = server(&[TREE, ("/api/info?p=/a.ymt", 200, XML), ("/api/staged", 200, "[]"), ("/api/text?p=/a.ymt", 200, "<a/>")]);
+        let mut w = Page::new(b);
+        w.v.select(&w.b, "/a.ymt".into());
+        w.click("<a/>");
+        w.key(egui::Key::Home);
+        w.key(egui::Key::Tab);
+        w.write("x");
+        let x = w.v.entry.as_ref().unwrap().xml.as_ref().unwrap();
+        assert_eq!((x.text.as_str(), x.dirty), ("  x<a/>", true));
     }
 
     #[test]

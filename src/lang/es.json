@@ -418,6 +418,8 @@
   "text": "texto",
   "binary": "binario",
   "The index the Used by tab uses": "El índice que usa la pestaña Usado por",
-  "{n} of {m} textures": "{n} de {m} texturas"
+  "{n} of {m} textures": "{n} de {m} texturas",
+  "impulse response": "respuesta al impulso",
+  "can't be replaced": "no se puede reemplazar"
  }
 }

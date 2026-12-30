@@ -418,6 +418,8 @@
   "text": "metin",
   "binary": "ikili dosya",
   "The index the Used by tab uses": "Kullanan sekmesinin kullandığı dizin",
-  "{n} of {m} textures": "{m} dokudan {n} tanesi"
+  "{n} of {m} textures": "{m} dokudan {n} tanesi",
+  "impulse response": "dürtü yanıtı",
+  "can't be replaced": "değiştirilemez"
  }
 }

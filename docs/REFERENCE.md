@@ -247,8 +247,8 @@ carry the loader; it is built and released, with its proof of origin, in its own
 window above stays the one that `vicerpf gui` and a double click on `vicerpf.exe` open, and `vicerpf-app.exe` opens this one. It can do
 most of what the other window can. What it can't do yet:
 
-- dropping a file on one texture or one sound, saving a sound, and replacing one sound (textures have a **Replace…** button)
 - dragging a file out of the window (use **Extract**)
+- on Linux and Mac, dropping a file on one texture or one sound: there it counts for the whole entry (use that one's **Replace…**)
 
 Keep both files from one zip in one folder. The app starts only the `vicerpf` beside it, and only when it's the same version. If it isn't,
 the app says so and changes nothing. It starts `vicerpf gui <game folder>
@@ -272,7 +272,9 @@ and each tab starts from the new paths. On Windows neither the app nor its backe
   label…, Stage edits), PSIN, PSO and RBF0 entries as XML in an editor (Stage edits, Back to the game's; the XML is
   the staged whole file's when there is one, as a build puts the edit into that file), models in
   3D (drag to turn, wheel to zoom, Export glTF; the picador in about 0.9 s), Hex, Extract, Extract with RSC8 header (a resource), Extract as XML or JSON,
-  Replace… (or drop a file on the window), Used by, and a plugin's output. Text you typed and did not stage stays when you open
+  Replace…, Used by, and a plugin's output. A sound pack is a list of its sounds, each with a button that saves it (**WAV**, **XMA** or **Ogg Opus**, the
+  file `convert` writes) and, for PCM and Ogg Opus, Replace…. A file dropped on the window replaces the entry. On Windows, dropped on one
+  texture or sound, it replaces that one, which has a frame while the file is over it. Tab puts two spaces into the XML editor. Text you typed and did not stage stays when you open
   another entry. The tree marks its entry with a `*` until you stage it.
 - **Changes**: the staged files, the mod's name, version, author and description, Check, Build and install, Live,
   the installed mods with their load order and Uninstall, Redeploy all, and the mod loader (Download or Choose).
@@ -284,7 +286,7 @@ and each tab starts from the new paths. On Windows neither the app nor its backe
   list, the search, reference and map indexes, compare with another build, each with its log and Stop. A job that failed says so, with its exit code.
 - **Sound**: find a sound pack, see its name (a radio song's artist and title when `credits.tsv` in the vicerpf data
   folder lists it) or why it has none (594 of the 3,008 music packs are known only by their hash), each stream's
-  waveform over its spectrogram, play one, or **Play the layers together**: a music pack's channels are its layers
+  waveform over its spectrogram, play one, save or replace one (the same buttons as in Browse), or **Play the layers together**: a music pack's channels are its layers
   (the pause music's 8 stems, for one), started on one clock, each with a box that mutes it. The backend decodes
   (`/api/pcm`).
 - **Map**: every entity of the game's map files, 2,628,003 in 157,050 map files of 1.0.2.1, each a point at its

@@ -418,6 +418,8 @@
   "text": "tekst",
   "binary": "plik binarny",
   "The index the Used by tab uses": "Indeks, z którego korzysta karta Używane przez",
-  "{n} of {m} textures": "Tekstury: {n} z {m}"
+  "{n} of {m} textures": "Tekstury: {n} z {m}",
+  "impulse response": "odpowiedź impulsowa",
+  "can't be replaced": "nie można zastąpić"
  }
 }

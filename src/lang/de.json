@@ -418,6 +418,8 @@
   "text": "Text",
   "binary": "Binärdatei",
   "The index the Used by tab uses": "Der Index für „Verwendet von“",
-  "{n} of {m} textures": "{n} von {m} Texturen"
+  "{n} of {m} textures": "{n} von {m} Texturen",
+  "impulse response": "Impulsantwort",
+  "can't be replaced": "kann nicht ersetzt werden"
  }
 }

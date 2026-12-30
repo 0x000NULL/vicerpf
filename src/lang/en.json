@@ -418,6 +418,8 @@
   "text": "text",
   "binary": "binary",
   "The index the Used by tab uses": "The index the Used by tab uses",
-  "{n} of {m} textures": "{n} of {m} textures"
+  "{n} of {m} textures": "{n} of {m} textures",
+  "impulse response": "impulse response",
+  "can't be replaced": "can't be replaced"
  }
 }

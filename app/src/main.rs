@@ -351,7 +351,7 @@ impl App {
                     self.tab = Tab::Tools;
                 }
             }
-            Tab::Sound => self.sound.ui(ui, b, &self.texts),
+            Tab::Sound => self.sound.ui(ui, b, &self.texts, &mut self.browse.staged),
             Tab::Map => self.map.ui(ui, b, &self.texts),
             Tab::Changes => self.changes.ui(ui, b, &self.texts, &mut self.goto),
             Tab::Tools => self.tools.ui(ui, b, &self.texts, &mut self.goto),

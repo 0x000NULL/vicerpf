@@ -418,6 +418,8 @@
   "text": "텍스트",
   "binary": "바이너리",
   "The index the Used by tab uses": "사용처 탭이 쓰는 색인",
-  "{n} of {m} textures": "텍스처 {m}개 중 {n}개"
+  "{n} of {m} textures": "텍스처 {m}개 중 {n}개",
+  "impulse response": "임펄스 응답",
+  "can't be replaced": "바꿀 수 없음"
  }
 }

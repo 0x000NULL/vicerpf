@@ -418,6 +418,8 @@
   "text": "文本",
   "binary": "二进制",
   "The index the Used by tab uses": "“使用者”标签页使用的索引",
-  "{n} of {m} textures": "{n} / {m} 个纹理"
+  "{n} of {m} textures": "{n} / {m} 个纹理",
+  "impulse response": "脉冲响应",
+  "can't be replaced": "无法替换"
  }
 }

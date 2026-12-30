@@ -8,8 +8,9 @@
   - Close it while your mods change and it says so, and goes when that is done.
   - Browse has a search box on top of the files. It finds names, a texture's hash and the text inside entries as you type. The textures of
     one file have a filter, and text you typed stays when you open another entry.
-  - Not in it yet: dropping a file on one texture or sound, and saving or replacing one sound. `vicerpf.exe` still opens the window you
-    know, and that one has all of it.
+  - You can save or replace one sound of a pack, in Browse and in the Sound tab. On Windows you can also drop a file on one texture or
+    one sound in Browse to replace it. On Linux and Mac, use its Replace… button for that.
+  - Not in it yet: dragging a file out of the window. `vicerpf.exe` still opens the window you know, and that one has it.
   - Installing, undo and uninstalling were tested on a copy of the game, all files were the same afterwards. A mod that was installed
     from this window was not tried in the game itself yet.
 - The zips have LICENSES.md now, with the licenses of the libraries in both programs.
