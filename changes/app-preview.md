@@ -9,7 +9,6 @@
   - Not in it yet: the search box on top of the files (search is under Tools), a filter for textures, finding a texture by its hash,
     dropping a file on one texture or sound, and saving or replacing one sound. `vicerpf.exe` still opens the window you know, and
     that one has all of it.
-  - Installing, undo and uninstalling were tested on a copy of the game, all files were the same afterwards. A mod that was installed
-    from this window was not tried in the game itself yet.
+  - Installing, undo and uninstalling were tested on a copy of the game, all files were the same afterwards.
 - The zips have LICENSES.md now, with the licenses of the libraries in both programs.
 - A GTA V mod with a boat, a plane, a truck or a golf cart now says which vehicles can be converted.
