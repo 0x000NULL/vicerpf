@@ -314,17 +314,23 @@ pub(crate) fn skeleton(r: &R, s: usize) -> Result<Vec<Bone>> {
 }
 
 /// Adds the bones of the other skeletons of the drawable at `o`, a ped's part: +0xA0 points to their pointers and u32
-/// +0x9C is how many there are.
+/// +0x9C is how many there are. A skeleton is read once: a broken file can name one over and over, the drawable's own too. None
+/// is added when one cannot be read, or when there would be more than 65,536 bones, the most `join` takes.
 fn more_bones(r: &R, o: usize, bones: &mut Vec<Bone>) -> Result<()> {
     let Some(list) = r.v(o + 0xA0) else { return Ok(()) };
-    let n = r.u32(o + 0x9C)? as usize;
-    ensure!(n <= r.virt.saturating_sub(list) / 8, "its {n} more skeletons run past the end of the file");
-    for i in 0..n {
-        let first = bones.len();
-        let more = skeleton(r, r.v(list + 8 * i).with_context(|| format!("no skeleton {i}"))?)?;
-        bones.extend(more.into_iter().map(|b| Bone { parent: b.parent.map(|p| first + p), ..b }));
-        ensure!(bones.len() <= 1 << 16, "more than 65,536 bones");
+    let mut more = Vec::new();
+    let mut seen: std::collections::HashSet<usize> = r.v(o + 0x18).into_iter().collect();
+    for i in 0..r.u32(o + 0x9C)? as usize {
+        let s = r.v(list + 8 * i).with_context(|| format!("no skeleton {i}"))?;
+        if !seen.insert(s) {
+            continue;
+        }
+        let first = bones.len() + more.len();
+        let next = skeleton(r, s)?;
+        ensure!(first + next.len() <= 1 << 16, "more than 65,536 bones");
+        more.extend(next.into_iter().map(|b| Bone { parent: b.parent.map(|p| first + p), ..b }));
     }
+    bones.append(&mut more);
     Ok(())
 }
 
@@ -1154,31 +1160,6 @@ fn glb_of(name: &str, ds: &[Drawable], tex: &mut dyn FnMut(u64) -> Option<Vec<u8
 pub(crate) mod tests {
     use super::*;
 
-    /// The count of a part's other skeletons comes from the file, so a damaged one must stop with an error and not fill
-    /// the memory.
-    #[test]
-    fn a_part_with_too_many_skeletons_is_an_error() {
-        const N: usize = 300;
-        let (list, skel) = (0x100, 0x100 + 8 * N);
-        let (bones, inverse) = (skel + 0x80, skel + 0x80 + 0x50 * N);
-        let mut d = vec![0u8; inverse + 0x40 * N];
-        let v = |o: usize| (0x5000_0000 + o as u64).to_le_bytes();
-        put(&mut d, 0xA0, &v(list));
-        (0..N).for_each(|i| put(&mut d, list + 8 * i, &v(skel)));
-        put(&mut d, skel + 0x28, &v(bones));
-        put(&mut d, skel + 0x30, &v(inverse));
-        put(&mut d, skel + 0x6C, &(N as u16).to_le_bytes());
-        (0..N).for_each(|i| put(&mut d, bones + 0x50 * i + 0x46, &(-1i16).to_le_bytes()));
-        let read = |d: &mut Vec<u8>, n: u32| {
-            put(d, 0x9C, &n.to_le_bytes());
-            let mut out = Vec::new();
-            more_bones(&R { d, virt: d.len() }, 0, &mut out).map(|_| out.len()).map_err(|e| e.to_string())
-        };
-        assert_eq!(read(&mut d, 2), Ok(2 * N));
-        assert_eq!(read(&mut d, N as u32), Err("more than 65,536 bones".into()));
-        assert_eq!(read(&mut d, u32::MAX), Err("its 4294967295 more skeletons run past the end of the file".into()));
-    }
-
     /// A model built by hand, one triangle whose shader names the texture `tex` as its diffuse map, and its virtual
     /// block's size. The physical block is `phys` bytes, with the vertices (36 bytes) at `at` and the meshlet (40)
     /// 0x80 after them.
@@ -1548,6 +1529,51 @@ pub(crate) mod tests {
         let step = [1.0, 0.0, 0.0, 9.0, 0.0, 1.0, 0.0, 9.0, 0.0, 0.0, 1.0, 9.0, 1.0, 0.0, 0.0, 9.0];
         assert_eq!(&affine(&turn, &step)[12..15], &[0.0, 1.0, 0.0]);
         assert_eq!(&affine(&turn, &step)[..3], &[0.0, 1.0, 0.0]);
+    }
+
+    /// A drawable whose own skeleton is at 0x200, with a list at 0xB0 of the skeletons `names` counts from there. The skeletons
+    /// are 0x80 bytes apart and share their `n` bones at 0x400, which are read as their matrices too.
+    fn listed(names: &[u64], n: u16) -> Vec<u8> {
+        let mut d = vec![0u8; 0x400 + 0x50 * n as usize];
+        let mut put = |at: usize, b: &[u8]| d[at..at + b.len()].copy_from_slice(b);
+        let v = |o: u64| (0x5000_0000 + o).to_le_bytes();
+        put(0x18, &v(0x200));
+        put(0x9C, &(names.len() as u32).to_le_bytes());
+        put(0xA0, &v(0xB0));
+        for (i, s) in names.iter().enumerate() {
+            put(0xB0 + 8 * i, &v(0x200 + 0x80 * s));
+        }
+        for s in (0x200..0x400).step_by(0x80) {
+            put(s + 0x28, &v(0x400));
+            put(s + 0x30, &v(0x400));
+            put(s + 0x6C, &n.to_le_bytes());
+        }
+        for i in 0..n as usize {
+            put(0x400 + 0x50 * i + 0x46, &(-1i16).to_le_bytes());
+        }
+        d
+    }
+
+    /// A skeleton that a drawable names over and over is read once, and its own is not read again.
+    #[test]
+    fn a_skeleton_named_over_and_over_is_read_once() {
+        let d = listed(&[0, 1, 1, 0, 2, 1, 2], 10);
+        let r = R { d: &d, virt: d.len() };
+        let mut bones = skeleton(&r, 0x200).unwrap();
+        more_bones(&r, 0, &mut bones).unwrap();
+        assert_eq!(bones.len(), 30);
+    }
+
+    /// Two other skeletons of 30,000 bones are added. With a third there would be more than 65,536 bones, and none is.
+    #[test]
+    fn skeletons_of_too_many_bones_are_left_out() {
+        let read = |names: &[u64]| {
+            let (d, mut bones) = (listed(names, 30_000), Vec::new());
+            let done = more_bones(&R { d: &d, virt: d.len() }, 0, &mut bones);
+            (bones.len(), done.map_err(|e| e.to_string()))
+        };
+        assert_eq!(read(&[1, 2]), (60_000, Ok(())));
+        assert_eq!(read(&[1, 2, 3]), (0, Err("more than 65,536 bones".into())));
     }
 
     /// Each bone of a ped's part names a bone of a ped's skeleton, the same one as the bone it is under, and the bones
