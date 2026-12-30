@@ -508,7 +508,7 @@ mod tests {
         let mut s = shape();
         floor(&mut s, [0.0, 0.0], [4.0, 4.0], 1.0);
         // the high one is in the middle of the map
-        floor(&mut s, [5.0, 0.0], [16.0, 10.0], 24.0);
+        floor(&mut s, [5.0, 0.0], [16.0, 10.0], 12.0);
         assert!(s.rooms().rooms.is_empty());
         let [x, _, z] = s.rooms().go().unwrap();
         assert!((0.0..=4.0).contains(&x) && z == 2.0, "{x} {z}");
