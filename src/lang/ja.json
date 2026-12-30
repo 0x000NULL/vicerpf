@@ -92,6 +92,8 @@
   "file": "ファイル",
   "failed (exit {n})": "失敗 (終了コード {n})",
   "files": "ファイル",
+  "Filter by name or hash…": "名前またはハッシュで絞り込み…",
+  "Filter by name…": "名前で絞り込み…",
   "Filter {n} labels…": "{n} 件のラベルを絞り込み…",
   "finished": "完了",
   "game": "ゲーム",
@@ -242,7 +244,7 @@
   "Save the output…": "出力を保存…",
   "Saved:": "保存しました:",
   "Search": "検索",
-  "Search entries": "エントリを検索",
+  "Search entries, or a texture's hash": "エントリまたはテクスチャのハッシュを検索",
   "Search entries (name contains)…": "エントリを検索（名前に含む）…",
   "Searching…": "検索中…",
   "Show this entry in Browse": "このエントリを参照タブで表示",
@@ -264,6 +266,7 @@
   "Takes about {n} min.": "約 {n} 分かかります。",
   "Takes about {n} seconds.": "約 {n} 秒かかります。",
   "Text": "テキスト",
+  "texture": "テクスチャ",
   "texture store": "テクスチャストア",
   "That folder is empty.": "そのフォルダーは空です。",
   "The converted files are in {folder}": "変換したファイルの場所: {folder}",
@@ -330,6 +333,7 @@
   "You need a mod menu to get there, such as ViceMenu.": "そこへ行くには、ViceMenu のようなMODメニューが必要です。",
   "You need a mod menu to spawn it, such as ViceMenu.": "スポーンするには、ViceMenu のようなMODメニューが必要です。",
   "Your old map isn't back yet.": "前のマップはまだ戻っていません。",
+  "Your typed text is not staged yet.": "入力したテキストはまだステージされていません。",
   "Your typed text is not staged yet. Stage it first.": "入力したテキストはまだステージされていません。先にステージしてください。",
   "Reading the names…": "名前を読み込み中…",
   "The other build's game folder (compared as the older one)": "もう一方のビルドのゲームフォルダ（古い方として比較）",
@@ -413,6 +417,7 @@
   "model": "モデル",
   "text": "テキスト",
   "binary": "バイナリ",
-  "The index the Used by tab uses": "「使用元」タブが使うインデックス"
+  "The index the Used by tab uses": "「使用元」タブが使うインデックス",
+  "{n} of {m} textures": "{m} 件中 {n} 件のテクスチャ"
  }
 }

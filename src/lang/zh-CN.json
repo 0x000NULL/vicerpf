@@ -92,6 +92,8 @@
   "file": "文件",
   "failed (exit {n})": "失败（退出代码 {n}）",
   "files": "文件",
+  "Filter by name or hash…": "按名称或哈希筛选…",
+  "Filter by name…": "按名称筛选…",
   "Filter {n} labels…": "筛选 {n} 个标签…",
   "finished": "已完成",
   "game": "游戏",
@@ -242,7 +244,7 @@
   "Save the output…": "保存输出…",
   "Saved:": "已保存：",
   "Search": "搜索",
-  "Search entries": "搜索条目",
+  "Search entries, or a texture's hash": "搜索条目或纹理的哈希",
   "Search entries (name contains)…": "搜索条目（名称包含）…",
   "Searching…": "正在搜索…",
   "Show this entry in Browse": "在“浏览”中显示此条目",
@@ -264,6 +266,7 @@
   "Takes about {n} min.": "大约需要 {n} 分钟。",
   "Takes about {n} seconds.": "大约需要 {n} 秒。",
   "Text": "文本",
+  "texture": "纹理",
   "texture store": "纹理存储",
   "That folder is empty.": "那个文件夹是空的。",
   "The converted files are in {folder}": "转换后的文件位于 {folder}",
@@ -330,6 +333,7 @@
   "You need a mod menu to get there, such as ViceMenu.": "要到达那里，你需要一个模组菜单，例如 ViceMenu。",
   "You need a mod menu to spawn it, such as ViceMenu.": "要生成它，你需要一个模组菜单，例如 ViceMenu。",
   "Your old map isn't back yet.": "你原来的地图还没有恢复。",
+  "Your typed text is not staged yet.": "你输入的文本尚未暂存。",
   "Your typed text is not staged yet. Stage it first.": "你输入的文本尚未暂存。请先暂存。",
   "Reading the names…": "正在读取名称…",
   "The other build's game folder (compared as the older one)": "另一个版本的游戏文件夹（作为较旧的版本进行比较）",
@@ -413,6 +417,7 @@
   "model": "模型",
   "text": "文本",
   "binary": "二进制",
-  "The index the Used by tab uses": "“使用者”标签页使用的索引"
+  "The index the Used by tab uses": "“使用者”标签页使用的索引",
+  "{n} of {m} textures": "{n} / {m} 个纹理"
  }
 }

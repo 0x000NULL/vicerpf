@@ -92,6 +92,8 @@
   "file": "файл",
   "failed (exit {n})": "ошибка (код выхода {n})",
   "files": "файлы",
+  "Filter by name or hash…": "Фильтр по имени или хешу…",
+  "Filter by name…": "Фильтр по имени…",
   "Filter {n} labels…": "Фильтр по {n} меткам…",
   "finished": "завершено",
   "game": "игра",
@@ -242,7 +244,7 @@
   "Save the output…": "Сохранить вывод…",
   "Saved:": "Сохранено:",
   "Search": "Поиск",
-  "Search entries": "Поиск записей",
+  "Search entries, or a texture's hash": "Поиск записей или хеша текстуры",
   "Search entries (name contains)…": "Искать записи (имя содержит)…",
   "Searching…": "Поиск…",
   "Show this entry in Browse": "Показать эту запись в «Обзоре»",
@@ -264,6 +266,7 @@
   "Takes about {n} min.": "Займёт около {n} мин.",
   "Takes about {n} seconds.": "Займёт около {n} с.",
   "Text": "Текст",
+  "texture": "текстура",
   "texture store": "хранилище текстур",
   "That folder is empty.": "Эта папка пуста.",
   "The converted files are in {folder}": "Преобразованные файлы лежат в {folder}",
@@ -330,6 +333,7 @@
   "You need a mod menu to get there, such as ViceMenu.": "Чтобы попасть туда, нужно мод-меню, например ViceMenu.",
   "You need a mod menu to spawn it, such as ViceMenu.": "Чтобы создать его, нужно мод-меню, например ViceMenu.",
   "Your old map isn't back yet.": "Ваша прежняя карта ещё не возвращена.",
+  "Your typed text is not staged yet.": "Введённый текст ещё не подготовлен.",
   "Your typed text is not staged yet. Stage it first.": "Введённый текст ещё не подготовлен. Сначала подготовьте его.",
   "Reading the names…": "Чтение имён…",
   "The other build's game folder (compared as the older one)": "Папка игры другой сборки (сравнивается как более старая)",
@@ -413,6 +417,7 @@
   "model": "модель",
   "text": "текст",
   "binary": "двоичный файл",
-  "The index the Used by tab uses": "Индекс для вкладки «Используется в»"
+  "The index the Used by tab uses": "Индекс для вкладки «Используется в»",
+  "{n} of {m} textures": "Текстуры: {n} из {m}"
  }
 }

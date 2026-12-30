@@ -247,8 +247,6 @@ carry the loader; it is built and released, with its proof of origin, in its own
 window above stays the one that `vicerpf gui` and a double click on `vicerpf.exe` open, and `vicerpf-app.exe` opens this one. It can do
 most of what the other window can. What it can't do yet:
 
-- the search box on top of the files (it's under **Tools**), and finding a texture by its hash
-- a filter for the textures of one dictionary or store
 - dropping a file on one texture or one sound, saving a sound, and replacing one sound (textures have a **Replace…** button)
 - dragging a file out of the window (use **Extract**)
 
@@ -267,12 +265,15 @@ the game's files only, or with ViceViewerVI's public list added, which is a down
 when that button is clicked. You can go on working meanwhile. When names are ready, **Show them** at the top reads them into the open window,
 and each tab starts from the new paths. On Windows neither the app nor its backend opens a console window.
 
-- **Browse**: the package as a tree and each entry's preview, as in the window above: texture dictionaries and
-  stores as a grid (PNG, Replace…, an Exposure slider for HDR formats), text tables as an editable list (Add a
+- **Browse**: a search box over the package as a tree. It finds entries as you type: by name, by a texture's hash (8 or
+  more of its hex digits, with or without `0x`), or by the text inside them, which needs the search index (**Build the search index** starts that job). A hit opens the entry, a texture's hit opens
+  its store with only that texture, and an empty box shows the tree again. Then each entry's preview, as in the window above: texture dictionaries and
+  stores as a grid (a filter by name, in a store by hash too, PNG, Replace…, an Exposure slider for HDR formats), text tables as an editable list (Add a
   label…, Stage edits), PSIN, PSO and RBF0 entries as XML in an editor (Stage edits, Back to the game's; the XML is
   the staged whole file's when there is one, as a build puts the edit into that file), models in
   3D (drag to turn, wheel to zoom, Export glTF; the picador in about 0.9 s), Hex, Extract, Extract with RSC8 header (a resource), Extract as XML or JSON,
-  Replace… (or drop a file on the window), Used by, and a plugin's output.
+  Replace… (or drop a file on the window), Used by, and a plugin's output. Text you typed and did not stage stays when you open
+  another entry. The tree marks its entry with a `*` until you stage it.
 - **Changes**: the staged files, the mod's name, version, author and description, Check, Build and install, Live,
   the installed mods with their load order and Uninstall, Redeploy all, and the mod loader (Download or Choose).
   **Install a mod...** installs downloaded .zip mods, and so does dropping them anywhere on the window, one after another.

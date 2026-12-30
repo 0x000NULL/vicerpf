@@ -92,6 +92,8 @@
   "file": "arquivo",
   "failed (exit {n})": "falhou (código de saída {n})",
   "files": "arquivos",
+  "Filter by name or hash…": "Filtrar por nome ou hash…",
+  "Filter by name…": "Filtrar por nome…",
   "Filter {n} labels…": "Filtrar {n} rótulos…",
   "finished": "concluído",
   "game": "jogo",
@@ -242,7 +244,7 @@
   "Save the output…": "Salvar a saída…",
   "Saved:": "Salvo:",
   "Search": "Buscar",
-  "Search entries": "Buscar entradas",
+  "Search entries, or a texture's hash": "Buscar entradas ou o hash de uma textura",
   "Search entries (name contains)…": "Pesquisar entradas (o nome contém)…",
   "Searching…": "Buscando…",
   "Show this entry in Browse": "Mostrar esta entrada em Procurar",
@@ -264,6 +266,7 @@
   "Takes about {n} min.": "Leva cerca de {n} min.",
   "Takes about {n} seconds.": "Leva cerca de {n} segundos.",
   "Text": "Texto",
+  "texture": "textura",
   "texture store": "armazenamento de texturas",
   "That folder is empty.": "Essa pasta está vazia.",
   "The converted files are in {folder}": "Os arquivos convertidos estão em {folder}",
@@ -330,6 +333,7 @@
   "You need a mod menu to get there, such as ViceMenu.": "Para chegar lá, você precisa de um menu de mods, como o ViceMenu.",
   "You need a mod menu to spawn it, such as ViceMenu.": "Para gerar, você precisa de um menu de mods, como o ViceMenu.",
   "Your old map isn't back yet.": "Seu mapa antigo ainda não voltou.",
+  "Your typed text is not staged yet.": "O texto digitado ainda não foi preparado.",
   "Your typed text is not staged yet. Stage it first.": "O texto digitado ainda não foi preparado. Prepare-o primeiro.",
   "Reading the names…": "Lendo os nomes…",
   "The other build's game folder (compared as the older one)": "Pasta do jogo da outra versão (comparada como a mais antiga)",
@@ -413,6 +417,7 @@
   "model": "modelo",
   "text": "texto",
   "binary": "binário",
-  "The index the Used by tab uses": "O índice que a aba Usado por usa"
+  "The index the Used by tab uses": "O índice que a aba Usado por usa",
+  "{n} of {m} textures": "{n} de {m} texturas"
  }
 }

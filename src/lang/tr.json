@@ -92,6 +92,8 @@
   "file": "dosya",
   "failed (exit {n})": "başarısız (çıkış kodu {n})",
   "files": "dosya",
+  "Filter by name or hash…": "Ada veya hash değerine göre filtrele…",
+  "Filter by name…": "Ada göre filtrele…",
   "Filter {n} labels…": "{n} etiketi filtrele…",
   "finished": "bitti",
   "game": "oyun",
@@ -242,7 +244,7 @@
   "Save the output…": "Çıktıyı kaydet…",
   "Saved:": "Kaydedildi:",
   "Search": "Ara",
-  "Search entries": "Girdi ara",
+  "Search entries, or a texture's hash": "Girdi veya doku hash değeri ara",
   "Search entries (name contains)…": "Kayıt ara (ad içerir)…",
   "Searching…": "Aranıyor…",
   "Show this entry in Browse": "Bu girdiyi Gözat'ta göster",
@@ -264,6 +266,7 @@
   "Takes about {n} min.": "Yaklaşık {n} dk sürer.",
   "Takes about {n} seconds.": "Yaklaşık {n} saniye sürer.",
   "Text": "Metin",
+  "texture": "doku",
   "texture store": "doku deposu",
   "That folder is empty.": "Bu klasör boş.",
   "The converted files are in {folder}": "Dönüştürülen dosyaların yeri: {folder}",
@@ -330,6 +333,7 @@
   "You need a mod menu to get there, such as ViceMenu.": "Oraya gitmek için ViceMenu gibi bir mod menüsü gerekir.",
   "You need a mod menu to spawn it, such as ViceMenu.": "Oluşturmak için ViceMenu gibi bir mod menüsü gerekir.",
   "Your old map isn't back yet.": "Eski haritanız henüz geri gelmedi.",
+  "Your typed text is not staged yet.": "Yazdığın metin henüz hazırlanmadı.",
   "Your typed text is not staged yet. Stage it first.": "Yazdığın metin henüz hazırlanmadı. Önce onu hazırla.",
   "Reading the names…": "Adlar okunuyor…",
   "The other build's game folder (compared as the older one)": "Diğer sürümün oyun klasörü (daha eski olan olarak karşılaştırılır)",
@@ -413,6 +417,7 @@
   "model": "model",
   "text": "metin",
   "binary": "ikili dosya",
-  "The index the Used by tab uses": "Kullanan sekmesinin kullandığı dizin"
+  "The index the Used by tab uses": "Kullanan sekmesinin kullandığı dizin",
+  "{n} of {m} textures": "{m} dokudan {n} tanesi"
  }
 }

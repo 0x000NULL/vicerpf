@@ -5,6 +5,7 @@
 
 use crate::backend::{enc, Api, Backend};
 use crate::model::ModelView;
+use crate::search::{Click, Goto, Search};
 use crate::Texts;
 use eframe::egui;
 use serde_json::Value;
@@ -56,6 +57,8 @@ struct Tex {
     i: usize,
     name: String,
     file: String,
+    /// a store's texture: its hash, 16 hex digits
+    hash: String,
     w: u64,
     h: u64,
     dxgi: u64,
@@ -98,6 +101,8 @@ struct Entry {
     kind: Kind,
     store: bool,
     texs: Vec<Tex>,
+    /// what the textures are filtered by, as it is typed
+    only: String,
     /// texture -> the exposure asked for and its picture, once read
     images: HashMap<usize, (f32, Option<Result<egui::TextureHandle, String>>)>,
     ev: f32,
@@ -142,6 +147,10 @@ pub struct BrowseView {
     folders: HashMap<String, Result<Vec<Item>, String>>,
     open: HashSet<String>,
     entry: Option<Entry>,
+    /// entries with typed text that isn't staged, by path, from when another entry was chosen
+    kept: HashMap<String, Entry>,
+    /// the box above the tree
+    search: Search,
     /// the staged files (`<entry path><as>`, without the leading /)
     staged: Vec<String>,
     model: ModelView,
@@ -156,7 +165,7 @@ pub struct BrowseView {
 impl Default for BrowseView {
     fn default() -> Self {
         let (tx, rx) = channel();
-        BrowseView { folders: HashMap::new(), open: HashSet::new(), entry: None, staged: Vec::new(), model: ModelView::default(), note: None, tx, rx, gen: 0, busy: 0 }
+        BrowseView { folders: HashMap::new(), open: HashSet::new(), entry: None, kept: HashMap::new(), search: Search::default(), staged: Vec::new(), model: ModelView::default(), note: None, tx, rx, gen: 0, busy: 0 }
     }
 }
 
@@ -203,7 +212,7 @@ pub(crate) fn kind_name(k: Kind) -> &'static str {
 fn textures(info: &Value) -> Vec<Tex> {
     let n = |t: &Value, k: &str| t[k].as_u64().unwrap_or(0);
     let s = |t: &Value, k: &str| t[k].as_str().unwrap_or("").to_string();
-    info["textures"].as_array().into_iter().flatten().map(|t| Tex { i: n(t, "i") as usize, name: s(t, "name"), file: s(t, "file"), w: n(t, "w"), h: n(t, "h"), dxgi: n(t, "dxgi"), levels: n(t, "levels") }).collect()
+    info["textures"].as_array().into_iter().flatten().map(|t| Tex { i: n(t, "i") as usize, name: s(t, "name"), file: s(t, "file"), hash: s(t, "hash").to_lowercase(), w: n(t, "w"), h: n(t, "h"), dxgi: n(t, "dxgi"), levels: n(t, "levels") }).collect()
 }
 
 /// The row of `rows` that is label `k` already, by its name, its hash or in other letter case.
@@ -343,6 +352,26 @@ fn loaded<'a, T>(ui: &mut egui::Ui, slot: &'a Option<Result<T, String>>, asked: 
     }
 }
 
+impl Entry {
+    /// Text was typed into it and not staged.
+    fn typed(&self) -> bool {
+        self.xml.as_ref().is_some_and(|x| x.dirty) || self.table.as_ref().is_some_and(|x| x.dirty)
+    }
+}
+
+/// Whether the staged file `f` is `e`'s own: the entry, its text or something inside it.
+fn of(e: &Entry, f: &str) -> bool {
+    f.strip_prefix(e.path.trim_start_matches('/')).is_some_and(|r| r.is_empty() || r == ".xml" || r == ".json" || r.starts_with('/'))
+}
+
+/// The textures (their places in `texs`) with `only` in their name, or in their hash with or without 0x. All of them when it is empty.
+fn chosen(texs: &[Tex], only: &str) -> Vec<usize> {
+    let q = only.trim().to_lowercase();
+    let h = q.strip_prefix("0x").unwrap_or(&q);
+    let has = |x: &Tex| x.name.to_lowercase().contains(&q) || x.file.to_lowercase().contains(&q) || (!h.is_empty() && x.hash.contains(h));
+    texs.iter().enumerate().filter(|(_, x)| q.is_empty() || has(x)).map(|x| x.0).collect()
+}
+
 impl BrowseView {
     fn folder(&mut self, b: &Backend, path: &str) -> Result<Vec<Item>, String> {
         self.folders.entry(path.to_string()).or_insert_with(|| b.json(&format!("/api/ls?p={}", enc(path))).map(|v| items(&v))).clone()
@@ -364,16 +393,22 @@ impl BrowseView {
     /// typed and not staged is kept.
     pub fn removed(&mut self, b: &Backend, t: &Texts, f: &str, list: &[String]) {
         self.staged = list.to_vec();
-        let Some(e) = &mut self.entry else { return };
-        let p = e.path.trim_start_matches('/');
-        let rest = f.strip_prefix(p);
-        match rest {
-            Some(".xml") => e.xml.iter_mut().for_each(|x| x.mine = false),
-            Some(".json") => e.table.iter_mut().for_each(|x| x.mine = false),
-            Some(r) if r.is_empty() || r.starts_with('/') => {}
-            _ => return,
+        // whether it was a file of `e`
+        let of = |e: &mut Entry| {
+            match f.strip_prefix(e.path.trim_start_matches('/')) {
+                Some(".xml") => e.xml.iter_mut().for_each(|x| x.mine = false),
+                Some(".json") => e.table.iter_mut().for_each(|x| x.mine = false),
+                Some(r) if r.is_empty() || r.starts_with('/') => {}
+                _ => return false,
+            }
+            true
+        };
+        for e in self.kept.values_mut() {
+            of(e);
         }
-        self.read_again(b, t);
+        if self.entry.as_mut().is_some_and(of) {
+            self.read_again(b, t);
+        }
     }
 
     /// The staged files of the open entry changed: it is read again. Text that was typed and not staged stays, and the note says so.
@@ -389,15 +424,38 @@ impl BrowseView {
             }));
             return;
         }
-        let (path, pane) = (e.path.clone(), e.pane);
+        let (path, pane, only) = (e.path.clone(), e.pane, e.only.clone());
         self.select(b, path);
         self.note = note;
-        self.entry.as_mut().unwrap().pane = pane;
+        let e = self.entry.as_mut().unwrap();
+        (e.pane, e.only) = (pane, only);
     }
 
-    /// Text was typed into the open entry and not staged.
+    /// Text was typed into an entry and not staged.
     pub fn typed(&self) -> bool {
-        self.entry.as_ref().is_some_and(|e| e.xml.as_ref().is_some_and(|x| x.dirty) || e.table.as_ref().is_some_and(|x| x.dirty))
+        self.entry.iter().chain(self.kept.values()).any(Entry::typed)
+    }
+
+    /// Text was typed into the entry `path` and not staged.
+    fn typed_in(&self, path: &str) -> bool {
+        self.kept.contains_key(path) || self.entry.as_ref().is_some_and(|e| e.path == path && e.typed())
+    }
+
+    /// New names are in, and with them other paths: what was read with the old ones is read again.
+    pub fn names_shown(&mut self) {
+        let mut search = std::mem::take(&mut self.search);
+        search.again();
+        *self = BrowseView { search, ..Default::default() };
+    }
+
+    /// Shows the entry another tab or a search hit asks for. Text that is typed into it and not staged stays.
+    pub fn open(&mut self, b: &Backend, to: Goto) {
+        if self.entry.as_ref().is_none_or(|e| e.path != to.path || !e.typed()) {
+            self.select(b, to.path);
+        }
+        if let Some(e) = &mut self.entry {
+            e.only = to.only;
+        }
     }
 
     /// Nothing is on its way: no staged file and no saved one, also when another tab is shown.
@@ -413,6 +471,16 @@ impl BrowseView {
         }
         self.gen += 1;
         self.note = None;
+        // text typed into the one that was open is there again when it is chosen again
+        if let Some(e) = self.entry.take().filter(|e| e.path != path && e.typed()) {
+            self.kept.insert(e.path.clone(), e);
+        }
+        if let Some(mut e) = self.kept.remove(&path) {
+            // (a pane's reply that was still to come is dropped with the generation)
+            e.asked.clear();
+            self.entry = Some(e);
+            return;
+        }
         self.entry = Some(Entry { path: path.clone(), ..Default::default() });
         self.go(b, move |api| {
             let info = api.json(&format!("/api/info?p={}", enc(&path)));
@@ -439,6 +507,8 @@ impl BrowseView {
         match got {
             Got::Staged(Ok(list), what, again) => {
                 self.note = Some(Ok(format!("{} {what}", t.t("Staged:"))));
+                // (it may be one that is kept by now, as another entry was chosen meanwhile)
+                let e = e.filter(|e| of(e, &what)).or_else(|| self.kept.values_mut().find(|e| of(e, &what)));
                 if let Some((e, rest)) = e.and_then(|e| what.strip_prefix(e.path.trim_start_matches('/')).map(str::to_string).map(|r| (e, r))) {
                     // a replaced texture is drawn again from the staged file
                     e.images.clear();
@@ -452,6 +522,7 @@ impl BrowseView {
                     }
                 }
                 self.staged = list;
+                self.kept.retain(|_, e| e.typed());
             }
             Got::Staged(Err(why), ..) => self.note = Some(Err(format!("{} {why}", t.t("Not staged:")))),
             Got::Saved(r) => self.note = Some(r.map(|f| format!("{} {f}", t.t("Saved:"))).map_err(|e| format!("{} {e}", t.t("Not saved:")))),
@@ -574,8 +645,15 @@ impl BrowseView {
                 if open {
                     ui.indent(&p, |ui| self.tree(ui, b, t, &p));
                 }
-            } else if ui.selectable_label(self.entry.as_ref().is_some_and(|e| e.path == p), format!("{}  {}", it.name, size(it.size))).clicked() {
-                self.select(b, p);
+            } else {
+                let typed = self.typed_in(&p);
+                let mut r = ui.selectable_label(self.entry.as_ref().is_some_and(|e| e.path == p), format!("{}{}  {}", it.name, if typed { " *" } else { "" }, size(it.size)));
+                if typed {
+                    r = r.on_hover_text(t.t("Your typed text is not staged yet."));
+                }
+                if r.clicked() {
+                    self.select(b, p);
+                }
             }
         }
     }
@@ -593,7 +671,8 @@ impl BrowseView {
         }
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, b: &Backend, t: &Texts) {
+    /// Whether the text search's index is to be built.
+    pub fn ui(&mut self, ui: &mut egui::Ui, b: &Backend, t: &Texts) -> bool {
         // a file dropped on the window replaces the chosen entry, as Replace… does
         let dropped = ui.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).find(|p| p.is_file()));
         if let (Some(f), Some(e)) = (dropped, &self.entry) {
@@ -605,13 +684,36 @@ impl BrowseView {
         if self.busy > 0 {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
         }
+        let (mut click, mut build) = (None, false);
         egui::Panel::left("tree").resizable(true).default_size(420.0).show(ui, |ui| {
-            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.tree(ui, b, t, "/"));
+            self.search.field(ui, b, t, true);
+            // (the tree has an id of its own: it stays where it was scrolled to while hits are shown)
+            if self.search.is_empty() {
+                egui::ScrollArea::vertical().id_salt("tree").auto_shrink(false).show(ui, |ui| self.tree(ui, b, t, "/"));
+            } else {
+                click = self.search.hits(ui, t, f32::INFINITY);
+            }
         });
+        match click {
+            // a folder is opened in the tree, which an empty box shows
+            Some(Click::Open { to, dir: true }) => self.show_folder(&to.path),
+            Some(Click::Open { to, .. }) => self.open(b, to),
+            Some(Click::BuildIndex) => build = true,
+            None => {}
+        }
         let mut acts = Vec::new();
         egui::CentralPanel::default().show(ui, |ui| self.view(ui, b, t, &mut acts));
         for a in acts {
             self.act(b, t, a);
+        }
+        build
+    }
+
+    /// Shows the folder `path` open in the tree: nothing is searched any more.
+    fn show_folder(&mut self, path: &str) {
+        self.search = Search::default();
+        for (i, _) in path.match_indices('/').skip(1).chain([(path.len(), "")]) {
+            self.open.insert(path[..i].to_string());
         }
     }
 
@@ -763,12 +865,22 @@ fn textures_pane(ui: &mut egui::Ui, e: &mut Entry, staged: &[String], t: &Texts,
             }
         });
     }
+    // (picked before the rows are counted: only the rows in view are drawn)
+    let show = chosen(&e.texs, &e.only);
+    if e.texs.len() > 1 {
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut e.only).id_salt("only").hint_text(if e.store { t.t("Filter by name or hash…") } else { t.t("Filter by name…") }));
+            if !e.only.trim().is_empty() {
+                ui.label(t.t("{n} of {m} textures").replace("{n}", &show.len().to_string()).replace("{m}", &e.texs.len().to_string()));
+            }
+        });
+    }
     let (w, h) = (212.0, 280.0);
     let per = ((ui.available_width() / w).floor() as usize).max(1);
-    egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, h, e.texs.len().div_ceil(per), |ui, rows| {
+    egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, h, show.len().div_ceil(per), |ui, rows| {
         for row in rows {
             ui.horizontal(|ui| {
-                for x in e.texs.iter().skip(row * per).take(per) {
+                for x in show.iter().skip(row * per).take(per).map(|&n| &e.texs[n]) {
                     let ev = if hdr(x) { e.ev_shown } else { 0.0 };
                     let slot = e.images.entry(x.i).or_insert((f32::NAN, None));
                     if slot.0 != ev {
@@ -1083,6 +1195,226 @@ mod tests {
         let rows: Vec<_> = tb.rows.iter().map(|(k, t, e)| (k.as_str(), t.as_str(), *e)).collect();
         assert_eq!(rows, [("MY_NEW", "New", true), ("0x00000001", "one", false), ("0x74D6FEC5", "Hat", true)]);
         assert!(!tb.dirty && tb.mine);
+    }
+
+    fn texts_of(s: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+        match s {
+            egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.visual_bounding_rect())),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| texts_of(s, out)),
+            _ => {}
+        }
+    }
+
+    /// Browse drawn without a window.
+    struct Page {
+        v: BrowseView,
+        b: Backend,
+        ctx: egui::Context,
+        /// the index was asked for
+        build: bool,
+    }
+
+    impl Page {
+        fn new(b: Backend) -> Page {
+            Page { v: BrowseView::default(), b, ctx: egui::Context::default(), build: false }
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
+            let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), events, ..Default::default() };
+            let (v, b, build) = (&mut self.v, &self.b, &mut self.build);
+            let mut o = self.ctx.run_ui(raw, |ui| {
+                v.replies(&ui.ctx().clone(), b, &Texts::default());
+                *build |= v.ui(ui, b, &Texts::default());
+            });
+            o.textures_delta.clear(); // nothing draws them here
+            let mut now = Vec::new();
+            o.shapes.iter().for_each(|s| texts_of(&s.shape, &mut now));
+            now
+        }
+
+        fn texts(&mut self) -> Vec<String> {
+            self.frame(vec![]).into_iter().map(|x| x.0).collect()
+        }
+
+        /// Draws until `text` is shown (or, with `not`, is gone): what is shown then.
+        fn until(&mut self, text: &str, not: bool) -> Vec<String> {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            loop {
+                let now = self.texts();
+                if now.iter().any(|t| t == text) != not {
+                    return now;
+                }
+                assert!(std::time::Instant::now() < end, "{text:?} (gone: {not}): {now:?}");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+
+        fn shows(&mut self, text: &str) -> Vec<String> {
+            self.until(text, false)
+        }
+
+        fn click(&mut self, label: &str) {
+            self.shows(label);
+            let at = self.frame(vec![]).iter().find(|(t, _)| t == label).unwrap().1.center();
+            let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            self.frame(vec![egui::Event::PointerMoved(at)]);
+            self.frame(vec![button(true)]);
+            self.frame(vec![button(false)]);
+            self.frame(vec![egui::Event::PointerGone]);
+        }
+
+        fn write(&mut self, s: &str) {
+            self.frame(vec![egui::Event::Text(s.into())]);
+        }
+
+        fn key(&mut self, key: egui::Key) {
+            for pressed in [true, false] {
+                self.frame(vec![egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Default::default() }]);
+            }
+        }
+    }
+
+    const BOX: &str = "Search entries, or a texture's hash";
+    const STORE: &str = r#"{"kind":"textures","what":"texture store","textures":[
+        {"i":0,"name":"door","file":"door","hash":"00000000000000aa","w":4,"h":4,"dxgi":95,"levels":1},
+        {"i":1,"name":"wall","file":"wall","hash":"1234567890abcdef","w":4,"h":4,"dxgi":95,"levels":1},
+        {"i":2,"name":"Door_lod","file":"Door_lod","hash":"00000000000000cc","w":4,"h":4,"dxgi":95,"levels":1}]}"#;
+    const TREE: (&str, u16, &str) = ("/api/ls?p=/", 200, r#"[{"name":"data.rpf","dir":true,"n":1},{"name":"s.ttpf","dir":false,"size":1024},{"name":"a.ymt","dir":false,"size":1024},{"name":"b.ymt","dir":false,"size":1024}]"#);
+
+    /// The box above the tree finds as you type, and an empty box shows the tree again. A folder that was found opens in the tree.
+    #[test]
+    fn the_box_above_the_tree_finds_entries_and_empty_it_shows_the_tree() {
+        let (b, _) = server(&[TREE, ("/api/find?q=x", 200, r#"[{"path":"/data.rpf/sub/x.ymt","dir":false},{"path":"/data.rpf/sub","dir":true}]"#), ("/api/find?q=xq", 200, "[]"),
+            ("/api/ls?p=/data.rpf", 200, r#"[{"name":"sub","dir":true,"n":1}]"#), ("/api/ls?p=/data.rpf/sub", 200, r#"[{"name":"x.ymt","dir":false,"size":1024}]"#),
+            ("/api/info?p=/data.rpf/sub/x.ymt", 200, XML), ("/api/staged", 200, "[]"), ("/api/text?p=/data.rpf/sub/x.ymt", 200, "<x/>")]);
+        let mut w = Page::new(b);
+        w.shows("a.ymt  1.0 KB");
+        w.click(BOX);
+        w.write("x");
+        // (no Enter and no button)
+        let now = w.shows("data.rpf/sub/x.ymt");
+        assert!(!now.iter().any(|t| t == "a.ymt  1.0 KB"), "the tree is still shown: {now:?}");
+        w.click("data.rpf/sub/x.ymt");
+        w.until("Choose an entry on the left.", true);
+        assert_eq!(w.v.entry.as_ref().unwrap().path, "/data.rpf/sub/x.ymt");
+        // hits stay while entries are chosen from them
+        w.click("x");
+        w.write("q");
+        let now = w.shows("Nothing found");
+        assert!(!now.iter().any(|t| t == "data.rpf/sub/x.ymt"), "{now:?}");
+        w.key(egui::Key::Backspace);
+        w.shows("data.rpf/sub/x.ymt");
+        w.key(egui::Key::Backspace);
+        w.shows("a.ymt  1.0 KB");
+        w.click(BOX);
+        w.write("x");
+        w.click("data.rpf/sub/");
+        w.shows("a.ymt  1.0 KB");
+        assert!(["/data.rpf", "/data.rpf/sub"].iter().all(|p| w.v.open.contains(*p)), "{:?}", w.v.open);
+        assert!(w.v.search.is_empty());
+    }
+
+    /// Without an index the text search says why and offers to build it, and it finds by itself once there is one.
+    #[test]
+    fn a_text_search_without_an_index_offers_to_build_it_and_goes_on_by_itself() {
+        let (b, all) = server(&[TREE, ("/api/find?q=hello", 200, "[]"), ("/api/search?q=hello", 200, r#"{"built":false,"why":"no index yet"}"#)]);
+        let mut w = Page::new(b);
+        w.click(BOX);
+        w.write("hello");
+        w.shows("Nothing found");
+        w.click("Text");
+        w.shows("no index yet");
+        assert!(!w.build);
+        w.click("Build the search index");
+        assert!(w.build);
+        w.shows("no index yet");
+        all.lock().unwrap().insert("/api/search?q=hello".into(), (200, r#"{"built":true,"hits":[{"path":"a.ymt","line":"say hello"}]}"#.into()));
+        w.shows("say hello");
+        w.shows("a.ymt");
+    }
+
+    /// A texture that is found by its hash opens its store with only that texture.
+    #[test]
+    fn a_texture_hit_opens_its_store_with_only_that_texture() {
+        let (b, _) = server(&[TREE, ("/api/find?q=0x1234567890abcdef", 200, r#"[{"path":"/s.ttpf","dir":false,"texture":"1234567890abcdef"}]"#), ("/api/info?p=/s.ttpf", 200, STORE), ("/api/staged", 200, "[]")]);
+        let mut w = Page::new(b);
+        w.click(BOX);
+        w.write("0x1234567890abcdef");
+        w.shows("texture 1234567890abcdef");
+        w.click("s.ttpf");
+        let now = w.shows("1 of 3 textures");
+        assert!(now.iter().any(|t| t == "wall") && !now.iter().any(|t| t == "door" || t == "Door_lod"), "{now:?}");
+        // the picture that is read is this texture's, not the first one's
+        assert_eq!(w.v.entry.as_ref().unwrap().images.keys().copied().collect::<Vec<_>>(), [1]);
+    }
+
+    /// Textures are filtered by name and hash, and the filter stays when one of them is replaced.
+    #[test]
+    fn the_filter_of_the_textures_stays_after_a_replace() {
+        let tx = textures(&serde_json::from_str(STORE).unwrap());
+        for (only, want) in [("", vec![0, 1, 2]), (" ", vec![0, 1, 2]), ("DOOR", vec![0, 2]), ("0x1234567890ABCDEF", vec![1]), ("cc", vec![2]), ("0x", vec![]), ("zz", vec![])] {
+            assert_eq!(chosen(&tx, only), want, "{only:?}");
+        }
+        let (b, _) = server(&[TREE, ("/api/info?p=/s.ttpf", 200, STORE), ("/api/staged", 200, "[]"), ("/api/stage?p=/s.ttpf&as=/Door_lod.png", 200, r#"["s.ttpf/Door_lod.png"]"#)]);
+        let mut w = Page::new(b);
+        w.click("s.ttpf  1.0 KB");
+        w.shows("wall");
+        w.click("Filter by name or hash…");
+        w.write("door");
+        let now = w.shows("2 of 3 textures");
+        assert!(!now.iter().any(|t| t == "wall"), "{now:?}");
+        w.v.stage(&w.b, "/Door_lod.png".into(), false, || Ok(vec![1]));
+        w.shows("replaced");
+        w.shows("2 of 3 textures");
+        // read again, as after a removal under Changes
+        w.v.removed(&w.b, &Texts::default(), "s.ttpf/Door_lod.png", &[]);
+        w.until("replaced", true);
+        w.shows("2 of 3 textures");
+    }
+
+    /// Text that is typed and not staged is still there after a search hit or another entry was opened, and the tree marks its entry.
+    #[test]
+    fn typed_text_stays_while_other_entries_are_opened() {
+        let (b, _) = server(&[TREE, ("/api/staged", 200, "[]"), ("/api/info?p=/a.ymt", 200, XML), ("/api/text?p=/a.ymt", 200, "<a/>"), ("/api/info?p=/b.ymt", 200, XML), ("/api/text?p=/b.ymt", 200, "<b/>"), ("/api/raw?p=/a.ymt", 200, "RAWS"),
+            ("/api/stage?p=/a.ymt&as=.xml", 200, r#"["a.ymt.xml"]"#)]);
+        let mut w = Page::new(b);
+        let xml = |w: &Page| w.v.entry.as_ref().unwrap().xml.as_ref().map(|x| (x.text.clone(), x.mine, x.dirty)).unwrap();
+        let type_it = |w: &mut Page| {
+            let x = w.v.entry.as_mut().unwrap().xml.as_mut().unwrap();
+            (x.text, x.dirty) = ("<typed/>".into(), true);
+        };
+        w.click("a.ymt  1.0 KB");
+        w.shows("<a/>");
+        type_it(&mut w);
+        // its hex was asked for and has not come when the other entry is opened
+        let e = w.v.entry.as_mut().unwrap();
+        e.asked.push(Pane::Hex);
+        e.pane = Pane::Hex;
+        // a hit of the same entry, and then another one
+        w.v.open(&w.b, Goto { path: "/a.ymt".into(), only: String::new() });
+        assert_eq!(xml(&w), ("<typed/>".into(), false, true));
+        w.v.open(&w.b, Goto { path: "/b.ymt".into(), only: String::new() });
+        w.shows("<b/>");
+        assert!(w.v.typed(), "a new name list or closing would lose it");
+        w.click("a.ymt *  1.0 KB");
+        w.shows(hex_lines(b"RAWS", "more").trim_end());
+        w.v.entry.as_mut().unwrap().pane = Pane::Preview;
+        w.shows("<typed/>");
+        assert_eq!(xml(&w), ("<typed/>".into(), false, true));
+        // staged, and another entry chosen before the reply: it is staged, and nothing is kept
+        w.v.stage(&w.b, ".xml".into(), false, || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            Ok(b"<typed/>".to_vec())
+        });
+        w.v.select(&w.b, "/b.ymt".into());
+        assert!(w.v.kept.contains_key("/a.ymt"));
+        settle(&mut w.v, &w.b);
+        assert!(w.v.kept.is_empty() && !w.v.typed());
+        assert_eq!(w.v.staged, ["a.ymt.xml"]);
+        // one that was not typed into is not kept
+        w.click("a.ymt  1.0 KB");
+        w.shows("a.ymt  1.0 KB");
+        assert!(w.v.kept.is_empty());
     }
 
     #[test]

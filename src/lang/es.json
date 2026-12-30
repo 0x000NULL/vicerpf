@@ -92,6 +92,8 @@
   "file": "archivo",
   "failed (exit {n})": "falló (código de salida {n})",
   "files": "archivos",
+  "Filter by name or hash…": "Filtrar por nombre o hash…",
+  "Filter by name…": "Filtrar por nombre…",
   "Filter {n} labels…": "Filtrar {n} etiquetas…",
   "finished": "terminado",
   "game": "juego",
@@ -242,7 +244,7 @@
   "Save the output…": "Guardar la salida…",
   "Saved:": "Guardado:",
   "Search": "Buscar",
-  "Search entries": "Buscar entradas",
+  "Search entries, or a texture's hash": "Buscar entradas o el hash de una textura",
   "Search entries (name contains)…": "Buscar entradas (el nombre contiene)…",
   "Searching…": "Buscando…",
   "Show this entry in Browse": "Mostrar esta entrada en Examinar",
@@ -264,6 +266,7 @@
   "Takes about {n} min.": "Tarda unos {n} min.",
   "Takes about {n} seconds.": "Tarda unos {n} segundos.",
   "Text": "Texto",
+  "texture": "textura",
   "texture store": "almacén de texturas",
   "That folder is empty.": "Esa carpeta está vacía.",
   "The converted files are in {folder}": "Los archivos convertidos están en {folder}",
@@ -330,6 +333,7 @@
   "You need a mod menu to get there, such as ViceMenu.": "Para llegar allí necesitas un menú de mods, como ViceMenu.",
   "You need a mod menu to spawn it, such as ViceMenu.": "Para hacerlo aparecer necesitas un menú de mods, como ViceMenu.",
   "Your old map isn't back yet.": "Tu mapa anterior aún no ha vuelto.",
+  "Your typed text is not staged yet.": "El texto que escribiste aún no está preparado.",
   "Your typed text is not staged yet. Stage it first.": "El texto que escribiste aún no está preparado. Prepáralo primero.",
   "Reading the names…": "Leyendo los nombres…",
   "The other build's game folder (compared as the older one)": "Carpeta de juego de la otra versión (se compara como la más antigua)",
@@ -413,6 +417,7 @@
   "model": "modelo",
   "text": "texto",
   "binary": "binario",
-  "The index the Used by tab uses": "El índice que usa la pestaña Usado por"
+  "The index the Used by tab uses": "El índice que usa la pestaña Usado por",
+  "{n} of {m} textures": "{n} de {m} texturas"
  }
 }

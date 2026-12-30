@@ -794,8 +794,8 @@ impl ChangesView {
         }
     }
 
-    /// `goto`: set it to an entry's path to show that entry in Browse.
-    pub fn ui(&mut self, ui: &mut egui::Ui, b: &Backend, t: &Texts, goto: &mut Option<String>) {
+    /// `goto`: set it to show an entry in Browse.
+    pub fn ui(&mut self, ui: &mut egui::Ui, b: &Backend, t: &Texts, goto: &mut Option<crate::search::Goto>) {
         let ctx = ui.ctx().clone();
         self.shown(&ctx, b, t);
         // the running job's log, once a second
@@ -842,7 +842,7 @@ impl ChangesView {
                         unstage = Some(f.clone());
                     }
                     if ui.link(f).on_hover_text(t.t("Show this entry in Browse")).clicked() {
-                        *goto = Some(entry_of(f));
+                        *goto = Some(entry_of(f).into());
                     }
                 });
             }

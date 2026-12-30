@@ -92,6 +92,8 @@
   "file": "fichier",
   "failed (exit {n})": "échec (code de sortie {n})",
   "files": "fichiers",
+  "Filter by name or hash…": "Filtrer par nom ou hash…",
+  "Filter by name…": "Filtrer par nom…",
   "Filter {n} labels…": "Filtrer {n} étiquettes…",
   "finished": "terminé",
   "game": "jeu",
@@ -242,7 +244,7 @@
   "Save the output…": "Enregistrer la sortie…",
   "Saved:": "Enregistré :",
   "Search": "Rechercher",
-  "Search entries": "Rechercher des entrées",
+  "Search entries, or a texture's hash": "Rechercher des entrées ou le hash d'une texture",
   "Search entries (name contains)…": "Chercher des entrées (le nom contient)…",
   "Searching…": "Recherche…",
   "Show this entry in Browse": "Afficher cette entrée dans Parcourir",
@@ -264,6 +266,7 @@
   "Takes about {n} min.": "Prend environ {n} min.",
   "Takes about {n} seconds.": "Prend environ {n} secondes.",
   "Text": "Texte",
+  "texture": "texture",
   "texture store": "magasin de textures",
   "That folder is empty.": "Ce dossier est vide.",
   "The converted files are in {folder}": "Les fichiers convertis sont dans {folder}",
@@ -330,6 +333,7 @@
   "You need a mod menu to get there, such as ViceMenu.": "Pour y aller, il vous faut un menu de mods, comme ViceMenu.",
   "You need a mod menu to spawn it, such as ViceMenu.": "Pour le faire apparaître, il vous faut un menu de mods, comme ViceMenu.",
   "Your old map isn't back yet.": "Votre ancienne carte n'est pas encore revenue.",
+  "Your typed text is not staged yet.": "Le texte saisi n'est pas encore préparé.",
   "Your typed text is not staged yet. Stage it first.": "Le texte saisi n'est pas encore préparé. Préparez-le d'abord.",
   "Reading the names…": "Lecture des noms…",
   "The other build's game folder (compared as the older one)": "Dossier de jeu de l'autre version (comparée comme la plus ancienne)",
@@ -413,6 +417,7 @@
   "model": "modèle",
   "text": "texte",
   "binary": "binaire",
-  "The index the Used by tab uses": "L'index utilisé par l'onglet Utilisé par"
+  "The index the Used by tab uses": "L'index utilisé par l'onglet Utilisé par",
+  "{n} of {m} textures": "{n} textures sur {m}"
  }
 }
