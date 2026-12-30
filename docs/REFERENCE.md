@@ -594,7 +594,7 @@ What it writes depends on what the entry holds:
   (`ttdb/globalduplicates.ztdup` of textures.rpf and the packs), which give the hash it is stored
   under. A flags archive: 402 models
   in 5 s; a map archive: 1,514 in 200 s, no failures. Normals are written (the
-  game's own, smooth where it is smooth); no lower levels of detail yet.
+  game's own, smooth where it is smooth, and the window's 3D view lights a model by them and its normal maps); no lower levels of detail yet.
   Vehicle paint is not a texture: of the 115,309 materials of the 38,335 vehicle models, 94,641
   (82%) name no texture as their diffuse map, and the paint shaders hold no colour of their own
   (measured on five vehicles). The colour is in the vehicle's metadata, `<vehicle>/vehicleinfo.zmt`
