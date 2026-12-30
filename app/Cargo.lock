@@ -3666,6 +3666,7 @@ dependencies = [
  "rayon",
  "rfd",
  "serde_json",
+ "skrifa",
  "ureq",
  "winit",
 ]

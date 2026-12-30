@@ -29,6 +29,7 @@ Nothing has changed in your game. The message says what is wrong. These are the 
 | the game has room for 350 cars | Uninstall a mod that adds a car first. |
 | requires ..., which is not installed | Install that other mod first. |
 | conflict ...: only one of them can be installed | Uninstall one of the two. |
+| these are the bytes of a text of 15 characters | Since 0.17.1. There is a mistake in a mod, and it can be one you already have. The message names the file. Uninstall that mod, or get a fixed version from its author. |
 
 These two are warnings. The mod is installed, but don't start the game yet. [Get a newer mod loader](install-a-mod.md#get-a-newer-mod-loader) first.
 
@@ -43,7 +44,7 @@ Close the game and try again. While the game runs, Windows doesn't let vicerpf c
 
 ## The disk is full
 
-vicerpf makes a copy of each archive a mod changes. A mod that changes a sound can need 28.5 GB, because that's how big `audio.rpf` is. A new car needs about 6 GB. The space has to be free on the drive with your mods folder.
+vicerpf makes a copy of each archive a mod changes. A mod that changes a sound can need 28.5 GB, because that's how big `audio.rpf` is. A new car needs about 2 GB, or 6 GB in 0.16.0 and older. The space has to be free on the drive with your mods folder.
 
 ## The game stops when it starts
 
@@ -54,12 +55,13 @@ vicerpf makes a copy of each archive a mod changes. A mod that changes a sound c
 
 ## The game runs but the mod does nothing
 
-1. Did you install it for the launcher you play with? The Changes panel shows the folder. [Launchers](launchers.md) has the right one for each.
-2. Is `vicerpf_mods.dll` in that folder? Without it the game doesn't use your mods. See [The mod loader](mod-loader.md#get-it).
-3. Restart the game. It reads most files only when it starts.
-4. Does another mod change the same thing? See [Load order](load-order.md#see-what-clashes).
-5. Look at [the loader's log](#what-the-loaders-log-says).
-6. Ask vicerpf what the game read. Play until you should have seen the mod, close the game and run this with your own folders:
+1. Is it turned on? Since 0.17.1, each mod has a switch on [the Player page](install-a-mod.md#turn-a-mod-off-and-on).
+2. Did you install it for the launcher you play with? The Player page shows the folder. [Launchers](launchers.md) has the right one for each.
+3. Is `vicerpf_mods.dll` in that folder? Without it the game doesn't use your mods. See [The mod loader](mod-loader.md#get-it).
+4. Restart the game. It reads most files only when it starts.
+5. Does another mod change the same thing? See [Load order](load-order.md#see-what-clashes).
+6. Look at [the loader's log](#what-the-loaders-log-says).
+7. Ask vicerpf what the game read. Play until you should have seen the mod, close the game and run this with your own folders:
 
 ```bat
 vicerpf mod reads "D:\Games\GTA6" --mods "%LOCALAPPDATA%\larp\mods"

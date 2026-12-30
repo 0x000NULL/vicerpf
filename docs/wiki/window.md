@@ -6,6 +6,15 @@ Your game folder is only read. What you change is kept apart until you build it 
 
 Have a GTA V mod? The window can [convert and install it](gta5-window.md). Since 0.12.0.
 
+## Two pages
+
+Since 0.17.1, there are two buttons at the top left:
+
+- **Player** is one list of your mods, each with a switch. [Install a mod](install-a-mod.md) explains that page.
+- **Files** has the game's files. The rest of this page is about that one.
+
+The window opens on **Player** the first time. After that it opens on the page you used last. **Changes**, **Tools** and **Add a GTA V mod** are at the top on both pages, and they take you to **Files**.
+
 ## Open it
 
 Double-click `vicerpf.exe`. It opens the game folder you picked last. If the program sits inside a game folder, it opens that one. On [the first start](install.md#the-first-start) files show as codes for a while, because vicerpf makes its name list behind the window. You don't have to wait for it.
@@ -26,7 +35,7 @@ On Windows and macOS it's a window of its own. On Linux it opens in your web bro
 
 ## Find a file
 
-The list on the left has the archives. Click one to open it. An archive inside an archive opens the same way.
+Click **Files** first. The list on the left has the archives. Click one to open it. An archive inside an archive opens the same way.
 
 The box at the top searches the whole game. The drop-down next to it says what it looks in:
 
@@ -64,7 +73,7 @@ The other tabs:
 
 ## Save a copy
 
-The buttons above the preview save the file to your PC. You only see the ones that fit it:
+The buttons above the preview save the file to your PC. On Windows it goes to your Downloads folder. You only see the buttons that fit the file:
 
 | Button | What you get |
 |---|---|
@@ -78,7 +87,7 @@ The buttons above the preview save the file to your PC. You only see the ones th
 
 Dragging a file out of the list may work too, but we haven't tested it in the window.
 
-A texture store has no **Extract**. Save its textures one at a time with **PNG**.
+A texture store has no **Extract**. Save its textures one at a time with **PNG**, or [all of them at once](convert.md#options) with `vicerpf convert`.
 
 ## Change a file
 

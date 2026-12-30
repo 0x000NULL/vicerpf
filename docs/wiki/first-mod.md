@@ -6,10 +6,10 @@ You need vicerpf, the game folder and a launcher that already runs the game. [In
 
 ## Make it
 
-Do you play with VIctory? Then start with step 1. In 0.9.9 and older the window uses VIctory's mods folder, so for another launcher [start it with that launcher's name](launchers.md#in-the-window). Since 0.10.0, the window asks which launcher you play with when you click **Changes**.
+Do you play with VIctory? Then start with step 1. In 0.9.9 and older the window uses VIctory's mods folder, so for another launcher [start it with that launcher's name](launchers.md#in-the-window). Since 0.10.0, the window asks which launcher you play with.
 
 1. Start `vicerpf.exe`. If it asks, pick your game folder.
-2. Click **Changes**.
+2. Click **Files** at the top left, then **Changes**. 0.17.0 and older have no **Files** button. Click **Changes** there.
 3. If it warns that the mod loader is missing, click **Download the mod loader**.
 4. Type `pausemenu_textures` in the search box and open the texture dictionary.
 5. Find `index_brief` and click its **PNG** button to save it.

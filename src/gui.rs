@@ -22,7 +22,8 @@
 //! /api/job-log?id=&from=; POST /api/stage?p=&as= (body: the file), /api/unstage?f=, /api/loader (copy it from beside the program, or the file
 //! in the body), /api/build?name=&version=&author=&description=, /api/install?name=[&force=1] (body: a mod's zip;
 //! 409 with {error, want, have} for a mod of another game version, which force=1 installs), /api/uninstall?name=, /api/order?name=&to=,
-//! (&closed=1 with install and uninstall, from the Player page: refused while a game is open),
+//! (&closed=1 with install and uninstall from the Player page, and with every change of the mods from the native app but Live: refused
+//! while a game is open),
 //! /api/switch (the Player page: turns one mod of its list on or off), /api/page (keeps which page the window was on),
 //! /api/names (GET: how far the name list is; POST /api/names/show: use the one on the disk now),
 //! /api/job?kind=[&other=], /api/job-stop?id=, /api/launcher?id=[&folder=][&ask=1] (VODKA's folder: this one, or asked for).
@@ -37,6 +38,7 @@
 //! to a temporary file as it arrives.
 
 use crate::dav::{pct_decode, Node, Tree};
+use crate::gta5texts::{BUSY, CLOSING, LIST_CHANGED, NO_LAUNCHER};
 use crate::{awc, convert, launcher::Launcher, map, mods, modpack, search, texttable, texture, ttpf, unconvert, Ctx};
 use anyhow::{bail, ensure, Context, Result};
 use vicerpf_core::names::Names;
@@ -83,8 +85,11 @@ struct App<'a> {
     /// staged changes, laid out as a mod folder
     work: PathBuf,
     launcher: std::sync::RwLock<Launcher>,
-    /// A person is at the page, so nothing goes into a mods folder before a launcher is picked (`--serve` keeps VIctory's: its program may have nothing to ask with).
+    /// A person is asked, so nothing goes into a mods folder before a launcher is picked (`--serve` keeps VIctory's, as its program
+    /// may have nothing to ask with, unless `--ask-launcher` says it does).
     asks: bool,
+    /// This process may open the system's folder dialog for VODKA's folder. Not with `--ask-launcher`: that program asks.
+    vodka_dialog: bool,
     dict: HashMap<u32, String>,
     /// what was shown since the window opened. Nothing in it is dropped: a request may still read it
     fresh: OnceLock<Box<Fresh>>,
@@ -105,6 +110,8 @@ struct App<'a> {
     showing: Mutex<()>,
     /// held while a staged file is written. No other lock is taken under it
     staging: Arc<Mutex<()>>,
+    /// held while a GTA V mod is added or taken out, all of it (gta5add.rs). `install` is taken under it, never the other way round
+    adding: Arc<Mutex<()>>,
     /// set once this program is to end: no new change of the mods starts
     closing: Arc<AtomicBool>,
     /// songs by the snake_case forms of their titles, from credits.tsv in the data folder (`credits`)
@@ -865,11 +872,12 @@ impl App<'_> {
         self.staged()
     }
 
-    fn build(&self, shown: Option<&str>, name: &str, version: &str, author: &str, description: &str) -> Result<Value> {
+    fn build(&self, shown: Option<&str>, name: &str, version: &str, author: &str, description: &str, closed: bool) -> Result<Value> {
         let _held = self.install.lock().unwrap_or_else(|e| e.into_inner());
         self.not_closing()?;
         self.launcher_known()?;
         let root = self.same_mods_root(shown)?;
+        only_closed(closed)?;
         // the manager's rule, so that the window and `mod install` refuse the same names
         if !name.is_empty() {
             mods::check_name(name).with_context(|| format!("{name:?}: a mod name is a plain folder name"))?;
@@ -922,9 +930,10 @@ impl App<'_> {
     }
 
     /// `mod order`: `name` to place `to` (1 = first, lowest priority), its archives rebuilt.
-    fn order(&self, shown: Option<&str>, name: &str, to: usize) -> Result<Value> {
+    fn order(&self, shown: Option<&str>, name: &str, to: usize, closed: bool) -> Result<Value> {
         let _held = self.install.lock().unwrap_or_else(|e| e.into_inner());
         self.not_closing()?;
+        only_closed(closed)?;
         let notes = mods::order(self.ctx(), &self.game, &self.same_mods_root(shown)?, name, to)?;
         self.mods_after(notes)
     }
@@ -1086,11 +1095,11 @@ impl App<'_> {
     }
 
     fn changes(&self) -> Changes {
-        Changes { install: self.install.clone(), staging: self.staging.clone(), jobs: self.jobs.clone(), closing: self.closing.clone() }
+        Changes { install: self.install.clone(), adding: self.adding.clone(), staging: self.staging.clone(), jobs: self.jobs.clone(), closing: self.closing.clone() }
     }
 
     fn not_closing(&self) -> Result<()> {
-        ensure!(!self.closing.load(Ordering::SeqCst), Refused("vicerpf is closing, so it takes no new change.".into()));
+        ensure!(!self.closing.load(Ordering::SeqCst), Refused(CLOSING.into()));
         Ok(())
     }
 
@@ -1151,17 +1160,17 @@ impl App<'_> {
 
     /// The mods folder, if it is still the one the page showed (`shown`, the request's `root`); refused when the launcher
     /// was changed since, in another tab or while this waited. Call it with `install` or `jobs` held, and use the folder it
-    /// gives. The native app (`--serve`) sends none, and nothing it shows changes the launcher.
+    /// gives. Only `--serve` without `--ask-launcher` may send none: its program shows no launcher.
     fn same_mods_root(&self, shown: Option<&str>) -> Result<PathBuf> {
         let now = self.mods_root();
-        ensure!(shown.map_or(!self.asks, |s| Path::new(s) == now), Refused("The launcher was changed, so nothing was done. Look at the list again.".into()));
+        ensure!(shown.map_or(!self.asks, |s| Path::new(s) == now), Refused(LIST_CHANGED.into()));
         Ok(now)
     }
 
     /// Refuse to put anything into a mods folder nobody picked. The page asks first, so this is for a page that did not.
     fn launcher_known(&self) -> Result<()> {
         let l = self.launcher.read().unwrap_or_else(|e| e.into_inner());
-        ensure!(l.chosen() || (!self.asks && l.root.is_some()), Refused("no launcher is picked yet: open Changes and pick the one you play with, so the mod goes into its mods folder".into()));
+        ensure!(l.chosen() || (!self.asks && l.root.is_some()), Refused(NO_LAUNCHER.into()));
         Ok(())
     }
 
@@ -1187,6 +1196,7 @@ impl App<'_> {
             _ if now.fixed || layer != mods::Layer::Vodka || mods::layer_root(layer, env).is_ok() => None,
             Some(f) => Some(PathBuf::from(f)),
             None if !ask && now.root_of(layer, &env).is_ok() => None,
+            None if !self.vodka_dialog => bail!(Refused(GIVE_VODKA.into())),
             #[cfg(windows)]
             None => match crate::browse_folder("vicerpf: choose the folder VODKA is in (the one with vodka.exe)") {
                 Ok(Some(p)) => Some(p),
@@ -1194,7 +1204,7 @@ impl App<'_> {
                 Err(e) => bail!(Refused(e.to_string())),
             },
             #[cfg(not(windows))]
-            None => bail!(Refused("give the folder VODKA is in (the one with vodka.exe)".into())),
+            None => bail!(Refused(GIVE_VODKA.into())),
         };
         let vodka = vodka.map(|v| crate::launcher::vodka_mods(&v)).transpose().map_err(refuse)?;
         // not while mods are being installed, nor while a job starts
@@ -1325,11 +1335,11 @@ impl App<'_> {
             ("POST", "/api/uninstall") => ok_json(self.uninstall(root, q.get("name").map(String::as_str).unwrap_or(""), q.contains_key("closed"))?),
             ("POST", "/api/build") => {
                 let f = |k: &str| q.get(k).map(String::as_str).unwrap_or("");
-                ok_json(self.build(root, f("name"), f("version"), f("author"), f("description"))?)
+                ok_json(self.build(root, f("name"), f("version"), f("author"), f("description"), q.contains_key("closed"))?)
             }
             ("POST", "/api/order") => {
                 let to = q.get("to").and_then(|t| t.parse().ok()).context("to: a number")?;
-                ok_json(self.order(root, q.get("name").map(String::as_str).unwrap_or(""), to)?)
+                ok_json(self.order(root, q.get("name").map(String::as_str).unwrap_or(""), to, q.contains_key("closed"))?)
             }
             // a tile's world data (/world/<tile>/<kind>) comes as a model, so the model view draws it
             ("GET", "/api/glb") if p.starts_with("/world/") => self.world_glb(p),
@@ -1337,12 +1347,15 @@ impl App<'_> {
             // the terrain tiles the World tab offers
             ("GET", "/api/world") => ok_json(self.tiles()),
             ("GET", "/api/search") => ok_json(self.search(q.get("q").map(String::as_str).unwrap_or(""))),
-            ("POST", "/api/job") => ok_json(self.start_job(q.get("kind").map(String::as_str).unwrap_or(""), q.get("other").map(String::as_str), root)?),
+            ("POST", "/api/job") => {
+                only_closed(q.contains_key("closed"))?;
+                ok_json(self.start_job(q.get("kind").map(String::as_str).unwrap_or(""), q.get("other").map(String::as_str), root)?)
+            }
             ("GET", "/api/jobs") => ok_json(self.jobs()),
             // the world map's index (vicerpf map build), as it is: the page reads it
             ("GET", "/api/map") => match crate::map::index_path().filter(|p| p.is_file()) {
                 Some(p) => Ok(Reply { status: "200 OK", kind: "application/octet-stream", body: std::fs::read(p)?, name: None }),
-                None => bail!("no map index yet: Tools, Build map index (vicerpf map build <game>)"),
+                None => bail!("no map index yet: build it here, or with vicerpf map build <game>"),
             },
             // how many names the list holds (0: none yet, entries show as hashes), and whether one is being made
             ("GET", "/api/names") => ok_json(self.names_state()),
@@ -1452,9 +1465,6 @@ fn spool(r: &mut impl Read, len: u64, to: Result<PathBuf>) -> Result<PathBuf> {
     }
     out.map(|(_, to)| to)
 }
-
-/// Why a job that changes the installed mods doesn't start while another change of them runs.
-const BUSY: &str = "The installed mods are being changed right now. Wait until that has finished, then try again.";
 
 /// The zip `name` that is `len` bytes of `r`, written into the new folder `dir` (`spool`), and what removes that folder. A name
 /// that can't be a file here is the mod name `mod install` makes of it, so the mod is called the same either way.
@@ -1801,13 +1811,17 @@ fn converted_form(as_: &str, body: &[u8], entry_is_image: impl FnOnce() -> Resul
     Ok(())
 }
 
+/// What a pick of VODKA is refused with when nothing here can ask for its folder.
+const GIVE_VODKA: &str = "give the folder VODKA is in (the one with vodka.exe)";
+
 /// How the page is shown.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Open {
     Window,
     Browser,
     /// Only served. `until_stdin_closes`: the program that started this one closes its standard input to end it.
-    No { until_stdin_closes: bool },
+    /// `asks`: that program asks the person which launcher they play with.
+    No { until_stdin_closes: bool, asks: bool },
 }
 
 /// How long a server that is to end waits for a change of the mods. Then it stops the command that makes it.
@@ -1819,13 +1833,14 @@ pub fn run(ctx: &Ctx, game: &Path, exe: &Path, names: Option<PathBuf>, first: bo
     let saved = Names::default_path().map(|p| p.with_file_name("gui-launcher.txt"));
     let launcher = Launcher::open(mods_root, mods::layer(), saved, &|k| std::env::var_os(k))?;
     let serves = matches!(open, Open::No { .. });
-    if serves && launcher.root.is_none() {
-        // served for another program, and no launcher's folder to name: said at start, as before there was a pick
+    let asks = !matches!(open, Open::No { asks: false, .. });
+    if !asks && launcher.root.is_none() {
+        // served for a program that does not ask, and no launcher's folder to name: said at start, as before there was a pick
         mods::default_root()?;
     }
     // not looked at without the flag: a program may start the server with its input closed
     let changes: Arc<OnceLock<Changes>> = Default::default();
-    let ends = open == Open::No { until_stdin_closes: true };
+    let ends = matches!(open, Open::No { until_stdin_closes: true, .. });
     if ends {
         let (input, changes) = (to_null(0)?, changes.clone());
         std::thread::spawn(move || {
@@ -1855,7 +1870,7 @@ pub fn run(ctx: &Ctx, game: &Path, exe: &Path, names: Option<PathBuf>, first: bo
     let port = listener.local_addr()?.port();
     let token = new_token();
     let page = PAGE.replace("__TOKEN__", &token);
-    let app = App { ctx, game: game.to_path_buf(), exe: exe.to_path_buf(), names, jobs: Default::default(), tree, work, launcher: std::sync::RwLock::new(launcher), asks: !serves, dict, cache: Mutex::new(Vec::new()), stores, store: Mutex::new(None), hashes: OnceLock::new(), port, token, page, install: Default::default(), showing: Default::default(), fresh: OnceLock::new(), staging: Default::default(), closing: Default::default(), credits: credits(), gta5: Default::default() };
+    let app = App { ctx, game: game.to_path_buf(), exe: exe.to_path_buf(), names, jobs: Default::default(), tree, work, launcher: std::sync::RwLock::new(launcher), asks, vodka_dialog: !serves || !asks, dict, cache: Mutex::new(Vec::new()), stores, store: Mutex::new(None), hashes: OnceLock::new(), port, token, page, install: Default::default(), showing: Default::default(), fresh: OnceLock::new(), staging: Default::default(), adding: Default::default(), closing: Default::default(), credits: credits(), gta5: Default::default() };
     let _ = changes.set(app.changes());
     if first && (app.ctx.names.len() == 0 || app.list_path().is_some_and(|p| p.is_file() && Names::part(&p).is_some())) {
         // the window works without it, and says why there are no names
@@ -1988,6 +2003,7 @@ fn window_icon() -> Option<tao::window::Icon> {
 #[derive(Clone, Default)]
 struct Changes {
     install: Arc<Mutex<()>>,
+    adding: Arc<Mutex<()>>,
     staging: Arc<Mutex<()>>,
     jobs: Arc<Mutex<Vec<Arc<Job>>>>,
     closing: Arc<AtomicBool>,
@@ -2001,15 +2017,19 @@ fn changing(jobs: &[Arc<Job>]) -> bool {
 /// Waits until nothing changes the installed mods and no staged file is being written, for this program to end.
 /// Gives both locks: while they are kept, no other change starts. `mod live` puts the archives back without its edits when it is
 /// stopped, which needs the mods folder: it is stopped only after an install is through. One that was started since is stopped too. Once `give_up` says so, the command that is
-/// still changing them is cut off. An install that hangs keeps its lock then, and ends with this program.
+/// still changing them is cut off. An install that hangs keeps its lock then, and ends with this program. A GTA V mod that is being added is
+/// waited for first, without the install lock, which it needs.
 fn finish<'a>(c: &'a Changes, give_up: &dyn Fn() -> bool) -> (Option<std::sync::MutexGuard<'a, ()>>, std::sync::MutexGuard<'a, Vec<Arc<Job>>>) {
     use std::sync::TryLockError::{Poisoned, WouldBlock};
     c.closing.store(true, Ordering::SeqCst);
     // it changes no mods, and leaves the old list or none: the next start makes it
     let list_jobs = |list: &[Arc<Job>]| list.iter().filter(|j| names_job(&j.kind) && j.running()).for_each(|j| j.cut_off());
-    let mut held = None;
+    let (mut held, mut added) = (None, false);
     loop {
-        if held.is_none() {
+        let adding = matches!(c.adding.try_lock(), Err(WouldBlock));
+        // one more round after it: its answer is still on its way out
+        let adds = std::mem::replace(&mut added, adding) || adding;
+        if held.is_none() && !adding {
             held = match c.install.try_lock() {
                 Ok(g) => Some(g),
                 Err(Poisoned(e)) => Some(e.into_inner()),
@@ -2019,7 +2039,7 @@ fn finish<'a>(c: &'a Changes, give_up: &dyn Fn() -> bool) -> (Option<std::sync::
         let list = c.jobs.lock().unwrap_or_else(|e| e.into_inner());
         // not kept: a stage that comes later sees that this closes
         let staging = matches!(c.staging.try_lock(), Err(WouldBlock));
-        if held.is_some() && !staging && !changing(&list) {
+        if held.is_some() && !adds && !staging && !changing(&list) {
             list_jobs(&list);
             return (held, list);
         }
@@ -2239,7 +2259,7 @@ mod tests {
         let langs = languages(None);
         let en = langs["en"]["texts"].as_object().unwrap();
         // the native app (whose texts these are), the window's page, and the server for what it sends to be shown (why a pack has no name)
-        let page = concat!(include_str!("../app/src/main.rs"), include_str!("../app/src/browse.rs"), include_str!("../app/src/map.rs"), include_str!("../app/src/sound.rs"), include_str!("../app/src/changes.rs"), include_str!("../app/src/tools.rs"), include_str!("../app/src/model.rs"), include_str!("../app/src/world.rs"), include_str!("gui.rs"), include_str!("gui.html"));
+        let page = concat!(include_str!("../app/src/main.rs"), include_str!("../app/src/browse.rs"), include_str!("../app/src/map.rs"), include_str!("../app/src/sound.rs"), include_str!("../app/src/changes.rs"), include_str!("../app/src/names.rs"), include_str!("../app/src/player.rs"), include_str!("../app/src/tools.rs"), include_str!("../app/src/model.rs"), include_str!("../app/src/world.rs"), include_str!("../app/src/gta5.rs"), include_str!("gta5texts.rs"), include_str!("gui.rs"), include_str!("gui.html"));
         for k in en.keys().filter(|k| !k.contains('{') && *k != "machine-made") {
             let forms = [k.clone(), k.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"), k.replace('\'', "\\'"), k.replace('"', "\\\"")];
             assert!(forms.iter().any(|f| page.contains(f.as_str())), "the page does not show {k:?}");
@@ -2401,7 +2421,7 @@ mod tests {
         let zip = std::fs::read(&z).unwrap();
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
-        let app = App { ctx: &ctx, game, exe: PathBuf::new(), names: None, jobs: Default::default(), tree: Tree::from_archives(&ctx, Vec::new()), work: dir.0.join("work"), launcher: std::sync::RwLock::new(Launcher::open(Some(root.clone()), None, None, &|_| None).unwrap()), asks: true, dict: HashMap::new(), cache: Mutex::new(Vec::new()), stores: Vec::new(), store: Mutex::new(None), hashes: OnceLock::new(), port, token: "t0".into(), page: String::new(), install: Default::default(), showing: Default::default(), fresh: OnceLock::new(), staging: Default::default(), closing: Default::default(), credits: HashMap::new(), gta5: Default::default() };
+        let app = App { ctx: &ctx, game, exe: PathBuf::new(), names: None, jobs: Default::default(), tree: Tree::from_archives(&ctx, Vec::new()), work: dir.0.join("work"), launcher: std::sync::RwLock::new(Launcher::open(Some(root.clone()), None, None, &|_| None).unwrap()), asks: true, vodka_dialog: true, dict: HashMap::new(), cache: Mutex::new(Vec::new()), stores: Vec::new(), store: Mutex::new(None), hashes: OnceLock::new(), port, token: "t0".into(), page: String::new(), install: Default::default(), showing: Default::default(), fresh: OnceLock::new(), staging: Default::default(), adding: Default::default(), closing: Default::default(), credits: HashMap::new(), gta5: Default::default() };
         let hex = |p: &Path| p.to_str().unwrap().bytes().map(|b| format!("%{b:02X}")).collect::<String>();
         let (shown, other) = (format!("&root={}", hex(&root)), format!("&root={}", hex(&dir.0.join("other"))));
         // the answer to a request that declares the whole zip and sends `body`, and how `handle` ended. `ends`: nothing more is sent
@@ -2863,7 +2883,10 @@ mod tests {
     fn serve_for_a_test() {
         let Some(d) = std::env::var_os("VICERPF_TEST_SERVE").map(PathBuf::from) else { return };
         let ends = std::env::var_os("VICERPF_TEST_ENDS").is_some();
-        run(&crate::modpack::tests::ctx(), &d.join("game"), &d.join("game.exe"), None, false, Some(d.join("work")), Some(d.join("mods")), Open::No { until_stdin_closes: ends }).unwrap();
+        // "asks" or "keeps": no mods folder is given, so the launcher's counts
+        let launcher = std::env::var("VICERPF_TEST_LAUNCHER").ok();
+        let mods = launcher.is_none().then(|| d.join("mods"));
+        run(&crate::modpack::tests::ctx(), &d.join("game"), &d.join("game.exe"), None, false, Some(d.join("work")), mods, Open::No { until_stdin_closes: ends, asks: launcher.as_deref() == Some("asks") }).unwrap();
     }
 
     /// A real server program. The program that started it is gone, its output pipes too: a change still goes through, though it
@@ -3167,6 +3190,7 @@ mod tests {
             work: d.join("work"),
             launcher: std::sync::RwLock::new(Launcher::open(None, None, Some(d.join("gui-launcher.txt")), env).unwrap()),
             asks,
+            vodka_dialog: true,
             dict: HashMap::new(),
             cache: Default::default(),
             stores: Vec::new(),
@@ -3177,6 +3201,7 @@ mod tests {
             page: String::new(),
             install: Default::default(), showing: Default::default(), fresh: OnceLock::new(),
             staging: Default::default(),
+            adding: Default::default(),
             closing: Default::default(),
             credits: HashMap::new(),
             gta5: Default::default(),
@@ -3808,6 +3833,31 @@ mod tests {
         assert_eq!(build(""), json!([]));
     }
 
+    /// With `closed=1` every change of the mods is refused while a game is open, and nothing is changed.
+    #[test]
+    fn a_change_for_a_closed_game_is_refused_while_one_is_open() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = vicerpf_core::temp::folder("closed").unwrap();
+        let root = dir.join("mods");
+        let mut app = window(&ctx, &dir, false, &|_| None);
+        app.launcher = std::sync::RwLock::new(Launcher::open(Some(root.clone()), None, Some(dir.join("gui-launcher.txt")), &|_| None).unwrap());
+        app.game = mods::tests::game(&ctx, &dir);
+        for m in ["m1", "m2"] {
+            mods::install(&ctx, &app.game, &root, &mods::tests::a_mod(&dir, m, &[("b.rpf/lang.json", br#"{"0x7C407083": "Edit"}"#)]), false).unwrap();
+        }
+        let list = || std::fs::read(root.join("vicerpf").join("mods.json")).unwrap();
+        let was = list();
+        crate::plugins::OPEN.set(Some("larp.exe"));
+        for what in ["/api/order?name=m2&to=1", "/api/build?name=my-mod", "/api/uninstall?name=m1", "/api/job?kind=redeploy"] {
+            let (status, body) = post(&app, &format!("{what}&closed=1"), Some(&root), b"");
+            assert_eq!((status, body.as_str()), ("400 Bad Request", "close the game first: larp.exe is open"), "{what}");
+        }
+        assert!(list() == was && get(&app, "/api/jobs").as_array().unwrap().is_empty());
+        // not asked for, it is not refused for that
+        assert_eq!(post(&app, "/api/order?name=m2&to=1", Some(&root), b"").0, "200 OK");
+        crate::plugins::OPEN.set(None);
+    }
+
     /// The Player page's list has every mod with its switch, and the switch does what `mod off` and `mod on` do.
     #[test]
     fn the_player_page_lists_and_switches_every_mod() {
@@ -3964,9 +4014,9 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
 
-    /// The native app starts the server with `--serve`, never picks a launcher and names no folder.
+    /// A program that starts the server with `--serve` alone may have nothing to ask with: it never picks and names no folder.
     #[test]
-    fn the_native_app_needs_no_pick_and_names_no_folder() {
+    fn a_server_alone_needs_no_pick_and_no_folder() {
         let (d, env) = crate::launcher::tests::world("gui-serve");
         let ctx = no_game();
         let app = window(&ctx, &d, false, &env);
@@ -3979,6 +4029,89 @@ mod tests {
         // a folder that is named is checked here too
         assert!(post(&app, "/api/uninstall?name=other", Some(&d), b"").1.contains(CHANGED));
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// The native app's server (`--serve --ask-launcher`) refuses what the page's does: no pick, no folder named, another folder
+    /// named. It never opens a dialog of its own for VODKA: the app sends the folder.
+    #[test]
+    fn a_server_whose_program_asks_waits_for_the_pick() {
+        let (d, env) = crate::launcher::tests::world("gui-ask");
+        let ctx = no_game();
+        let mut app = window(&ctx, &d, true, &env);
+        app.vodka_dialog = false;
+        let (victory, larp) = (d.join("victory").join("mods"), d.join("larp").join("mods"));
+        for what in ["/api/loader?", "/api/build?name=my-mod", "/api/job?kind=live"] {
+            let (status, said) = post(&app, what, Some(&victory), &fake_loader());
+            assert!(status.starts_with("400") && said.contains(NOT_PICKED), "{what}: {status} {said}");
+            // with no folder named either, some say the one and some the other
+            let (status, said) = post(&app, what, None, &fake_loader());
+            assert!(status.starts_with("400") && (said.contains(NOT_PICKED) || said.contains(CHANGED)), "{what}: {status} {said}");
+        }
+        if mods::layer_root(mods::Layer::Vodka, |k| std::env::var_os(k)).is_err() {
+            for what in ["/api/launcher?id=vodka", "/api/launcher?id=vodka&ask=1", "/api/launcher?id=vodka&folder="] {
+                assert_eq!(post(&app, what, None, b""), ("400 Bad Request", GIVE_VODKA.into()), "{what}");
+            }
+        }
+        assert!(!app.launcher.read().unwrap().chosen());
+        app.launcher.write().unwrap().pick(mods::Layer::Larp, None, &env).unwrap();
+        for shown in [None, Some(&victory)] {
+            for what in ["/api/loader?", "/api/build?name=my-mod", "/api/job?kind=live", "/api/job?kind=redeploy", "/api/uninstall?name=x", "/api/order?name=x&to=1"] {
+                let (_, said) = post(&app, what, shown.map(|p| p.as_path()), &fake_loader());
+                assert!(said.contains(CHANGED), "{what} {shown:?}: {said}");
+            }
+        }
+        assert!(!victory.exists() && !larp.exists());
+        assert_eq!(post(&app, "/api/loader?", Some(&larp), &fake_loader()).0, "200 OK");
+        assert!(larp.join("vicerpf_mods.dll").is_file() && !victory.exists());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// With no launcher's folder on the PC at all, a server whose program asks starts and lists the choices. One that does not ask
+    /// still says at its start that there is no mods folder.
+    #[test]
+    fn a_server_whose_program_asks_starts_without_a_launcher() {
+        use std::process::{Child, Command, Stdio};
+        struct Stop(Child);
+        impl Drop for Stop {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let ctx = crate::modpack::tests::ctx();
+        let dir = Gone(std::env::temp_dir().join(format!("vicerpf-serve-ask-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir.0);
+        mods::tests::game(&ctx, &dir.0);
+        let start = |launcher: &str| {
+            let mut cmd = Command::new(std::env::current_exe().unwrap());
+            cmd.args(["--exact", "gui::tests::serve_for_a_test", "--ignored", "--nocapture"]).env("VICERPF_TEST_SERVE", &dir.0).env("VICERPF_TEST_LAUNCHER", launcher).env("HOME", &dir.0);
+            for k in ["VICERPF_TEST_ENDS", "LOCALAPPDATA", "VICTORY_HOME", "LARP_MODS_DIR", "XDG_DATA_HOME", "VICERPF_NAMES"] {
+                cmd.env_remove(k);
+            }
+            let mut s = Stop(cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap());
+            let (mut port, mut token) = (0u16, String::new());
+            // ends with the "Ctrl+C stops" of a server that runs, or with a server that did not start
+            for l in BufReader::new(s.0.stdout.take().unwrap()).lines().map_while(|l| l.ok()) {
+                if let Some(i) = l.find("http://127.0.0.1:") {
+                    port = l[i + 17..].split('/').next().unwrap().parse().unwrap();
+                } else if let Some(t) = l.strip_prefix("token ") {
+                    token = t.to_string();
+                } else if l == "Ctrl+C stops" {
+                    break;
+                }
+            }
+            (s, port, token)
+        };
+        assert_eq!(start("keeps").1, 0, "started with no mods folder to use and nobody to ask");
+        let (_s, port, token) = start("asks");
+        assert!(port != 0 && !token.is_empty(), "the server did not start");
+        let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(c, "GET /api/launcher?t={token} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 0\r\n\r\n").unwrap();
+        let mut out = String::new();
+        let _ = c.read_to_string(&mut out);
+        let l: Value = serde_json::from_str(out.split_once("\r\n\r\n").expect("an answer").1).unwrap();
+        assert_eq!((&l["chosen"], &l["root"], &l["fixed"]), (&json!(false), &Value::Null, &json!(false)));
+        assert_eq!(l["choices"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect::<Vec<_>>(), ["victory", "larp", "darner", "vodka"]);
     }
 
     #[test]

@@ -30,6 +30,7 @@ models.md#use-a-new-shape | fit donor custom own model replace
 animations.md | zcd clip blender anim ycd
 map-edits.md | ymap zmap entity placement coordinates move delete object world map
 loose-files.md | loose folder stream no rebuild disk space
+loose-files.md#change-a-few-bytes-in-a-very-large-file | patch bytes makepatch large big file levels.rpf
 live-edits.md | reload restart hot reload while running
 share-a-mod.md | upload zip publish release nexus
 from-gta5.md | gta v gta 5 convert converter port porting oiv lua asi compatible weapon script
@@ -48,7 +49,7 @@ search.md | find grep index full text references who uses native calls
 compare-builds.md | update patch difference changelog new build
 scripts.md | decompile decompiler zscript asm ysc source code
 catalogues.md | weapon id vehicle spawn name ped clothing prop interior csv json spreadsheet
-convert.md | export png xml json ogg wav glb dds
+convert.md | export png xml json ogg wav glb dds navmesh navigation motion matching audio settings
 write-archives.md | replace add delete rename repack import new archive
 ai-agents.md | mcp server agent json
 verify-and-speed.md | corrupt damaged integrity check time slow fast

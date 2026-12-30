@@ -1555,6 +1555,11 @@
      "name": "--stop-on-stdin-close",
      "text": "With --serve: end when standard input closes, after a change to the mods that is under way is through",
      "since": "0.10.0"
+    },
+    {
+     "name": "--ask-launcher",
+     "text": "With --serve: the program that starts it asks for the launcher, so nothing goes into a mods folder before one is picked",
+     "since": "next"
     }
    ]
   },
@@ -1728,6 +1733,50 @@
      "name": "--mods <MODS>",
      "text": "",
      "since": "0.3.0"
+    }
+   ]
+  },
+  "mod off": {
+   "since": "0.17.1",
+   "about": "Turn an installed mod off: the game starts without it, and vicerpf keeps its files",
+   "usage": "vicerpf mod off [OPTIONS] <GAME> <NAME>",
+   "arguments": [
+    {
+     "name": "<GAME>",
+     "text": "The game folder"
+    },
+    {
+     "name": "<NAME>",
+     "text": ""
+    }
+   ],
+   "options": [
+    {
+     "name": "--mods <MODS>",
+     "text": "",
+     "since": "0.17.1"
+    }
+   ]
+  },
+  "mod on": {
+   "since": "0.17.1",
+   "about": "Turn a mod on again that is off, in the place it had in the load order",
+   "usage": "vicerpf mod on [OPTIONS] <GAME> <NAME>",
+   "arguments": [
+    {
+     "name": "<GAME>",
+     "text": "The game folder"
+    },
+    {
+     "name": "<NAME>",
+     "text": ""
+    }
+   ],
+   "options": [
+    {
+     "name": "--mods <MODS>",
+     "text": "",
+     "since": "0.17.1"
     }
    ]
   },

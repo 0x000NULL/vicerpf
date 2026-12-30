@@ -47,9 +47,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      # cpal (sound) needs ALSA's headers on Linux
+      # cpal (sound) needs ALSA's headers on Linux, and the test of the languages' characters needs the fonts
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev fonts-noto-cjk
       - run: cargo build --release --manifest-path app/Cargo.toml --target ${{ matrix.target }}
       - if: ${{ !matrix.cross }}
         run: cargo test --release --manifest-path app/Cargo.toml --target ${{ matrix.target }}
+        env:
+          VICERPF_APP_ALL_FONTS: ${{ runner.os == 'Linux' && '1' || '0' }}

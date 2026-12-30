@@ -8,24 +8,19 @@
 use super::*;
 use crate::carbody::Came;
 use crate::gta5mod::{self, Found, From as Source, Item};
+use crate::gta5texts::{self as say, fill};
 use crate::mapmod::{self, Lacks};
 use crate::unpack::{self, Unpacked};
 use crate::{addon, carbody, gta5, handling, newcar, newped, ydd};
 use std::collections::BTreeSet;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::AtomicU64;
 use std::sync::MutexGuard;
 use vicerpf_core::names::Names;
 
 /// The converted map's pack in the mods folder. There is room for one.
 const PACK: &str = crate::mapmod::IN_MODS;
 const PEDS: &str = "gta5_peds";
-const GENERIC: &str = "Something went wrong, and nothing was changed.";
-const LOADER: &str = "The mod loader couldn't be downloaded. Check your internet, then press Try again.";
-const CLOSE: &str = "Close the game, then press Try again.";
-const NAMES: &str = "The names of the game's files aren't ready yet. They are made once, in the background.";
-const LEFT_IN: &str = "Something went wrong. Look at Changes to see what is installed.";
-const NOT_OUT: &str = "It was not taken out.";
-const OLD_MAP: &str = "Your old map isn't back yet.";
 const GB: u64 = 1 << 30;
 
 fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -57,7 +52,12 @@ struct Set {
     state: Mutex<Value>,
     items: Mutex<Vec<Item>>,
     busy: AtomicBool,
-    stop: AtomicBool,
+    /// the number of the add that works, and that of the one to stop. The native app gives them, from 1 on, because its Cancel can
+    /// be here before the add is
+    run: AtomicU64,
+    stop: AtomicU64,
+    /// the program is to end (`App::closing`)
+    closing: Arc<AtomicBool>,
     /// what is in a mods folder now, for Undo
     added: Mutex<Vec<(PathBuf, Added)>>,
     downloads: Mutex<Option<PathBuf>>,
@@ -174,16 +174,16 @@ fn said(e: &anyhow::Error) -> Value {
     let (title, why, details, replace) = if let Some(f) = e.downcast_ref::<Fail>() {
         (f.title, f.why.clone(), f.details.clone(), f.replace)
     } else if crate::held(e) {
-        (None, CLOSE.to_string(), all(), false)
+        (None, say::CLOSE.to_string(), all(), false)
     } else if let Some(r) = e.downcast_ref::<Refused>() {
         (None, r.0.clone(), None, false)
     } else if e.is::<mapmod::OnlyStock>() {
-        (None, crate::gta5mod::MOVES.to_string(), all(), false)
+        (None, say::MOVES.to_string(), all(), false)
     } else if e.is::<crate::groundcut::TooLarge>() {
         // the details name an option of the command, which the window doesn't have
-        (None, "This map is too large, so it can't be added.".to_string(), None, false)
+        (None, say::TOO_LARGE.to_string(), None, false)
     } else {
-        (None, GENERIC.to_string(), all(), false)
+        (None, say::GENERIC.to_string(), all(), false)
     };
     json!({ "at": "failed", "title": title, "why": why, "details": details, "replace": replace, "undo": false })
 }
@@ -198,7 +198,7 @@ impl Drop for Busy<'_> {
 
 impl Set {
     fn take(&self) -> Result<Busy<'_>> {
-        ensure!(!self.busy.swap(true, Ordering::SeqCst), Refused(BUSY.into()));
+        ensure!(!self.busy.swap(true, Ordering::SeqCst), Refused(say::BUSY.into()));
         Ok(Busy(self))
     }
 
@@ -224,11 +224,26 @@ impl Set {
         })?;
         let mut spare = held(&self.spare);
         let at = spare.get_or_insert_with(|| keep(&dir, held(&self.downloads).as_deref(), name.as_deref().unwrap_or("v.rpf")).unwrap_or(dir));
-        Some(Fail { title: Some(OLD_MAP), why: format!("Press Try again to put it back. There's a copy in {}.", at.display()), ..Fail::default() })
+        Some(Fail { title: Some(say::OLD_MAP), why: fill(say::COPY_IN, &[("folder", &at.display().to_string())]), ..Fail::default() })
     }
 
+    /// Whether Cancel was pressed for the add that works.
+    fn unwanted(&self) -> bool {
+        self.stop.load(Ordering::SeqCst) == self.run.load(Ordering::SeqCst)
+    }
+
+    /// Ends an add that isn't through: Cancel was pressed, or the program is to end.
     fn cancelled(&self) -> Result<()> {
-        ensure!(!self.stop.load(Ordering::SeqCst), Cancelled);
+        ensure!(!self.unwanted() && !self.closing.load(Ordering::SeqCst), Cancelled);
+        Ok(())
+    }
+
+    /// The same once thing `i` of `of` is in. After the last one all of it is in, and it stays when only the program is to end.
+    fn go_on(&self, i: usize, of: usize) -> Result<()> {
+        if i < of {
+            return self.cancelled();
+        }
+        ensure!(!self.unwanted(), Cancelled);
         Ok(())
     }
 }
@@ -256,7 +271,7 @@ fn closed(root: &Path) -> Result<()> {
     if std::fs::metadata(&dll).map_or(true, |m| m.permissions().readonly()) {
         return Ok(());
     }
-    std::fs::OpenOptions::new().write(true).open(&dll).map(drop).map_err(|e| fail(CLOSE, Some(format!("{}: {e}", dll.display()))))
+    std::fs::OpenOptions::new().write(true).open(&dll).map(drop).map_err(|e| fail(say::CLOSE, Some(format!("{}: {e}", dll.display()))))
 }
 
 /// The free space where `p` is or will be.
@@ -286,7 +301,7 @@ fn drive(p: &Path) -> String {
 
 /// Why there is no room for `need` GB on the drive `on`, which has `have` bytes free.
 fn no_room(on: &str, need: u64, have: Option<u64>) -> Option<String> {
-    have.filter(|h| *h < need * GB).map(|h| format!("Drive {on} needs {need} GB free, it has {}.", if h < GB { "less than 1 GB".into() } else { format!("{} GB", h / GB) }))
+    have.filter(|h| *h < need * GB).map(|h| fill(if h < GB { say::LITTLE_ROOM } else { say::ROOM }, &[("drive", on), ("need", &need.to_string()), ("have", &(h / GB).to_string())]))
 }
 
 fn room_for(root: &Path, wants: &[Want]) -> Result<()> {
@@ -352,17 +367,19 @@ fn is_map(m: &Value) -> bool {
 /// What was chosen on the page for `item`. What isn't a value it can have is the one the finder gave.
 fn want(item: &Item, a: &Value) -> Result<Want> {
     let vehicle = matches!(item.from, Source::Vehicle { .. });
+    // an empty one is chosen too: the car keeps the color it has in the game
+    let own = a["colour"].as_str().is_some_and(|c| c.trim().is_empty());
     let text = |k: &str| a[k].as_str().map(str::trim).filter(|t| !t.is_empty());
     let number = |v: &Value| v.as_f64().or_else(|| v.as_str()?.trim().parse().ok()).filter(|n| n.is_finite()).map(|n| n as f32);
-    let name = text("name").map(|n| gta5mod::plain(n, if vehicle { 15 } else { 24 })).filter(|n| !n.is_empty() && (!vehicle || newcar::check_name(n).is_ok()));
+    let name = text("name").map(|n| say::plain(n, item.most())).filter(|n| !n.is_empty() && (!vehicle || newcar::check_name(n).is_ok()));
     let base = text("base").filter(|b| matches!(item.from, Source::Handling { .. }) || item.bases.contains(b));
     let spot: Vec<f32> = text("at").unwrap_or(gta5mod::PLACE_AT).split(|c: char| c.is_whitespace() || c == ',').filter(|t| !t.is_empty()).map(|t| t.parse().unwrap_or(f32::NAN)).collect();
-    let at = <[f32; 3]>::try_from(spot).ok().filter(|p| p.iter().all(|v| v.is_finite())).ok_or_else(|| fail("The spot needs three numbers: x y z.", None))?;
+    let at = <[f32; 3]>::try_from(spot).ok().filter(|p| p.iter().all(|v| v.is_finite())).ok_or_else(|| fail(say::SPOT, None))?;
     Ok(Want {
         name: name.unwrap_or_else(|| item.name.clone()),
         shown: text("shown").map_or_else(|| item.shown.clone(), |s| s.chars().take(60).collect()),
         base: base.map_or_else(|| item.base.clone(), String::from),
-        colour: text("colour").or(item.colour).and_then(|c| addon::colour(c).ok()),
+        colour: text("colour").or(item.colour.filter(|_| !own)).and_then(|c| addon::colour(c).ok()),
         turn: number(&a["turn"]).unwrap_or(0.0),
         lamps: a["lamps"].as_bool().unwrap_or(true),
         keep: a["keep"].as_bool().unwrap_or(false),
@@ -374,52 +391,50 @@ fn want(item: &Item, a: &Value) -> Result<Want> {
 /// What is known not to be as in GTA V, for the page's last screen. `came` is how a car's body came over, `lacks`
 /// what a map has too little of.
 fn differs(w: &Want, came: Option<Came>, lacks: Lacks) -> Vec<String> {
-    let say = |all: &[&str]| all.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let own = |all: &[&str]| all.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let percent = |part: f64| format!("{:.0}", part * 100.0);
     match w.item.kind {
-        "ped" => say(&["No hats or glasses.", "One set of clothes, and it can't be changed.", "The voice and behavior are those of the GTA VI ped.", "Hair can look rough or have small gaps.", "After a game update you have to add it again."]),
+        "ped" => own(&say::PED),
         "map" => {
-            let mut out = say(&[
-                "Glass, leaves, railings and other see-through parts are left out, so windows are open holes.",
-                "Doors don't open, and there is no sound or water.",
-                "Things from GTA V itself that the mod only points to are missing.",
-            ]);
-            if let Some(m) = lacks.unseen {
-                out.push(format!("You can walk on about {:.0} square metres of this map where nothing is drawn, so buildings can seem to float above GTA VI's ground there. It's most likely with a mod that only changes the buildings.", (m / 10.0).round() * 10.0));
-            }
-            if let Some(m) = lacks.plain {
-                out.push(format!("About {:.0} square metres of this map's ground are plain grey, because the mod doesn't bring how it looks. It's most likely with a mod that only changes the buildings.", (m / 10.0).round() * 10.0));
-            }
+            let about = |text, m: f32| fill(text, &[("n", &format!("{:.0}", (m / 10.0).round() * 10.0))]);
+            let mut out = own(&say::MAP);
+            out.extend(lacks.unseen.map(|m| about(say::MAP_UNSEEN, m)));
+            out.extend(lacks.plain.map(|m| about(say::MAP_PLAIN, m)));
             if lacks.lost {
-                out.push("This map has collision that vicerpf couldn't place, so you may fall through a floor or walk through a wall.".into());
+                out.push(say::MAP_LOST.into());
             }
             out
         }
-        "handling" => say(&["Grip isn't carried over in full."]),
+        "handling" => own(&[say::GRIP]),
         kind => {
-            let mut out = say(&["The mod's own textures, badges and liveries don't come along. The car gets one plain color."]);
-            out.push(format!("The wheels, sound and tuning parts are those of the {}.", w.base));
+            let car = ("car", w.base.as_str());
+            let mut out = vec![say::PLAIN_COLOR.into(), fill(say::PARTS_OF, &[car])];
             if matches!(w.item.from, Source::Vehicle { meta: None, .. }) {
-                out.push(format!("It drives like the {}. A handling file in the mod isn't used.", w.base));
+                out.push(fill(say::DRIVES_LIKE, &[car]));
             }
             // a little is hard to see
             if let Some(c) = came.filter(|c| (c.size - 1.0).abs() > 0.15) {
-                out.push(format!("Its body is {:.0}% of its own size, so that its wheels fit the {}'s.", c.size * 100.0, w.base));
+                out.push(fill(say::SIZE, &[("n", &percent(c.size)), car]));
             }
             if let Some(c) = came.filter(|c| c.lost >= 0.01) {
-                out.push(format!("Its body has more triangles than fit. {:.0}% of them are left out, so it can have holes.", c.lost * 100.0));
+                out.push(fill(say::HOLES, &[("n", &percent(c.lost))]));
             }
-            out.push("The tail lamps stay dark or glow weakly at night.".into());
-            if kind != "bike" && w.base != carbody::FOUR_DOORS {
-                out.push("The rear doors of a 4-door car don't open.".into());
+            if kind != "bike" {
+                out.push(say::LAMPS.into());
+                if w.base != carbody::FOUR_DOORS {
+                    out.push(say::REAR_DOORS.into());
+                }
             }
             out
         }
     }
 }
 
-/// Where to go for a map at `at` without a spot of its own: beside it, not inside a wall.
+/// Where to go for a map at `at` without a spot of its own: beside it, not inside a wall. In whole metres, as ViceMenu's
+/// Go to coordinates takes no point.
 fn beside(at: [f32; 3]) -> [f32; 3] {
-    [at[0] - 13.8, at[1], (at[2] * 10.0).ceil() / 10.0]
+    // + 0.0 so that it never says -0
+    [(at[0] - 13.8).round() + 0.0, at[1].round() + 0.0, at[2].ceil() + 0.0]
 }
 
 /// A spot as you type it in the game.
@@ -510,7 +525,7 @@ fn make(ctx: &Ctx, game: &Path, dir: &Path, root: &Path, w: &Want, peds: &Path) 
             // GTA V's ground under the map would lie over the whole place
             let far = refuse.iter().find(|r| r.why == mapmod::Why::TooFar);
             if let Some(r) = far.or(refuse.first()) {
-                let why = if far.is_some() { "This map's ground or walls reach far past its models, so it can't be added." } else { "You could fall through this map, so it can't be added." };
+                let why = if far.is_some() { say::GROUND_FAR } else { say::FALL_THROUGH };
                 return Err(fail(why, Some(r.text.clone())));
             }
             Ok(Made { package: out.join("package"), pack: Some(out.join("own").join(PACK)), dir: out, name: w.name.clone(), came: None, go, lacks, _gone: None })
@@ -528,7 +543,7 @@ fn make(ctx: &Ctx, game: &Path, dir: &Path, root: &Path, w: &Want, peds: &Path) 
             if kept.exists() {
                 copy_dir(&kept, &copy)?;
             }
-            let to = if w.base == "a woman" { "a_f_y_aa_genpop_casual_mixed_mid_00" } else { "cs_ricardo_diaz" };
+            let to = if w.base == say::WOMAN { "a_f_y_aa_genpop_casual_mixed_mid_00" } else { "cs_ricardo_diaz" };
             ydd::addon(ctx, &ydd::Addon { install: None, ped: &dir.join("in"), pick: Some(at), all: false, to: Some(to), name: Some(&w.name), wear: &[], yft: None, ytd: None, game, out: &copy })?;
             Ok(Made { package: copy.join("package"), dir: copy, pack: None, name: w.name.clone(), came: None, go: None, lacks: Lacks::default(), _gone: Some(gone) })
         }
@@ -539,6 +554,7 @@ impl App<'_> {
     /// The routes under /api/gta5/ but /file, whose body `handle` gives to `g5_file`.
     pub(super) fn g5_route(&self, method: &str, what: &str, q: &HashMap<String, String>, body: &[u8]) -> Result<Reply> {
         let set = q.get("set").map_or("", String::as_str);
+        let run = q.get("run").and_then(|r| r.parse::<u64>().ok());
         ok_json(match (method, what) {
             ("POST", "new") => self.g5_new()?,
             ("POST", "find") => self.g5_find(set)?,
@@ -552,11 +568,11 @@ impl App<'_> {
                     peds: &peds,
                     downloads: downloads.as_deref(),
                 };
-                self.g5_add(set, q.get("root").map(String::as_str), q.get("replace").is_some_and(|r| r == "1"), body, &tools)?
+                self.g5_add(set, q.get("root").map(String::as_str), q.get("replace").is_some_and(|r| r == "1"), run, body, &tools)?
             }
             ("POST", "cancel") => {
                 if let Some(s) = self.g5_get(set) {
-                    s.stop.store(true, Ordering::SeqCst);
+                    s.stop.store(run.unwrap_or_else(|| s.run.load(Ordering::SeqCst)), Ordering::SeqCst);
                 }
                 json!({})
             }
@@ -574,10 +590,10 @@ impl App<'_> {
     /// A new set in the place of the last one, whose files go.
     pub(super) fn g5_new(&self) -> Result<Value> {
         let mut now = held(&self.gta5.now);
-        ensure!(!now.as_ref().is_some_and(|s| s.busy.load(Ordering::SeqCst)), Refused(BUSY.into()));
+        ensure!(!now.as_ref().is_some_and(|s| s.busy.load(Ordering::SeqCst)), Refused(say::BUSY.into()));
         let dir = vicerpf_core::temp::folder("window")?.keep();
         let id = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        *now = Some(Arc::new(Set { state: Mutex::new(json!({ "at": "reading", "set": id })), items: Mutex::default(), busy: AtomicBool::new(false), stop: AtomicBool::new(false), added: Mutex::default(), downloads: Mutex::default(), spare: Mutex::default(), id: id.clone(), dir }));
+        *now = Some(Arc::new(Set { state: Mutex::new(json!({ "at": "reading", "set": id })), items: Mutex::default(), busy: AtomicBool::new(false), run: AtomicU64::new(0), stop: AtomicU64::new(0), closing: self.closing.clone(), added: Mutex::default(), downloads: Mutex::default(), spare: Mutex::default(), id: id.clone(), dir }));
         Ok(json!({ "set": id }))
     }
 
@@ -610,7 +626,7 @@ impl App<'_> {
             let room = |bytes: u64| no_room(&drive(&dir), bytes.div_ceil(GB) + 1, free_space(&dir));
             // the folder is not there when nothing was sent
             Ok(match dir.is_dir().then(|| unpack::all(&dir, &set.dir.join("unpack"), &room)).transpose()? {
-                Some(Unpacked::Unsafe) => Found::No(gta5mod::DAMAGED.into()),
+                Some(Unpacked::Unsafe) => Found::No(say::DAMAGED.into()),
                 Some(Unpacked::NoRoom(why)) => Found::No(why),
                 Some(Unpacked::Fine) | None => gta5mod::find(&dir)?,
             })
@@ -646,14 +662,19 @@ impl App<'_> {
         v
     }
 
-    /// Adds what `body` asks for to the mods folder the page showed: all of it or nothing.
-    pub(super) fn g5_add(&self, id: &str, shown: Option<&str>, replace: bool, body: &[u8], tools: &Tools) -> Result<Value> {
+    /// Adds what `body` asks for to the mods folder the page showed: all of it or nothing. `run` is its number, when it has one.
+    pub(super) fn g5_add(&self, id: &str, shown: Option<&str>, replace: bool, run: Option<u64>, body: &[u8], tools: &Tools) -> Result<Value> {
         let Some(set) = self.g5_get(id) else { return Ok(start()) };
         let _busy = set.take()?;
         if !matches!(set.at().as_str(), "found" | "failed") || !held(&set.added).is_empty() {
             return Ok(set.state());
         }
-        set.stop.store(false, Ordering::SeqCst);
+        let _adding = held(&self.adding);
+        self.not_closing()?;
+        if run.is_none() {
+            set.stop.store(0, Ordering::SeqCst);
+        }
+        set.run.store(run.unwrap_or(u64::MAX), Ordering::SeqCst);
         *held(&set.downloads) = tools.downloads.map(Path::to_path_buf);
         let mut end = safe(|| self.g5_all(&set, shown, replace, body, tools)).unwrap_or_else(|e| said(&e));
         // what could not be taken out again: Try again does that first
@@ -677,10 +698,11 @@ impl App<'_> {
         }
         ensure!(!wants.is_empty(), "nothing to add");
         self.launcher_known()?;
-        let root = self.same_mods_root(shown)?;
+        // this page has no list to look at again
+        let root = self.same_mods_root(shown).map_err(|_| Refused(say::LAUNCHER_CHANGED.into()))?;
         closed(&root)?;
         let maps = wants.iter().filter(|w| w.item.kind == "map").count();
-        ensure!(maps < 2, Fail { why: "Only one map fits. Untick the others.".into(), ..Fail::default() });
+        ensure!(maps < 2, Fail { why: say::ONE_MAP.into(), ..Fail::default() });
         if maps == 1 && !replace {
             if let Some(name) = in_the_way(&root)? {
                 return Err(one_map(&name));
@@ -713,7 +735,7 @@ impl App<'_> {
             let vehicle = matches!(w.item.from, Source::Vehicle { .. });
             let asked = std::mem::take(&mut w.name);
             for _ in 0..10 {
-                let name = gta5mod::free(&asked, if vehicle { 15 } else { 24 }, &mut taken);
+                let name = gta5mod::free(&asked, w.item.most(), &mut taken);
                 if !vehicle || !(tools.cars)(ctx, &name)? {
                     w.name = name;
                     break;
@@ -732,12 +754,12 @@ impl App<'_> {
                 kept.push(keep(&dir, tools.downloads, &w.name).map_err(|e| eprintln!("warning: {} was not kept: {e:#}", w.name)).ok());
             }
             // the last thing can't be stopped while it goes in, so it comes out
-            set.cancelled()
+            set.go_on(i + 1, of)
         });
         if let Err(e) = done {
             if let Err(also) = safe(|| self.g5_back(ctx, set)) {
                 let both = format!("{}\nTaking it out again: {}", crate::explain(&e), crate::explain(&also));
-                let left = set.old_map().unwrap_or_else(|| Fail { why: LEFT_IN.into(), ..Fail::default() });
+                let left = set.old_map().unwrap_or_else(|| Fail { why: say::LEFT_IN.into(), ..Fail::default() });
                 return Err(Fail { details: Some(crate::no_temp(both)), ..left }.into());
             }
             return Err(e);
@@ -763,7 +785,7 @@ impl App<'_> {
             }
             anyhow::Ok(())
         };
-        put().map_err(|e| if crate::held(&e) || e.is::<Refused>() { e } else { fail(LOADER, Some(crate::explain(&e))) })
+        put().map_err(|e| if crate::held(&e) || e.is::<Refused>() { e } else { fail(say::LOADER, Some(crate::explain(&e))) })
     }
 
     /// The game with the names of its files, when the window opened without them. The list is made if there is none.
@@ -774,7 +796,7 @@ impl App<'_> {
         let load = || Names::load(self.names.clone().or_else(Names::default_path));
         let mut names = load()?;
         if names.len() == 0 {
-            on(Some(NAMES))?;
+            on(Some(say::NAMES))?;
             // the window's own start of it counts too
             let running = || held(&self.jobs).iter().find(|j| crate::gui::names_job(&j.kind) && j.running()).cloned();
             let (job, mine) = match self.start_job("names-build-quick", None, None) {
@@ -785,7 +807,7 @@ impl App<'_> {
             let there = || self.list_path().and_then(|p| Names::stamp(&p)).is_some_and(|s| s.0 > 0);
             while job.running() && !there() {
                 std::thread::sleep(Duration::from_millis(400));
-                let far = held(&job.log).iter().skip(1).last().map_or_else(|| NAMES.to_string(), |l| format!("{NAMES} {l}"));
+                let far = held(&job.log).iter().skip(1).last().map_or_else(|| say::NAMES.to_string(), |l| fill(say::NAMES_AT, &[("line", l)]));
                 if let Err(e) = on(Some(&far)) {
                     if mine {
                         job.stop();
@@ -807,13 +829,13 @@ impl App<'_> {
         step.on(2, None)?;
         let (_, report) = modpack::check_report(ctx, &self.game, &made.package, Some(root))?;
         if !report.errors.is_empty() {
-            return Err(fail(GENERIC, Some(crate::no_temp(report.errors.join("\n")))));
+            return Err(fail(say::GENERIC, Some(crate::no_temp(report.errors.join("\n")))));
         }
         step.on(3, None)?;
         let _held = held(&self.install);
-        self.not_closing()?;
+        step.set.cancelled()?;
         self.launcher_known()?;
-        ensure!(self.same_mods_root(shown)? == root, Refused("The launcher was changed. Press Try again.".into()));
+        ensure!(self.same_mods_root(shown)? == root, Refused(say::LAUNCHER_CHANGED.into()));
         closed(root)?;
         let mut dir = made.dir.clone();
         let put = |a| held(&step.set.added).push((root.to_path_buf(), a));
@@ -948,7 +970,8 @@ impl App<'_> {
             // cancelled or failed before anything was in, or taken out already
             return Ok(if set.at() == "done" { set.say(start()) } else { set.state() });
         }
-        set.stop.store(false, Ordering::SeqCst);
+        let _adding = held(&self.adding);
+        self.not_closing()?;
         let out = safe(|| {
             added.iter().try_for_each(|(root, _)| closed(root))?;
             let own = if added.iter().any(|a| matches!(a.1, Added::Ped { .. })) { self.g5_names(&|_| Ok(()))? } else { None };
@@ -958,9 +981,9 @@ impl App<'_> {
             Ok(()) => start(),
             Err(e) => {
                 let mut v = said(&e);
-                v["title"] = json!(NOT_OUT);
-                if v["why"] == GENERIC {
-                    v["why"] = json!(LEFT_IN);
+                v["title"] = json!(say::NOT_OUT);
+                if v["why"] == say::GENERIC {
+                    v["why"] = json!(say::LEFT_IN);
                 }
                 if let Some(f) = set.old_map() {
                     (v["title"], v["why"]) = (json!(f.title), json!(f.why));
@@ -991,7 +1014,7 @@ fn in_the_way(root: &Path) -> Result<Option<String>> {
 }
 
 fn one_map(name: &str) -> anyhow::Error {
-    Fail { why: format!("You have a converted map in already: {name}. Only one fits."), replace: true, ..Fail::default() }.into()
+    Fail { why: fill(say::MAP_IN, &[("name", name)]), replace: true, ..Fail::default() }.into()
 }
 
 #[cfg(test)]
@@ -1070,9 +1093,14 @@ mod tests {
     }
 
     fn add(app: &App, f: &Field, id: &str, replace: bool, body: Value, make: Maker) -> Value {
+        add_as(app, f, id, replace, None, body, make).unwrap()
+    }
+
+    /// The add with the number `run`.
+    fn add_as(app: &App, f: &Field, id: &str, replace: bool, run: Option<u64>, body: Value, make: Maker) -> Result<Value> {
         let peds = f.dir.join("peds");
         let make = |_: &Ctx, d: &Path, _: &Path, w: &Want| make(d, w);
-        app.g5_add(id, f.root.to_str(), replace, body.to_string().as_bytes(), &tools(&|| bail!("no internet"), &make, &peds)).unwrap()
+        app.g5_add(id, f.root.to_str(), replace, run, body.to_string().as_bytes(), &tools(&|| bail!("no internet"), &make, &peds))
     }
 
     const HELLO: &[(&str, &[u8])] = &[("a.rpf/hello.txt", b"new")];
@@ -1215,7 +1243,7 @@ mod tests {
         ];
         for (what, make) in fails {
             let v = add(&app, &f, &id, false, json!([{ "n": 0 }]), make);
-            assert_eq!((&v["at"], &v["why"], &v["undo"], &v["replace"]), (&json!("failed"), &json!(GENERIC), &json!(false), &json!(false)), "{what}: {v}");
+            assert_eq!((&v["at"], &v["why"], &v["undo"], &v["replace"]), (&json!("failed"), &json!(say::GENERIC), &json!(false), &json!(false)), "{what}: {v}");
             assert!(v["details"].as_str().unwrap().contains(what), "{what}: {v}");
             if f.root.join("rpf/b.rpf").exists() {
                 unblock(&f);
@@ -1269,11 +1297,89 @@ mod tests {
         end(app, &f);
     }
 
+    /// The native app's Cancel can be here before the add it is for: it stops that one, and no other.
+    #[test]
+    fn a_cancel_that_comes_first_counts() {
+        let f = stage("g5first");
+        let app = open(&f);
+        let was = snapshot(&f.root);
+        let one = || json!([{ "n": 0 }]);
+        let cancel = |id: &str, run: &str| assert_eq!(post(&app, &format!("/api/gta5/cancel?set={id}{run}"), None, b"").0, "200 OK");
+        let id = found(&app, &cars(&["coolcar"]));
+        cancel(&id, "&run=1");
+        assert_eq!(add_as(&app, &f, &id, false, Some(1), one(), &never).unwrap()["at"], "start");
+        assert_eq!(snapshot(&f.root), was);
+        // while it works, by its number
+        let id = found(&app, &cars(&["coolcar"]));
+        let v = add_as(&app, &f, &id, false, Some(2), one(), &|d, w| {
+            cancel(&id, "&run=2");
+            a_car(d, w, HELLO)
+        });
+        assert_eq!(v.unwrap()["at"], "start");
+        assert_eq!(snapshot(&f.root), was);
+        // one that was for the add before this one
+        let id = found(&app, &cars(&["coolcar"]));
+        assert_eq!(add_as(&app, &f, &id, false, Some(3), one(), &|_, _| bail!("no good")).unwrap()["at"], "failed");
+        cancel(&id, "&run=3");
+        assert_eq!(add_as(&app, &f, &id, false, Some(4), one(), &|d, w| a_car(d, w, HELLO)).unwrap()["at"], "done");
+        // the window's page has no numbers: its Cancel is for what works then
+        let id = found(&app, &cars(&["onecar"]));
+        cancel(&id, "");
+        assert_eq!(add(&app, &f, &id, false, one(), &|d, w| a_car(d, w, HELLO))["at"], "done");
+        end(app, &f);
+    }
+
+    /// vicerpf is closed while it adds: it ends only after the add, which leaves the mods folder as it was. When all of it is in already,
+    /// it stays. After that nothing is added or taken out any more.
+    #[test]
+    fn closing_waits_for_an_add_and_leaves_nothing() {
+        let f = stage("g5close");
+        let app = open(&f);
+        let was = snapshot(&f.root);
+        let id = found(&app, &cars(&["onecar", "twocar"]));
+        let (say, ended) = std::sync::mpsc::channel();
+        let v = add(&app, &f, &id, false, json!([{ "n": 0 }, { "n": 1 }]), &|d, w| {
+            if w.name == "twocar" {
+                assert_eq!(installed(&f), ["first", "onecar"]);
+                let (c, say) = (app.changes(), say.clone());
+                std::thread::spawn(move || {
+                    drop(finish(&c, &|| false));
+                    say.send(()).unwrap();
+                });
+                assert!(ended.recv_timeout(Duration::from_millis(500)).is_err(), "it ended during an add");
+                // one that hangs is not waited for longer than the limit
+                drop(finish(&app.changes(), &|| true));
+            }
+            a_car(d, w, HELLO)
+        });
+        assert_eq!(v["at"], "start", "{v}");
+        assert_eq!(snapshot(&f.root), was);
+        ended.recv_timeout(Duration::from_secs(10)).expect("still waiting after the add");
+
+        let set = app.g5_get(&id).unwrap();
+        assert!(set.cancelled().is_err() && set.go_on(1, 2).is_err() && set.go_on(2, 2).is_ok());
+        set.stop.store(set.run.load(Ordering::SeqCst), Ordering::SeqCst);
+        assert!(set.go_on(2, 2).is_err());
+
+        app.closing.store(false, Ordering::SeqCst);
+        let id = found(&app, &cars(&["coolcar"]));
+        let one = || json!([{ "n": 0 }]);
+        let refused = |r: Result<Value>| assert_eq!(r.unwrap_err().downcast_ref::<Refused>().unwrap().0, say::CLOSING);
+        app.closing.store(true, Ordering::SeqCst);
+        refused(add_as(&app, &f, &id, false, None, one(), &never));
+        app.closing.store(false, Ordering::SeqCst);
+        assert_eq!(add(&app, &f, &id, false, one(), &|d, w| a_car(d, w, HELLO))["at"], "done");
+        app.closing.store(true, Ordering::SeqCst);
+        refused(app.g5_undo(&id));
+        assert_eq!(installed(&f), ["first", "coolcar"]);
+        end(app, &f);
+    }
+
     /// A map.zip gives the mod the name "map", and what is made of it goes to the folder with that name.
     #[test]
     fn no_name_is_the_folder_of_a_maps_files() {
-        assert_eq!(gta5mod::plain("map.zip", 24), "map");
-        assert_ne!(gta5mod::plain(MAP_FILES, 24), MAP_FILES);
+        assert_eq!(say::plain("map.zip", 24), "map");
+        assert_ne!(say::plain(MAP_FILES, 24), MAP_FILES);
     }
 
     /// There is room for one map. Another one takes its place only when asked to, and Undo brings the first one back.
@@ -1285,7 +1391,7 @@ mod tests {
         let pack = || std::fs::read_to_string(f.root.join(PACK)).unwrap();
         let id = found(&app, &map());
         let v = add(&app, &f, &id, false, json!([{ "n": 0, "at": "1, 2, 3.01" }]), &|d, w| a_map(d, w, HELLO));
-        assert_eq!((&v["at"], &v["added"][0]["go"]), (&json!("done"), &json!("-12.8 2 3.1")), "{v}");
+        assert_eq!((&v["at"], &v["added"][0]["go"]), (&json!("done"), &json!("-13 2 4")), "{v}");
         assert_eq!((installed(&f), pack()), (vec!["first".to_string(), "big_hall".into()], "the pack of big_hall".into()));
         app.g5_undo(&id).unwrap();
         assert_eq!(snapshot(&f.root), none);
@@ -1322,8 +1428,8 @@ mod tests {
         // this one has ground that shows nothing ground that is plain and collision that is left out, which are three lines more
         let more = v["added"][0]["differs"].as_array().unwrap();
         assert_eq!((&more[..usual.len()], more.len()), (&usual[..], usual.len() + 3));
-        assert_eq!(more[usual.len()], "You can walk on about 2340 square metres of this map where nothing is drawn, so buildings can seem to float above GTA VI's ground there. It's most likely with a mod that only changes the buildings.");
-        assert_eq!(more[usual.len() + 1], "About 1260 square metres of this map's ground are plain grey, because the mod doesn't bring how it looks. It's most likely with a mod that only changes the buildings.");
+        assert_eq!(more[usual.len()], "You can walk on about 2340 square meters of this map where nothing is drawn, so buildings can seem to float above GTA VI's ground there. It's most likely with a mod that only changes the buildings.");
+        assert_eq!(more[usual.len() + 1], "About 1260 square meters of this map's ground are plain gray, because the mod doesn't bring how it looks. It's most likely with a mod that only changes the buildings.");
         assert_eq!(more[usual.len() + 2], "This map has collision that vicerpf couldn't place, so you may fall through a floor or walk through a wall.");
         app.g5_undo(&id).unwrap();
         assert_eq!(snapshot(&f.root), one);
@@ -1366,13 +1472,13 @@ mod tests {
         let v = add(&app, &f, &id, true, next.clone(), &blocked);
         let copy = f.dir.join("big_hall for GTA VI");
         let says = json!(format!("Press Try again to put it back. There's a copy in {}.", copy.display()));
-        assert_eq!((&v["at"], &v["title"], &v["why"], &v["undo"], &v["replace"]), (&json!("failed"), &json!(OLD_MAP), &says, &json!(true), &json!(false)), "{v}");
+        assert_eq!((&v["at"], &v["title"], &v["why"], &v["undo"], &v["replace"]), (&json!("failed"), &json!(say::OLD_MAP), &says, &json!(true), &json!(false)), "{v}");
         assert_eq!(installed(&f), ["first"]);
         assert_eq!(std::fs::read_to_string(copy.join("v.rpf")).unwrap(), "the pack of big_hall");
         assert!(copy.join("package/vicerpf-mod.json").is_file());
         // still not, and there is no second copy
         let v = app.g5_undo(&id).unwrap();
-        assert_eq!((&v["at"], &v["title"], &v["why"], &v["undo"]), (&json!("failed"), &json!(OLD_MAP), &says, &json!(true)), "{v}");
+        assert_eq!((&v["at"], &v["title"], &v["why"], &v["undo"]), (&json!("failed"), &json!(say::OLD_MAP), &says, &json!(true)), "{v}");
         assert!(!f.dir.join("big_hall for GTA VI (2)").exists());
         std::fs::remove_dir(&stop).unwrap();
         assert_eq!(app.g5_undo(&id).unwrap()["at"], "start");
@@ -1383,7 +1489,7 @@ mod tests {
         let dir = app.g5_get(&id).unwrap().dir.clone();
         let peds = f.dir.join("peds");
         let make = |_: &Ctx, d: &Path, _: &Path, w: &Want| blocked(d, w);
-        let v = app.g5_add(&id, f.root.to_str(), true, next.to_string().as_bytes(), &Tools { downloads: None, ..tools(&|| bail!("no internet"), &make, &peds) }).unwrap();
+        let v = app.g5_add(&id, f.root.to_str(), true, None, next.to_string().as_bytes(), &Tools { downloads: None, ..tools(&|| bail!("no internet"), &make, &peds) }).unwrap();
         assert_eq!(v["why"], json!(format!("Press Try again to put it back. There's a copy in {}.", dir.join("old-0").display())), "{v}");
         app.g5_new().unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("old-0/v.rpf")).unwrap(), "the pack of big_hall");
@@ -1468,7 +1574,7 @@ mod tests {
         // Undo makes the pack again, and this one is none: it says so, and all stays
         let (was, folder) = (snapshot(&f.root), snapshot(&kept));
         let v = app.g5_undo(&id).unwrap();
-        assert_eq!((&v["at"], &v["title"], &v["why"], &v["undo"]), (&json!("failed"), &json!(NOT_OUT), &json!(LEFT_IN), &json!(true)), "{v}");
+        assert_eq!((&v["at"], &v["title"], &v["why"], &v["undo"]), (&json!("failed"), &json!(say::NOT_OUT), &json!(say::LEFT_IN), &json!(true)), "{v}");
         assert!(snapshot(&f.root) == was && snapshot(&kept) == folder);
         let beside: Vec<_> = std::fs::read_dir(kept.parent().unwrap()).unwrap().flatten().map(|d| d.file_name()).collect();
         assert_eq!(beside, [PEDS], "nothing is left beside it");
@@ -1504,7 +1610,7 @@ mod tests {
         let app = open(&f);
         let dll = f.root.join("vicerpf_mods.dll");
         let make = |_: &Ctx, d: &Path, _: &Path, w: &Want| a_car(d, w, HELLO);
-        let press = |id: &str, fetch: &dyn Fn() -> Result<Vec<u8>>| app.g5_add(id, f.root.to_str(), false, br#"[{"n":0}]"#, &tools(fetch, &make, &f.dir)).unwrap();
+        let press = |id: &str, fetch: &dyn Fn() -> Result<Vec<u8>>| app.g5_add(id, f.root.to_str(), false, None, br#"[{"n":0}]"#, &tools(fetch, &make, &f.dir)).unwrap();
         for before in [None, Some(loader(false))] {
             match &before {
                 Some(b) => std::fs::write(&dll, b).unwrap(),
@@ -1513,7 +1619,7 @@ mod tests {
             let id = found(&app, &cars(&["coolcar"]));
             let was = snapshot(&f.root);
             let v = press(&id, &|| bail!("no internet"));
-            assert_eq!((&v["at"], &v["why"]), (&json!("failed"), &json!(LOADER)), "{v}");
+            assert_eq!((&v["at"], &v["why"]), (&json!("failed"), &json!(say::LOADER)), "{v}");
             assert!(v["details"].as_str().unwrap().contains("no internet"));
             assert_eq!(snapshot(&f.root), was);
             assert_eq!(press(&id, &|| Ok(loader(true)))["at"], "done");
@@ -1534,13 +1640,13 @@ mod tests {
         let id = found(&app, &cars(&["coolcar"]));
         let was = snapshot(&f.root);
         let runs = hold();
-        assert_eq!(add(&app, &f, &id, false, json!([{ "n": 0 }]), &never)["why"], CLOSE);
+        assert_eq!(add(&app, &f, &id, false, json!([{ "n": 0 }]), &never)["why"], say::CLOSE);
         drop(runs);
         assert_eq!(snapshot(&f.root), was);
         assert_eq!(add(&app, &f, &id, false, json!([{ "n": 0 }]), &|d, w| a_car(d, w, HELLO))["at"], "done");
         let runs = hold();
         let v = app.g5_undo(&id).unwrap();
-        assert_eq!((&v["title"], &v["why"], &v["undo"]), (&json!(NOT_OUT), &json!(CLOSE), &json!(true)), "{v}");
+        assert_eq!((&v["title"], &v["why"], &v["undo"]), (&json!(say::NOT_OUT), &json!(say::CLOSE), &json!(true)), "{v}");
         assert_eq!(installed(&f), ["first", "coolcar"]);
         drop(runs);
         assert_eq!(app.g5_undo(&id).unwrap()["at"], "start");
@@ -1555,15 +1661,15 @@ mod tests {
         let was = snapshot(&f.root);
         let press = |app: &App, shown: Option<&str>| {
             let id = found(app, &cars(&["coolcar"]));
-            let v = app.g5_add(&id, shown, false, br#"[{"n":0}]"#, &tools(&|| bail!("no internet"), &make, &f.dir)).unwrap();
+            let v = app.g5_add(&id, shown, false, None, br#"[{"n":0}]"#, &tools(&|| bail!("no internet"), &make, &f.dir)).unwrap();
             assert_eq!(v["at"], "failed", "{v}");
             v["why"].as_str().unwrap().to_string()
         };
         let app = window(&f.ctx, &f.dir, true, &|_| None);
-        assert!(press(&app, f.root.to_str()).contains("no launcher is picked yet"));
+        assert_eq!(press(&app, f.root.to_str()), say::NO_LAUNCHER);
         let app = open(&f);
-        assert!(press(&app, None).contains("The launcher was changed"));
-        assert!(press(&app, Some("elsewhere")).contains("The launcher was changed"));
+        assert_eq!(press(&app, None), say::LAUNCHER_CHANGED);
+        assert_eq!(press(&app, Some("elsewhere")), say::LAUNCHER_CHANGED);
         assert_eq!(snapshot(&f.root), was);
         end(app, &f);
     }
@@ -1607,7 +1713,7 @@ mod tests {
         assert_eq!(add(&app, &f, &id, false, json!([{ "n": 0 }]), &|d, w| a_car(d, w, HELLO))["at"], "done");
         let bad = crate::unpack::tests::a_7z(&[("../x.txt", b'0', b"x")]).unwrap();
         let v = dropped(&app, &vec![("a.7z", bad)]).1;
-        assert_eq!((&v["at"], &v["why"]), (&json!("no"), &json!(gta5mod::DAMAGED)));
+        assert_eq!((&v["at"], &v["why"]), (&json!("no"), &json!(say::DAMAGED)));
         end(app, &f);
     }
 
@@ -1636,6 +1742,12 @@ mod tests {
             differs(&want(&car, &json!({ "base": base })).unwrap(), None, Lacks::default()).iter().any(|l| l == "The rear doors of a 4-door car don't open.")
         };
         assert_eq!(["banshee", "feroci", "boxville"].map(shut), [true, false, true]);
+        // a bike has no rear doors, and its lamps aren't talked about
+        let mut bike = item(Source::Vehicle { meta: None, handling: None, yft: String::new(), hi: None, model: "bike".into() });
+        assert!(whole.iter().any(|l| l == say::LAMPS));
+        bike.kind = "bike";
+        let bike = differs(&want(&bike, &json!({})).unwrap(), None, Lacks::default());
+        assert_eq!(bike, [say::PLAIN_COLOR, "The wheels, sound and tuning parts are those of the banshee.", "It drives like the banshee. A handling file in the mod isn't used."]);
     }
 
     #[test]
@@ -1644,6 +1756,11 @@ mod tests {
         let w = want(&car, &json!({})).unwrap();
         assert_eq!((w.name.as_str(), w.shown.as_str(), w.base.as_str(), w.turn, w.lamps, w.keep, w.at), ("cool", "Cool", "banshee", 0.0, true, false, [-2426.2, -5771.2, 3.12]));
         assert!(w.colour.is_some());
+        // no color at all is the one the car has in the game
+        for none in ["", " "] {
+            assert_eq!(want(&car, &json!({ "colour": none })).unwrap().colour, None);
+        }
+        assert_eq!(want(&car, &json!({ "colour": "#010203" })).unwrap().colour, addon::colour("#010203").ok());
         let w = want(&car, &json!({ "name": "  A Very Long Name Of A Car ", "base": "stanier", "colour": "zz", "turn": "90", "lamps": false, "keep": true, "at": "1,2  -3.5" })).unwrap();
         assert!(w.name.len() <= 15 && w.name.starts_with("a_very"), "{}", w.name);
         assert_eq!((w.base.as_str(), w.colour, w.turn, w.lamps, w.keep, w.at), ("banshee", None, 90.0, false, true, [1.0, 2.0, -3.5]));
@@ -1654,22 +1771,42 @@ mod tests {
         assert_eq!(want(&item(Source::Ped { at: String::new() }), &json!({ "base": "a woman" })).unwrap().base, "a woman");
     }
 
+    /// What is said in this file and in `gta5mod` comes from `gta5texts`, or the app couldn't say it in another language.
+    #[test]
+    fn every_sentence_is_in_the_list_of_texts() {
+        for (file, code) in [("gta5add.rs", include_str!("gta5add.rs")), ("gta5mod.rs", include_str!("gta5mod.rs"))] {
+            let code = code.replace("\r\n", "\n");
+            let (code, _) = code.split_once("mod tests {").unwrap();
+            // what a mod's own files say, and what is written into a package
+            let ours = ["Adds the map ", "The handling of {}, from a GTA V mod"];
+            let found: Vec<&str> = code.lines().filter(|l| !l.trim_start().starts_with("//")).flat_map(|l| l.split('"').skip(1).step_by(2)).filter(|t| t.starts_with(|c: char| c.is_ascii_uppercase()) && t.contains(' ') && !ours.contains(t)).collect();
+            assert!(found.is_empty(), "{file}: {found:?}");
+        }
+        // the window's own checks that adding a mod goes through
+        let code = include_str!("gui.rs").replace("\r\n", "\n");
+        for name in ["not_closing", "same_mods_root", "launcher_known", "put_loader"] {
+            let (_, body) = code.split_once(&format!("    fn {name}(&self")).unwrap();
+            let (body, _) = body.split_once("\n    }\n").unwrap();
+            assert!(body.contains("ensure!") == (name != "put_loader") && !body.contains('"'), "{name}: {body}");
+        }
+    }
+
     #[test]
     fn the_sentences_of_the_page() {
         assert_eq!(no_room("C:", 6, Some(6 * GB)), None);
         assert_eq!(no_room("C:", 6, None), None);
         assert_eq!(no_room("C:", 6, Some(6 * GB - 1)).unwrap(), "Drive C: needs 6 GB free, it has 5 GB.");
         assert_eq!(no_room("C:", 1, Some(5)).unwrap(), "Drive C: needs 1 GB free, it has less than 1 GB.");
-        assert_eq!(typed(beside([-2426.2, -5771.2, 3.12])), "-2440 -5771.2 3.2");
+        assert_eq!(typed(beside([-2426.2, -5771.2, 3.12])), "-2440 -5771 4");
         assert_eq!(said(&Cancelled.into()), start());
         assert_eq!(said(&anyhow::Error::from(Refused("no".into())).context("more"))["why"], "no");
         // a map that only moves GTA V's own objects says so
-        assert_eq!(said(&mapmod::only_stock().context("more"))["why"], crate::gta5mod::MOVES);
+        assert_eq!(said(&mapmod::only_stock().context("more"))["why"], say::MOVES);
         // and so does one over a limit, without the command's options
         let v = said(&anyhow::Error::from(crate::groundcut::large()).context("--whole-ground"));
         assert_eq!((&v["why"], &v["details"]), (&json!("This map is too large, so it can't be added."), &Value::Null));
         let v = said(&anyhow::anyhow!("deep").context("top"));
-        assert_eq!((&v["why"], &v["replace"]), (&json!(GENERIC), &json!(false)));
+        assert_eq!((&v["why"], &v["replace"]), (&json!(say::GENERIC), &json!(false)));
         assert!(v["details"].as_str().unwrap().contains("deep"));
         assert_eq!(said(&one_map("x"))["replace"], true);
     }

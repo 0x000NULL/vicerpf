@@ -15,11 +15,11 @@ Often they don't get in each other's way, even in the same file. If one mod chan
 
 If a later mod replaces a whole file, it wins, and the earlier changes in that file are gone.
 
-A new mod goes last, unless its author asked for another place.
+A new mod goes last, unless its author asked for another place. A mod you [turn off](install-a-mod.md#turn-a-mod-off-and-on) and on again gets its old place back.
 
 ## Change the order
 
-In the window, click **Changes**. Under **Installed mods** each mod has the buttons **↑** and **↓**. The mod at the bottom wins.
+In the window, click **Files**, then **Changes**. Under **Installed mods** each mod has the buttons **↑** and **↓**. The mod at the bottom wins.
 
 From a command line, give the game folder, the mod's name and its new place. 1 is first, so it loses to all the others:
 

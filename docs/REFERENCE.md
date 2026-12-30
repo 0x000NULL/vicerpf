@@ -60,9 +60,9 @@ own words; the build checks each one again by hash. To make it again:
 vicerpf names build <game> --offline --names new.txt --with-source vicerpf-names.tsv.gz
 ```
 
-Start from a list that does not exist yet (`new.txt` here), so every name gets its way. It takes
-about 16 minutes and about 1 GB of memory, and names 1,002,997 of the 1,255,039 entries (79.9%, 0 joaat
-mismatches).
+Start from a list that does not exist yet (`new.txt` here), so every name gets its way. It took
+about 16 minutes with 0.6.0. Building a list got faster in 0.16.0, and it has not been timed since. It uses
+about 1 GB of memory, and names 1,002,997 of the 1,255,039 entries (79.9%, 0 joaat mismatches).
 
 **OpenVI-CE's database.** The fullest list of GTA VI file names is OpenVI-CE's GTA6-StringsDatabase
 (https://github.com/OpenVI-CE-Team/GTA6-StringsDatabase, (c) OpenVI-CE, all rights reserved: read its
@@ -207,7 +207,10 @@ asks with the system's folder dialog. On Linux and macOS you type the path. When
 next start, the window asks again. It does not change while Redeploy or Live runs. If you change it in
 another tab, a page that still shows the old folder does nothing there and loads the list again. With `--mods` or `--layer` it does
 not ask and does not change. The other commands do not read the pick. With `--serve` nothing has to be picked first:
-mods go into VIctory's folder until someone picks.
+mods go into VIctory's folder until someone picks. A program that asks for the launcher itself starts it with
+`--serve --ask-launcher`. The server then puts nothing into a mods folder before one is picked (`POST /api/launcher?id=larp`), and
+every change has to name the folder the program shows (`root=`), as the window's page does. For VODKA the program sends the
+folder with `vodka.exe` (`folder=`), because the server opens no dialog for it. It also starts on a PC with no launcher's folder.
 
 On Windows a double click on `vicerpf.exe` opens the same window, so a mod can be made without a
 terminal. It opens the game folder the program is in (or under), else the one chosen last time, else it
@@ -242,13 +245,15 @@ carry the loader; it is built and released, with its proof of origin, in its own
 
 **Native app.** `vicerpf-app [<game folder>]` (app/, on egui) is a second window, still being built. The WebView
 window above is the one in the release zips, and new features go there. The app starts `vicerpf gui <game folder>
---serve --stop-on-stdin-close` as its backend and calls the same local API, so vicerpf reads the package and the app only
-draws. If you close the app while the installed mods change, vicerpf finishes that and then ends.
+--serve --stop-on-stdin-close --ask-launcher` as its backend and calls the same local API, so vicerpf reads the package and the app only
+draws. If you close the app while the installed mods change, the window says so and goes when that is done. After 5 seconds you can
+close it again: then vicerpf finishes on its own (see `--stop-on-stdin-close` above).
 
 **First run.** Started with no folder, it asks for the game folder (**Browse…** picks it) and keeps it for the next
 start (`app.json` in the vicerpf data folder). With no name list yet, it offers to build one in the background: from
 the game's files only, or with ViceViewerVI's public list added, which is a download from GitHub and only happens
-when that button is clicked. On Windows neither the app nor its backend opens a console window.
+when that button is clicked. You can go on working meanwhile. When names are ready, **Show them** at the top reads them into the open window,
+and each tab starts from the new paths. On Windows neither the app nor its backend opens a console window.
 
 - **Browse**: the package as a tree and each entry's preview, as in the window above: texture dictionaries and
   stores as a grid (PNG, Replace…, an Exposure slider for HDR formats), text tables as an editable list (Add a
@@ -258,6 +263,10 @@ when that button is clicked. On Windows neither the app nor its backend opens a 
   Replace… (or drop a file on the window), Used by, and a plugin's output.
 - **Changes**: the staged files, the mod's name, version, author and description, Check, Build and install, Live,
   the installed mods with their load order and Uninstall, Redeploy all, and the mod loader (Download or Choose).
+  **Install a mod...** installs downloaded .zip mods, and so does dropping them anywhere on the window, one after another.
+  A zip dropped while the archives are read, or before a launcher is chosen, waits and is named until then. A mod made for another game
+  version is asked about first. Close the game before you change your mods: while it is open the app refuses to build,
+  install, uninstall, move or redeploy one. Only Live is for a game that is open. If you close the window before every zip is installed, it names the ones that are not.
 - **Tools**: search by name or by the text inside entries (a hit opens in Browse), and the jobs: verify, the name
   list, the search, reference and map indexes, compare with another build, each with its log and Stop. A job that failed says so, with its exit code.
 - **Sound**: find a sound pack, see its name (a radio song's artist and title when `credits.tsv` in the vicerpf data
@@ -814,7 +823,10 @@ UTF-8. A refusal names the file and says what to give instead.
   tiled the way the console reads it. BC1 has no half see-through pixels: one with alpha under 128 is
   see-through and loses its colour, and the rest are solid. Save the image without alpha when its alpha is something
   else, such as a height or a gloss mask. A line one pixel wide can go missing on the small mip levels. The levels made
-  from a DDS with one level follow the same rule. Only what the image changes is encoded again: a block of 4x4
+  from a DDS with one level follow the same rule. The mip levels of a leaf or a fence with black under its see-through
+  pixels are made with the colour weighted by alpha, so that they get no dark edge. That takes an sRGB format with an
+  alpha other than BC1, at least 1 in 1,000 pixels with alpha under 16, and at least 99% of those with R, G and B under
+  10. Everything else is a plain average, as the game's own mip levels are. Only what the image changes is encoded again: a block of 4x4
   (a pixel, in a pixel format) keeps its stored bytes when none of the level-0 pixels it is made from
   changed, so a painted square changes its own blocks and the mip blocks made from them, and the rest
   of the texture, the game's own mip levels included, stays as it was. A 16-bit PNG of an 8-bit
@@ -825,7 +837,7 @@ UTF-8. A refusal names the file and says what to give instead.
   forms of the same formats (DXT1, DXT3, DXT5, ATI1/BC4U, BC4S, ATI2/BC5U, BC5S, and the D3DFMT numbers
   111 to 114 of R16F, G16R16F, A16B16G16R16F and R32F); a format's sRGB and UNORM forms count as one. A
   DDS with fewer levels than the texture: the missing ones are made from its last level by the box
-  filter, where vicerpf decodes and encodes the format (not BC2, BC6H, DXGI 10 and 41: refused); levels
+  filter (weighted by alpha when level 0 is such a leaf or fence, as for a PNG), where vicerpf decodes and encodes the format (not BC2, BC6H, DXGI 10 and 41: refused); levels
   past the texture's are left out. Another size or format, a cube map, a volume or an array is refused
   with what the texture is. A `.png` and a `.dds` for one texture in one folder are an error naming
   both. `convert --dds` of all 2,612 dictionaries and back gives each its own bytes (an ignored test);
@@ -1129,7 +1141,8 @@ use the same form. Each entry is `kind`, `key` (the id the game takes for it, in
 16 for a name64), `id` (its internal name where vicerpf knows it), `label` (the joaat of its text, 8 digits) and `name`
 (that text in English, from the `idb_*` tables of `data/lang/american_final.rpf`); a part and a paint also have
 `slot`, `models` and, for a step, `values`. Each kind comes from the file the game reads it from, so its count is the
-game's. In 1.0.2.1 it writes 63,663 entries in 17 s:
+game's. In 1.0.2.1 it writes 63,663 entries in 17 s, and as many of each kind from the PS5 build 01.002.001 (a run by
+the author of #28, not by us):
 
 - `weapon` (131), `clothing` (4,859) and `kit` (1,452): the items of those groups of the item database,
   story000.rpf's `data/itemdatabase/catalog_sp.rpf/catalog_sp.zmt` (an item is a `kEY`, its bytes low first, and a
@@ -1636,6 +1649,20 @@ bias, low-speed traction loss, steering lock and handbrake force. Seven values i
 they stayed stock: speed cap, turn cap, upshift, gears, first gear, grip and wheel mass. The inertia, drive bias,
 brake bias and three suspension values are converted too, but were not read back in the game. The banshee is the only
 car that was looked at in the game. A whole file, and a guess, were only checked in the packed file.
+
+Driven under larp (2026-12-29), on the banshee, with one converted file and without it. The file had less brake force, a
+smaller steering lock and a higher `fInitialDriveMaxFlatVel` than the game's own values. All three changes went the way the
+file says, and the buffalo, which the file does not change, drove the same both times:
+
+| | Game's own values | With the file |
+|---|---|---|
+| Full stop from about 12 m/s | 3.9 to 4.3 m | 27.4 to 28.4 m |
+| Full left turn at 11.5 to 12.7 m/s, median of six | 5.6 degrees per metre | 2.6 degrees per metre |
+| Top speed the game estimates | 66.9 m/s | 86.7 m/s |
+
+This is one file on one car. It shows which way the car changes, not that the size is right: the stop got longer and the top
+speed went up less than we had calculated, and we do not know why. It also does not show which value made the car turn
+wider. Nothing was compared with how the car drives in GTA V, and the grip curve isn't converted, so expect a difference.
 
 ```
 vicerpf gta5 handling handling.meta --game <game folder> -o mymod
@@ -2269,6 +2296,8 @@ These carry over:
 
 - from `vehicles.meta`: the class, plate, wheel type, swankness, buoyancy, most flags, and the numbers and switches the
   game has a known field for. The command lists every field it leaves out.
+- the make in `vehicles.meta`, if GTA VI has it too, such as `OBEY` or `KARIN`. Before, only the stock car's own make was
+  kept. We have not looked at it in the game yet.
 - from `handling.meta`: the same fields as `gta5 handling` above. Without a `handling.meta` the car drives like the
   stock one, and the command says so. If the stock car takes the record a value is in from its parent, the new car gets a
   whole copy of the nearest parent's record with your value in it. The stock car and its parents stay as they are. If no
@@ -2281,7 +2310,7 @@ These don't:
 - on a motorbike, the `double`'s shop parts that have a model, such as mudguards and exhausts. They are made for its own
   body, so the shop doesn't offer them for the new bike.
 - on a motorbike, how it leans, wheelies and stoppies (`SubHandlingData`). Those stay the `double`'s.
-- its make. If the stock car has another make, the new car has none. A car without a `vehicles.meta` never has one.
+- a make GTA VI doesn't have. The new car has none then, and the command says so. A car without a `vehicles.meta` never has one.
 - flags that go with the stock car's parts, such as the ones for extras and liveries.
 
 A `.meta` file that is broken or over 4 MB is skipped, and the command names it. It stops when the car itself can't be

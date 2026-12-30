@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
-const LAYERS: [&str; 4] = ["hd", "lod", "slod", "other"];
+pub(crate) const LAYERS: [&str; 4] = ["hd", "lod", "slod", "other"];
 const COORDINATE_2D_SCALE: f32 = 2.0;
 const COORDINATE_3D_DISTANCE: f32 = 500.0;
 
@@ -57,7 +57,7 @@ impl Default for Bounds {
 }
 
 /// Parse game-world coordinates as X, Y or X, Y, Z. Commas or whitespace may separate the values.
-fn parse_coordinates(input: &str) -> Result<[f32; 3], &'static str> {
+pub(crate) fn parse_coordinates(input: &str) -> Result<[f32; 3], &'static str> {
     let parts: Vec<&str> = if input.contains(',') {
         input.split(',').map(str::trim).collect()
     } else {
@@ -318,7 +318,7 @@ impl MapView {
             find = ui.button(t.t("Find")).clicked()
                 || (response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
             if let Some(path) = self.focus_file.and_then(|i| m.files.get(i)) {
-                ui.label(format!("{} {}", t.t("Focused:"), path));
+                ui.label(t.t("Focused: {path}").replace("{path}", path));
                 show_all = ui.button(t.t("Show all")).clicked();
             }
         });
@@ -354,15 +354,10 @@ impl MapView {
             } else if count == 1 {
                 None
             } else if count > self.file_matches.len() {
-                Some(format!(
-                    "{} {} ({}; {})",
-                    count,
-                    t.t("matches"),
-                    format!("{} {}", t.t("showing the first"), self.file_matches.len()),
-                    t.t("refine the search to see other matches"),
-                ))
+                let text = t.t("{count} matches. The first {n} are shown, type more to see the others.");
+                Some(text.replace("{count}", &count.to_string()).replace("{n}", &self.file_matches.len().to_string()))
             } else {
-                Some(format!("{} {}", count, t.t("matches; choose a file below")))
+                Some(t.t("{n} matches. Choose a file below.").replace("{n}", &count.to_string()))
             };
             if count == 1 {
                 focus_request = self.file_matches.first().copied();
@@ -399,7 +394,7 @@ impl MapView {
                 self.xml = None;
                 self.file_matches.clear();
                 self.file_match_count = 0;
-                self.file_search_message = Some(format!("{} ({} entities; {})", t.t("Focused map file"), bounds.count, t.t("only this file is shown")));
+                self.file_search_message = Some(t.t("Only this map file is shown ({n} entities)").replace("{n}", &bounds.count.to_string()));
             } else {
                 self.file_search_message = Some(t.t("Map file has no indexed entities").to_string());
             }
@@ -417,10 +412,8 @@ impl MapView {
                     self.xml = None;
                     self.file_matches.clear();
                     self.file_match_count = 0;
-                    self.file_search_message = Some(format!(
-                        "{} ({:.3}, {:.3}, {:.3})",
-                        t.t("Centered on"), point[0], point[1], point[2],
-                    ));
+                    let pos = format!("{:.3}, {:.3}, {:.3}", point[0], point[1], point[2]);
+                    self.file_search_message = Some(t.t("Centered on {pos}").replace("{pos}", &pos));
                 }
                 Err(message) => {
                     self.file_search_message = Some(t.t(message).to_string());

@@ -62,7 +62,7 @@ pub fn weapons(ctx: &Ctx, exe: &Path, game: &Path) -> Result<Vec<Weapon>> {
         models.insert(joaat(&base), base);
     }
     let (meta, _) = ctx.open(&at("packs.rpf/packs/base/data/weapons/weapon_metadata.rpf"))?;
-    let names = crate::convert::joaat_names(exe)?;
+    let names = xml_names(exe)?;
     let lookup = |h: u32| names.get(&h).cloned();
     let dict = crate::psin::Dict(&lookup);
     let mut out = Vec::new();
@@ -367,6 +367,17 @@ fn hash_value(v: &str) -> Option<u32> {
     }
 }
 
+/// The members this file looks for in XML by name, as the Xbox build's executable spells them.
+const MEMBERS: [&str; 5] = ["name", "slot", "width", "kEY", "Group"];
+
+/// `joaat_names`, with MEMBERS as they are written there: joaat ignores case, and the PS5 build's executable spells some
+/// another way (`Name`) or does not have them.
+fn xml_names(exe: &Path) -> Result<HashMap<u32, String>> {
+    let mut names = crate::convert::joaat_names(exe)?;
+    names.extend(MEMBERS.map(|t| (joaat(t), t.to_string())));
+    Ok(names)
+}
+
 /// The (key, group) of each item of the item database's XML: a `<kEY>` with a `<Group>` after it in the same item.
 fn catalog_items(xml: &str) -> Vec<(u32, u32)> {
     let (key_tag, group_tag) = ("<kEY>", "<Group>");
@@ -457,7 +468,7 @@ pub fn export_items(ctx: &Ctx, exe: &Path, game: &Path) -> Result<Vec<Item>> {
     let tables = idbs(ctx, game)?;
     let text = |h: u32| tables.iter().find_map(|(_, m)| m.get(&h).cloned()).unwrap_or_default();
     let mut out = Vec::new();
-    let names = crate::convert::joaat_names(exe)?;
+    let names = xml_names(exe)?;
     let lookup = |h: u32| names.get(&h).cloned();
     let dict = crate::psin::Dict(&lookup);
     // weapons, clothing and kits: the item database, by group
@@ -766,7 +777,7 @@ fn database_items(ctx: &Ctx, game: &Path, dict: &crate::psin::Dict) -> Result<Ve
 /// two playable characters' kits, by `item_drawable`.
 fn clothing_drawable(ctx: &Ctx, exe: &Path, game: &Path, key: u32) -> Result<Vec<String>> {
     // the kits have parts that are no clothing item too: heads, hair, nails
-    let names = crate::convert::joaat_names(exe)?;
+    let names = xml_names(exe)?;
     let lookup = |h: u32| names.get(&h).cloned();
     let clothing = GROUPS.iter().find(|g| g.1 == "clothing").map(|g| g.0);
     anyhow::ensure!(database_items(ctx, game, &crate::psin::Dict(&lookup))?.iter().any(|i| i.0 == key && Some(i.1) == clothing), "no clothing item has the key {key:08x}");
@@ -783,7 +794,7 @@ fn clothing_drawable(ctx: &Ctx, exe: &Path, game: &Path, key: u32) -> Result<Vec
 fn kit_xml(ctx: &Ctx, exe: &Path, game: &Path, key: u64) -> Result<Option<String>> {
     let (kits, _) = open_top(ctx, game, "packs", "packs/base/data/character_kits_streamed.rpf")?;
     let Some(e) = kits.entries.iter().find(|e| e.name == key) else { return Ok(None) };
-    let names = crate::convert::joaat_names(exe)?;
+    let names = xml_names(exe)?;
     let lookup = |h: u32| names.get(&h).cloned();
     crate::pso::to_xml(&kits.read(&ctx.exe, e)?, e.virt, &crate::psin::Dict(&lookup))?.with_context(|| format!("the kit {key:016x} is not PSO data")).map(Some)
 }
@@ -874,7 +885,7 @@ fn default_parts(xml: &str, key: u32) -> Result<Vec<u32>> {
 /// weapon's own parts has it by default; one whose first option is a shared attachment (a scope, a light, a muzzle
 /// device) is left empty. Each model is the `_hi` one where there is one, in data.rpf's models/weapons.rpf.
 fn weapon_parts(ctx: &Ctx, exe: &Path, game: &Path, key: u32) -> Result<Vec<String>> {
-    let names = crate::convert::joaat_names(exe)?;
+    let names = xml_names(exe)?;
     let known: HashMap<u32, String> = ctx.names.all().chain(WEAPON_MODELS.lines().filter(|l| !l.starts_with('#') && !l.is_empty())).map(|n| (joaat(n), n.to_string())).collect();
     let lookup = |h: u32| names.get(&h).cloned();
     let dict = crate::psin::Dict(&lookup);
@@ -1363,7 +1374,7 @@ fn smaller(png: &[u8]) -> Vec<u8> {
         return png.to_vec();
     }
     while img.width.max(img.height) > THUMB_SIDE {
-        img = crate::texture::half(&img);
+        img = crate::texture::half(&img, false);
     }
     let mut out = Vec::new();
     let mut enc = png::Encoder::new(&mut out, img.width, img.height);
@@ -1480,6 +1491,18 @@ mod tests {
         for key in [0xDDE9_3772, 0xBDD6_67CD, 0xFE41_A91E] {
             let e = super::clothing_drawable(&ctx, &dir.join("game_scarlett_master.exe"), &dir, key).unwrap_err();
             assert!(e.to_string().contains("no clothing item"), "{key:08x}: {e:#}");
+        }
+    }
+
+    /// An executable that spells a member another way, or does not have it, as the PS5's.
+    #[test]
+    fn members_are_named_as_they_are_looked_for() {
+        let path = std::env::temp_dir().join(format!("vicerpf-members-{}.bin", std::process::id()));
+        std::fs::write(&path, b"\0Name\0Probability\0").unwrap();
+        let names = xml_names(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        for t in ["name", "kEY", "Probability"] {
+            assert_eq!(names[&joaat(t)], t);
         }
     }
 

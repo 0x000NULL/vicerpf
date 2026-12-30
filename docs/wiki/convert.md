@@ -26,7 +26,7 @@ vicerpf convert "D:\Games\GTA6\data.rpf\data\lang\american_final.rpf\sfh_taxi.zl
 | Clip | glTF with a model, `.glb` | See [Animations](animations.md) |
 | Script | C text and `.asm` | No, see [Scripts](scripts.md) |
 | Collision, `.zbn` | glTF, `.glb` | No |
-| Where people can walk, `.znv` | glTF, `.glb`, and JSON | No |
+| Where people can walk, `.znv` | glTF, `.glb`, and JSON | In part: the JSON, [since 0.17.0](#four-more-kinds-since-0170) |
 | Height map, `.zhdat` | PNG | No |
 | Shader file, `.fxdb` | JSON | No |
 
@@ -45,12 +45,27 @@ vicerpf can put these back into the game's files after you edit them. None of th
 
 Put the edited file in your mod under the name `convert` gave it.
 
-These are only to look at. They can't go back in:
+## Four more kinds, since 0.17.0
+
+These go back in too. You can change what the table says, and add or take out what kind of ground a piece is. In the audio settings you can also add a list of names at the end of `groups`. You can't add or take out anything else. None of them has been tried in the game yet.
+
+| In the game | You get | What you can change |
+|---|---|---|
+| Where people can walk, `.znv` | JSON. The `.glb` beside it is only to look at. | What kind of ground a piece is (road, pavement, indoors, plants and so on), how deep its water is, how much room there is at its edges, and the height and direction of a climb or drop. A link to the next cell stays as it is. |
+| Motion matcher, `.zmmd` | JSON | How much each bone counts when the game picks the next clip. `flags` 0 takes a part of a clip out of the choice. |
+| Audio settings, `.dat<number>.rel` | JSON | The values of the audio config, which sound an item plays, which names are in a group, and an item's other bytes |
+| Car part names and story places, the two `.zdatb` files | JSON | The names of the car parts, and the place, script and other bytes of the story's shops, activities and events |
+
+Any other change stops `mod pack` with an error. What most of the bytes mean isn't known.
+
+## Only to look at
+
+These can't go back in:
 
 | In the game | You get |
 |---|---|
 | Clips as numbers, `.zcd` | JSON. It's about 20 times as big as the clip. |
-| Motions, motion matchers and pose sets, `.zpm`, `.zmmd`, `.zpmd` | JSON |
+| Motions and pose sets, `.zpm`, `.zpmd` | JSON |
 | Rigs and joint limits, `.zrd`, `.zjd` | JSON |
 | Face shapes and what moves them, `.zfid`, `.ztsl`, `.zcg`, `.zcps` | JSON |
 | Cloth, ropes and hair, `.zsm`, `.zsmam` | JSON, and `.glb` when there is something to draw |
@@ -58,8 +73,7 @@ These are only to look at. They can't go back in:
 | Ray tracing, `.zbdr`, `.zbft`, `.zbdd` | JSON |
 | Surface masks, `.zmsk` | PNG and JSON |
 | Doors and steering wheels of cars, `.zasd` | JSON |
-| Audio settings, `.dat<number>.rel` | JSON |
-| Small tables, `.ztdup`, `.spsdb`, `.zdatb`, `imposterextents.dat` | JSON |
+| Small tables, `.ztdup`, `.spsdb`, `imposterextents.dat` | JSON |
 
 What some of the values mean isn't known. They show as a hash, a number or bytes.
 
@@ -85,6 +99,17 @@ For one texture of a store, put its name after the store:
 ```bat
 vicerpf convert "D:\Games\GTA6\<path>.ttpf\<texture>" -o "D:\converted"
 ```
+
+For all textures of a store, leave the name out. These two stores have liveries, stickers and other textures of the cars:
+
+```bat
+vicerpf convert "D:\Games\GTA6\data\ttdb\vehicles\ttdb_vehicles_loose_0_1.ttpf" -o "D:\textures"
+vicerpf convert "D:\Games\GTA6\data\ttdb\vehicles\ttdb_vehicles_loose_1_1.ttpf" -o "D:\textures"
+```
+
+Together they gave us 10,388 PNGs and 2 DDS files. That is 2.3 GB and took about 15 minutes.
+
+About half of these PNGs only have a number as their name. The others start with the car's name, if you made the [labels](names.md#give-textures-a-label) first.
 
 ## Read the last line
 
