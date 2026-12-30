@@ -880,6 +880,7 @@ UTF-8. A refusal names the file and says what to give instead.
   vertices in another order or twice; that is taken. A different number of triangles, a mesh left out or
   added, another material, another skeleton or a moved bone is refused, and the message says what to do.
   Keep the number and the order of a mesh's UV maps, or only the first: a file with one of the others gone is refused.
+  Tried in the game with one stock car whose second UV set was changed: it loads and draws. Sets 3 and 4 were not tried there.
   Not written: bone numbers and weights, tangents, colours, a UV set the entry does not have, a set that
   holds packed bits and no coordinates (`TEXCOORD_5` of the cars checked) and a fragment's collision, so a
   part with a normal map may light wrongly where you changed its UVs. A changed normal turns the tangent with it
