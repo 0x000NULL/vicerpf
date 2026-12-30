@@ -6,11 +6,9 @@
   - It asks which launcher you play with before it changes a mods folder, and offers the mod loader when it's missing.
   - It has a 3D map, the World tab and the layers of a music pack, and its texts are in 12 languages.
   - Close it while your mods change and it says so, and goes when that is done.
-  - Browse has a search box on top of the files. It finds names, a texture's hash and the text inside entries as you type. The textures of
-    one file have a filter, and text you typed stays when you open another entry.
-  - You can save or replace one sound of a pack, in Browse and in the Sound tab. On Windows you can also drop a file on one texture or
-    one sound in Browse to replace it. On Linux and Mac, use its Replace… button for that.
-  - Not in it yet: dragging a file out of the window. `vicerpf.exe` still opens the window you know, and that one has it.
+  - Not in it yet: the search box on top of the files (search is under Tools), a filter for textures, finding a texture by its hash,
+    dropping a file on one texture or sound, and saving or replacing one sound. `vicerpf.exe` still opens the window you know, and
+    that one has all of it.
   - Installing, undo and uninstalling were tested on a copy of the game, all files were the same afterwards. A mod that was installed
     from this window was not tried in the game itself yet.
 - The zips have LICENSES.md now, with the licenses of the libraries in both programs.

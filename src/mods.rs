@@ -1605,6 +1605,11 @@ fn own_vicerpf(game: &Path, root: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The copy of a mod's old version that an upgrade left in `st`'s packages, if there is one.
+fn old_copy(st: &State) -> Option<PathBuf> {
+    std::fs::read_dir(st.dir().join("packages")).into_iter().flatten().flatten().map(|d| d.path()).find(|d| d.to_string_lossy().ends_with("~old"))
+}
+
 /// Runs `f`, a change of the mods folder `root`, under its lock, after what a command that did not finish
 /// left is put right. When `f` fails, what it did is undone (the archives it put in place or removed, the
 /// package it copied in), so the folder is as it was; when it succeeds, what it kept aside is removed. Returns what
@@ -1621,8 +1626,8 @@ fn change_it(game: &Path, root: &Path, f: impl FnOnce(&mut State) -> Result<()>)
     let mut st = State::load(root)?;
     st.tidy(Some(game), true)?;
     // an upgrade's old copy tidy could not remove would be put back over the package if this change fails
-    if let Some(d) = std::fs::read_dir(st.dir().join("packages")).into_iter().flatten().flatten().find(|d| d.file_name().to_string_lossy().ends_with("~old")) {
-        bail!("{} is left from an earlier upgrade and could not be removed (a file in it may be open): remove it, then run this again", d.path().display());
+    if let Some(d) = old_copy(&st) {
+        bail!("{} is left from an earlier upgrade and could not be removed (a file in it may be open): remove it, then run this again", d.display());
     }
     let r = f(&mut st);
     let t = State::load(root).and_then(|mut s| s.tidy(Some(game), false).map(|_| s.told));

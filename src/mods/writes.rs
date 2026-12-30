@@ -34,6 +34,9 @@ pub(crate) fn writes(ctx: &Ctx, game: &Path, root: &Path, src: &Path, made: bool
     let mut st = State::load(root)?;
     let half = !st.undo.is_empty() || !st.moved.is_empty() || st.packing.is_some() || st.swap.is_some();
     ensure!(!half, "a mod command that did not finish left {} half changed, and the next one puts that right first: run `vicerpf mod list`, then check again", root.display());
+    if let Some(d) = old_copy(&st) {
+        bail!("{} is left from an earlier upgrade: run `vicerpf mod list`, which removes it, or remove it yourself, then check again", d.display());
+    }
     let list = st.dir().join("loose.json");
     ensure!(!list.exists() || read_json(&list).is_ok_and(|v| v.is_object()), "{} can't be read, so it can't be told which streamed files are vicerpf's", list.display());
     let mut m = as_installed(game, src, made)?;
@@ -102,6 +105,17 @@ pub(crate) fn writes(ctx: &Ctx, game: &Path, root: &Path, src: &Path, made: bool
             if !there || (has_file(had.unwrap_or(&none), f) && !same_stamp(&st.package(other).join(p), &d.join(f))?) {
                 put(format!("loose/{other}/stream/{f}"), written(there), None);
             }
+        }
+    }
+    // the streamed files that no installed mod has any more (`State::sync_loose` too)
+    for (other, had) in ours.iter().filter(|o| *o.0 != name) {
+        let d = st.loose(other);
+        if st.loose_linked(other) {
+            continue;
+        }
+        let has = |f: &str| st.position(other).is_some_and(|i| streams(&st.mods[i]).any(|n| n.eq_ignore_ascii_case(f)));
+        for f in had.iter().filter(|f| !has(f) && d.join(f).symlink_metadata().is_ok()) {
+            put(format!("loose/{other}/stream/{f}"), "removed", None);
         }
     }
     // the copy of a mod that was off
@@ -207,6 +221,18 @@ mod tests {
         std::fs::remove_file(root.join("loose/one/stream/y.dat")).unwrap();
         let two = a_mod(&dir, "two", &[("a.rpf/w.xml", b"<w>2</w>")]);
         assert_eq!(goes(&ctx, &g, &root, &two), ["new loose/one/stream/y.dat", "replaced rpf/a.rpf", "new vicerpf/packages/two/a.rpf/w.xml", "new vicerpf/packages/two/vicerpf-mod.json"]);
+        // the streamed files of a mod that is not installed any more, and of one that has fewer now. The person's own stays
+        let list = root.join("vicerpf/loose.json");
+        let mut ours = read_json(&list).unwrap();
+        ours["gone"] = json!(["z.dat"]);
+        ours["one"].as_array_mut().unwrap().push(json!("old.dat"));
+        write_json(&list, &ours).unwrap();
+        std::fs::create_dir_all(root.join("loose/gone/stream")).unwrap();
+        for f in ["gone/stream/z.dat", "gone/stream/my.dat", "one/stream/old.dat"] {
+            std::fs::write(root.join("loose").join(f), a_stream(3, 16)).unwrap();
+        }
+        assert_eq!(outside(goes(&ctx, &g, &root, &two)), ["removed loose/gone/stream/z.dat", "removed loose/one/stream/old.dat", "replaced rpf/a.rpf"]);
+        assert!(root.join("loose/gone/stream/my.dat").is_file());
         // the new version has nothing for `b.rpf` any more
         std::fs::remove_dir_all(&one).unwrap();
         let one = a_mod(&dir, "one", &[("a.rpf/hello.txt", b"one, again"), ("stream/x.dat", &a_stream(2, 16))]);
@@ -354,6 +380,12 @@ mod tests {
         write_json(&list, &half).unwrap();
         unknown(&one, Some(&root), "did not finish");
         write_json(&list, &was).unwrap();
+        assert!(says(&one, Some(&root)).0.is_array());
+        // an old copy that an upgrade could not remove stops the next install while it is there
+        let old = root.join("vicerpf/packages/one~old");
+        std::fs::create_dir_all(&old).unwrap();
+        unknown(&one, Some(&root), "mod list");
+        std::fs::remove_dir_all(&old).unwrap();
         assert!(says(&one, Some(&root)).0.is_array());
         std::fs::write(root.join("vicerpf/loose.json"), b"[").unwrap();
         unknown(&one, Some(&root), "loose.json can't be read");

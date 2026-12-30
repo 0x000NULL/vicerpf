@@ -60,11 +60,19 @@ game's package: `data.rpf/data/lang/american_final.rpf/global.zldbmt.json`, `dat
      gets the name in `path`, and `from` is the name it had.
    - It has the archives in `rpf` (the other installed mods' files are in those too), the pack of new people or of a place, the
      streamed files in `loose`, and the mod's own copy in `vicerpf/packages`. An upgrade also removes what only the old version had.
+     Streamed files that vicerpf put there for a mod that is gone are removed too.
    - It leaves out vicerpf's own lists (`vicerpf/mods.json`, `vicerpf/loose.json`, `vicerpf/lock` and `rpf/vicerpf-signed.txt`)
      and half files from a command that was stopped.
-   - `writes` is null when it can't be known, and `writes_unknown` says why: without `--mods`, when the mod has
-     errors, or when an earlier mod command was stopped half way (the next one puts that right first). Else
-     `writes_unknown` is null.
+   - `writes` is null when it can't be known, and `writes_unknown` says why in plain text, without a code. Else `writes_unknown` is
+     null. The reasons:
+     - there is no `--mods`
+     - the mod has errors
+     - an earlier mod command was stopped half way, or an upgrade left an old copy (`<name>~old`) in `vicerpf/packages`:
+       `vicerpf mod list` puts both right
+     - `vicerpf/loose.json` can't be read, so it isn't known which streamed files are vicerpf's
+     - a file or folder that only the list needs can't be read, or another program has it open. The rest of the check is still
+       true then, so this one exits 0 and not 3
+     - the install would stop at something the check has no error for, such as an archive in `rpf` that is a link to the game's own
    - It is true for the mods folder at that moment. Another mod that goes in or out can change it, so check again after that.
    - The install can still be refused later, for example when the disk is full, there are more cars than the game has
      room for or the mod is for another game version. Then it changes none of these files.
