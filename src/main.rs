@@ -1867,7 +1867,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Gta5 { cmd: Gta5Cmd::Ls { .. } | Gta5Cmd::Handling { .. } | Gta5Cmd::Textures { .. } | Gta5Cmd::Model { .. } | Gta5Cmd::Map { .. } | Gta5Cmd::Place { .. } | Gta5Cmd::Collision { .. } | Gta5Cmd::Car { .. } | Gta5Cmd::Body { .. } | Gta5Cmd::Ped { .. } } => unreachable!("handled before the game is looked for"),
         Cmd::Update { .. } | Cmd::Fit { .. } | Cmd::Texture { .. } => unreachable!("handled before the game is looked for"),
         Cmd::Map { what, dir, out } => match what.as_str() {
-            "build" => map::build(&ctx, &exe_path, &dir, out.as_deref()),
+            "build" => map::build(&ctx, &dir, out.as_deref()),
             "export" => {
                 let p = map::index_path().context("no vicerpf data folder")?;
                 let index = std::fs::read(&p).with_context(|| format!("reading {}: run `vicerpf map build` first", p.display()))?;
