@@ -3149,6 +3149,12 @@ dictionary's or a fragment's drawables without their own roots.
   signed 16-bit integers, 8192 a texture; size 8, format 0x10: two floats). In some models the two
   floats of slot 33 (UV set 5) are packed bits and no coordinates: some read as NaN (0x7F8B8000), so copy
   them as bits.
+- On a car the 8 bytes of slot 33 are four u16: the vertex's place in the crash cage of the far file. Without bit 15 the
+  first one is a cell, and the others over 65535 say how far along the cell's third, second and first axis the vertex is.
+  With bit 15 it is the number of the vertex's bone, for a part that is in no cell. The others are then the vertex's place
+  on the car, each axis as `(c / 8 + 0.5) * 65535`. All vertices of a part are in one group of cells, but for 24 in the
+  five stock cars checked. A vertex just outside its cells has the closest place in them, up to 5 cm off on the doors,
+  bonnet and boot.
 - Position, size 8, format 0x10: one 64-bit word, fields A = bits 8 to 31, B = bits 32 to 47 above bits
   0 to 7, C = bits 48 to 63; a value is `field * scale + offset`, with three float offsets at +0x60 of
   the vertex data and three scales at +0x70. The u32 at +0x6C says which axis the 16-bit field C is:
@@ -3348,9 +3354,20 @@ dictionary's or a fragment's drawables without their own roots.
   name (the bone's +0x1C) and under the u16 at +0x4A of the bone; a key's slot is `key & (slots - 1)`,
   or the next free one after it. +0x28 the bones, 0x50 bytes each, +0x30 a matrix a bone from model space to the bone's (the
   inverse bind matrix), +0x38 a matrix a bone of its place under its parent, +0x40 an i16 a bone, its
-  parent, +0x48, +0x50 and +0x58 pointers (not decoded), +0x60 three u32 (not decoded), +0x6C u16 the
+  parent, +0x48 and +0x58 pointers (not decoded), +0x50 a pointer to the list of a car's lamps (see
+  below; null in a car's far file), +0x60 three u32 (not decoded), +0x6C u16 the
   number of bones. A matrix is 16 floats with the translation in floats 12 to 14; floats 3, 7, 11 and
   15 are not 0, 0, 0, 1 (in the +0x38 matrices the last one is the bone's name hash).
+- List of lamps: +0x18 and +0x1C u32 the number of groups (1), +0x20 the place of the group. Every place
+  in the list is a u64 counted from where it is written. Group: +0x20 and +0x24 u32 the number of its
+  fields (2), +0x28 the place of the fields, 0x20 bytes each. Field: +0x00 u32 hash, +0x04 u8 kind,
+  +0x10 and +0x14 u32 the number of values (the top bit is something else), +0x18 the place of the
+  values. 0xDB82B1CC (kind 0x18) has the bone numbers of the lamps as u32, in no order, and
+  0xFAE1878F (kind 0x17) a float for each: how large the reflectors on that bone are, in m², summed
+  over all levels of the file. The body and the boot are in it too when they have reflectors, with only
+  those: that fits in the `_hi` files of five cars. In four `_hi` and eight `_mid` files the lamps fit
+  their meshes within 5%, except the small side markers of one van (11%). On a bone that has paint too
+  that can't be counted in the second level of a `_mid` file, where paint and lamps have one shader.
 - Bone: +0x00 rotation, a quaternion (x, y, z, w), +0x10 translation, +0x20 scale (three floats each),
   all three relative to the parent; +0x1C joaat of the name, +0x30 a pointer to the name (a string in
   the virtual block), +0x38 a pointer (null in the two skeletons looked at bone by bone), +0x40 u32

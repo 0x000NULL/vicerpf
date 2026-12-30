@@ -93,6 +93,8 @@ pub(crate) struct Shader {
     pub bucket: u8,
     /// joaat of each texture parameter's name, and the texture it names
     pub textures: Vec<(u32, String)>,
+    /// On a car: it is drawn in the main colour of the body.
+    pub body: bool,
 }
 
 pub struct Model {
@@ -254,14 +256,22 @@ fn by_layer(g: Geometry, colours: Option<Vec<&[u8]>>, of: &Layers) -> Vec<Geomet
 pub(crate) fn shaders_of(r: &R, drawable: usize, want: impl Fn(u32) -> bool, used: &mut usize) -> Result<Vec<Shader>> {
     let Some(group) = r.ptr(drawable + 0x10)? else { return Ok(Vec::new()) };
     let Some(list) = r.ptr(group + 0x10)? else { return Ok(Vec::new()) };
+    let colour = joaat("matDiffuseColor");
     let mut one = |i: usize| -> Result<_> {
         let s = r.ptr(list + 8 * i)?.context("it is missing")?;
         let n = r.u8(s + 0x10)? as usize;
-        let mut out = Shader { name: r.u32(s + 8)?, bucket: r.u8(s + 0x11)?, textures: Vec::new() };
+        let mut out = Shader { name: r.u32(s + 8)?, bucket: r.u8(s + 0x11)?, textures: Vec::new(), body: false };
         let Some(at) = r.ptr(s)? else { return Ok(out) };
         let vectors: usize = (0..n).map(|k| r.u8(at + 16 * k).map(usize::from)).sum::<Result<_>>()?;
-        for k in (0..n).filter(|k| r.u8(at + 16 * k).is_ok_and(|t| t == 0)) {
-            let named = r.u32(at + 16 * n + 16 * vectors + 4 * k)?;
+        for k in 0..n {
+            let named = r.u32(at + 16 * n + 16 * vectors + 4 * k);
+            if r.u8(at + 16 * k)? != 0 {
+                // 2 and then the number of one of the car's colours, or a colour of its own. One that can't be read is none
+                let number = |i: usize| r.ptr(at + 16 * k + 8).ok().flatten().and_then(|o| r.u32(o + 4 * i).ok()).map(f32::from_bits);
+                out.body |= named.is_ok_and(|n| n == colour) && number(0) == Some(2.0) && number(1) == Some(1.0);
+                continue;
+            }
+            let named = named?;
             if !want(named) {
                 continue;
             }
@@ -359,6 +369,13 @@ pub(crate) fn second_uvs(r: &R, o: usize, seen: &mut Seen) -> Result<Option<Vec<
     let Some((5, l)) = part(r, o, 7, seen)? else { return Ok(None) };
     let f = |v: &[u8], at: usize| f32::from_le_bytes(v[at..at + 4].try_into().unwrap());
     Ok(Some(l.into_iter().map(|v| [f(v, 0), f(v, 4)]).collect()))
+}
+
+/// The last byte of the first colour of each vertex, None when they have no colour. On a car's lamps it says which lamp
+/// the vertex belongs to.
+pub(crate) fn colour_ends(r: &R, o: usize, seen: &mut Seen) -> Result<Option<Vec<u8>>> {
+    let Some((8..=10, l)) = part(r, o, 4, seen)? else { return Ok(None) };
+    Ok(Some(l.into_iter().map(|v| v[3]).collect()))
 }
 
 impl Collision {

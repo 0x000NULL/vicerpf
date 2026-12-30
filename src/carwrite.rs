@@ -54,6 +54,8 @@ pub struct Vertex {
     pub uv: [Option<[f64; 2]>; 4],
     /// What it gets in the two colour streams (slots 24 and 25); one left out is the closest vertex's.
     pub colours: [Option<[u8; 4]>; 2],
+    /// The vertex of the geometry's own that it takes the rest from, by its number, instead of the closest one.
+    pub like: Option<usize>,
     /// The name of the bone it follows. In a geometry that follows one bone as a whole it may be left out.
     pub bone: Option<String>,
 }
@@ -100,8 +102,7 @@ pub fn write(data: &[u8], virt: usize, at: Place, mesh: &Mesh, keep: bool) -> Re
 
     // the entry's own meshlets
     let flags = r.u16(md + 2)?;
-    // a geometry without bones is written like one that follows bone 0 as a whole, but has no bone table
-    let whole = (flags >> 13 == 7).then_some(flags >> 1 & 0xFFF).or((flags == NO_BONES).then_some(0));
+    let whole = whole(flags);
     ensure!(whole.is_some() || matches!(flags, 0xC000 | 0xC002), "meshlet flags 0x{flags:04x} are not handled");
 
     // the streams
@@ -179,7 +180,8 @@ pub fn write(data: &[u8], virt: usize, at: Place, mesh: &Mesh, keep: bool) -> Re
 
     // the vertex data
     let near = Nearest::new(&old);
-    let donors: Vec<usize> = mesh.vertices.iter().map(|v| near.find(v.position)).collect();
+    let donors: Vec<usize> = mesh.vertices.iter().map(|v| v.like.unwrap_or_else(|| near.find(v.position))).collect();
+    ensure!(donors.iter().all(|&d| d < n), "a vertex is to be like one the geometry does not have, it has {n}");
     let mut vertex_data = data[vd..vd + 128].to_vec();
     for k in 0..3 {
         put(&mut vertex_data, 0x60 + 4 * k, &grid.offset[k].to_le_bytes());
@@ -340,6 +342,18 @@ pub(crate) fn check(mesh: &Mesh) -> Result<()> {
         ensure!(t[0] != t[1] && t[1] != t[2] && t[2] != t[0], "triangle {i} names a vertex twice");
     }
     Ok(())
+}
+
+/// The bone a geometry with these meshlet flags follows as a whole. One without bones is written like one that follows bone
+/// 0, but has no bone table.
+fn whole(flags: u16) -> Option<u16> {
+    (flags >> 13 == 7).then_some(flags >> 1 & 0xFFF).or((flags == NO_BONES).then_some(0))
+}
+
+/// The bone the geometry at `g` follows as a whole. `write` puts nothing on another bone there.
+pub(crate) fn whole_bone(r: &R, g: usize) -> Option<u16> {
+    let meshlets = r.v(g + 0x40).and_then(|o| r.v(o)).and_then(|o| r.p(o + 0x18))?;
+    r.u16(meshlets + 2).ok().and_then(whole)
 }
 
 /// The number of the bone each vertex of the mesh follows. `whole` is the bone of a geometry that follows one bone
@@ -782,7 +796,7 @@ pub(crate) mod tests {
                 for (a, b) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
                     let position = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0 + (hi[k] - lo[k]) / 2.0 * (n[k] + a * u[k] + b * w[k]));
                     let uv = [1.0, 1.0 / 7.0, 1.0 / 5.5, 1.0 / 6.0].map(|c| Some([a * 0.15 * c, b * 0.15 * c]));
-                    mesh.vertices.push(Vertex { position, normal: n, tangent: [u[0], u[1], u[2], -1.0], uv, colours: [None; 2], bone: None });
+                    mesh.vertices.push(Vertex { position, normal: n, tangent: [u[0], u[1], u[2], -1.0], uv, colours: [None; 2], like: None, bone: None });
                 }
                 mesh.triangles.extend([[first, first + 1, first + 2], [first, first + 2, first + 3]]);
             }
@@ -797,7 +811,7 @@ pub(crate) mod tests {
             for j in 0..around {
                 let (p, t) = ((i as f64 + 0.5) / (rings + 1) as f64 * std::f64::consts::PI, j as f64 / around as f64 * std::f64::consts::TAU);
                 let normal = [p.sin() * t.cos(), p.sin() * t.sin(), p.cos()];
-                mesh.vertices.push(Vertex { position: [0, 1, 2].map(|k| middle[k] + radius * normal[k]), normal, tangent: [-t.sin(), t.cos(), 0.0, 1.0], uv: [None; 4], colours: [None; 2], bone: None });
+                mesh.vertices.push(Vertex { position: [0, 1, 2].map(|k| middle[k] + radius * normal[k]), normal, tangent: [-t.sin(), t.cos(), 0.0, 1.0], uv: [None; 4], colours: [None; 2], like: None, bone: None });
             }
         }
         for (i, j) in (0..rings).flat_map(|i| (0..around).map(move |j| (i, j))) {
@@ -1552,7 +1566,7 @@ pub(crate) mod tests {
             let first = mesh.vertices.len() as u32;
             for k in 0..25 {
                 let position = [(k % 5) as f64 * 0.01 + (s % 40) as f64 * 0.05 - 1.0, (k / 5) as f64 * 0.01 + (s / 40) as f64 * 0.05 - 1.0, 0.5];
-                mesh.vertices.push(Vertex { position, normal: [0.0, 0.0, 1.0], tangent: [1.0, 0.0, 0.0, 1.0], uv: [None; 4], colours: [None; 2], bone: None });
+                mesh.vertices.push(Vertex { position, normal: [0.0, 0.0, 1.0], tangent: [1.0, 0.0, 0.0, 1.0], uv: [None; 4], colours: [None; 2], like: None, bone: None });
             }
             for q in (0..20).filter(|q| q % 5 != 4) {
                 mesh.triangles.push([q, q + 1, q + 6].map(|k| first + k));
@@ -1752,7 +1766,7 @@ pub(crate) mod tests {
             let n: Vec<Option<f64>> = w[2..].iter().map(|n| n.parse().ok()).collect();
             let three = |i: usize| [0, 1, 2].map(|k| n[i + k].unwrap());
             let uv = [10, 12, 14, 16].map(|i| Some([n[i]?, n[i + 1]?]));
-            mesh.vertices.push(Vertex { position: three(0), normal: three(3), tangent: [6, 7, 8, 9].map(|i| n[i].unwrap()), uv, colours: [None; 2], bone: Some(w[1].to_string()) });
+            mesh.vertices.push(Vertex { position: three(0), normal: three(3), tangent: [6, 7, 8, 9].map(|i| n[i].unwrap()), uv, colours: [None; 2], like: None, bone: Some(w[1].to_string()) });
         }
         let out = write(&d, virt, Place { level: place[0], model: place[1], geometry: place[2] }, &mesh, false).unwrap();
         std::fs::write(a[4], &out).unwrap();
