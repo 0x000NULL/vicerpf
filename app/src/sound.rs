@@ -462,7 +462,8 @@ impl SoundView {
                 let i = s["i"].as_u64().unwrap_or(0) as usize;
                 let codec = s["codec"].as_u64().unwrap_or(0);
                 let decoded = codec == 0 || codec == 11;
-                ui.horizontal(|ui| {
+                // (wrapped: in some languages the buttons are wider than a small window)
+                ui.horizontal_wrapped(|ui| {
                     match line(ui, &pack.path, s, staged, t) {
                         Some(Ask::Save(url, name)) => job = rfd::FileDialog::new().set_file_name(&name).save_file().map(|to| Job::Save(url, to)),
                         Some(Ask::Replace(as_)) => job = pick(&as_).map(|f| Job::Replace(as_, f)),
@@ -585,6 +586,26 @@ mod tests {
         assert_eq!(names(2, 9), (is("007_0badcafe.wav"), None));
         assert_eq!(names(5, 9), (is("007_0badcafe.xma"), None));
         assert_eq!(names(3, 9), (None, None));
+    }
+
+    /// In a narrow window the buttons of a sound go on under it: none of them is out of the window.
+    #[test]
+    fn the_buttons_of_a_sound_stay_in_a_narrow_window() {
+        let info = r#"{"kind":"audio","streams":[{"i":0,"hash":"0000000a","samples":48000,"codec":11,"rate":48000,"packets":50,"n":1}]}"#;
+        let (b, _) = crate::browse::tests::server(&[]);
+        let mut v = SoundView { started: true, pack: Some(Pack { path: "/p.awc".into(), info: serde_json::from_str(info).unwrap(), pcm: HashMap::new(), pics: HashMap::new(), on: HashMap::new() }), ..Default::default() };
+        let (ctx, t) = (egui::Context::default(), Texts::default());
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 600.0));
+        let mut shown = Vec::new();
+        for _ in 0..3 {
+            let mut o = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| v.ui(ui, &b, &t, &mut vec![]));
+            o.textures_delta.clear();
+            shown = o.shapes.iter().filter_map(|c| if let egui::Shape::Text(x) = &c.shape { Some((x.galley.text().to_string(), x.visual_bounding_rect())) } else { None }).collect();
+        }
+        for label in ["Ogg Opus", "Replace…", "Play", "Waveform"] {
+            let r = shown.iter().find(|(l, _)| l == label).unwrap_or_else(|| panic!("no {label}: {shown:?}")).1;
+            assert!(screen.contains_rect(r), "{label} is at {r:?}");
+        }
     }
 
     /// The Sound tab saves the game's own file of a sound (/api/audio, not the decoded /api/pcm) and stages a replacement.

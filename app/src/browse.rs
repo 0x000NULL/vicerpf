@@ -85,6 +85,14 @@ struct Table {
     mine: bool,
 }
 
+impl Table {
+    /// The table as Stage edits sends it.
+    fn json(&self) -> Vec<u8> {
+        let all: serde_json::Map<String, Value> = self.rows.iter().map(|(k, v, _)| (k.clone(), v.as_str().into())).collect();
+        serde_json::to_vec_pretty(&all).unwrap_or_default()
+    }
+}
+
 /// PSIN, PSO or RBF0 data as XML being edited: the game's own, the text shown, and whether that is the staged edit.
 struct Xml {
     game: String,
@@ -117,6 +125,8 @@ struct Entry {
     hex: Option<Result<String, String>>,
     refs: Option<Result<Vec<String>, String>>,
     plugin: Option<Result<Out<egui::TextureHandle>, String>>,
+    /// its staged file was replaced or removed after its text was typed
+    changed: bool,
 }
 
 /// A file that is dragged over the window or was just dropped on it, and where the pointer is, when that is known.
@@ -184,8 +194,8 @@ fn texture_as(file: &str, f: &Path) -> String {
 /// What a worker thread sends back.
 enum Got {
     Entry { info: Result<Value, String>, staged: Result<Vec<String>, String>, text: Option<Result<String, String>>, mine: Option<Result<String, String>> },
-    /// the staged list after a stage, what was staged (`<entry><as>`), and the entry when a file replaced it
-    Staged(Result<Vec<String>, String>, String, Option<String>),
+    /// the staged list after a stage and the bytes that were sent, what was staged (`<entry><as>`), and the entry when a file replaced it
+    Staged(Result<(Vec<String>, Vec<u8>), String>, String, Option<String>),
     Saved(Result<String, String>),
     Tex(usize, f32, Result<egui::ColorImage, String>),
     Hex(Result<String, String>),
@@ -459,7 +469,7 @@ impl BrowseView {
 
     /// The staged file `f` was removed (under Changes) and `list` is left: the open entry is read again, but text that was
     /// typed and not staged is kept.
-    pub fn removed(&mut self, b: &Backend, t: &Texts, f: &str, list: &[String]) {
+    pub fn removed(&mut self, b: &Backend, f: &str, list: &[String]) {
         self.staged = list.to_vec();
         // whether it was a file of `e`
         let of = |e: &mut Entry| {
@@ -472,26 +482,21 @@ impl BrowseView {
             true
         };
         for e in self.kept.values_mut() {
-            of(e);
+            e.changed |= of(e);
         }
         if self.entry.as_mut().is_some_and(of) {
-            self.read_again(b, t);
+            self.read_again(b);
         }
     }
 
-    /// The staged files of the open entry changed: it is read again. Text that was typed and not staged stays, and the note says so.
-    fn read_again(&mut self, b: &Backend, t: &Texts) {
-        let note = self.note.take();
-        let typed = self.typed();
-        let Some(e) = &self.entry else { return };
-        if typed {
-            let why = t.t("The staged file changed. Your typed text is still here, but staging it puts back the version it was made from. Choose the entry again to start from the new one.");
-            self.note = Some(Ok(match note {
-                Some(Ok(n)) => format!("{n}. {why}"),
-                _ => why.to_string(),
-            }));
+    /// The staged files of the open entry changed: it is read again. Text that was typed and not staged stays, and a line says so.
+    fn read_again(&mut self, b: &Backend) {
+        let Some(e) = &mut self.entry else { return };
+        if e.typed() {
+            e.changed = true;
             return;
         }
+        let note = self.note.take();
         let (path, pane, only) = (e.path.clone(), e.pane, e.only.clone());
         self.select(b, path);
         self.note = note;
@@ -516,8 +521,11 @@ impl BrowseView {
         *self = BrowseView { search, ..Default::default() };
     }
 
-    /// Shows the entry another tab or a search hit asks for. Text that is typed into it and not staged stays.
+    /// Shows the entry or folder another tab or a search hit asks for. Text that is typed into the entry and not staged stays.
     pub fn open(&mut self, b: &Backend, to: Goto) {
+        if to.dir {
+            return self.show_folder(&to.path);
+        }
         if self.entry.as_ref().is_none_or(|e| e.path != to.path || !e.typed()) {
             self.select(b, to.path);
         }
@@ -536,6 +544,10 @@ impl BrowseView {
         // the tree opens down to it (an entry another tab asked for)
         for (i, _) in path.match_indices('/').skip(1) {
             self.open.insert(path[..i].to_string());
+        }
+        // chosen again, it is read again, but not over typed text, unless that was made from an older staged file
+        if self.entry.as_ref().is_some_and(|e| e.path == path && e.typed() && !e.changed) {
+            return;
         }
         self.gen += 1;
         self.note = None;
@@ -573,18 +585,21 @@ impl BrowseView {
     fn got(&mut self, ctx: &egui::Context, t: &Texts, gen: u64, got: Got) {
         let e = self.entry.as_mut();
         match got {
-            Got::Staged(Ok(list), what, again) => {
+            Got::Staged(Ok((list, sent)), what, again) => {
                 self.note = Some(Ok(format!("{} {what}", t.t("Staged:"))));
                 // (it may be one that is kept by now, as another entry was chosen meanwhile)
                 let e = e.filter(|e| of(e, &what)).or_else(|| self.kept.values_mut().find(|e| of(e, &what)));
                 if let Some((e, rest)) = e.and_then(|e| what.strip_prefix(e.path.trim_start_matches('/')).map(str::to_string).map(|r| (e, r))) {
                     // a replaced texture is drawn again from the staged file
                     e.images.clear();
-                    // the editor's own Stage edits; a file that replaced the entry leaves typed text unstaged
-                    if again.is_none() && list.contains(&what) {
+                    // the editor's own Stage edits: what was typed while it was on its way is not staged. A file that replaced the
+                    // entry leaves typed text unstaged
+                    if again.is_some() {
+                        e.changed |= e.typed();
+                    } else if list.contains(&what) {
                         match (rest.as_str(), &mut e.xml, &mut e.table) {
-                            (".xml", Some(x), _) => (x.dirty, x.mine) = (false, true),
-                            (".json", _, Some(tb)) => (tb.dirty, tb.mine) = (false, true),
+                            (".xml", Some(x), _) => (x.dirty, x.mine, e.changed) = (x.text.as_bytes() != sent, true, false),
+                            (".json", _, Some(tb)) => (tb.dirty, tb.mine, e.changed) = (tb.json() != sent, true, false),
                             _ => {}
                         }
                     }
@@ -690,7 +705,7 @@ impl BrowseView {
         let p = e.path.clone();
         let what = format!("{}{as_}", p.trim_start_matches('/'));
         let again = reload.then(|| p.clone());
-        self.go(b, move |api| Got::Staged(read().map_err(|e| e.to_string()).and_then(|d| api.post(&format!("/api/stage?p={}&as={}", enc(&p), enc(&as_)), &d)).map(|v| strings(&v)), what, again));
+        self.go(b, move |api| Got::Staged(read().map_err(|e| e.to_string()).and_then(|d| api.post(&format!("/api/stage?p={}&as={}", enc(&p), enc(&as_)), &d).map(|v| (strings(&v), d))), what, again));
     }
 
     fn tree(&mut self, ui: &mut egui::Ui, b: &Backend, t: &Texts, path: &str) {
@@ -718,11 +733,13 @@ impl BrowseView {
                 }
             } else {
                 let typed = self.typed_in(&p);
-                let mut r = ui.selectable_label(self.entry.as_ref().is_some_and(|e| e.path == p), format!("{}{}  {}", it.name, if typed { " *" } else { "" }, size(it.size)));
+                let chosen = self.entry.as_ref().is_some_and(|e| e.path == p);
+                let mut r = ui.selectable_label(chosen, format!("{}{}  {}", it.name, if typed { " *" } else { "" }, size(it.size)));
                 if typed {
                     r = r.on_hover_text(t.t("Your typed text is not staged yet."));
                 }
-                if r.clicked() {
+                // (the second click of a double click does not choose it again)
+                if r.clicked() && !(chosen && (r.double_clicked() || r.triple_clicked())) {
                     self.select(b, p);
                 }
             }
@@ -737,7 +754,7 @@ impl BrowseView {
             let again = matches!((&got, &self.entry), (Got::Staged(Ok(_), _, Some(p)), Some(e)) if e.path == *p);
             self.got(ctx, t, gen, got);
             if again {
-                self.read_again(b, t);
+                self.read_again(b);
             }
         }
     }
@@ -759,9 +776,7 @@ impl BrowseView {
             }
         });
         match click {
-            // a folder is opened in the tree, which an empty box shows
-            Some(Click::Open { to, dir: true }) => self.show_folder(&to.path),
-            Some(Click::Open { to, .. }) => self.open(b, to),
+            Some(Click::Open(to)) => self.open(b, to),
             Some(Click::BuildIndex) => build = true,
             None => {}
         }
@@ -780,7 +795,7 @@ impl BrowseView {
         build
     }
 
-    /// Shows the folder `path` open in the tree: nothing is searched any more.
+    /// Shows the folder `path` open in the tree, which an empty box shows.
     fn show_folder(&mut self, path: &str) {
         self.search = Search::default();
         for (i, _) in path.match_indices('/').skip(1).chain([(path.len(), "")]) {
@@ -857,6 +872,9 @@ impl BrowseView {
             Some(Ok(n)) => drop(ui.label(n)),
             Some(Err(n)) => drop(ui.colored_label(egui::Color32::LIGHT_RED, n)),
             None => {}
+        }
+        if e.changed && e.typed() {
+            ui.colored_label(WARN, t.t("The staged file changed. Your typed text is still here, but staging it puts back the version it was made from. Choose the entry again to start from the new one."));
         }
         ui.collapsing(t.t("Details"), |ui| egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| ui.monospace(serde_json::to_string_pretty(info).unwrap_or_default())));
         ui.separator();
@@ -1024,8 +1042,7 @@ fn table_pane(ui: &mut egui::Ui, tb: &mut Table, t: &Texts, acts: &mut Vec<Act>)
             tb.adding = Some(Default::default());
         }
         if ui.add_enabled(tb.dirty, egui::Button::new(t.t("Stage edits"))).clicked() {
-            let all: serde_json::Map<String, Value> = tb.rows.iter().map(|(k, v, _)| (k.clone(), v.as_str().into())).collect();
-            acts.push(Act::Stage(".json".into(), serde_json::to_vec_pretty(&all).unwrap_or_default()));
+            acts.push(Act::Stage(".json".into(), tb.json()));
         }
         if tb.mine {
             ui.colored_label(WARN, t.t("Showing your staged edit."));
@@ -1204,7 +1221,6 @@ pub(crate) mod tests {
             ("/api/info?p=/a.ymt", 200, XML), ("/api/staged", 200, r#"["a.ymt.xml"]"#), ("/api/text?p=/a.ymt", 200, "<old/>"), ("/api/staged-file?f=a.ymt.xml", 200, "<mine/>"),
             ("/api/stage?p=/a.ymt&as=.xml", 200, r#"["a.ymt.xml"]"#),
         ]);
-        let t = Texts::default();
         let mut v = BrowseView::default();
         let xml = |v: &BrowseView| v.entry.as_ref().unwrap().xml.as_ref().map(|x| (x.text.clone(), x.mine, x.dirty)).unwrap();
         v.select(&b, "/a.ymt".into());
@@ -1225,24 +1241,23 @@ pub(crate) mod tests {
         v.stage(&b, ".xml".into(), true, || Ok(b"<dropped/>".to_vec()));
         settle(&mut v, &b);
         assert_eq!(xml(&v), ("<typed/>".into(), true, true));
-        assert!(matches!(&v.note, Some(Ok(n)) if n.starts_with("Staged: a.ymt.xml. ") && n.contains("still here") && n.contains("puts back")), "{:?}", v.note);
+        assert_eq!((v.note.clone(), v.entry.as_ref().unwrap().changed), (Some(Ok("Staged: a.ymt.xml".into())), true));
         // the editor's own Stage edits
         v.stage(&b, ".xml".into(), false, || Ok(b"<typed/>".to_vec()));
         settle(&mut v, &b);
-        assert_eq!(xml(&v), ("<typed/>".into(), true, false));
+        assert_eq!((xml(&v), v.entry.as_ref().unwrap().changed), (("<typed/>".into(), true, false), false));
 
         // removed under Changes: an entry beside it does not matter, typed text stays, and without any the game's text is back
         all.lock().unwrap().insert("/api/staged".into(), (200, "[]".into()));
-        v.removed(&b, &t, "a.ymt2.xml", &[]);
+        v.removed(&b, "a.ymt2.xml", &[]);
         settle(&mut v, &b);
         assert_eq!(xml(&v), ("<typed/>".into(), true, false));
         type_it(&mut v);
-        v.removed(&b, &t, "a.ymt.xml", &[]);
+        v.removed(&b, "a.ymt.xml", &[]);
         settle(&mut v, &b);
-        assert_eq!(xml(&v), ("<typed/>".into(), false, true));
-        assert!(matches!(&v.note, Some(Ok(n)) if n.contains("still here")), "{:?}", v.note);
+        assert_eq!((xml(&v), v.entry.as_ref().unwrap().changed), (("<typed/>".into(), false, true), true));
         v.entry.as_mut().unwrap().xml.as_mut().unwrap().dirty = false;
-        v.removed(&b, &t, "a.ymt.xml", &[]);
+        v.removed(&b, "a.ymt.xml", &[]);
         settle(&mut v, &b);
         assert_eq!(xml(&v), ("<old/>".into(), false, false));
     }
@@ -1418,6 +1433,11 @@ pub(crate) mod tests {
         w.shows("a.ymt  1.0 KB");
         assert!(["/data.rpf", "/data.rpf/sub"].iter().all(|p| w.v.open.contains(*p)), "{:?}", w.v.open);
         assert!(w.v.search.is_empty());
+        // and so does one that was found under Tools
+        w.v.open.clear();
+        w.v.open(&w.b, Goto { path: "/data.rpf/sub".into(), dir: true, ..Default::default() });
+        w.shows("x.ymt  1.0 KB");
+        assert_eq!(w.v.entry.as_ref().unwrap().path, "/data.rpf/sub/x.ymt");
     }
 
     /// Without an index the text search says why and offers to build it, and it finds by itself once there is one.
@@ -1473,7 +1493,7 @@ pub(crate) mod tests {
         w.shows("replaced");
         w.shows("2 of 3 textures");
         // read again, as after a removal under Changes
-        w.v.removed(&w.b, &Texts::default(), "s.ttpf/Door_lod.png", &[]);
+        w.v.removed(&w.b, "s.ttpf/Door_lod.png", &[]);
         w.until("replaced", true);
         w.shows("2 of 3 textures");
     }
@@ -1497,9 +1517,9 @@ pub(crate) mod tests {
         e.asked.push(Pane::Hex);
         e.pane = Pane::Hex;
         // a hit of the same entry, and then another one
-        w.v.open(&w.b, Goto { path: "/a.ymt".into(), only: String::new() });
+        w.v.open(&w.b, "/a.ymt".to_string().into());
         assert_eq!(xml(&w), ("<typed/>".into(), false, true));
-        w.v.open(&w.b, Goto { path: "/b.ymt".into(), only: String::new() });
+        w.v.open(&w.b, "/b.ymt".to_string().into());
         w.shows("<b/>");
         assert!(w.v.typed(), "a new name list or closing would lose it");
         w.click("a.ymt *  1.0 KB");
@@ -1521,6 +1541,125 @@ pub(crate) mod tests {
         w.click("a.ymt  1.0 KB");
         w.shows("a.ymt  1.0 KB");
         assert!(w.v.kept.is_empty());
+    }
+
+    /// A page with /a.ymt open and `<typed/>` typed into it.
+    fn typed_page() -> (Page, Replies) {
+        let (b, all) = server(&[TREE, ("/api/staged", 200, r#"["a.ymt.xml"]"#), ("/api/info?p=/a.ymt", 200, XML), ("/api/text?p=/a.ymt", 200, "<a/>"), ("/api/staged-file?f=a.ymt.xml", 200, "<mine/>"),
+            ("/api/info?p=/b.ymt", 200, XML), ("/api/text?p=/b.ymt", 200, "<b/>"), ("/api/stage?p=/a.ymt&as=.xml", 200, r#"["a.ymt.xml"]"#), ("/api/stage?p=/b.ymt&as=.xml", 200, r#"["a.ymt.xml","b.ymt.xml"]"#)]);
+        let mut w = Page::new(b);
+        w.click("a.ymt  1.0 KB");
+        w.shows("<mine/>");
+        let x = w.v.entry.as_mut().unwrap().xml.as_mut().unwrap();
+        (x.text, x.dirty) = ("<typed/>".into(), true);
+        (w, all)
+    }
+
+    fn has(now: &[String], part: &str) -> bool {
+        now.iter().any(|t| t.contains(part))
+    }
+
+    /// Lets the time of a double click go by.
+    fn wait(w: &mut Page) {
+        (0..30).for_each(|_| drop(w.frame(vec![])));
+    }
+
+    /// Choosing the open entry again in the tree, by one click or a double click, threw away what was typed into it.
+    #[test]
+    fn typed_text_stays_when_its_entry_is_chosen_again() {
+        let (mut w, _) = typed_page();
+        for _ in 0..2 {
+            wait(&mut w);
+            w.click("a.ymt *  1.0 KB");
+        }
+        w.click("a.ymt *  1.0 KB");
+        settle(&mut w.v, &w.b);
+        assert!(has(&w.shows("<typed/>"), "a.ymt *"));
+    }
+
+    /// The staged file of an entry that is not open any more is replaced or removed: its typed text stays, and a line says so when
+    /// it is chosen again. Chosen once more, the entry is read again, but not by the second click of a double click.
+    #[test]
+    fn typed_text_that_is_kept_says_that_its_staged_file_changed() {
+        for replaced in [false, true] {
+            let (mut w, all) = typed_page();
+            assert!(!has(&w.shows("<typed/>"), "The staged file changed."));
+            all.lock().unwrap().insert("/api/staged-file?f=a.ymt.xml".into(), (200, "<new/>".into()));
+            if replaced {
+                w.v.stage(&w.b, ".xml".into(), true, || {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    Ok(b"<new/>".to_vec())
+                });
+            }
+            w.click("b.ymt  1.0 KB");
+            w.shows("<b/>");
+            if replaced {
+                settle(&mut w.v, &w.b);
+            } else {
+                w.v.removed(&w.b, "a.ymt.xml", &["a.ymt.xml".into()]);
+            }
+            assert!(!has(&w.shows("<b/>"), "The staged file changed."));
+            wait(&mut w);
+            w.click("a.ymt *  1.0 KB");
+            w.click("a.ymt *  1.0 KB");
+            settle(&mut w.v, &w.b);
+            assert!(has(&w.shows("<typed/>"), "The staged file changed."), "{replaced}");
+            // a search hit or another tab that shows the entry does not throw the text away
+            w.v.open(&w.b, "/a.ymt".to_string().into());
+            assert!(w.v.typed());
+            wait(&mut w);
+            w.click("a.ymt *  1.0 KB");
+            assert!(!has(&w.shows("<new/>"), "The staged file changed."));
+            assert!(!w.v.typed());
+        }
+    }
+
+    /// Typed text in one entry does not keep another one from being read again when its file is replaced.
+    #[test]
+    fn typed_text_elsewhere_does_not_stop_an_entry_from_being_read_again() {
+        let (mut w, all) = typed_page();
+        w.click("b.ymt  1.0 KB");
+        w.shows("<b/>");
+        all.lock().unwrap().extend([("/api/staged".to_string(), (200, r#"["a.ymt.xml","b.ymt.xml"]"#.to_string())), ("/api/staged-file?f=b.ymt.xml".to_string(), (200, "<dropped/>".to_string()))]);
+        w.v.stage(&w.b, ".xml".into(), true, || Ok(b"<dropped/>".to_vec()));
+        assert!(!has(&w.shows("<dropped/>"), "The staged file changed."));
+        assert!(w.v.kept.contains_key("/a.ymt"));
+    }
+
+    /// What is typed while Stage edits is on its way is not staged yet.
+    #[test]
+    fn text_typed_during_stage_edits_is_still_to_be_staged() {
+        let (mut w, _) = typed_page();
+        let slow = |d: &[u8]| {
+            let d = d.to_vec();
+            move || {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                Ok(d)
+            }
+        };
+        w.v.stage(&w.b, ".xml".into(), false, slow(b"<typed/>"));
+        w.v.entry.as_mut().unwrap().xml.as_mut().unwrap().text = "<typed more/>".into();
+        settle(&mut w.v, &w.b);
+        assert!(w.v.typed());
+        w.v.stage(&w.b, ".xml".into(), false, slow(b"<typed more/>"));
+        settle(&mut w.v, &w.b);
+        assert!(!w.v.typed());
+        // a text table, as Stage edits sends it
+        let (b, _) = server(&[("/api/info?p=/t", 200, TABLE), ("/api/staged", 200, "[]"), ("/api/text?p=/t", 200, r#"{"A":"one"}"#), ("/api/stage?p=/t&as=.json", 200, r#"["t.json"]"#)]);
+        let mut v = BrowseView::default();
+        v.select(&b, "/t".into());
+        settle(&mut v, &b);
+        let tb = v.entry.as_mut().unwrap().table.as_mut().unwrap();
+        (tb.rows[0].1, tb.dirty) = ("two".into(), true);
+        let sent = tb.json();
+        tb.rows[0].1 = "three".into();
+        v.stage(&b, ".json".into(), false, slow(&sent));
+        settle(&mut v, &b);
+        assert!(v.typed());
+        let sent = v.entry.as_ref().unwrap().table.as_ref().unwrap().json();
+        v.stage(&b, ".json".into(), false, slow(&sent));
+        settle(&mut v, &b);
+        assert!(!v.typed());
     }
 
     /// Drops the file `f` where `label` is shown (nowhere: the pointer is not known), and what the note says then.

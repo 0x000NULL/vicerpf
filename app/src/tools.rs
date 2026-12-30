@@ -153,7 +153,7 @@ impl ToolsView {
         }
 
         match self.search.hits(ui, t, ui.available_height() * 0.4) {
-            Some(Click::Open { to, .. }) => *goto = Some(to),
+            Some(Click::Open(to)) => *goto = Some(to),
             Some(Click::BuildIndex) => self.build_index(b),
             None => {}
         }

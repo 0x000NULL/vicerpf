@@ -13,16 +13,17 @@ const WAIT: [Duration; 2] = [Duration::from_millis(100), Duration::from_millis(2
 /// With no index the same search is asked again this often, so the hits come once the index is built.
 const AGAIN: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 3000 });
 
-/// An entry to show in Browse, and what its textures are filtered by (empty: all of them).
+/// An entry or a folder to show in Browse, and what the entry's textures are filtered by (empty: all of them).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Goto {
     pub path: String,
     pub only: String,
+    pub dir: bool,
 }
 
 impl From<String> for Goto {
     fn from(path: String) -> Goto {
-        Goto { path, only: String::new() }
+        Goto { path, ..Default::default() }
     }
 }
 
@@ -70,7 +71,7 @@ fn ask(api: &Api, q: &str, text: bool) -> Found {
 #[derive(Debug, PartialEq)]
 pub enum Click {
     /// a folder or an entry
-    Open { to: Goto, dir: bool },
+    Open(Goto),
     BuildIndex,
 }
 
@@ -209,7 +210,7 @@ impl Search {
                             ui.label(egui::RichText::new(format!("{} {}", t.t("texture"), hit.texture)).weak().monospace());
                         }
                         if r.clicked() {
-                            click = Some(Click::Open { to: Goto { path: hit.path.clone(), only: hit.texture.clone() }, dir: hit.dir });
+                            click = Some(Click::Open(Goto { path: hit.path.clone(), only: hit.texture.clone(), dir: hit.dir }));
                         }
                     }
                 });
