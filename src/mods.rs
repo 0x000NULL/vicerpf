@@ -4010,6 +4010,10 @@ pub(crate) mod tests {
             uninstall(&ctx, &g, &root, "two").unwrap();
             step("list");
             super::list(true, &root, None, &[]).unwrap();
+            step("own file");
+            std::fs::create_dir_all(root.join("rpf")).unwrap();
+            std::fs::write(root.join("rpf/b.rpf.own"), "own").unwrap();
+            give_back(&g, &root, &[("b.rpf".into(), "b.rpf.own".into(), true)]).unwrap();
             step("zip");
             super::zip(&one, Some(&d.join("one.zip"))).unwrap();
             step("loader");
@@ -4045,6 +4049,7 @@ pub(crate) mod tests {
             ("uninstall", json!({ "done": "uninstalled", "name": "one", "text": "uninstalled one" })),
             ("uninstall an off one", json!({ "done": "uninstalled", "name": "two", "text": "uninstalled two" })),
             ("list", json!({ "loader": false, "loader_version": null, "loader_offered": LOADERS[LOADERS.len() - 1].0 })),
+            ("own file", json!({ "own_file": "b.rpf", "text": "your own b.rpf is back in place" })),
             ("zip", json!({ "done": "zipped", "name": "one", "version": null, "written": d.join("one.zip"), "files": 1, "text": format!("one: 1 files -> {}", d.join("one.zip").display()) })),
         ];
         assert_eq!(&last[..want.len()], want.iter().map(|(n, v)| (*n, v)).collect::<Vec<_>>());
@@ -4106,6 +4111,14 @@ pub(crate) mod tests {
         is(super::order(&ctx, &g, &root, "needs", 1).map(drop), "order", "needs stays where it was: ");
         is(put("foe", json!({ "conflicts": ["base"] })), "conflict", "only one of them can be installed");
         is(put("old", json!({ "build": "1.0.0.0" })), "wrong_build", "1.0.0.0");
+        is(put("out", json!({ "files": ["../x.txt"] })), "bad_mod", "there is a mistake in the mod itself");
+        // another loader's package that names a file outside of it
+        let out = r#"{"schema":"openrage-mod/1","id":"outside","archive_patches":[{"archive":"a.rpf","row":["x"],"body":"../../x"}]}"#;
+        std::fs::create_dir(d.join("outside")).unwrap();
+        std::fs::write(d.join("outside/mod.json"), out).unwrap();
+        is(install_from(&ctx, &g, &root, &d.join("outside"), false).map(drop), "bad_mod", "do not use this mod");
+        install(&ctx, &g, &root, &a_mod(&d, "model", &[("stream/x.zft", &a_stream(1, 16))]), false).unwrap();
+        is(install(&ctx, &g, &root, &a_mod(&d, "model2", &[("stream/X.zft", &a_stream(2, 32))]), false).map(drop), "conflict", "model already has the streamed file x.zft");
         for r in [uninstall(&ctx, &g, &root, "none").map(drop), super::order(&ctx, &g, &root, "none", 1).map(drop), off::turn_off(&ctx, &g, &root, "none", None).map(drop), off::turn_on(&ctx, &g, &root, "none").map(drop)] {
             is(r, "not_installed", "none is not installed");
         }
@@ -8545,8 +8558,17 @@ pub(crate) mod tests {
         }
         change_set(&ctx, &g, 2);
         put(&a_car_mod(&dir, "vrone"));
+        // another mod with the same car
+        let same = a_car_mod(&dir.join("same"), "vrone");
+        let mut m = manifest_json(&same).unwrap();
+        m["name"] = json!("other");
+        write_json(&same.join(MANIFEST), &m).unwrap();
+        let e = install(&ctx, &g, &root, &same, false).map(drop).unwrap_err();
+        assert_eq!((crate::said::code(&e), e.to_string().contains("vrone already adds a car named vrone")), ("conflict", true), "{e:#}");
         change_set(&ctx, &g, 1);
+        SAID.take();
         at_every_stop(&ctx, &root, &dir, "to the small way", || put(&a_car_mod(&dir, "vrtwo")));
+        assert!(!SAID.take().iter().any(|n| n.contains("takes longer and more room")));
         assert_eq!(cars_seen(&ctx, &root, "small"), (vec!["vrone".to_string(), "vrtwo".into()], true));
         assert!(!root.join("rpf/packs.rpf").exists());
         // a mod with a change set of its own that does not name the lists
@@ -9034,6 +9056,11 @@ pub(crate) mod tests {
             assert_eq!(archives_there(&root), TWO, "{path}");
             assert_eq!(level_file(&ctx, &g, &root, PROPS, "hello.txt"), ("props".into(), true));
         }
+        // the first is known at the start, the second makes the install start over: it's still said once
+        let both = a_mod(&dir, "both", &[("levels.rpf/levels/readme.txt", b"new"), (&format!("levels.rpf/{UNNAMED}/hello.txt"), b"new")]);
+        SAID.take();
+        install(&ctx, &g, &dir.join("both"), &both, false).unwrap();
+        assert_eq!(SAID.take().iter().filter(|s| s.contains("a copy of the game's whole levels.rpf")).count(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -9052,6 +9079,10 @@ pub(crate) mod tests {
         modpack::tests::WRITTEN.set(Some(Box::new(move || *f.borrow_mut() = Some(SAID.with_borrow(|s| s.iter().any(|s| s.contains("a copy of the game's whole levels.rpf")))))));
         install(&ctx, &g, &dir.join("mods"), &src, false).unwrap();
         assert_eq!(*first.borrow(), Some(true));
+        // they are put in place by name all the same
+        let new = src.join("audio.rpf/hello.txt");
+        let files = ["common.rpf/more.txt", "audio.rpf/hello.txt"].map(|f| (f.to_string(), new.clone())).to_vec();
+        assert_eq!(modpack::pack_files(&ctx, &g, files, &dir.join("packed")).unwrap(), ["audio.rpf", "common.rpf"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

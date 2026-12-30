@@ -82,7 +82,7 @@ pub fn code(e: &anyhow::Error) -> &'static str {
     if e.is::<crate::mods::WrongBuild>() {
         return "wrong_build";
     }
-    match e.downcast_ref::<Coded>().or_else(|| e.chain().find_map(|c| c.downcast_ref())) {
+    match e.downcast_ref::<Coded>() {
         Some(c) => c.code,
         None if e.is::<crate::mods::NotBuilt>() => "not_built",
         None => "failed",
