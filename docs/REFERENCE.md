@@ -2014,7 +2014,9 @@ vicerpf gta5 addon-map "C:\Mods\my place" --game "C:\Games\GTA6" --name my_place
 - GTA V blends up to four pictures on its ground. A prop has one, so each triangle gets the one it has most of, and you
   see hard edges between them. `gta5 model` does the same.
 - Models that are GTA V's own are left out. Many maps are built from those, so a mod can lose most of itself. Models in a
-  `.ydd` or a `.yft` are not converted yet.
+  `.ydd` or a `.yft` are not converted yet. The command names those files and says how often the maps place each, up to
+  40 of them. `--json` has them all under `not_converted`. A model that only a `.ytyp` has is there as its number, `0x`
+  and 8 digits.
 - To have those too, export them from your own GTA V with a tool such as OpenIV, and give the folder with `--gta5`. It
   reads plain `.ydr`, `.ytyp`, `.ytd` and `.ybn` files and GTA V's gtxd files, in folders inside it too, and never GTA
   V's own archives. The `.ytyp` files say which pictures and collision a model has, and the gtxd files say where the rest

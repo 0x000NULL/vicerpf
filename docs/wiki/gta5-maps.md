@@ -42,7 +42,7 @@ These don't work this way:
 
 - A mod with only an `.xml` file. vicerpf doesn't read those.
 - A mod with only `.ydr` and `.ytyp` files. That is a prop, and nothing says where it stands. [Props from GTA V](gta5-props.md) has another way.
-- Models in `.ydd` or `.yft` files. The rest of the map still converts.
+- Models in `.ydd` or `.yft` files. The rest of the map still converts, and the command names the ones it left out.
 
 Look at the mod's license first. Many authors don't allow you to share a converted copy.
 
