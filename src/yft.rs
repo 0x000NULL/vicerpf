@@ -229,7 +229,7 @@ pub(crate) fn skeleton(r: &R, drawable: usize) -> Result<Skeleton> {
             t[0], t[1], t[2], 1.0,
         ]);
         out.tags.push(r.u16(b + 0x44)?);
-        out.bones.push(Bone { hash: joaat(&name), name, parent: usize::try_from(parent).ok(), translation: t, rotation: q, scale: s, inverse_bind: IDENTITY });
+        out.bones.push(Bone { hash: joaat(&name), name, parent: usize::try_from(parent).ok(), on: 0, translation: t, rotation: q, scale: s, inverse_bind: IDENTITY });
     }
     for i in 0..n {
         let (mut m, mut at, mut steps) = (own[i], out.bones[i].parent, 0);
@@ -866,7 +866,7 @@ fn write_up_to(car: &mut Car, name: &str, most: usize) -> Result<(Vec<u8>, Textu
     // None when they are full
     let mut room = Some(most);
     let ds: Vec<Drawable> = car.parts.iter_mut().map(|p| std::mem::replace(&mut p.drawable, part(Vec::new(), String::new()))).collect();
-    let glb = model::glb(name, &ds, &mut |h| {
+    let glb = model::glb_gta5(name, &ds, &mut |h| {
         let t = inside.get(h)?;
         let png = if room.is_some() { ytd::as_png(t) } else { Err(String::new()) };
         // one that has no PNG form takes no room

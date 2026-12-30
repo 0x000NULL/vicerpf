@@ -497,7 +497,7 @@ fn with_textures(m: &Model, name: &str, v: &[u8], p: &[u8]) -> Result<(Vec<u8>, 
     let mut out = Textures { left, ..Default::default() };
     let (mut written, mut failed) = (BTreeSet::new(), BTreeMap::new());
     let of: HashMap<u64, usize> = inside.iter().enumerate().map(|(i, t)| (joaat(&t.name) as u64, i)).collect();
-    let glb = model::glb(name, std::slice::from_ref(&m.drawable), &mut |h| {
+    let glb = model::glb_gta5(name, std::slice::from_ref(&m.drawable), &mut |h| {
         let i = *of.get(&h)?;
         match ytd::as_png(&inside[i]) {
             Ok(png) => {

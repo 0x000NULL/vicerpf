@@ -592,13 +592,13 @@ What it writes depends on what the entry holds:
   entry, every UV set it has (up to eight, `TEXCOORD_0` and on), and a material for each shader a primitive uses, with its diffuse texture and its
   normal map (BumpTex), taken from the texture stores beside the executable (`data/ttdb`) and embedded as PNG. Of
   the normal maps models name, 47,488 are BC1 and 1,937 BC7, which hold z in blue; the 1,818 BC5 ones hold x and
-  y only, and get z = sqrt(1 - x^2 - y^2) for glTF. Green is as the game stores it (not checked against glTF's
-  +Y). Specular maps are not written: their channels are not glTF's metallic and roughness. A texture the stores lack
+  y only, and get z = sqrt(1 - x^2 - y^2) for glTF. The game's green points down the picture and glTF's up, so it is
+  turned over. Specular maps are not written: their channels are not glTF's metallic and roughness. A texture the stores lack
   under the hash the model names is looked up in the game's duplicates tables
   (`ttdb/globalduplicates.ztdup` of textures.rpf and the packs), which give the hash it is stored
   under. A flags archive: 402 models
   in 5 s; a map archive: 1,514 in 200 s, no failures. Normals are written (the
-  game's own, smooth where it is smooth); no lower levels of detail yet.
+  game's own, smooth where it is smooth, and the window's 3D view lights a model by them and its normal maps); no lower levels of detail yet.
   Vehicle paint is not a texture: of the 115,309 materials of the 38,335 vehicle models, 94,641
   (82%) name no texture as their diffuse map, and the paint shaders hold no colour of their own
   (measured on five vehicles). The colour is in the vehicle's metadata, `<vehicle>/vehicleinfo.zmt`
@@ -668,15 +668,11 @@ What it writes depends on what the entry holds:
   body's vertices are 0.09 from their bones on the male skeleton, 0.52 on the child's). Five parts
   of a cutscene ped (body, jacket, two heads, eyes): 1.5 s, a file of 1.9 MB, an armature of 604
   bones, and turning the upper arm bone turns the sleeve and the arm in it. Bones a part holds
-  itself and the skeleton lacks are given in the frame of one of the skeleton's bones that the part
-  does not name. The face rig (43 bones in the eyes and in one kind of head) has two top bones; the
-  one the game's fragments hold, under their head bone, is hung on the head bone with its 17 bones,
-  the eyeballs among them: turning the head turns the eyes with it (434 of 434 eye vertices). The
-  others stay where the part puts them, at the top of the armature: the rig's other top bone with
-  its 26 bones (60 of the 302 vertices of one kind of head follow them), and the garment bones of
-  clothes. Such a part stands right but does not follow the body's bones when you pose them (the player's T-shirt,
-  trousers and boots follow garment bones only); `convert` prints how many bones a file has that
-  the skeleton lacks, the parts it took and the stand-ins it left out. A pattern `<archive>/<pattern>` (`/` or `\`) takes parts of another archive,
+  itself and the skeleton lacks (the face rig, the garment bones of clothes) are hung on the bone of
+  the skeleton that the part names for them, so turning the head turns the eyes with it (434 of 434
+  eye vertices) and a T-shirt and trousers, which follow garment bones only, go with the body.
+  `convert` prints how many bones a file has that name no bone of the skeleton, which stay where the
+  part puts them, the parts it took and the stand-ins it left out. A pattern `<archive>/<pattern>` (`/` or `\`) takes parts of another archive,
   and a pattern that matches no model is an error, so no part goes missing unsaid: a ped is spread
   over several (arms and hands, legs and feet, heads and garments each have archives of their own).
   Which parts make a ped is not listed in one place: the game's kits list, per slot, the parts a ped
@@ -1745,8 +1741,8 @@ textures and normal maps that are inside the `.ydr` come with it as PNGs. `--col
 the collision that is inside it. It does not write over a file. Only tested offline.
 
 - Static models only: a prop or a piece of a building. One that moves with bones stops with an error.
-- Only the most detailed level is read. Each geometry keeps its shader's diffuse texture and normal map, the first set of
-  texture coordinates and its normals. Vertex colours, tangents, the other sets and lights are left out, and listed when
+- Only the most detailed level is read. Each geometry keeps its shader's diffuse texture and normal map (its green as it is:
+  whether GTA V's points down like GTA VI's was not checked), the first set of texture coordinates and its normals. Vertex colours, tangents, the other sets and lights are left out, and listed when
   the model has them.
 - Every other texture inside is listed with why it was left out: a specular map, one in a format that isn't converted, or
   one of more pixels than 8192 x 8192. `vicerpf gta5 textures` takes the same `.ydr` and converts the specular maps too.
@@ -3011,8 +3007,7 @@ Both as of 2026-12-17.
   hex, its element type is not read; a comment token and an element with words other than 0 after its
   name are refused (none in the game's files).
 - A ped's parts are joined to
-  the ped's skeleton only with `--join` and `--skeleton`, which you name; of the bones a part holds
-  itself only the face rig is hung on the ped's bones (on the head), not garment bones. A joined
+  the ped's skeleton only with `--join` and `--skeleton`, which you name. A joined
   ped's colours are stand-ins: clothes come out in their texture set's base colour, not in the
   colours the game composes for them, and skin in one of the tones a kit lists, by file order where
   the part's normal map does not pick one, so head, hands and feet can differ. A head that no kit

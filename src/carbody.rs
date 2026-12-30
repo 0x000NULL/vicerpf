@@ -2370,7 +2370,7 @@ mod tests {
     use crate::farthin;
 
     fn bone(name: &str, parent: Option<usize>, translation: [f32; 3]) -> Bone {
-        Bone { name: name.to_string(), hash: 0, parent, translation, rotation: [0.0, 0.0, 0.0, 1.0], scale: [1.0; 3], inverse_bind: [0.0; 16] }
+        Bone { name: name.to_string(), hash: 0, parent, on: 0, translation, rotation: [0.0, 0.0, 0.0, 1.0], scale: [1.0; 3], inverse_bind: [0.0; 16] }
     }
 
     /// The bones of a car whose axles are at `front` and `rear`, `wide` apart from the middle.

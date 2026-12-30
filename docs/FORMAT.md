@@ -3098,6 +3098,10 @@ dictionary's or a fragment's drawables without their own roots.
   (0xC8E8C282 `DiffuseTex`, 0x1E77BF4C `BumpTex`, 0xC6F46E79 `SpecularTex`). A texture object's +0x30
   points to its name record, whose +8 is the hash the texture stores are keyed by; 0x5D7A3A87CC19967D
   stands for no texture.
+- A normal map's red points to its right and its green down the picture (+v), the other way up from glTF's. The clothes' pixel shader
+  `PS_DeferredPedTexturedNC` makes n = normalize(T (2 red - 1) + B (2 green - 1) + N sqrt(max(0.0001, 1 - x^2 - y^2))), B the way v grows. The
+  pictures say the same: read as slopes, those of a surface have no curl, and in the 24 of 27 normal maps of a man, a dog, a
+  deer, an alligator, a chair, a barrel, a bench grinder and a helmet where that tells the two ways apart, green is down. vicerpf turns it over for glTF.
 - A shader's render group is the low 7 bits of its byte +0x39: 0 solid, 1 see-through, 2 decal, 3 cut-out. The byte
   +0x3C is 1 << group and +0x3D is 0xFF. It is so in all 3,470 shaders of 2,118 prop files from 16 archives (2,790
   solid, 73 see-through, 264 decal, 341 cut-out, and 2 of a group 6 whose use is not known). The names come from what
@@ -3369,7 +3373,8 @@ dictionary's or a fragment's drawables without their own roots.
   their meshes within 5%, except the small side markers of one van (11%). On a bone that has paint too
   that can't be counted in the second level of a `_mid` file, where paint and lamps have one shader.
 - Bone: +0x00 rotation, a quaternion (x, y, z, w), +0x10 translation, +0x20 scale (three floats each),
-  all three relative to the parent; +0x1C joaat of the name, +0x30 a pointer to the name (a string in
+  all three relative to the parent; +0x1C joaat of the name, +0x2C in a ped's part the joaat of the ped's
+  bone it hangs on (below), +0x30 a pointer to the name (a string in
   the virtual block), +0x38 a pointer (null in the two skeletons looked at bone by bone), +0x40 u32
   flags (not decoded), +0x44 i16 the next bone of the same parent, +0x46 i16 the parent (-1 for none;
   a parent comes before its children), +0x48 and +0x4C u16 the bone's own number, +0x4A u16 a second
@@ -3388,8 +3393,9 @@ dictionary's or a fragment's drawables without their own roots.
   0x0D (the parts of peds) the pointer leads to +0x14 joaat hashes of bone names, in rising order, and
   a bone number is a place in that list. A ped's part does not hold the ped's skeleton: it has no
   skeleton, or skeletons of bones of its own (the one at +0x18 of its drawable, and more behind
-  +0xA0 of the drawable, which points to an array of pointers to them whose count was not found),
-  and the ped's is in a fragment of its own (next item). In every other
+  +0xA0 of the drawable, which points to an array of pointers to them, u32 +0x9C of them: with that
+  count all 1,613 skeletons that 912 parts and the 330 fragments of peds hold are reached; one
+  drawable without an array has 0xFFFFFFFF there), and the ped's is in a fragment of its own (next item). In every other
   model seen a bone number is a bone of the drawable's own skeleton; the pointer is null with +0x31 =
   0x21, 0x25, 0x29 and 0x2D (weapons, props), leads to something else (not decoded) with 0x11, 0x31
   and 0x39 (vehicles) and to one zero word with 0x01 (the skeletons of peds). vicerpf reads the list
@@ -3409,16 +3415,13 @@ dictionary's or a fragment's drawables without their own roots.
   male's in 318 of 557 bones of the same name, the child's in 360 of 454. A part's own bones (a face
   rig of 43 bones in the eyes and in one kind of head, the garment bones of clothes: 25,485 of the
   26,421 bones of the player archive's 897 part skeletons have no parent) are given in the frame of
-  a bone of the ped's skeleton that the part does not name: the eye bones of two peds lie 0.73 from
-  the vertices they carry as the part places them and 0.001 from them when hung on the head bone,
-  the parent of the rig's top bone in the 45 animal fragments that hold it (that top bone has 17
-  bones under it, the eye bones among them; the rig's other top bone, with 26, is in no fragment);
-  the left and the right calf bones of one
-  pair of trousers are given 0.012 apart, so they are in the frames of different bones. Where the
-  game takes their parents from was not found, beyond that top bone (not in the bone records or the skeleton's tables; two
-  of the bone names looked for are not in the executable, nor their hashes in six kit and ped
-  definition files or in the 488 entries of the compute graph, compute scheme, face engine and
-  secondary motion asset map archives and the generated secondary motion file).
+  a bone of the ped's skeleton: the one whose name's joaat the bone has at +0x2C. A bone with a parent
+  in the part has the value of the top bone it is under, and the bones of a fragment's skeleton have 0.
+  In the 13,952 parts of packs.rpf that hold bones, all 570,041 top bones name a bone of the 330 skeletons this
+  way, and the 348,347 bones under them hold the value of theirs. The garment bones of a pair of
+  trousers hang on `SKEL_Pelvis`, `RB_L_Thigh01`, `RB_L_Thigh03`, `SKEL_L_Calf` and the like, and both
+  top bones of the face rig on `BM_Head`, which lies on `SKEL_Head`: the eye bones of two peds lie 0.73 from
+  the vertices they carry as the part places them and 0.001 from them when hung there.
 - A ped's textures. Most ped parts name no base colour: in 980 part entries of four ped archives
   486 shader instances have no
   DiffuseTex parameter (joaat 0xD5ED50F4 224, 0xEA8D09D0 160, 0x39DDB9CA 96, two more 6), the
@@ -3496,9 +3499,9 @@ dictionary's or a fragment's drawables without their own roots.
   pattern names go into one file under one skeleton, the one of the entry `--skeleton` names: a part's
   bones become that skeleton's bones of the same joaat, each part is a mesh of its own on a node with
   the one skin, and a bone the skeleton lacks is added after its bones, with the parent and the place
-  a part's own skeleton gives it (no parent for the top ones: see above) or none. The face rig's top
-  bone (joaat 0x54532D85) is hung on the head bone (joaat 0x34C53E77) with its place unchanged, and the
-  inverse bind matrices of it and the bones under it are taken after the head bone's. A `--join`
+  a part's own skeleton gives it or none. A top bone of a part is hung on the bone its +0x2C names
+  with its place unchanged, and the inverse bind matrices of it and the bones under it are taken
+  after that bone's. A `--join`
   pattern `<archive>/<pattern>` (cut at its last `/` or `\`) takes parts of another archive; an
   entry reached by two patterns is taken once, and a pattern that matches no model is an error.
   Under `--join` a shader whose own base colour no store holds gets, when its shader has a
@@ -3511,12 +3514,10 @@ dictionary's or a fragment's drawables without their own roots.
   clothes' `_ab` is not drawn by the game (above). A part converted by itself is unchanged.
 - The game's axes are Z up; glTF's are Y up.
 
-Not read by vicerpf: tangents, colours, the lower levels of detail, a
-part's skeletons behind +0xA0 of its drawable. A ped's part is joined to the ped's skeleton only when
-`convert` is told the fragment that holds it; of a part's own bones only the face rig's top bone is
-hung on the ped's. The textures the game makes for a ped at run time (0x1404D3AF0) are not made: a
-part gets the base colour of its kit or set, not the composed one; normal and other maps are not
-written.
+Not read by vicerpf: tangents, colours, the lower levels of detail. A ped's part is joined to the
+ped's skeleton only when `convert` is told the fragment that holds it. The textures the game makes for
+a ped at run time (0x1404D3AF0) are not made: a part gets the base colour of its kit or set, not the
+composed one; of its other maps only the normal map is written.
 
 Checked against:
 - the drawable: its base constructor 0x14054BF10 (under the root constructor 0x1452FC3F0). It tests the
