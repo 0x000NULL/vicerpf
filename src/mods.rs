@@ -1804,7 +1804,7 @@ fn report(json_out: bool, said: Vec<(Option<Value>, String)>, notes: &mut Vec<St
     for (line, text) in said {
         if json_out {
             if let Some(l) = line {
-                println!("{l}");
+                crate::said::line(l);
             }
             notes.push(text);
         } else {
@@ -2832,28 +2832,28 @@ pub fn list(json_out: bool, root: &Path, game: Option<&Path>, exts: &[String]) -
         let n = m["files"].as_array().map_or(0, Vec::len);
         if !on {
             if json_out {
-                println!("{}", json!({ "off": true, "name": m["name"], "version": m["version"], "build": m["build"], "files": n }));
+                crate::said::line(json!({ "off": true, "name": m["name"], "version": m["version"], "build": m["build"], "files": n }));
             } else {
-                println!("off  {}  {}  (game {}, {n} files)", State::name(m), m["version"].as_str().unwrap_or("-"), m["build"].as_str().unwrap_or("?"));
+                crate::said::line(format_args!("off  {}  {}  (game {}, {n} files)", State::name(m), m["version"].as_str().unwrap_or("-"), m["build"].as_str().unwrap_or("?")));
             }
             continue;
         }
         place += 1;
         if json_out {
-            println!("{}", json!({ "order": place, "name": m["name"], "version": m["version"], "build": m["build"], "files": n }));
+            crate::said::line(json!({ "order": place, "name": m["name"], "version": m["version"], "build": m["build"], "files": n }));
         } else {
-            println!("{place:>3}  {}  {}  (game {}, {n} files)", State::name(m), m["version"].as_str().unwrap_or("-"), m["build"].as_str().unwrap_or("?"));
+            crate::said::line(format_args!("{place:>3}  {}  {}  (game {}, {n} files)", State::name(m), m["version"].as_str().unwrap_or("-"), m["build"].as_str().unwrap_or("?")));
         }
     }
     if json_out {
-        println!("{}", loader_line(root));
+        crate::said::line(loader_line(root));
     }
     if every.is_empty() && !json_out {
-        println!("no mods installed in {}", root.display());
+        crate::said::line(format_args!("no mods installed in {}", root.display()));
     }
     if let Some(text) = left_text(&st) {
         if json_out {
-            println!("{}", json!({ "leftovers": left_there(&st), "note": text }));
+            crate::said::line(json!({ "leftovers": left_there(&st), "note": text }));
         } else {
             eprintln!("warning: {text}");
         }
@@ -2887,7 +2887,7 @@ fn or_loader_clashes(st: &State, game: &Path, exts: &[String]) -> Vec<(String, S
 fn report_or_loader(json_out: bool, st: &State, game: &Path, exts: &[String], notes: &mut Vec<String>) {
     for (line, text) in unread_words(game) {
         if json_out {
-            println!("{line}");
+            crate::said::line(line);
             notes.push(text);
         } else {
             note(notes, text, "warning: ");
@@ -3663,9 +3663,9 @@ pub fn reads(ctx: &Ctx, game: &Path, root: &Path, dstorage: Option<&Path>, all: 
                 let at: Vec<String> = hits.iter().map(|&&(lo, hi)| format!("0x{lo:x}+0x{:x}", hi - lo)).collect();
                 lines.push(format!("  changed ({how}), read: {} at 0x{:x}..0x{:x}, {} requests: {}", name(h), span.start, span.end, hits.len(), at.join(" ")));
             }
-            println!("{rel}: {} reads, {read} textures read, {} of them changed by mods", ranges.len(), lines.len());
+            crate::said::line(format_args!("{rel}: {} reads, {read} textures read, {} of them changed by mods", ranges.len(), lines.len()));
             for l in lines {
-                println!("{l}");
+                crate::said::line(l);
             }
             continue;
         }
@@ -3676,9 +3676,9 @@ pub fn reads(ctx: &Ctx, game: &Path, root: &Path, dstorage: Option<&Path>, all: 
         let mut out = Vec::new();
         walk_reads(ctx, &a, orig.as_ref(), &stock, &ranges, &mut out)?;
         let changed = out.iter().filter(|o| o.1).count();
-        println!("{rel}: {} reads, {} entries read, {changed} of them changed by mods", ranges.len(), out.len());
+        crate::said::line(format_args!("{rel}: {} reads, {} entries read, {changed} of them changed by mods", ranges.len(), out.len()));
         for (name, changed) in out.iter().filter(|o| o.1 || all) {
-            println!("  {}read: {name}", if *changed { "changed, " } else { "" });
+            crate::said::line(format_args!("  {}read: {name}", if *changed { "changed, " } else { "" }));
         }
     }
     Ok(())

@@ -146,7 +146,7 @@ fn say(error: bool, line: &str) {
     if error {
         eprintln!("{line}");
     } else {
-        println!("{line}");
+        crate::said::line(line);
     }
 }
 
@@ -294,7 +294,7 @@ fn wait_for_lock(root: &Path) {
             return;
         }
         if i == 0 {
-            println!("waiting for the other command that is changing {}", root.display());
+            crate::said::line(format_args!("waiting for the other command that is changing {}", root.display()));
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
@@ -336,7 +336,7 @@ fn without_copys_archives(game: &Path, root: &Path, out: &Path, only: &[String])
         }
         match take_out(game, root, out, a) {
             Ok(()) => {
-                println!("{a}: only the installed copy changes it, so it is taken out until mod live stops");
+                crate::said::line(format_args!("{a}: only the installed copy changes it, so it is taken out until mod live stops"));
                 gone.push(a.clone());
             }
             Err(e) => {
@@ -513,10 +513,10 @@ pub(crate) fn run_as(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, exe
     };
     let copy = root.as_ref().and_then(|r| without_own_copy(r, src, &mut files));
     if let Some((name, _)) = &copy {
-        println!("{name} is installed too: this folder takes its place until mod live stops");
+        crate::said::line(format_args!("{name} is installed too: this folder takes its place until mod live stops"));
     }
     if !files.is_empty() {
-        println!("the installed mods are packed with it ({} files), under it in the load order; they get their own archives back when mod live stops", files.len());
+        crate::said::line(format_args!("the installed mods are packed with it ({} files), under it in the load order; they get their own archives back when mod live stops", files.len()));
     }
     let mut installed = Installed { files: files.clone(), list: None, known: BTreeMap::new() };
     files.extend(list);
@@ -570,7 +570,7 @@ pub(crate) fn run_as(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, exe
             }
             return Err(e);
         }
-        println!("mod live stopped: the archives in {} are the installed mods' again", out.display());
+        crate::said::line(format_args!("mod live stopped: the archives in {} are the installed mods' again", out.display()));
         if let Err(e) = mods::give_back(game, root, &own) {
             if r.is_err() {
                 eprintln!("{e:#}");

@@ -36,7 +36,7 @@ game's package: `data.rpf/data/lang/american_final.rpf/global.zldbmt.json`, `dat
    It exits non-zero on errors and prints `{"name": <text>, "version": <text>, "author": <text>, "files": n,
    "errors": [...], "warnings": [...]}`. `name`, `version` and `author` come from the mod's manifest and need the next
    release. Each is null when the manifest doesn't say it or can't be read, and for
-   a package of another tool that is refused. A mod that is refused
+   a package of another tool that can't be converted. A mod that is refused
    (a file name Windows can't hold, a file outside its folder or behind a link) has the reason in `errors`, and
    `files` is 0. The texts in `errors` have no codes. When there is no mod to check (nothing at the path, not a zip, two
    mods in it), it prints an error line instead ([Errors](#errors)). It does the same when another program has a file

@@ -189,4 +189,19 @@ mod tests {
         assert_eq!(code(&anyhow::Error::new(wrong)), "wrong_build");
         assert_eq!(error_line(&e(), "a requires b"), json!({ "error": "a requires b", "code": "needs_mod" }));
     }
+
+    /// What a command that changes files says goes through `line`: a `println!` stops it half way when nobody reads stdout.
+    #[test]
+    fn no_command_that_changes_a_mods_folder_uses_println() {
+        for (file, text) in [
+            ("mods.rs", include_str!("mods.rs")),
+            ("mods/off.rs", include_str!("mods/off.rs")),
+            ("modpack.rs", include_str!("modpack.rs")),
+            ("live.rs", include_str!("live.rs")),
+        ] {
+            let code = text.lines().take_while(|l| !l.ends_with("mod tests {"));
+            let bad: Vec<_> = code.filter(|l| l.trim_start().starts_with("println!") || l.trim_start().starts_with("print!")).collect();
+            assert!(bad.is_empty(), "{file}: {bad:?}");
+        }
+    }
 }

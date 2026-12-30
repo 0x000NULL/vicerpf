@@ -340,6 +340,24 @@ fn a_loader(at: &Path) {
     std::fs::write(at, [b"MZ".to_vec(), "vicerpf_mods".encode_utf16().flat_map(u16::to_le_bytes).collect()].concat()).unwrap();
 }
 
+/// A `mod` command that worked says what it did: in words, or with `--json` as one line with the same words in it.
+#[test]
+fn a_finished_change_is_words_or_one_json_line() {
+    let d = scratch("done");
+    a_loader(&d.join("x.dll"));
+    let mods = d.join("mods");
+    let run = |json: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_vicerpf"));
+        let out = c.args(json).args(["mod", "loader", "--mods"]).arg(&mods).arg("--from").arg(d.join("x.dll")).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{json:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().trim_end().to_string()
+    };
+    let (line, words) = (run(&["--json"]), run(&[]));
+    let line: serde_json::Value = serde_json::from_str(&line).unwrap_or_else(|e| panic!("{line}: {e}"));
+    assert_eq!((line["done"].as_str(), line["text"].as_str()), (Some("loader"), Some(words.as_str())));
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
 /// A program that closes our stdout early does not stop a change half way.
 #[test]
 fn a_closed_stdout_is_no_error_of_a_change() {
