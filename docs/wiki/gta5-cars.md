@@ -1,6 +1,6 @@
 # Add a GTA 5 car to GTA 6
 
-Turn a GTA V add-on car into a new car in GTA VI. The game's own cars stay as they are. This is early, so check [the limits](#limits) first.
+Yes, you can bring a GTA 5 car to GTA 6. vicerpf turns a GTA V add-on car into a new car, and the game's own cars stay as they are. It's early. Badges and liveries are missing, and the wheels, sound and tuning parts come from a GTA VI car. Check [the limits](#limits) first.
 
 Don't want to type commands? [The window](gta5-window.md) does it with one button. Since 0.12.0.
 
@@ -153,6 +153,8 @@ You need something that can spawn a car by its name. ViceMenu is one way. It com
 5. Type `mycar`, or the name you picked, and press Enter.
 
 The car should appear in front of you with you in it.
+
+The names of the game's own cars are in [the car list](https://vicehook.com/car-spawn-names.html).
 
 ## Take it out again
 

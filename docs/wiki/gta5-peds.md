@@ -171,23 +171,15 @@ The ped should stand in front of you.
 
 This takes out all the peds of the folder. Close the game first.
 
-1. Uninstall the mod. It has the name of your `-o` folder:
+Uninstall the mod. It has the name of your `-o` folder:
 
-   ```bat
-   vicerpf mod uninstall "D:\Games\GTA6" my_peds --mods "%LOCALAPPDATA%\larp\mods"
-   ```
+```bat
+vicerpf mod uninstall "D:\Games\GTA6" my_peds --mods "%LOCALAPPDATA%\larp\mods"
+```
 
-   You should see `uninstalled my_peds`.
+You should see `uninstalled my_peds`. The pack with the peds goes out with it.
 
-2. One file is left, the pack with the peds. Delete its folder:
-
-   ```bat
-   rmdir /s "%LOCALAPPDATA%\larp\mods\rpf\pack\q"
-   ```
-
-   Type `y` when it asks. You can also delete the folder `q` in File Explorer.
-
-To take out only one ped, take the mod out with the two steps above. Then make the other peds again in a new folder, and install that one.
+To take out only one ped, take the mod out like that. Then make the other peds again in a new folder, and install that one.
 
 ## When it doesn't work
 

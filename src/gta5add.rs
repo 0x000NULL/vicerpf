@@ -827,7 +827,7 @@ impl App<'_> {
         step.on(1, None)?;
         let made = (tools.make)(ctx, &step.set.dir, root, w)?;
         step.on(2, None)?;
-        let (_, report) = modpack::check_report(ctx, &self.game, &made.package, Some(root))?;
+        let (_, report) = modpack::check_report(ctx, &self.game, &made.package, None)?;
         if !report.errors.is_empty() {
             return Err(fail(say::GENERIC, Some(crate::no_temp(report.errors.join("\n")))));
         }
@@ -1130,12 +1130,15 @@ mod tests {
 
     fn a_map(dir: &Path, w: &Want, files: &[(&str, &[u8])]) -> Result<Made> {
         let made = a_car(dir, w, files)?;
-        change(&made.package, |m| m["description"] = format!("Adds the map {}", w.name).into());
-        let pack = dir.join("work").join("v.rpf");
+        let package = dir.join("work").join("package");
+        std::fs::rename(&made.package, &package)?;
+        change(&package, |m| m["description"] = format!("Adds the map {}", w.name).into());
+        let pack = dir.join("work/own").join(PACK);
         let bytes = format!("the pack of {}", w.name);
-        change(&made.package, |m| m["pack"] = mods::sha256(bytes.as_bytes()).into());
+        change(&package, |m| m["pack"] = mods::sha256(bytes.as_bytes()).into());
+        std::fs::create_dir_all(pack.parent().unwrap())?;
         std::fs::write(&pack, bytes)?;
-        Ok(Made { pack: Some(pack), ..made })
+        Ok(Made { dir: dir.join("work"), package, pack: Some(pack), ..made })
     }
 
     /// The kept folder with one more ped, as `ydd::addon` leaves it.
@@ -1590,6 +1593,8 @@ mod tests {
         // the mod is installed, and a stopped run left the folder under another name
         let m = a_mod(&f.dir, PEDS, HELLO);
         change(&m, |m| m["peds"] = json!([{ "name": "one", "from": "x", "own": true }]));
+        std::fs::create_dir_all(m.join("own/rpf/pack/q")).unwrap();
+        std::fs::write(m.join("own/rpf/pack/q/q.rpf"), b"pack").unwrap();
         mods::install(&f.ctx, &f.dir.join("game"), &f.root, &m, false).unwrap();
         let old = kept.with_file_name(format!("{PEDS}.old-1"));
         std::fs::create_dir_all(&old).unwrap();

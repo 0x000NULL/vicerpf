@@ -1223,7 +1223,7 @@ impl App<'_> {
         let _held = self.install.lock().unwrap_or_else(|e| e.into_inner());
         self.not_closing()?;
         only_closed(closed)?;
-        let notes = crate::newped::uninstall(self.ctx(), &self.game, &self.same_mods_root(shown)?, name)?;
+        let notes = mods::uninstall(self.ctx(), &self.game, &self.same_mods_root(shown)?, name)?;
         self.mods_after(notes)
     }
 
@@ -1517,9 +1517,6 @@ fn old_loader(root: &Path) -> Option<String> {
 
 /// Put the file a person chose (the body of the request) into the mods folder `root` as the mod loader, if it is one.
 fn loader_from(root: &Path, body: &[u8]) -> Result<()> {
-    // the loader is a program the game runs: only a DLL that names itself (it writes `vicerpf_mods.log`, in wide characters) is taken
-    let tag: Vec<u8> = "vicerpf_mods".encode_utf16().flat_map(u16::to_le_bytes).collect();
-    ensure!(body.starts_with(b"MZ") && body.windows(tag.len()).any(|w| w == tag), "that file is not the mod loader: choose vicerpf_mods.dll");
     mods::write_loader(root, body).map(|_| ())
 }
 

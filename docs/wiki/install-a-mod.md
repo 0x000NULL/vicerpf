@@ -93,32 +93,19 @@ Install the zip in the window like any other mod. Keep about 2 GB free. In 0.16.
 
 ### New peds
 
-The window can't install these yet. It takes the zip and says **Installed**, but it leaves out the file with the peds. Use the command line:
+Install the zip in the window like any other mod. The file with the peds goes in with it, and it comes out when you uninstall the mod.
 
-1. Unpack the zip. You should see the folders `own` and `package` in it. If there is one more folder around them, that one is the mod's folder.
-2. Close the game.
-3. [Open the command line](#the-same-with-the-command-line) and type this with your own folders:
-
-   ```bat
-   vicerpf ped install "D:\Games\GTA6" "%USERPROFILE%\Downloads\my_peds" --mods "%LOCALAPPDATA%\larp\mods"
-   ```
-
-All your new peds have to come from one mod. The game takes only one that adds peds. With a second one, vicerpf stops and says `adds peds too, and the game takes only one mod that does`.
+All your new peds have to come from one mod. The game takes only one that adds peds. With a second one, vicerpf stops and says that the first `has its pack in the same place`.
 
 ### A new place
 
-The window leaves out the file with the place too. You copy it by hand:
+Install the zip in the window like any other mod. Only one converted map can be in the game at a time. If you have one already, [take it out](#remove-a-mod) first.
 
-1. Unpack the zip. You should see the folders `own` and `package` in it.
-2. Close the game.
-3. Open your mods folder. For larp, paste `%LOCALAPPDATA%\larp\mods` into the address bar of File Explorer.
-4. Look in `rpf\pack`, if it's there. If it has a folder `v`, you have a map mod already. Only one can be in the game at a time. [Take that one out](#remove-a-mod) first.
-5. Open the mod's `own` folder and copy the folder `rpf` into your mods folder. If Windows asks to replace a file, stop. Another mod has a file there.
-6. [Open the command line](#the-same-with-the-command-line) and type this with your own folders:
+### If it says its pack is missing
 
-   ```bat
-   vicerpf mod install "D:\Games\GTA6" "%USERPROFILE%\Downloads\my_place\package" --mods "%LOCALAPPDATA%\larp\mods"
-   ```
+The pack is the file with the new peds or the new place. In the mod's zip it's in a folder `own`, beside the folder `package`. Install the whole zip. If you unpacked it, install the folder that has both of them in it. If there is no folder `own`, the mod's author left it out, so ask them for it.
+
+vicerpf 0.17.1 and older leave out the pack and still say **Installed**. If you put one in with those, install the mod again with a newer vicerpf.
 
 ## The mod is for another game version
 
@@ -158,7 +145,7 @@ We started the game once under larp with a mod from vicerpf turned off, and it r
 
 You should see `Uninstalled` and the mod's name, and the mod is gone from the list.
 
-For new peds, also delete the folder `rpf\pack\q` in your mods folder after that. For a new place it's `rpf\pack\v`. Do it in this order. The game looks for that folder as long as the mod is installed.
+New peds and new places go out with their mod. If you copied a folder `rpf\pack\q` or `rpf\pack\v` into your mods folder yourself and it's still there, delete it after that.
 
 Your game folder was never changed, so there's nothing to put back. When the last mod is gone, the game reads only its own files.
 

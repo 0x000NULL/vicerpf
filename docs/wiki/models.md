@@ -80,6 +80,6 @@ The Blender add-on in `tools/blender/vicerpf_import.py` finds and imports models
 
 ## Limits
 
-- Bone weights, tangents, vertex colours and extra UV sets stay as they were. If you change the UVs of a part with a normal map, its light can look wrong.
+- Bone weights, tangents and vertex colours stay as they were. Every UV set the part has goes back in: keep all of its UV maps in their order, or only the first. If you change the UVs of a part with a normal map, its light can look wrong.
 - A car's collision doesn't change. For the low-detail versions, see [From farther away](#from-farther-away).
 - A part you pull far out can disappear early at the edge of the screen.
