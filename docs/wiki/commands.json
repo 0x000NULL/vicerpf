@@ -1559,7 +1559,7 @@
     {
      "name": "--ask-launcher",
      "text": "With --serve: the program that starts it asks for the launcher, so nothing goes into a mods folder before one is picked",
-     "since": "next"
+     "since": "0.18.0"
     }
    ]
   },

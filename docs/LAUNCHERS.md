@@ -34,8 +34,8 @@ game's package: `data.rpf/data/lang/american_final.rpf/global.zldbmt.json`, `dat
    ```
 
    It exits non-zero on errors and prints `{"name": <text>, "version": <text>, "author": <text>, "files": n,
-   "errors": [...], "warnings": [...], "writes": [...], "writes_unknown": <text>}`. `name`, `version` and `author` come from the mod's manifest and need the next
-   release. Each is null when the manifest doesn't say it or can't be read, and for
+   "errors": [...], "warnings": [...], "writes": [...], "writes_unknown": <text>}`. `name`, `version` and `author` come from the mod's manifest and need
+   0.18.0 or newer. Each is null when the manifest doesn't say it or can't be read, and for
    a package of another tool that can't be converted. A mod that is refused
    (a file name Windows can't hold, a file outside its folder or behind a link) has the reason in `errors`, and
    `files` is 0. The texts in `errors` have no codes. When there is no mod to check (nothing at the path, not a zip, two
@@ -43,7 +43,7 @@ game's package: `data.rpf/data/lang/american_final.rpf/global.zldbmt.json`, `dat
    open, and exits 3.
    A mod for another game version is only a warning here and exits 0, so show the warnings too.
 
-   `writes` (the next release has it) is every file that `mod install` of this mod would change in the mods folder as it is
+   `writes` (0.18.0 and newer) is every file that `mod install` of this mod would change in the mods folder as it is
    now, so you can show it or back those files up first:
 
    ```
@@ -99,7 +99,7 @@ game's package: `data.rpf/data/lang/american_final.rpf/global.zldbmt.json`, `dat
    `{"or_loader_unread": <folder>, "error": <text>}`. Its clashes are not known, and the exit code is still 0.
    `{"leftovers": [...], "note": <text>}` names archives left from an earlier change that no installed mod uses. They
    are still in the folder because the game had them open, and the game still reads them. `note` says how to clear them.
-   One more line, from the next release on, is about the mod loader:
+   One more line, from 0.18.0 on, is about the mod loader:
    `{"loader": true, "loader_version": "0.2.8", "loader_offered": "0.2.10"}`. `loader` says if there is a
    `vicerpf_mods.dll` in the folder. `loader_version` is null when that file is no release this vicerpf knows, such as a
    newer one or one you built. `loader_offered` is the one that `mod loader` puts there.
@@ -113,7 +113,7 @@ game's package: `data.rpf/data/lang/american_final.rpf/global.zldbmt.json`, `dat
    as `<archive>.kept`, and a warning on stderr gives its full path. For an archive that 0.9.9 or older left, only
    `mod redeploy`, or turning Live off, deletes it.
 
-   Each of these ends with a line like the one of `mod install`, from the next release on:
+   Each of these ends with a line like the one of `mod install`, from 0.18.0 on:
 
    | command | last line |
    |---|---|
@@ -131,7 +131,7 @@ game's package: `data.rpf/data/lang/american_final.rpf/global.zldbmt.json`, `dat
 
 ## Errors
 
-With `--json`, a `mod` command that fails prints one last line on stdout, from the next release on (not for a mistake in the
+With `--json`, a `mod` command that fails prints one last line on stdout, from 0.18.0 on (not for a mistake in the
 command line itself, which exits with 2):
 `{"error": "...", "code": "needs_mod"}`. `error` is the text of the last line on stderr, without `error: ` in front. Show it
 to the user as it is. The words can change with a version, `code` does not:
