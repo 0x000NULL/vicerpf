@@ -888,24 +888,27 @@ impl Stores {
     }
 }
 
-/// A normal map whose blue is 0 everywhere (BC5: x and y only) with its z made, sqrt(1 - x^2 - y^2), as glTF
-/// wants it; None for one that has its z (BC1 and BC7 ones hold it in blue, about 255 on flat parts).
-/// shortcut: green is kept as the game stores it; not checked against glTF's +Y (flip it if bumps look inverted)
-fn with_z(png: &[u8]) -> Option<Vec<u8>> {
-    let img = crate::texture::read_png(png).ok()?;
-    if img.kind != crate::texture::Px::Rgba8 || img.px.chunks_exact(4).any(|p| p[2] != 0) {
-        return None;
-    }
-    let mut px = img.px.clone();
-    for p in px.chunks_exact_mut(4) {
-        let (x, y) = (p[0] as f32 / 127.5 - 1.0, p[1] as f32 / 127.5 - 1.0);
-        p[2] = (((1.0 - x * x - y * y).max(0.0).sqrt() + 1.0) * 127.5).round() as u8;
+/// A normal map as glTF wants it. The game's green points down the picture (docs/FORMAT.md, "Models") and glTF's up, so it is turned
+/// over (`turn`): left as it is, what stands out would go in. GTA V's stay as they are, as which way theirs points was not checked. One
+/// whose blue is 0 everywhere (BC5: x and y only) gets its z too, sqrt(1 - x^2 - y^2). BC1 and BC7 ones hold it in blue, about 255 on
+/// flat parts.
+fn for_gltf(png: &[u8], turn: bool) -> Option<Vec<u8>> {
+    let mut img = crate::texture::read_png(png).ok().filter(|i| i.kind == crate::texture::Px::Rgba8)?;
+    let bare = img.px.chunks_exact(4).all(|p| p[2] == 0);
+    for p in img.px.chunks_exact_mut(4) {
+        if turn {
+            p[1] = 255 - p[1];
+        }
+        if bare {
+            let (x, y) = (p[0] as f32 / 127.5 - 1.0, p[1] as f32 / 127.5 - 1.0);
+            p[2] = (((1.0 - x * x - y * y).max(0.0).sqrt() + 1.0) * 127.5).round() as u8;
+        }
     }
     let mut out = Vec::new();
     let mut enc = png::Encoder::new(&mut out, img.width, img.height);
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);
-    enc.write_header().ok()?.write_image_data(&px).ok()?;
+    enc.write_header().ok()?.write_image_data(&img.px).ok()?;
     Some(out)
 }
 
@@ -916,11 +919,20 @@ fn with_z(png: &[u8]) -> Option<Vec<u8>> {
 /// node with that skin (glTF wants every primitive of a skinned mesh to have joints). A drawable
 /// without bones whose geometries follow some takes the skin before it: a ped's part after `join`.
 pub fn glb(name: &str, ds: &[Drawable], tex: &mut dyn FnMut(u64) -> Option<Vec<u8>>) -> Result<Vec<u8>> {
+    glb_of(name, ds, tex, true)
+}
+
+/// `glb` for GTA V's drawables, whose normal maps keep their green (`for_gltf`).
+pub fn glb_gta5(name: &str, ds: &[Drawable], tex: &mut dyn FnMut(u64) -> Option<Vec<u8>>) -> Result<Vec<u8>> {
+    glb_of(name, ds, tex, false)
+}
+
+fn glb_of(name: &str, ds: &[Drawable], tex: &mut dyn FnMut(u64) -> Option<Vec<u8>>, turn: bool) -> Result<Vec<u8>> {
     let mut bin: Vec<u8> = Vec::new();
     let (mut skins, mut roots) = (Vec::new(), Vec::new());
     let (mut views, mut accessors, mut meshes, mut nodes) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let (mut materials, mut textures, mut images) = (Vec::new(), Vec::new(), Vec::new());
-    // a texture's image, by its hash and whether it is a normal map (whose PNG gets its z made when it lacks one)
+    // a texture's image, by its hash and whether it is a normal map (`for_gltf`)
     let mut image_of: HashMap<(u64, bool), Option<usize>> = HashMap::new();
     let mut view = |bin: &mut Vec<u8>, bytes: &[u8], target: Option<u32>| -> usize {
         while bin.len() % 4 != 0 {
@@ -947,7 +959,7 @@ pub fn glb(name: &str, ds: &[Drawable], tex: &mut dyn FnMut(u64) -> Option<Vec<u
             for (h, normal) in maps {
                 let Some(h) = h else { continue };
                 let img = *image_of.entry((h, normal)).or_insert_with(|| {
-                    tex(h).map(|png| if normal { with_z(&png).unwrap_or(png) } else { png }).map(|png| {
+                    tex(h).map(|png| if normal { for_gltf(&png, turn).unwrap_or(png) } else { png }).map(|png| {
                         let v = view(&mut bin, &png, None);
                         images.push(json!({ "name": format!("{h:016x}"), "bufferView": v, "mimeType": "image/png" }));
                         images.len() - 1
@@ -1779,10 +1791,10 @@ pub(crate) mod tests {
         assert!(!forms.is_empty());
     }
 
-    /// A two-channel normal map gets its z: flat (128, 128) becomes blue 255, an x of 0.71 (218, 128) z 0.70,
-    /// 217; a map that has its z (blue not 0) is left as it is.
+    /// A normal map's green is turned over. A two-channel one gets its z: flat (128, 128) becomes blue 255, an x of 0.71
+    /// (218, 128) z 0.70, 217; a map that has its z (blue not 0) keeps it.
     #[test]
-    fn a_normal_map_without_z_gets_one() {
+    fn a_normal_map_is_turned_to_gltf() {
         let enc = |px: &[u8]| {
             let mut out = Vec::new();
             {
@@ -1792,9 +1804,12 @@ pub(crate) mod tests {
             }
             out
         };
-        let got = crate::texture::read_png(&with_z(&enc(&[128, 128, 0, 255, 218, 128, 0, 255])).unwrap()).unwrap();
-        assert_eq!((got.px[2], got.px[6]), (255, 217));
-        assert!(with_z(&enc(&[128, 128, 255, 255, 128, 128, 0, 255])).is_none());
+        let made = |px: &[u8], turn| crate::texture::read_png(&for_gltf(&enc(px), turn).unwrap()).unwrap().px;
+        assert_eq!(made(&[128, 128, 0, 255, 218, 128, 0, 255], true), [128, 127, 255, 255, 218, 127, 217, 255]);
+        assert_eq!(made(&[128, 200, 250, 255, 128, 55, 0, 90], true), [128, 55, 250, 255, 128, 200, 0, 90]);
+        // GTA V's: the z alone
+        assert_eq!(made(&[128, 128, 0, 255, 218, 128, 0, 255], false), [128, 128, 255, 255, 218, 128, 217, 255]);
+        assert_eq!(made(&[128, 200, 250, 255, 128, 55, 0, 90], false), [128, 200, 250, 255, 128, 55, 0, 90]);
     }
 
     /// The formats of the textures models name as their normal (BumpTex) and specular (SpecularTex) maps.
