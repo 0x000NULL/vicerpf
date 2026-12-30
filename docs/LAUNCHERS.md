@@ -34,7 +34,7 @@ game's package: `data.rpf/data/lang/american_final.rpf/global.zldbmt.json`, `dat
    ```
 
    It exits non-zero on errors and prints `{"name": <text>, "version": <text>, "author": <text>, "files": n,
-   "errors": [...], "warnings": [...]}`. `name`, `version` and `author` come from the mod's manifest and need the next
+   "errors": [...], "warnings": [...], "writes": [...], "writes_unknown": <text>}`. `name`, `version` and `author` come from the mod's manifest and need the next
    release. Each is null when the manifest doesn't say it or can't be read, and for
    a package of another tool that can't be converted. A mod that is refused
    (a file name Windows can't hold, a file outside its folder or behind a link) has the reason in `errors`, and
@@ -42,6 +42,32 @@ game's package: `data.rpf/data/lang/american_final.rpf/global.zldbmt.json`, `dat
    mods in it), it prints an error line instead ([Errors](#errors)). It does the same when another program has a file
    open, and exits 3.
    A mod for another game version is only a warning here and exits 0, so show the warnings too.
+
+   `writes` (the next release has it) is every file that `mod install` of this mod would change in the mods folder as it is
+   now, so you can show it or back those files up first:
+
+   ```
+   "writes": [
+     {"path": "rpf/data.rpf", "change": "new"},
+     {"path": "rpf/data.rpf.kept", "change": "moved", "from": "rpf/data.rpf"},
+     {"path": "rpf/packs.rpf", "change": "replaced"},
+     {"path": "vicerpf/packages/mymod/vicerpf-mod.json", "change": "new"}
+   ]
+   ```
+
+   - `path` is below the mods folder, with `/`. The list is in the order of the paths, and each path is in it once.
+   - `change` is `new`, `replaced`, `removed` or `moved`. `moved` is an archive of the player's own that is in the way: it
+     gets the name in `path`, and `from` is the name it had.
+   - It has the archives in `rpf` (the other installed mods' files are in those too), the pack of new people or of a place, the
+     streamed files in `loose`, and the mod's own copy in `vicerpf/packages`. An upgrade also removes what only the old version had.
+   - It leaves out vicerpf's own lists (`vicerpf/mods.json`, `vicerpf/loose.json`, `vicerpf/lock` and `rpf/vicerpf-signed.txt`)
+     and half files from a command that was stopped.
+   - `writes` is null when it can't be known, and `writes_unknown` says why: without `--mods`, when the mod has
+     errors, or when an earlier mod command was stopped half way (the next one puts that right first). Else
+     `writes_unknown` is null.
+   - It is true for the mods folder at that moment. Another mod that goes in or out can change it, so check again after that.
+   - The install can still be refused later, for example when the disk is full, there are more cars than the game has
+     room for or the mod is for another game version. Then it changes none of these files.
 4. Install it:
 
    ```

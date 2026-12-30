@@ -181,6 +181,8 @@ pub struct Report {
     point: Small,
     /// what the entries of `add` are copies of
     copies: Small,
+    /// every file an install would write, or why that can't be told (`mods::writes`). None: nobody asked
+    pub writes: Option<Result<Vec<crate::mods::writes::Written>, String>>,
 }
 
 /// The folders that `files` (path in the mod, file) are in, each once.
@@ -1744,15 +1746,91 @@ fn copy_with(ctx: &Ctx, a: &Archive, e: &rpf::Entry, files: Vec<(Vec<String>, Pa
     if n.is_ok() && !r.errors.is_empty() {
         bail!("{}", r.errors.join("\n"));
     }
+    Ok((n?, as_copy(ctx, e, to, bytes)))
+}
+
+/// The entry `to` of `SCRIPT`, a copy of the archive `e` that holds `bytes`.
+fn as_copy(ctx: &Ctx, e: &rpf::Entry, to: &str, bytes: Vec<u8>) -> (String, write::Change) {
     let (name, ty, hash32) = added_name(ctx, to);
-    Ok((n?, (format!("{SCRIPT}/{to}"), write::Change { virt: None, name, hash32, ty: ty.or(e.ty), bytes, raw: true })))
+    (format!("{SCRIPT}/{to}"), write::Change { virt: None, name, hash32, ty: ty.or(e.ty), bytes, raw: true })
 }
 
 /// The game's car lists with `files` in them, as the entry `COPY` of `SCRIPT`, and how many changes that is.
 fn car_copy(ctx: &Ctx, game: &Path, files: Vec<(Vec<String>, PathBuf)>, stored: bool, folders: &[PathBuf]) -> Result<(usize, (String, write::Change))> {
+    let (packs, i) = stock_cars(ctx, game)?;
+    copy_with(ctx, &packs, &packs.entries[i], files, COPY, stored, folders)
+}
+
+/// The game's car lists in its `packs.rpf`.
+fn stock_cars(ctx: &Ctx, game: &Path) -> Result<(Archive, usize)> {
     let packs = Archive::open(&ctx.exe, &game.join("packs.rpf"))?;
-    let e = packs.entries.iter().find(|e| ctx.names_entry(car_lists(), e) && packs.is_archive(e)).ok_or_else(no_cars)?;
-    copy_with(ctx, &packs, e, files, COPY, stored, folders)
+    let i = packs.entries.iter().position(|e| ctx.names_entry(car_lists(), e) && packs.is_archive(e)).ok_or_else(no_cars)?;
+    Ok((packs, i))
+}
+
+/// The archive `x` in the game's `LEVELS`, which is open as `stock`.
+fn level_entry<'a>(ctx: &Ctx, stock: Option<&'a Archive>, x: &str) -> Option<(&'a Archive, &'a rpf::Entry)> {
+    let a = stock?;
+    Some((a, a.entries.iter().find(|e| ctx.names_entry(x, e) && a.is_archive(e))?))
+}
+
+/// What a build writes, found out before it writes anything (`parts`).
+struct Parts {
+    /// the archives and stores, with the files that go right into each
+    plan: Plan,
+    /// what is left out, and why
+    left: Vec<String>,
+    /// the files that go into a copy of the car lists, and those that go into copies of archives in `LEVELS`
+    cars: Vec<(Vec<String>, PathBuf)>,
+    levels: BTreeMap<String, Vec<(Vec<String>, PathBuf)>>,
+    /// what those copies are of
+    copies: Small,
+    /// the game's `LEVELS`, when there is a copy from it
+    stock: Option<Archive>,
+}
+
+fn parts(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, small: &Small) -> Result<Parts> {
+    let (mut plan, left) = plan(game, files);
+    ensure!(!plan.is_empty(), NOTHING);
+    let cars = if small.cars { take_cars(&mut plan) } else { Vec::new() };
+    let levels = take_levels(&mut plan, &small.levels);
+    let copies = Small { cars: !cars.is_empty(), levels: levels.keys().cloned().collect() };
+    if copies.any() {
+        for x in [CHANGES, SCRIPT] {
+            ensure!(game.join(x).is_file(), NoLine(copies.clone()));
+            plan.entry(x.to_string()).or_insert_with(|| (game.join(x), x.to_string(), Vec::new()));
+        }
+    }
+    let stock = if levels.is_empty() { None } else { Some(Archive::open(&ctx.exe, &game.join(LEVELS))?) };
+    // (before the long part, as the lines in `CHANGES`)
+    // (two of one name would be one copy)
+    let alone = |x: &str| copy_path(x) != COPY && levels.keys().filter(|y| copy_path(y) == copy_path(x)).count() == 1;
+    let no: BTreeSet<String> = levels.keys().filter(|x| level_entry(ctx, stock.as_ref(), x).is_none() || !alone(x)).cloned().collect();
+    ensure!(no.is_empty(), NoLine(Small { cars: false, levels: no }));
+    Ok(Parts { plan, left, cars, levels, copies, stock })
+}
+
+/// The archives and stores `build_as` writes for the same `files` and `small`, or the same `NoLine` error, and nothing is
+/// written. For copies it goes through the two archives they change as the build does, without the copies' contents.
+pub fn would_build(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, small: &Small) -> Result<Vec<String>> {
+    let folders = folders(&files);
+    let Parts { plan, copies, levels, stock, .. } = parts(ctx, game, files, small)?;
+    for key in [CHANGES, SCRIPT].into_iter().filter(|_| copies.any()) {
+        let (archive, _, files) = &plan[key];
+        let mut r = Report { folders: folders.clone(), copies: copies.clone(), ..Report::default() };
+        if key == CHANGES {
+            r.point = copies.clone();
+        } else {
+            if copies.cars {
+                let (packs, i) = stock_cars(ctx, game)?;
+                r.add.push(as_copy(ctx, &packs.entries[i], COPY, Vec::new()));
+            }
+            r.add.extend(levels.keys().filter_map(|x| Some(as_copy(ctx, level_entry(ctx, stock.as_ref(), x)?.1, &copy_path(x), Vec::new()))));
+        }
+        // (what is wrong with the files themselves is for `check_own`)
+        rebuild(ctx, &Archive::open(&ctx.exe, archive)?, files.clone(), None, &mut r)?;
+    }
+    Ok(plan.into_values().map(|p| p.1).collect())
 }
 
 /// Every archive and store `files` go into, written beside its place under `out` and read back; on any
@@ -1773,24 +1851,8 @@ pub fn build_as(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Pat
 #[allow(clippy::too_many_arguments)]
 fn build_from(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, stored: bool, goes: Dest, small: &Small, real: Option<&Path>) -> Result<Vec<Built>> {
     let folders = folders(&files);
-    let (mut plan, left) = plan(game, files);
-    ensure!(!plan.is_empty(), NOTHING);
-    let mut cars = if small.cars { take_cars(&mut plan) } else { Vec::new() };
-    let mut levels = take_levels(&mut plan, &small.levels);
-    let copies = Small { cars: !cars.is_empty(), levels: levels.keys().cloned().collect() };
-    if copies.any() {
-        for x in [CHANGES, SCRIPT] {
-            ensure!(game.join(x).is_file(), NoLine(copies.clone()));
-            plan.entry(x.to_string()).or_insert_with(|| (game.join(x), x.to_string(), Vec::new()));
-        }
-    }
-    let stock = if levels.is_empty() { None } else { Some(Archive::open(&ctx.exe, &game.join(LEVELS))?) };
-    // (before the long part, as the lines below)
-    let in_stock = |x: &str| stock.as_ref().and_then(|a| Some((a, a.entries.iter().find(|e| ctx.names_entry(x, e) && a.is_archive(e))?)));
-    // (two of one name would be one copy)
-    let alone = |x: &str| copy_path(x) != COPY && levels.keys().filter(|y| copy_path(y) == copy_path(x)).count() == 1;
-    let no: BTreeSet<String> = levels.keys().filter(|x| in_stock(x).is_none() || !alone(x)).cloned().collect();
-    ensure!(no.is_empty(), NoLine(Small { cars: false, levels: no }));
+    let Parts { mut plan, left, mut cars, mut levels, copies, stock } = parts(ctx, game, files, small)?;
+    let in_stock = |x: &str| level_entry(ctx, stock.as_ref(), x);
     print_warnings(&Report { warnings: left, ..Report::default() });
     let mut built: Vec<Built> = Vec::new();
     let mut made: Vec<PathBuf> = Vec::new();
@@ -2139,11 +2201,18 @@ pub fn check(ctx: &Ctx, game: &Path, src: &Path, mods: Option<&Path>) -> Result<
 }
 
 /// `check`, with what it prints on stdout written to `out`: whether there are no errors.
-fn check_to(ctx: &Ctx, game: &Path, src: &Path, mods: Option<&Path>, out: &mut dyn std::io::Write) -> Result<bool> {
+pub(crate) fn check_to(ctx: &Ctx, game: &Path, src: &Path, mods: Option<&Path>, out: &mut dyn std::io::Write) -> Result<bool> {
     let (n, r) = check_report(ctx, game, src, mods)?;
     if ctx.json {
         let said = |k: &str| r.about.as_ref().and_then(|m| m[k].as_str()).filter(|t| !t.is_empty());
-        writeln!(out, "{}", serde_json::json!({ "name": said("name"), "version": said("version"), "author": said("author"), "files": n, "errors": r.errors, "warnings": r.warnings }))?;
+        let writes = match &r.writes {
+            _ if !r.errors.is_empty() => Err("the mod has errors, so nothing would be installed"),
+            _ if mods.is_none() => Err("this depends on the mods that are installed: give the mods folder with --mods"),
+            Some(Ok(w)) => Ok(w.iter().map(crate::mods::writes::Written::json).collect::<Vec<_>>()),
+            Some(Err(why)) => Err(why.as_str()),
+            None => Err("it was not looked at"),
+        };
+        writeln!(out, "{}", serde_json::json!({ "name": said("name"), "version": said("version"), "author": said("author"), "files": n, "errors": r.errors, "warnings": r.warnings, "writes": writes.as_ref().ok(), "writes_unknown": writes.as_ref().err() }))?;
     } else {
         print_warnings(&r);
         for e in &r.errors {
@@ -2285,6 +2354,9 @@ fn check_own(ctx: &Ctx, game: &Path, src: &Path, name: Option<(&str, &str)>, mad
         }
         let a = Archive::open(&ctx.exe, &archive)?;
         rebuild(ctx, &a, files, None, &mut r)?;
+    }
+    if let Some(root) = mods.filter(|_| ctx.json && r.errors.is_empty()) {
+        r.writes = Some(crate::mods::writes::writes(ctx, game, root, src, made, name.is_some(), own::beside(src, name)).map_err(|e| crate::no_temp(format!("{e:#}"))));
     }
     Ok(Some((n, r)))
 }

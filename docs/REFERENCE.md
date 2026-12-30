@@ -2607,6 +2607,9 @@ leaves the folder, that is a link, or that has a name Windows can't hold (`What 
 for another game version is only a warning in `mod check`, so it still exits 0. When the mod is in a folder below the
 one you gave, a warning says which.
 
+With `--json`, `mod check` also lists every archive and file that `mod install` would change in the mods folder, before
+anything is written. [LAUNCHERS.md](LAUNCHERS.md) has the fields.
+
 The manifest can be saved as UTF-8, with or without a byte order mark, or as UTF-16. Anything else you give it (a
 `.rar`, a web page, a download that stopped early, a mod for ViceHook) is refused with one line that says what it is
 and what to do.

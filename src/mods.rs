@@ -32,6 +32,7 @@ use vicerpf_core::write;
 
 pub(crate) mod off;
 pub(crate) mod own;
+pub(crate) mod writes;
 
 pub const MANIFEST: &str = "vicerpf-mod.json";
 
@@ -2092,14 +2093,102 @@ fn left_paths(st: &State) -> Vec<String> {
 fn deploy(ctx: &Ctx, game: &Path, st: &mut State, from: Option<(&str, &Path)>, touched: Option<&[Value]>, notes: &mut Vec<String>) -> Result<Vec<String>> {
     notes.append(&mut st.told);
     let files = mod_files(st, from);
-    let mut small = goes_small(&files);
+    smallest(&files, |small| deploy_as(ctx, game, st, from, touched, notes, small))
+}
+
+/// Runs `f`, which changes nothing when it gives a `NoLine` error, with all of `files` in the small way that can go that way.
+fn smallest<T>(files: &[(String, PathBuf)], mut f: impl FnMut(&Small) -> Result<T>) -> Result<T> {
+    let mut small = goes_small(files);
     loop {
-        match deploy_as(ctx, game, st, from, touched, notes, &small) {
-            // (nothing is changed then)
+        match f(&small) {
             Err(e) if e.downcast_ref::<modpack::NoLine>().is_some_and(|no| small.take_out(&no.0)) => {}
             r => return r,
         }
     }
+}
+
+/// What a deploy does with the archives in `rpf`, found out before anything is built (`Going::new`).
+struct Going {
+    /// the mods' files that go into the archives that are built
+    files: Vec<(String, PathBuf)>,
+    /// the archives that are built, when not all of them are
+    only: Option<BTreeSet<String>>,
+    /// `leftovers`: all of them, those that go, those that are not vicerpf's any more and those there is no telling of
+    left: Vec<String>,
+    going: Vec<String>,
+    changed: Vec<String>,
+    unknown: Vec<String>,
+}
+
+impl Going {
+    /// As for `deploy_as`; `was` is the list before the change.
+    fn new(game: &Path, st: &State, was: &State, from: Option<(&str, &Path)>, touched: Option<&[Value]>, small: &Small) -> Result<Going> {
+        let rpf = st.root.join("rpf");
+        let mut files = mod_files(st, from);
+        let cars = files.iter().any(|f| car_file(&f.0));
+        let had_cars = was.mods.iter().flat_map(paths_of).any(car_file);
+        let levels: BTreeSet<String> = files.iter().filter_map(|f| modpack::level_of(&f.0)).collect();
+        let had_levels: BTreeSet<String> = was.mods.iter().flat_map(paths_of).filter_map(modpack::level_of).collect();
+        let only = touched.map(|t| {
+            // (what no mod goes into now was in the way of before)
+            let stays = |f: &str| if car_file(f) { cars } else { modpack::level_of(f).is_none_or(|x| levels.contains(&x)) };
+            let mut o: BTreeSet<String> = t.iter().flat_map(paths_of).flat_map(|f| archives_for(game, f, if stays(f) { small } else { &st.small })).collect();
+            // (the list can have a copy that no mod goes into: `take_off` leaves the archives as they are)
+            if (small.any() || st.small.any()) && (*small != st.small || o.iter().any(|a| holds_copy(a))) {
+                o.extend([modpack::SCRIPT, modpack::CHANGES].map(String::from));
+            }
+            // one that goes the other way now goes out of the archive it was in, or comes back into it
+            if st.small.levels.symmetric_difference(&small.levels).any(|x| levels.contains(x) && had_levels.contains(x)) {
+                o.insert(modpack::LEVELS.to_string());
+            }
+            o
+        });
+        let left = leftovers(st);
+        let mut going = Vec::new();
+        let mut changed = Vec::new();
+        let mut unknown = Vec::new();
+        for d in &left {
+            match left_now(st, d) {
+                Left::Gone | Left::Ours => going.push(d.clone()),
+                Left::Changed => changed.push(d.clone()),
+                Left::Unknown if only.as_ref().is_none_or(|o| o.contains(&d.to_ascii_lowercase())) => going.push(d.clone()),
+                Left::Unknown => unknown.push(d.clone()),
+            }
+        }
+        let all = (cars && had_cars && small.cars != st.small.cars) || st.live.is_some() || st.built_for != game_build(game)? || st.deployed.iter().any(|d| !left.contains(d) && !rpf.join(d).is_file());
+        let only = only.filter(|_| !all);
+        let mut to = Going { files: Vec::new(), only, left, going, changed, unknown };
+        // those no mod changes any more are taken away below
+        for d in st.deployed.iter().filter(|d| to.rebuilt(d) || to.going.contains(d)) {
+            modpack::not_the_games(&rpf.join(d), game, d, Some(&st.root))?;
+        }
+        files.retain(|(f, _)| {
+            let a = archives_for(game, f, small);
+            a.is_empty() || a.iter().any(|a| to.rebuilt(a))
+        });
+        to.files = files;
+        Ok(to)
+    }
+
+    /// Whether the archive `a` is built again, or goes when no mod goes into it.
+    fn rebuilt(&self, a: &str) -> bool {
+        self.only.as_ref().is_none_or(|o| o.contains(&a.to_ascii_lowercase()))
+    }
+
+    /// The archives of the last deploy that go when `built` are the ones that are written.
+    fn gone(&self, st: &State, built: &[String]) -> Vec<String> {
+        st.deployed.iter().filter(|d| if self.left.contains(d) { self.going.contains(d) } else { self.rebuilt(d) } && !holds(built, d)).cloned().collect()
+    }
+}
+
+/// The files of the person's own where the archives `built` go, each with whether that is certain, and the name each is kept
+/// under. `was`: the list before the change.
+#[allow(clippy::type_complexity)]
+fn in_the_way(was: &State, built: &[String]) -> (Vec<(String, bool)>, Vec<(String, String)>) {
+    let rpf = was.root.join("rpf");
+    let own: Vec<(String, bool)> = built.iter().filter_map(|b| Some((b.clone(), not_ours(was, b)?))).collect();
+    let moved = own.iter().map(|(r, _)| (r.clone(), kept_name(&rpf, r))).collect();
+    (own, moved)
 }
 
 /// Says which of `files`, the ones that are built now, go into a copy of a whole big archive: once for the car lists and once
@@ -2128,50 +2217,10 @@ fn tell_whole(files: &[(String, PathBuf)], small: &Small, notes: &mut Vec<String
 /// then.
 fn deploy_as(ctx: &Ctx, game: &Path, st: &mut State, from: Option<(&str, &Path)>, touched: Option<&[Value]>, notes: &mut Vec<String>, small: &Small) -> Result<Vec<String>> {
     let rpf = st.root.join("rpf");
-    let mut files = mod_files(st, from);
-    let cars = files.iter().any(|f| car_file(&f.0));
     let mut was = State::load(&st.root)?;
-    let had_cars = was.mods.iter().flat_map(paths_of).any(car_file);
     let had_copies = was.mods.iter().flat_map(paths_of).any(|f| in_copy(f, &was.small));
-    let levels: BTreeSet<String> = files.iter().filter_map(|f| modpack::level_of(&f.0)).collect();
-    let had_levels: BTreeSet<String> = was.mods.iter().flat_map(paths_of).filter_map(modpack::level_of).collect();
-    let only = touched.map(|t| {
-        // (what no mod goes into now was in the way of before)
-        let stays = |f: &str| if car_file(f) { cars } else { modpack::level_of(f).is_none_or(|x| levels.contains(&x)) };
-        let mut o: BTreeSet<String> = t.iter().flat_map(paths_of).flat_map(|f| archives_for(game, f, if stays(f) { small } else { &st.small })).collect();
-        // (the list can have a copy that no mod goes into: `take_off` leaves the archives as they are)
-        if (small.any() || st.small.any()) && (*small != st.small || o.iter().any(|a| holds_copy(a))) {
-            o.extend([modpack::SCRIPT, modpack::CHANGES].map(String::from));
-        }
-        // one that goes the other way now goes out of the archive it was in, or comes back into it
-        if st.small.levels.symmetric_difference(&small.levels).any(|x| levels.contains(x) && had_levels.contains(x)) {
-            o.insert(modpack::LEVELS.to_string());
-        }
-        o
-    });
-    let left = leftovers(st);
-    let mut going = Vec::new();
-    let mut changed = Vec::new();
-    let mut unknown = Vec::new();
-    for d in &left {
-        match left_now(st, d) {
-            Left::Gone | Left::Ours => going.push(d.clone()),
-            Left::Changed => changed.push(d.clone()),
-            Left::Unknown if only.as_ref().is_none_or(|o| o.contains(&d.to_ascii_lowercase())) => going.push(d.clone()),
-            Left::Unknown => unknown.push(d.clone()),
-        }
-    }
-    let all = (cars && had_cars && small.cars != st.small.cars) || st.live.is_some() || st.built_for != game_build(game)? || st.deployed.iter().any(|d| !left.contains(d) && !rpf.join(d).is_file());
-    let only = only.filter(|_| !all);
-    let rebuilt = |a: &str| only.as_ref().is_none_or(|o| o.contains(&a.to_ascii_lowercase()));
-    // those no mod changes any more are taken away below
-    for d in st.deployed.iter().filter(|d| rebuilt(d) || going.contains(d)) {
-        modpack::not_the_games(&rpf.join(d), game, d, Some(&st.root))?;
-    }
-    files.retain(|(f, _)| {
-        let a = archives_for(game, f, small);
-        a.is_empty() || a.iter().any(|a| rebuilt(a))
-    });
+    let mut to = Going::new(game, st, &was, from, touched, small)?;
+    let files = std::mem::take(&mut to.files);
     tell_whole(&files, small, notes);
     for (rel, _) in &st.packs {
         modpack::not_the_games(&rpf.join(rel), game, rel, Some(&st.root))?;
@@ -2199,8 +2248,10 @@ fn deploy_as(ctx: &Ctx, game: &Path, st: &mut State, from: Option<(&str, &Path)>
             entries.push(f.to_string());
         }
     }
-    let gone: Vec<String> = st.deployed.iter().filter(|d| if left.contains(d) { going.contains(d) } else { rebuilt(d) } && !built.iter().any(|b| b.rel.eq_ignore_ascii_case(d))).cloned().collect();
-    let untouched: Vec<String> = st.deployed.iter().filter(|d| !rebuilt(d) && !left.contains(d)).cloned().collect();
+    let rels: Vec<String> = built.iter().map(|b| b.rel.clone()).collect();
+    let gone = to.gone(st, &rels);
+    let untouched: Vec<String> = st.deployed.iter().filter(|d| !to.rebuilt(d) && !to.left.contains(d)).cloned().collect();
+    let Going { left, changed, unknown, .. } = to;
     // the new packs are copied beside their places before anything is moved
     let mut packs = Vec::new();
     for (rel, new) in &st.packs {
@@ -2212,8 +2263,8 @@ fn deploy_as(ctx: &Ctx, game: &Path, st: &mut State, from: Option<(&str, &Path)>
         packs.push((to, new.is_some().then_some(tmp)));
     }
     was.undo = built.iter().map(|b| b.rel.clone()).chain(gone.iter().cloned()).chain(st.packs.iter().map(|p| p.0.clone())).map(|r| (r.clone(), rpf.join(&r).is_file())).collect();
-    let own: Vec<(String, bool)> = built.iter().filter_map(|b| Some((b.rel.clone(), not_ours(&was, &b.rel)?))).collect();
-    was.moved = own.iter().map(|(r, _)| (r.clone(), kept_name(&rpf, r))).collect();
+    let (own, moved) = in_the_way(&was, &rels);
+    was.moved = moved;
     was.swap = from.map(|f| f.0).filter(|n| was.position(n).is_some()).map(String::from);
     was.save()?;
     for (rel, kept) in &was.moved {
@@ -2622,9 +2673,8 @@ fn can_be(st: &State, name: &str, src: &Path) -> Result<Option<BTreeSet<String>>
     Ok(ours)
 }
 
-/// Why `mod install` would refuse the mod folder `src` for what is in the mods folder `root` now, for `mod check --mods`:
-/// `pack` came with it. `made`, `zip`: as in `As`. An error is a file that can't be read.
-pub(crate) fn refusal(game: &Path, root: &Path, src: &Path, pack: Option<&own::Pack>, made: bool, zip: bool) -> Result<Option<String>> {
+/// The manifest of the mod folder `src` with the files `install_folder` copies in. `made`: as in `As`.
+fn as_installed(game: &Path, src: &Path, made: bool) -> Result<Value> {
     let mut m = manifest(src)?;
     if !made {
         m.as_object_mut().unwrap().remove(NAMED_AFTER);
@@ -2632,6 +2682,13 @@ pub(crate) fn refusal(game: &Path, root: &Path, src: &Path, pack: Option<&own::P
     off::plain_manifest(&mut m);
     let files: Vec<&str> = files_of(std::slice::from_ref(&m)).filter(|f| modpack::archive_parts(game, f).is_some() || streamed(f).is_some()).collect();
     m["files"] = json!(files);
+    Ok(m)
+}
+
+/// Why `mod install` would refuse the mod folder `src` for what is in the mods folder `root` now, for `mod check --mods`:
+/// `pack` came with it. `made`, `zip`: as in `As`. An error is a file that can't be read.
+pub(crate) fn refusal(game: &Path, root: &Path, src: &Path, pack: Option<&own::Pack>, made: bool, zip: bool) -> Result<Option<String>> {
+    let mut m = as_installed(game, src, made)?;
     let mut st = State::load(root)?;
     let r = place(&mut st, &mut m, zip, false).and_then(|p| {
         can_be(&st, &p.name, src)?;
@@ -8168,7 +8225,7 @@ pub(crate) mod tests {
     }
 
     /// A game with that content file in `packs.rpf`.
-    fn car_game(dir: &Path) -> (Ctx, PathBuf) {
+    pub(crate) fn car_game(dir: &Path) -> (Ctx, PathBuf) {
         use crate::modpack::tests::archive;
         use vicerpf_core::rpf::{COL_LOC, COL_NAME};
         let mut exts = vec![""; 12];
@@ -8228,7 +8285,7 @@ pub(crate) mod tests {
 
     /// `car_game` with the change set that names the car lists, `lines` times, and an archive of its own for `script.rpf`
     /// and `data.rpf`.
-    fn small_game(dir: &Path, lines: usize) -> (Ctx, PathBuf) {
+    pub(crate) fn small_game(dir: &Path, lines: usize) -> (Ctx, PathBuf) {
         use crate::modpack::tests::archive;
         use vicerpf_core::rpf::{COL_LOC, COL_NAME};
         let (mut ctx, g) = car_game(dir);
@@ -8250,7 +8307,7 @@ pub(crate) mod tests {
     }
 
     /// A mod that adds the car `name`: its line in the lists, a file in `data.rpf` for its handling and its model.
-    fn a_car_mod(dir: &Path, name: &str) -> PathBuf {
+    pub(crate) fn a_car_mod(dir: &Path, name: &str) -> PathBuf {
         let patch = json!({ "patches": [{ "xpath": "/*/_0xBDA5F9F5", "add": format!("<Item>{name}/vehicleinfo</Item>") }] });
         a_mod(dir, name, &[(&newcar::content_file(), &serde_json::to_vec(&patch).unwrap()), (&format!("data.rpf/{name}.txt"), name.as_bytes()), (&format!("stream/{name}.zft"), &a_stream(1, 16))])
     }
