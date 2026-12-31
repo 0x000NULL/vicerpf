@@ -1,7 +1,7 @@
 name: installers
 
-# Builds each installer, then installs it on the runner (a fresh VM), runs vicerpf, removes it and checks it is
-# gone: a .deb and an AppImage on Linux, an NSIS setup on Windows, a .dmg on macOS. The installers are kept as
+# Builds each installer with vicerpf and its window, then installs it on the runner (a fresh VM), runs vicerpf, removes it and
+# checks it is gone: a .deb and an AppImage on Linux, an NSIS setup on Windows, a .dmg on macOS. The installers are kept as
 # artifacts of the run.
 on:
   workflow_dispatch:
@@ -15,15 +15,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       - run: cargo build --release
+      - run: cargo build --release --manifest-path app/Cargo.toml
       - name: deb, installed and removed
         run: |
           v=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
-          sh packaging/deb.sh target/release/vicerpf "$v" amd64
+          sh packaging/deb.sh target/release/vicerpf app/target/release/vicerpf-app "$v" amd64
           sudo dpkg -i "vicerpf_${v}_amd64.deb"
           vicerpf --version
+          test -x /usr/bin/vicerpf-app
+          if ldd /usr/bin/vicerpf-app | grep "not found"; then exit 1; fi
           sudo dpkg -r vicerpf
-          test ! -e /usr/bin/vicerpf
+          test ! -e /usr/bin/vicerpf && test ! -e /usr/bin/vicerpf-app && test ! -e /usr/share/applications/vicerpf.desktop
           ! dpkg-query -W -f='${Status}' vicerpf 2>/dev/null | grep -q 'install ok installed'
           echo "deb: installed, ran, removed"
       - name: AppImage, put on PATH and taken off
@@ -31,7 +35,7 @@ jobs:
           v=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           curl -fsSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x appimagetool
-          sh packaging/appimage.sh target/release/vicerpf "$v" ./appimagetool
+          sh packaging/appimage.sh target/release/vicerpf app/target/release/vicerpf-app "$v" ./appimagetool
           install -Dm755 "vicerpf-$v-x86_64.AppImage" ~/.local/bin/vicerpf
           ~/.local/bin/vicerpf --appimage-extract-and-run --version
           rm ~/.local/bin/vicerpf
@@ -53,24 +57,28 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build --release
+      - run: cargo build --release --manifest-path app/Cargo.toml
       - name: NSIS setup, installed and removed
         run: |
           $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
           $nsis = @('makensis', "${env:ProgramFiles(x86)}\NSIS\makensis.exe") | Where-Object { Get-Command $_ -ErrorAction SilentlyContinue } | Select-Object -First 1
           if (-not $nsis) { choco install nsis -y --no-progress; $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe" }
-          & $nsis "-DVERSION=$v" "-DBIN=$PWD\target\release\vicerpf.exe" packaging\vicerpf.nsi
+          & $nsis "-DVERSION=$v" "-DBIN=$PWD\target\release\vicerpf.exe" "-DAPP=$PWD\app\target\release\vicerpf-app.exe" packaging\vicerpf.nsi
           if ($LASTEXITCODE) { throw "makensis failed" }
           $setup = "packaging\vicerpf-$v-windows-x64-setup.exe"
           Start-Process -Wait $setup -ArgumentList '/S'
           $dir = "$env:LOCALAPPDATA\Programs\vicerpf"
           & "$dir\vicerpf.exe" --version
           if ($LASTEXITCODE) { throw "the installed vicerpf did not run" }
+          $menu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\vicerpf.lnk"
+          if (-not (Test-Path "$dir\vicerpf-app.exe") -or -not (Test-Path $menu)) { throw "the window is not installed" }
           if (-not ((Get-ItemProperty HKCU:\Environment).Path -split ';' -contains $dir)) { throw "not on the user's PATH" }
           if (-not (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\vicerpf')) { throw "not in Apps & features" }
           # _?= runs the uninstaller in place, so Start-Process can wait for it; it leaves itself, removed after
           Start-Process -Wait "$dir\uninstall.exe" -ArgumentList '/S', "_?=$dir"
           Remove-Item "$dir\uninstall.exe"; Remove-Item $dir
           if (Test-Path $dir) { throw "the folder is still there" }
+          if (Test-Path $menu) { throw "still in the Start menu" }
           if ((Get-ItemProperty HKCU:\Environment).Path -split ';' -contains $dir) { throw "still on the user's PATH" }
           if (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\vicerpf') { throw "still in Apps & features" }
           "NSIS setup: installed, ran, removed"
@@ -85,15 +93,17 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build --release
+      - run: cargo build --release --manifest-path app/Cargo.toml
       - name: dmg, copied in and removed
         run: |
           v=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
-          sh packaging/dmg.sh target/release/vicerpf "$v"
+          sh packaging/dmg.sh target/release/vicerpf app/target/release/vicerpf-app "$v"
           mkdir -p /tmp/vr && hdiutil attach -nobrowse -mountpoint /tmp/vr "vicerpf-$v-macos.dmg"
-          sudo mkdir -p /usr/local/bin && sudo cp /tmp/vr/vicerpf /usr/local/bin/vicerpf
+          sudo mkdir -p /usr/local/bin && sudo cp /tmp/vr/vicerpf /tmp/vr/vicerpf-app /usr/local/bin/
           hdiutil detach /tmp/vr
           /usr/local/bin/vicerpf --version
-          sudo rm /usr/local/bin/vicerpf
+          test -x /usr/local/bin/vicerpf-app
+          sudo rm /usr/local/bin/vicerpf /usr/local/bin/vicerpf-app
           test ! -e /usr/local/bin/vicerpf
           echo "dmg: installed, ran, removed"
       - uses: actions/upload-artifact@v4

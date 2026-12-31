@@ -1,6 +1,6 @@
-; packaging/vicerpf.nsi: makensis -DVERSION=<version> -DBIN=<vicerpf.exe> packaging\vicerpf.nsi
-; Installs vicerpf for the current user (no admin): %LOCALAPPDATA%\Programs\vicerpf, on the user's PATH, in
-; Apps & features; the uninstaller takes all of it back out.
+; packaging/vicerpf.nsi: makensis -DVERSION=<version> -DBIN=<vicerpf.exe> -DAPP=<vicerpf-app.exe> packaging\vicerpf.nsi
+; Installs vicerpf and its window for the current user (no admin): %LOCALAPPDATA%\Programs\vicerpf, on the user's PATH, in
+; the Start menu and in Apps & features; the uninstaller takes all of it back out.
 Unicode true
 Name "vicerpf ${VERSION}"
 OutFile "vicerpf-${VERSION}-windows-x64-setup.exe"
@@ -23,6 +23,8 @@ UninstPage instfiles
 Section
   SetOutPath "$INSTDIR"
   File "/oname=vicerpf.exe" "${BIN}"
+  File "/oname=vicerpf-app.exe" "${APP}"
+  CreateShortcut "$SMPROGRAMS\vicerpf.lnk" "$INSTDIR\vicerpf-app.exe"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   WriteRegStr HKCU "${UNINST}" "DisplayName" "vicerpf"
   WriteRegStr HKCU "${UNINST}" "DisplayVersion" "${VERSION}"
@@ -45,6 +47,8 @@ Section
 SectionEnd
 
 Section "Uninstall"
+  Delete "$SMPROGRAMS\vicerpf.lnk"
+  Delete "$INSTDIR\vicerpf-app.exe"
   Delete "$INSTDIR\vicerpf.exe"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"

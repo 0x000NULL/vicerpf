@@ -1,0 +1,3 @@
+- `vicerpf gui` and a double click on `vicerpf.exe` open vicerpf's native window now, `vicerpf-app` from the same zip. Keep both files in one folder.
+  - It opens the game folder you used last, also the one you picked in the older window.
+  - It doesn't make a name list by itself on the first start. A line at the top asks, with a button for each way to make it.
