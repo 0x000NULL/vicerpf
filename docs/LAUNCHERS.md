@@ -18,6 +18,7 @@ game's package: `data.rpf/data/lang/american_final.rpf/global.zldbmt.json`, `dat
    `%LOCALAPPDATA%\victory\mods`. larp: `%LOCALAPPDATA%\larp\mods`. darner:
    `%LOCALAPPDATA%\darner\mods`, also when `DARNER_HOME` is set, since darner doesn't load mods from there
    (0.18.0 and older use `DARNER_HOME\mods` with `--layer darner`, 0.19.0 and later don't).
+   Only when `darner.exe` is in the `DARNER_HOME` folder or one folder down is it `DARNER_HOME\mods`.
    VODKA: the `mods` folder beside `vodka.exe`. Pass it with `--mods` every time,
    so nothing depends on vicerpf's defaults. If you open `vicerpf gui` for your user, pass `--mods` or `--layer` there
    too. Without one, the window asks the user which launcher they play with and remembers it. The other commands do
