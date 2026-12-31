@@ -9,7 +9,7 @@
 use crate::model::{skeleton, R};
 use crate::modeledit::{encode_normal, encode_tangent, field_axes, fields, pack, FIELD_MAX};
 use anyhow::{bail, ensure, Context, Result};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The most vertices and the most triangles of a meshlet.
 const MESHLET: usize = 128;
@@ -473,50 +473,68 @@ pub(crate) fn group(triangles: &[[u32; 3]], positions: &[[f64; 3]]) -> Vec<Vec<u
 
 /// `group` with another limit than `LOOKS`.
 fn group_within(triangles: &[[u32; 3]], positions: &[[f64; 3]], limit: usize) -> Vec<Vec<usize>> {
-    let key = |v: u32| positions[v as usize].map(f64::to_bits);
-    let mut around: HashMap<[u64; 3], Vec<usize>> = HashMap::new();
-    for (t, c) in triangles.iter().enumerate() {
-        for &v in c {
-            around.entry(key(v)).or_default().push(t);
-        }
+    // a number for each position, as the vertices at one count as neighbours
+    let mut ids = HashMap::new();
+    let mut id = |v: u32| {
+        let next = ids.len();
+        *ids.entry(positions[v as usize].map(f64::to_bits)).or_insert(next)
+    };
+    let at: Vec<[usize; 3]> = triangles.iter().map(|t| t.map(&mut id)).collect();
+    let mut around = vec![Vec::new(); ids.len()];
+    for (t, c) in at.iter().enumerate() {
+        c.iter().for_each(|&p| around[p].push(t));
     }
     let centre: Vec<[f64; 3]> = triangles.iter().map(|t| [0, 1, 2].map(|k| t.iter().map(|&v| positions[v as usize][k]).sum::<f64>() / 3.0)).collect();
     let mut left: BTreeSet<usize> = (0..triangles.len()).collect();
     let mut free = vec![true; triangles.len()];
+    // the last group, from 1, that has a vertex, that has the triangles at a position next to it, and that has a triangle next to it
+    let (mut has, mut seen, mut beside) = (vec![0; positions.len()], vec![0; around.len()], vec![0; triangles.len()]);
     let mut looks = 0;
-    let mut out = Vec::new();
+    let mut out: Vec<Vec<usize>> = Vec::new();
     while let Some(&start) = left.iter().next() {
-        let (mut ts, mut vs, mut next, mut sum) = (Vec::new(), BTreeSet::new(), BTreeSet::new(), [0.0; 3]);
-        // the positions whose triangles are in `next` already
-        let mut seen = HashSet::new();
+        let group = out.len() + 1;
+        let (mut ts, mut vertices, mut next, mut sum) = (Vec::new(), 0, Vec::new(), [0.0; 3]);
         let mut take = Some(start);
         while let Some(t) = take {
             left.remove(&t);
             free[t] = false;
-            next.remove(&t);
+            next.retain(|&n| n != t);
             ts.push(t);
             for k in 0..3 {
                 sum[k] += centre[t][k];
             }
-            for &v in &triangles[t] {
-                if vs.insert(v) && next.len() < NEXT && seen.insert(key(v)) {
-                    next.extend(around[&key(v)].iter().copied().filter(|&t| free[t]).take(NEXT));
+            for (&v, &p) in triangles[t].iter().zip(&at[t]) {
+                if std::mem::replace(&mut has[v as usize], group) == group {
+                    continue;
+                }
+                vertices += 1;
+                if next.len() < NEXT && std::mem::replace(&mut seen[p], group) != group {
+                    next.extend(around[p].iter().copied().filter(|&t| free[t]).take(NEXT).filter(|&t| std::mem::replace(&mut beside[t], group) != group));
                 }
             }
             if ts.len() == MESHLET {
                 break;
             }
             let middle = sum.map(|s| s / ts.len() as f64);
-            let added = |t: usize| triangles[t].iter().filter(|v| !vs.contains(v)).count();
-            let better = |a: &usize, b: &usize| distance(centre[*a], middle).total_cmp(&distance(centre[*b], middle)).then(a.cmp(b));
-            let near = next.iter().map(|&t| (added(t), distance(centre[t], middle), t));
-            take = near.min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2))).map(|n| n.2);
+            let added = |t: usize| triangles[t].iter().filter(|&&v| has[v as usize] != group).count();
+            let mut best = (usize::MAX, f64::MAX, usize::MAX);
+            for &t in &next {
+                let more = added(t);
+                if more <= best.0 {
+                    let far = distance(centre[t], middle);
+                    if more < best.0 || far.total_cmp(&best.1).then(t.cmp(&best.2)).is_lt() {
+                        best = (more, far, t);
+                    }
+                }
+            }
+            take = (!next.is_empty()).then_some(best.2);
             if take.is_none() {
                 let most = if looks < limit { left.len() } else { FEW };
                 looks += left.len().min(most);
-                take = left.iter().copied().take(most).min_by(better);
+                let near = left.iter().take(most).map(|&t| (distance(centre[t], middle), t));
+                take = near.min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1))).map(|n| n.1);
             }
-            take = take.filter(|&t| vs.len() + added(t) <= MESHLET);
+            take = take.filter(|&t| vertices + added(t) <= MESHLET);
         }
         ts.sort_unstable();
         out.push(ts);
@@ -988,6 +1006,68 @@ pub(crate) mod tests {
                 assert!(g.len() <= MESHLET && vertices.len() <= MESHLET);
             }
         }
+    }
+
+    /// The rule of `group` in its plainest form: everything is worked out again for every triangle that is taken.
+    fn plain_groups(triangles: &[[u32; 3]], positions: &[[f64; 3]], limit: usize) -> Vec<Vec<usize>> {
+        let key = |v: u32| positions[v as usize].map(f64::to_bits);
+        let centre = |t: usize| [0, 1, 2].map(|k| triangles[t].iter().map(|&v| positions[v as usize][k]).sum::<f64>() / 3.0);
+        let (mut left, mut looks, mut out) = ((0..triangles.len()).collect::<Vec<_>>(), 0, Vec::new());
+        while !left.is_empty() {
+            let (mut ts, mut next, mut seen, mut take) = (Vec::<usize>::new(), BTreeSet::new(), BTreeSet::new(), Some(left[0]));
+            let vertices = |ts: &[usize]| ts.iter().flat_map(|&t| triangles[t]).collect::<BTreeSet<u32>>();
+            while let Some(t) = take {
+                let mut had = vertices(&ts);
+                left.retain(|&l| l != t);
+                next.remove(&t);
+                ts.push(t);
+                for v in triangles[t] {
+                    if had.insert(v) && next.len() < NEXT && seen.insert(key(v)) {
+                        let there = triangles.iter().enumerate().flat_map(|(t, c)| c.iter().filter(|&&c| key(c) == key(v)).map(move |_| t));
+                        next.extend(there.filter(|t| left.contains(t)).take(NEXT));
+                    }
+                }
+                if ts.len() == MESHLET {
+                    break;
+                }
+                let middle = [0, 1, 2].map(|k| ts.iter().map(|&t| centre(t)[k]).fold(0.0, |a, b| a + b) / ts.len() as f64);
+                let far = |t: usize| distance(centre(t), middle);
+                let added = |t: usize| triangles[t].iter().filter(|v| !had.contains(v)).count();
+                take = next.iter().copied().min_by(|&a, &b| added(a).cmp(&added(b)).then(far(a).total_cmp(&far(b))).then(a.cmp(&b)));
+                if take.is_none() {
+                    let most = if looks < limit { left.len() } else { FEW };
+                    looks += left.len().min(most);
+                    take = left.iter().copied().take(most).min_by(|&a, &b| far(a).total_cmp(&far(b)).then(a.cmp(&b)));
+                }
+                take = take.filter(|&t| had.len() + added(t) <= MESHLET);
+            }
+            ts.sort_unstable();
+            out.push(ts);
+        }
+        out
+    }
+
+    /// The groups are the ones the plain rule gives, also with vertices twice at a position, triangles that are there twice or
+    /// have a vertex twice, more triangles around a point than are looked at, and no neighbours at all.
+    #[test]
+    fn the_groups_are_those_of_the_plain_rule() {
+        let mut seed = 7u32;
+        let mut any = |n: usize| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 8) as usize % n
+        };
+        for (vertices, spread, count) in [(60, 30, 400), (900, 6, 700), (2000, 400, 500), (1200, 1, 300)] {
+            let positions: Vec<[f64; 3]> = (0..vertices).map(|_| [any(spread), any(3), any(spread)].map(|c| c as f64 * 0.1)).collect();
+            let triangles: Vec<[u32; 3]> = (0..count).map(|i| if i % 3 == 0 { [0; 3].map(|_| any(vertices) as u32) } else { let v = any(vertices - 3) as u32; [v, v + 1, v + any(3) as u32] }).collect();
+            for limit in [LOOKS, 0] {
+                assert!(group_within(&triangles, &positions, limit) == plain_groups(&triangles, &positions, limit), "{vertices} vertices");
+            }
+        }
+        // a fan of more triangles than `NEXT`
+        let rim = 2 * NEXT as u32;
+        let positions: Vec<[f64; 3]> = std::iter::once([0.0; 3]).chain((0..=rim).map(|i| (i as f64 / 90.0).sin_cos()).map(|(x, y)| [x, y, 0.0])).collect();
+        let triangles: Vec<[u32; 3]> = (1..=rim).map(|i| [0, i, i + 1]).collect();
+        assert!(group_within(&triangles, &positions, LOOKS) == plain_groups(&triangles, &positions, LOOKS));
     }
 
     /// Past the limit a group only looks at the first triangles left, and still every triangle is in one group.
