@@ -1066,8 +1066,8 @@ UTF-8. A refusal names the file and says what to give instead.
   has to be in the dictionary you name, and that one has to be in the file's `dictionaries`. vicerpf does not look into the dictionary.
   `seconds` has to be the length of the clip, so change it when the new clip is longer or shorter. The clip's
   `times` and the part's `ranges` go with it by themselves. The shares of a point add up to 1, and places never go down. Two things
-  stay as they are in some clips, and `mod pack` says so: the name of a clip that the undecoded graph of the file has too, and the
-  length of a clip whose time is not one straight line. Any other change is an error: nothing can be added or
+  cannot be changed, and `mod pack` says so: the length of a clip whose time is not one straight line, which is 122,406 of the
+  game's 159,659 clips, and the name of a clip that the undecoded graph of the file has too, which is 8 of them. Any other change is an error: nothing can be added or
   taken out, and the grids, the parameters and the layers stay. Two mods can each change a part of one file. An unedited one gives
   back the entry's own bytes. Not tried in the game yet.
 - `<entry>.json`, face shapes (`.zfid`): the offsets written in place, in metres. The number of rows stays as it is, and an offset goes from
