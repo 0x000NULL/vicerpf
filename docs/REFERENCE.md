@@ -1039,9 +1039,10 @@ UTF-8. A refusal names the file and says what to give instead.
   - The `data` of an item, as long as its length, its kind and the places of its names and groups stay. What most of these bytes
     mean is not known, so expect surprises.
   - New items, at the end of `items`: `{"name": "my_car", "like": "banshee"}` adds a copy of the item `banshee` under the name `my_car`.
-    Where the item holds the hash of its own name, the copy gets its new one. You can give the copy other `uses`, `banks`, `groups` or
-    `data` too, by the rules above; what you leave out stays as in the item it starts as. GameObjects and DynamicMixer need the name
-    itself, a hash is not enough. An audio config cannot have new items, and no file can lose one.
+    It starts from the game's own `banshee`, so a change you make to `banshee` in the same JSON is not in `my_car`.
+    Where the items of that kind hold the hash of their own name, the copy gets its new one. You can give the copy other `uses`,
+    `banks`, `groups` or `data` too, by the rules above; what you leave out stays as in the item it starts as. GameObjects and
+    DynamicMixer need the name itself, a hash is not enough. An audio config cannot have new items, and no file can lose one.
 
   Two mods can each change one file. If both change the `data` or `value` of one item, or the names of one group, the last one wins. If
   both add an item with the same name, it has to start as the same one, else it is an error. An

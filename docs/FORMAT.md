@@ -4426,7 +4426,8 @@ place is in two of them. The flags say which type the name is in. How many of th
 | 0x42 | DynamicMixer or Sounds | 345 of 345 |
 | 0x100 | Curves | 4,797 of 4,800 |
 
-The first byte of an item is its kind, and each type has its own kinds. The items of AudioConfig are worked out: u8 the kind,
+The first byte of an item is its kind, and each type has its own kinds. In GameObjects the first two bytes are: a boat is `15 00`, and
+`15 01` is something else. The JSON's `kind` is the first byte alone. The items of AudioConfig are worked out: u8 the kind,
 u24 where its name starts in the name table, u32 flags, and the value at +0x08. Kind 0 is a whole number, 1 one without a sign, 2 a
 float (12 bytes each), 3 a text (72 bytes), 7 a list of { u32 hash, u32 value } after its u32 count, 8 a slot for sounds (44 bytes).
 Of the other types these are known:
@@ -4447,8 +4448,10 @@ The game reads parts 3 and 10 by their counts, so both can grow. It keeps a pair
 group: in the biggest GameObjects file 450,138 places use 112,077 pairs, 22,188 of them more than once. So another name for one item
 needs a pair of its own.
 A new item can go after the last one: its bytes, a row in each index, and its places in the lists. Many kinds hold their own name, so
-a copy needs its new one there: a car's item (GameObjects, kind 9, 108 bytes, 260 items) has the joaat at +0x08. In Sounds an item's
-hash can be in it as the id of the sound it plays, which has to stay.
+a copy needs its new one there: a car's item (GameObjects, `09 00`, 108 bytes, 260 items) has the joaat at +0x08, and so has a boat's
+(34 items). In Sounds an item's hash can be in it as the id of the sound it plays, which has to stay. In the biggest GameObjects file
+the items of 9 kinds lie at any place, those of 223 always at a multiple of 4 and those of 44 always at a multiple of 8, with zeros
+in front. Whether the game needs that is not known.
 The hashes of each group are sorted, and no group is empty. The pairs lie in the order of their first use.
 
 The two AudioConfig files have a name table each (the same name and `.nametable`): the names of the items in their order, each with a
