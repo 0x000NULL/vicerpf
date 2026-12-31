@@ -260,8 +260,17 @@ impl Mod {
         let mut m = Mod { skipped, ..Mod::default() };
         let mut packed = 0;
         let mut breakable = Vec::new();
+        // a map or its types as XML count when there is no file of that name in the game's own form, which often is beside it
+        let named = |rel: &str| rel.to_lowercase().rsplit('/').next().map(str::to_string).unwrap_or_default();
+        let compiled: HashSet<String> = files.iter().map(|f| named(&f.0)).filter(|n| n.ends_with(".ymap") || n.ends_with(".ytyp")).collect();
         for (rel, path) in files {
-            let low = rel.to_lowercase();
+            let mut low = rel.to_lowercase();
+            if let Some(n) = low.strip_suffix(".xml").filter(|n| n.ends_with(".ymap") || n.ends_with(".ytyp")).map(str::len) {
+                low.truncate(n);
+                if compiled.contains(&named(&low)) {
+                    continue;
+                }
+            }
             let Some((stem, ext)) = low.rsplit('/').next().and_then(|n| n.rsplit_once('.')) else { continue };
             let hash = joaat(stem);
             let kind = match ext {
@@ -315,7 +324,7 @@ impl Mod {
         if m.maps.is_empty() {
             let why = match (m.broken.first(), packed) {
                 (Some((f, e)), _) => format!("no map file of it reads: {f}: {e}"),
-                (None, 0) => "it has no .ymap file, which says where the models stand".to_string(),
+                (None, 0) => "it has no .ymap or .ymap.xml file, which says where the models stand".to_string(),
                 (None, _) => "it has no .ymap file. Take the files out of its .rpf or .oiv first, and give that folder".to_string(),
             };
             bail!("{}: {why}", folder.display());

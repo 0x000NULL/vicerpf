@@ -4,10 +4,14 @@
 //! Both are resources of version 2 that say what is in them: a table of structures (each field's name hash, offset and
 //! type), a table of blocks, and the block the file starts with. A pointer is a block's number (from 1, the low 12 bits)
 //! and an offset in it (the 20 bits above). Fields are looked up by name, so one a file does not have reads as nothing.
+//!
+//! Tools also write both as XML (`.ymap.xml`, `.ytyp.xml`), with the same names, so one reader is enough for the two forms.
 
 use crate::world::R;
 use crate::ytd;
 use anyhow::{bail, ensure, Context, Result};
+use roxmltree::{Document, Node};
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
@@ -19,6 +23,42 @@ pub const MAP: u32 = 2;
 /// The most items and bytes of text read from one file, what two lists share counted twice. A small file has a lower
 /// limit: its own size. GTA V's own files have a few thousand.
 const MOST: usize = 1 << 20;
+
+/// The largest XML file that is read.
+pub const MOST_XML: u64 = 64 << 20;
+
+/// What a placement file says, by the names of its structures and fields.
+trait Says {
+    /// a structure in it
+    type At: Copy;
+
+    fn is(&self, s: Self::At, name: &str) -> bool;
+    /// what the structure is called, for a message
+    fn called(&self, s: Self::At) -> String;
+    fn has(&self, s: Self::At, name: &str) -> bool;
+    /// A number, a hash or a set of flags, whatever its width; 0 when the file has no such field.
+    fn u32(&self, s: Self::At, name: &str) -> Result<u32>;
+    fn floats<const N: usize>(&self, s: Self::At, name: &str) -> Result<[f32; N]>;
+    /// How many items the list `name` has.
+    fn count(&self, s: Self::At, name: &str) -> Result<usize>;
+    /// The structure that the field `name` is.
+    fn inner(&self, s: Self::At, name: &str) -> Option<Self::At>;
+    /// The structures of the list `name`.
+    fn structs(&self, s: Self::At, name: &str) -> Result<Vec<Self::At>>;
+    /// The numbers or hashes of the list `name`.
+    fn numbers(&self, s: Self::At, name: &str) -> Result<Vec<u32>>;
+    fn points(&self, s: Self::At, name: &str) -> Result<Vec<[f32; 3]>>;
+    fn text(&self, s: Self::At, name: &str) -> Result<String>;
+
+    fn f32(&self, s: Self::At, name: &str) -> Result<f32> {
+        Ok(self.floats::<1>(s, name)?[0])
+    }
+
+    /// The number `name`, or what the game takes when the file has none.
+    fn f32_or(&self, s: Self::At, name: &str, none: f32) -> Result<f32> {
+        if self.has(s, name) { self.f32(s, name) } else { Ok(none) }
+    }
+}
 
 /// Where a structure is, and which.
 #[derive(Clone, Copy)]
@@ -110,42 +150,10 @@ impl<'a> Meta<'a> {
         Ok(Meta { r, kinds, blocks, root, items: Cell::new(0) })
     }
 
-    fn is(&self, s: At, name: &str) -> bool {
-        s.kind == key(name)
-    }
-
     /// The field `name` of `s`, and where its value is.
     fn field(&self, s: At, name: &str) -> Option<(&Field, usize)> {
         let k = self.kinds.get(&s.kind)?;
         k.named.get(&key(name)).map(|&i| (&k.fields[i], s.at.saturating_add(k.fields[i].at)))
-    }
-
-    /// A number, a hash or a set of flags, whatever its width; 0 when the file has no such field.
-    fn u32(&self, s: At, name: &str) -> Result<u32> {
-        let Some((f, at)) = self.field(s, name) else { return Ok(0) };
-        Ok(match f.kind {
-            0x01 | 0x11 | 0x60 => self.r.u8(at)? as u32,
-            0x10 => self.r.u8(at)? as i8 as u32,
-            0x12 => self.r.i16(at)? as u32,
-            0x13 | 0x64 => self.r.u16(at)? as u32,
-            0x14 | 0x15 | 0x4A | 0x62 | 0x63 | 0x65 => self.r.u32(at)?,
-            k => bail!("{name} is not a number (type 0x{k:X})"),
-        })
-    }
-
-    fn floats<const N: usize>(&self, s: At, name: &str) -> Result<[f32; N]> {
-        let mut v = [0.0; N];
-        let Some((f, at)) = self.field(s, name) else { return Ok(v) };
-        ensure!(matches!((f.kind, N), (0x21, 1) | (0x33, 3) | (0x34, 4)), "{name} is not {N} number{} (type 0x{:X})", if N == 1 { "" } else { "s" }, f.kind);
-        for (i, v) in v.iter_mut().enumerate() {
-            *v = self.r.f32(at + 4 * i)?;
-            ensure!(v.is_finite(), "{name} holds a number that is not one");
-        }
-        Ok(v)
-    }
-
-    fn f32(&self, s: At, name: &str) -> Result<f32> {
-        Ok(self.floats::<1>(s, name)?[0])
     }
 
     /// `n` items of `size` bytes from the pointer at `at`: the kind of the block and where the first is.
@@ -195,8 +203,50 @@ impl<'a> Meta<'a> {
         let item = self.kinds[&s.kind].fields.get(f.items).with_context(|| format!("{name} does not say what its items are"))?;
         Ok(Some((item, self.run(at, n, size(item).max(1)).with_context(|| name.to_string())?)))
     }
+}
 
-    /// How many items the list `name` has.
+impl Says for Meta<'_> {
+    type At = At;
+
+    fn is(&self, s: At, name: &str) -> bool {
+        s.kind == key(name)
+    }
+
+    fn called(&self, s: At) -> String {
+        format!("0x{:08X}", s.kind)
+    }
+
+    fn has(&self, s: At, name: &str) -> bool {
+        self.field(s, name).is_some()
+    }
+
+    fn u32(&self, s: At, name: &str) -> Result<u32> {
+        let Some((f, at)) = self.field(s, name) else { return Ok(0) };
+        Ok(match f.kind {
+            0x01 | 0x11 | 0x60 => self.r.u8(at)? as u32,
+            0x10 => self.r.u8(at)? as i8 as u32,
+            0x12 => self.r.i16(at)? as u32,
+            0x13 | 0x64 => self.r.u16(at)? as u32,
+            0x14 | 0x15 | 0x4A | 0x62 | 0x63 | 0x65 => self.r.u32(at)?,
+            k => bail!("{name} is not a number (type 0x{k:X})"),
+        })
+    }
+
+    fn floats<const N: usize>(&self, s: At, name: &str) -> Result<[f32; N]> {
+        let mut v = [0.0; N];
+        let Some((f, at)) = self.field(s, name) else { return Ok(v) };
+        ensure!(matches!((f.kind, N), (0x21, 1) | (0x33, 3) | (0x34, 4)), "{name} is not {N} number{} (type 0x{:X})", if N == 1 { "" } else { "s" }, f.kind);
+        for (i, v) in v.iter_mut().enumerate() {
+            *v = self.r.f32(at + 4 * i)?;
+            ensure!(v.is_finite(), "{name} holds a number that is not one");
+        }
+        Ok(v)
+    }
+
+    fn inner(&self, s: At, name: &str) -> Option<At> {
+        self.field(s, name).filter(|f| f.0.kind == 0x05).map(|(f, at)| At { kind: f.of, at })
+    }
+
     fn count(&self, s: At, name: &str) -> Result<usize> {
         // at least a byte each, so a count has to have something behind it
         let size = |f: &Field| match f.kind {
@@ -207,7 +257,7 @@ impl<'a> Meta<'a> {
         Ok(self.list(s, name, size)?.map_or(0, |l| l.1.len()))
     }
 
-    /// The structures of the list `name`, held in it or pointed at.
+    /// held in it or pointed at
     fn structs(&self, s: At, name: &str) -> Result<Vec<At>> {
         let size = |k: u32| self.kinds.get(&k).map_or(0, |k| k.size);
         let Some((item, l)) = self.list(s, name, |i| if i.kind == 0x07 { 8 } else { size(i.of) })? else { return Ok(Vec::new()) };
@@ -230,14 +280,13 @@ impl<'a> Meta<'a> {
         }
     }
 
-    /// The numbers or hashes of the list `name`.
     fn numbers(&self, s: At, name: &str) -> Result<Vec<u32>> {
         let Some((item, l)) = self.list(s, name, |_| 4)? else { return Ok(Vec::new()) };
         ensure!(matches!(item.kind, 0x14 | 0x15 | 0x4A), "{name} is not a list of numbers (type 0x{:X})", item.kind);
         l.iter().map(|i| self.r.u32(i.at)).collect()
     }
 
-    /// The points of the list `name`, 16 bytes each.
+    /// 16 bytes each
     fn points(&self, s: At, name: &str) -> Result<Vec<[f32; 3]>> {
         let Some((item, l)) = self.list(s, name, |_| 16)? else { return Ok(Vec::new()) };
         ensure!(item.kind == 0x33, "{name} is not a list of points (type 0x{:X})", item.kind);
@@ -254,6 +303,138 @@ impl<'a> Meta<'a> {
         self.spend(n)?;
         Ok(String::from_utf8_lossy(self.r.bytes(self.target(at, n, 1)?.at, n)?).trim_end_matches('\0').to_string())
     }
+}
+
+fn child<'a, 'i>(s: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
+    s.children().find(|c| c.has_tag_name(name))
+}
+
+fn items<'a, 'i: 'a>(s: Node<'a, 'i>, name: &str) -> impl Iterator<Item = Node<'a, 'i>> {
+    child(s, name).into_iter().flat_map(|l| l.children().filter(|c| c.has_tag_name("Item")))
+}
+
+fn text_in<'a>(n: Node<'a, '_>) -> &'a str {
+    n.text().unwrap_or("").trim()
+}
+
+/// The hash of a name, or the hash that a tool wrote because it didn't know the name.
+fn hash_of(name: &str) -> u32 {
+    let hash = name.strip_prefix("hash_").or(name.strip_prefix("0x")).filter(|h| h.len() == 8);
+    hash.and_then(|h| u32::from_str_radix(h, 16).ok()).unwrap_or_else(|| if name.is_empty() { 0 } else { vicerpf_core::hash::joaat(name) })
+}
+
+/// A whole number, -1 for one with all its bits.
+fn whole(t: &str) -> Option<u32> {
+    match t {
+        "true" => return Some(1),
+        "false" => return Some(0),
+        _ => {}
+    }
+    let n = t.strip_prefix("0x").map_or_else(|| t.parse(), |h| i64::from_str_radix(h, 16)).ok()?;
+    u32::try_from(n).ok().or_else(|| i32::try_from(n).ok().map(|n| n as u32))
+}
+
+fn real(name: &str, t: Option<&str>) -> Result<f32> {
+    let t = t.with_context(|| format!("{name} lacks a number"))?;
+    t.trim().parse::<f32>().ok().filter(|v| v.is_finite()).with_context(|| format!("{name} holds \"{t}\", which is not a number"))
+}
+
+/// The two fields that are a name from a short list in XML and its number in the game's form.
+const LISTED: [(&str, &str, &[&str]); 2] = [
+    ("lodLevel", "LODTYPES_DEPTH_", &["HD", "LOD", "SLOD1", "SLOD2", "SLOD3", "ORPHANHD", "SLOD4"]),
+    ("assetType", "ASSET_TYPE_", &["UNINITIALIZED", "FRAGMENT", "DRAWABLE", "DRAWABLEDICTIONARY", "ASSETLESS"]),
+];
+
+/// The XML form. A number is `<flags value="32" />`, a point `<position x="1" y="2" z="3" />`, a name is the text itself, and
+/// a list has an `<Item>` each, or for numbers and corners only text.
+impl<'a, 'i: 'a> Says for &'a Document<'i> {
+    type At = Node<'a, 'i>;
+
+    fn is(&self, s: Self::At, name: &str) -> bool {
+        s.attribute("type").unwrap_or(s.tag_name().name()) == name
+    }
+
+    fn called(&self, s: Self::At) -> String {
+        s.tag_name().name().to_string()
+    }
+
+    fn has(&self, s: Self::At, name: &str) -> bool {
+        child(s, name).is_some()
+    }
+
+    fn u32(&self, s: Self::At, name: &str) -> Result<u32> {
+        let Some(n) = child(s, name) else { return Ok(0) };
+        if let Some(v) = n.attribute("value") {
+            return whole(v.trim()).with_context(|| format!("{name} holds \"{v}\", which is not a whole number"));
+        }
+        let t = text_in(n);
+        if let Some((_, start, names)) = LISTED.iter().find(|l| l.0 == name && !t.is_empty()) {
+            let at = t.strip_prefix(start).and_then(|t| names.iter().position(|n| *n == t)).map(|i| i as u32);
+            return at.or_else(|| whole(t)).with_context(|| format!("{name} is \"{t}\", which GTA V does not have"));
+        }
+        Ok(hash_of(t))
+    }
+
+    fn floats<const N: usize>(&self, s: Self::At, name: &str) -> Result<[f32; N]> {
+        let mut v = [0.0; N];
+        let Some(n) = child(s, name) else { return Ok(v) };
+        for (i, v) in v.iter_mut().enumerate() {
+            *v = real(name, n.attribute(if N == 1 { "value" } else { ["x", "y", "z", "w"][i] }))?;
+        }
+        Ok(v)
+    }
+
+    /// A list of numbers has no items, only text.
+    fn count(&self, s: Self::At, name: &str) -> Result<usize> {
+        let items = items(s, name).count();
+        Ok(if items > 0 { items } else { child(s, name).map_or(0, |l| text_in(l).lines().count()) })
+    }
+
+    fn inner(&self, s: Self::At, name: &str) -> Option<Self::At> {
+        child(s, name)
+    }
+
+    fn structs(&self, s: Self::At, name: &str) -> Result<Vec<Self::At>> {
+        Ok(items(s, name).collect())
+    }
+
+    fn numbers(&self, s: Self::At, name: &str) -> Result<Vec<u32>> {
+        let Some(l) = child(s, name) else { return Ok(Vec::new()) };
+        let of = |t: &str| whole(t).with_context(|| format!("{name} holds \"{t}\", which is not a whole number"));
+        let mut items = items(s, name).peekable();
+        if items.peek().is_some() {
+            return items.map(|i| i.attribute("value").map_or_else(|| Ok(hash_of(text_in(i))), |v| of(v.trim()))).collect();
+        }
+        text_in(l).split([' ', '\t', '\r', '\n', ',']).filter(|t| !t.is_empty()).map(of).collect()
+    }
+
+    fn points(&self, s: Self::At, name: &str) -> Result<Vec<[f32; 3]>> {
+        let Some(l) = child(s, name) else { return Ok(Vec::new()) };
+        let mut items = items(s, name).peekable();
+        if items.peek().is_some() {
+            return items.map(|i| Ok([real(name, i.attribute("x"))?, real(name, i.attribute("y"))?, real(name, i.attribute("z"))?])).collect();
+        }
+        // a line each, with a fourth number in some tools' files
+        text_in(l).lines().filter(|r| !r.trim().is_empty()).map(|r| {
+            let mut of = r.split([' ', '\t', ',']).filter(|t| !t.is_empty());
+            Ok([real(name, of.next())?, real(name, of.next())?, real(name, of.next())?])
+        }).collect()
+    }
+
+    fn text(&self, s: Self::At, name: &str) -> Result<String> {
+        Ok(child(s, name).map_or(String::new(), |n| text_in(n).to_string()))
+    }
+}
+
+/// The text of an XML file. A tool or an editor can have saved it as UTF-16.
+fn text_of(d: &[u8]) -> Result<Cow<'_, str>> {
+    ensure!(d.len() as u64 <= MOST_XML, "it is larger than {} MB: that is no map", MOST_XML >> 20);
+    let wide = |of: fn([u8; 2]) -> u16| String::from_utf16_lossy(&d[2..].chunks_exact(2).map(|c| of([c[0], c[1]])).collect::<Vec<_>>());
+    Ok(match d {
+        [0xFF, 0xFE, ..] => wide(u16::from_le_bytes).into(),
+        [0xFE, 0xFF, ..] => wide(u16::from_be_bytes).into(),
+        _ => String::from_utf8_lossy(d.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(d)),
+    })
 }
 
 /// One thing that stands somewhere: in the world, or in an interior by the interior's own axes.
@@ -369,19 +550,19 @@ pub enum File {
     Types(Types),
 }
 
-fn entity(m: &Meta, s: At) -> Result<Entity> {
+fn entity<M: Says>(m: &M, s: M::At) -> Result<Entity> {
     let archetype = m.u32(s, "archetypeName")?;
     ensure!(archetype != 0, "it has no archetype");
-    ensure!(m.field(s, "position").is_some() && m.field(s, "rotation").is_some(), "it has no position");
+    ensure!(m.has(s, "position") && m.has(s, "rotation"), "it has no position");
     Ok(Entity {
         archetype,
         position: m.floats(s, "position")?,
         rotation: m.floats(s, "rotation")?,
-        scale: [m.f32(s, "scaleXY")?, m.f32(s, "scaleZ")?],
+        scale: [m.f32_or(s, "scaleXY", 1.0)?, m.f32_or(s, "scaleZ", 1.0)?],
         flags: m.u32(s, "flags")?,
-        parent: Some(m.u32(s, "parentIndex")?).filter(|&p| p != u32::MAX),
-        lod: m.f32(s, "lodDist")?,
-        child_lod: m.f32(s, "childLodDist")?,
+        parent: Some(m.u32(s, "parentIndex")?).filter(|&p| p != u32::MAX && m.has(s, "parentIndex")),
+        lod: m.f32_or(s, "lodDist", -1.0)?,
+        child_lod: m.f32_or(s, "childLodDist", -1.0)?,
         level: m.u32(s, "lodLevel")?,
         children: m.u32(s, "numChildren")?,
         extensions: m.count(s, "extensions")?,
@@ -389,11 +570,11 @@ fn entity(m: &Meta, s: At) -> Result<Entity> {
     })
 }
 
-fn entities(m: &Meta, s: At) -> Result<Vec<Entity>> {
+fn entities<M: Says>(m: &M, s: M::At) -> Result<Vec<Entity>> {
     m.structs(s, "entities")?.into_iter().enumerate().map(|(i, e)| entity(m, e).with_context(|| format!("entity {i}"))).collect()
 }
 
-fn map(m: &Meta, s: At) -> Result<Map> {
+fn map<M: Says>(m: &M, s: M::At) -> Result<Map> {
     let mut other = BTreeMap::new();
     let mut add = |what, n: usize| {
         if n > 0 {
@@ -405,14 +586,14 @@ fn map(m: &Meta, s: At) -> Result<Map> {
     add("light and colour zone", m.count(s, "timeCycleModifiers")?);
     // these three are structures of their own, with the lists inside
     for (field, list, what) in [("instancedData", "GrassInstanceList", "grass patch"), ("instancedData", "PropInstanceList", "prop patch"), ("LODLightsSOA", "direction", "far light"), ("DistantLODLightsSOA", "position", "far light")] {
-        if let Some((f, at)) = m.field(s, field).filter(|f| f.0.kind == 0x05) {
-            add(what, m.count(At { kind: f.of, at }, list)?);
+        if let Some(at) = m.inner(s, field) {
+            add(what, m.count(at, list)?);
         }
     }
     Ok(Map { name: m.u32(s, "name")?, parent: m.u32(s, "parent")?, entities: entities(m, s)?, other })
 }
 
-fn interior(m: &Meta, s: At) -> Result<Interior> {
+fn interior<M: Says>(m: &M, s: M::At) -> Result<Interior> {
     let entities = entities(m, s)?;
     let known = |what: &str, list: Vec<u32>| -> Result<Vec<u32>> {
         ensure!(list.iter().all(|&e| (e as usize) < entities.len()), "{what} has an entity the interior does not have");
@@ -428,7 +609,7 @@ fn interior(m: &Meta, s: At) -> Result<Interior> {
             timecycle: m.u32(r, "timecycleName")?,
             floor: m.u32(r, "floorId")?,
             // spelled like that in the files
-            outside_depth: if m.field(r, "exteriorVisibiltyDepth").is_some() { m.u32(r, "exteriorVisibiltyDepth")? as i32 } else { -1 },
+            outside_depth: if m.has(r, "exteriorVisibiltyDepth") { m.u32(r, "exteriorVisibiltyDepth")? as i32 } else { -1 },
             entities: known(&format!("room {i}"), m.numbers(r, "attachedObjects")?)?,
         });
     }
@@ -455,7 +636,7 @@ fn interior(m: &Meta, s: At) -> Result<Interior> {
     Ok(Interior { entities, rooms, portals, sets, flags: m.u32(s, "mloFlags")?, zones: m.count(s, "timeCycleModifiers")? })
 }
 
-fn archetype(m: &Meta, s: At) -> Result<Archetype> {
+fn archetype<M: Says>(m: &M, s: M::At) -> Result<Archetype> {
     let name = m.u32(s, "name")?;
     ensure!(name != 0, "it has no name");
     Ok(Archetype {
@@ -478,19 +659,34 @@ fn archetype(m: &Meta, s: At) -> Result<Archetype> {
     })
 }
 
-/// Reads a `.ymap` or a `.ytyp`.
+/// Whether a file is text, so XML when it is a placement file.
+fn is_xml(d: &[u8]) -> bool {
+    let d = d.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(d);
+    d.iter().find(|c| !c.is_ascii_whitespace()) == Some(&b'<') || d.starts_with(&[0xFF, 0xFE]) || d.starts_with(&[0xFE, 0xFF])
+}
+
+/// Reads a `.ymap` or a `.ytyp`, the game's own form or XML.
 pub fn read(d: &[u8]) -> Result<File> {
+    if is_xml(d) {
+        let text = text_of(d)?;
+        let doc = Document::parse(&text).context("the XML in it is damaged")?;
+        let root = doc.root_element();
+        return file(&&doc, root);
+    }
     let (v, _) = ytd::blocks(d)?;
     let version = u32::from_le_bytes(d[4..8].try_into()?);
     ensure!(version == MAP, "a resource of version {version}: give a .ymap or a .ytyp");
     let m = Meta::new(&v)?;
-    let s = m.root;
+    file(&m, m.root)
+}
+
+fn file<M: Says>(m: &M, s: M::At) -> Result<File> {
     if m.is(s, "CMapData") {
-        return Ok(File::Map(map(&m, s)?));
+        return Ok(File::Map(map(m, s)?));
     }
-    ensure!(m.is(s, "CMapTypes"), "it holds a structure 0x{:08X}, which is not a .ymap's or a .ytyp's", s.kind);
+    ensure!(m.is(s, "CMapTypes"), "it holds a structure {}, which is not a .ymap's or a .ytyp's", m.called(s));
     let list = m.structs(s, "archetypes")?;
-    let archetypes = list.into_iter().enumerate().map(|(i, a)| archetype(&m, a).with_context(|| format!("archetype {i}"))).collect::<Result<_>>()?;
+    let archetypes = list.into_iter().enumerate().map(|(i, a)| archetype(m, a).with_context(|| format!("archetype {i}"))).collect::<Result<_>>()?;
     Ok(File::Types(Types { name: m.u32(s, "name")?, archetypes }))
 }
 
