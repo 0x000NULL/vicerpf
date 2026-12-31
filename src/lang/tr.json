@@ -1,6 +1,6 @@
 {
  "name": "Türkçe",
- "machine": true,
+ "machine": false,
  "texts": {
   "(found)": "(bulundu)",
   "16-bit PCM": "16 bit PCM",
