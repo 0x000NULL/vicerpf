@@ -8,7 +8,7 @@
 //! The game folder is the argument, else VICERPF_GAME_DIR, else the one the program is in or under, else the one chosen last time (app.json
 //! in the vicerpf data folder, or gui-folder.txt of the window before this one), else asked for in the window, with a folder picker. The window opens on the Player tab, or on Browse when another tab
 //! was picked last. For checks,
-//! VICERPF_APP_TAB (player, browse, sound, map, changes, tools) picks the first tab, VICERPF_APP_SOUND opens a sound pack, VICERPF_APP_OPEN an
+//! VICERPF_APP_TAB (player, browse, animations, sound, map, changes, tools) picks the first tab, VICERPF_APP_SOUND opens a sound pack, VICERPF_APP_OPEN an
 //! entry in Browse, and VICERPF_APP_MODS gives the backend another mods folder (a scratch one). Its texts come in
 //! the languages vicerpf has (src/lang, and a user's own file in <data folder>\lang), by their English text.
 
@@ -18,11 +18,15 @@
 mod backend;
 mod browse;
 mod changes;
+mod clip;
+mod clips;
 mod fonts;
+mod gpu;
 mod map;
 mod model;
 mod names;
 mod player;
+mod scene;
 mod search;
 mod sound;
 mod tools;
@@ -46,6 +50,7 @@ const FRAME: Duration = Duration::from_millis(5);
 enum Tab {
     Player,
     Browse,
+    Animations,
     Sound,
     Map,
     Changes,
@@ -72,6 +77,7 @@ struct App {
     langs: Vec<(String, String, bool)>,
     lang: String,
     browse: browse::BrowseView,
+    clips: clips::ClipsView,
     sound: sound::SoundView,
     map: map::MapView,
     changes: changes::ChangesView,
@@ -120,13 +126,14 @@ impl App {
     fn start(game: Option<PathBuf>) -> App {
         let mut app = App { game: game.as_ref().map(|g| g.display().to_string()).unwrap_or_default(), backend: None, tab: match std::env::var("VICERPF_APP_TAB").as_deref() {
                 Ok("player") => Tab::Player,
+                Ok("animations") => Tab::Animations,
                 Ok("sound") => Tab::Sound,
                 Ok("map") => Tab::Map,
                 Ok("changes") => Tab::Changes,
                 Ok("tools") => Tab::Tools,
                 Ok("world") => Tab::World,
                 _ => Tab::Browse,
-            }, texts: Texts::default(), langs: Vec::new(), lang: "en".into(), browse: Default::default(), sound: Default::default(), map: Default::default(), changes: Default::default(), tools: Default::default(), world: Default::default(), goto: std::env::var("VICERPF_APP_OPEN").ok().map(Into::into), settings: None, files: false, saved: false, drawn: None, names: Default::default(), closing: None, last: Instant::now(), unfinished: Vec::new(), ended: false };
+            }, texts: Texts::default(), langs: Vec::new(), lang: "en".into(), browse: Default::default(), clips: Default::default(), sound: Default::default(), map: Default::default(), changes: Default::default(), tools: Default::default(), world: Default::default(), goto: std::env::var("VICERPF_APP_OPEN").ok().map(Into::into), settings: None, files: false, saved: false, drawn: None, names: Default::default(), closing: None, last: Instant::now(), unfinished: Vec::new(), ended: false };
         if let Some(g) = game {
             app.backend = Some(Backend::start(&g));
         }
@@ -151,7 +158,7 @@ impl App {
     }
 
     fn forget(&mut self) {
-        (self.browse, self.sound, self.map, self.world, self.tools, self.names) = Default::default();
+        (self.browse, self.clips, self.sound, self.map, self.world, self.tools, self.names) = Default::default();
         self.changes.forget(&self.texts);
     }
 
@@ -301,6 +308,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.tab, Tab::Player, self.texts.t("Player"));
                 ui.selectable_value(&mut self.tab, Tab::Browse, self.texts.t("Browse"));
+                ui.selectable_value(&mut self.tab, Tab::Animations, self.texts.t("Animations"));
                 ui.selectable_value(&mut self.tab, Tab::Sound, self.texts.t("Sound"));
                 ui.selectable_value(&mut self.tab, Tab::Map, self.texts.t("Map"));
                 ui.selectable_value(&mut self.tab, Tab::World, self.texts.t("World"));
@@ -332,7 +340,7 @@ impl App {
         let idle = self.browse.idle(ui.ctx(), b, &self.texts);
         if self.names.ui(ui, b, &self.texts, self.browse.typed(), idle) {
             // new names are in, and with them other paths: what was read with the old ones is read again
-            (self.sound, self.map, self.world) = Default::default();
+            (self.clips, self.sound, self.map, self.world) = Default::default();
             self.browse.names_shown();
             self.changes.names_shown();
             self.tools.names_shown();
@@ -368,6 +376,7 @@ impl App {
                     self.tab = Tab::Tools;
                 }
             }
+            Tab::Animations => self.clips.ui(ui, b, &self.texts, &mut self.goto),
             Tab::Sound => self.sound.ui(ui, b, &self.texts, &mut self.browse.staged),
             Tab::Map => self.map.ui(ui, b, &self.texts),
             Tab::Changes => self.changes.ui(ui, b, &self.texts, &mut self.goto),
@@ -628,7 +637,9 @@ pub(crate) mod tests {
         more("world.rs", &crate::world::KINDS.map(|k| k.1));
         crate::names::WAYS.iter().for_each(|w| more("names.rs", &[w.1, w.2]));
         crate::tools::JOBS.iter().for_each(|j| more("tools.rs", &[j.0, j.2]));
-        more("browse.rs", &[Textures, Table, Xml, Model, Audio, Text, Binary].map(crate::browse::kind_name));
+        more("browse.rs", &[Textures, Table, Xml, Model, Clip, Audio, Text, Binary].map(crate::browse::kind_name));
+        more("clip.rs", &crate::clip::PARTS.map(|p| p.1));
+        more("clip.rs", &["Pause", "Play", "Ped", "Animal"]);
         more("src/gui.rs", &["texture store", "compiled game data (PSIN)", "menu or HUD layout (RBF0)", "game data (PSO resource)"]);
         more("src/gta5texts.rs", &[crate::changes::gta5::say::MANY_CARS]);
         more("src/gta5texts.rs", &crate::changes::gta5::say::all().collect::<Vec<_>>());
