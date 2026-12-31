@@ -5,11 +5,12 @@
 //! donor keeps its materials, its other bones and the collision of its body. Its geometries that got nothing keep
 //! one flat triangle. `carwheels.rs` puts its wheels where the car has them, in the car's sizes.
 
+use crate::carkinds::{and, donors, At, Donor, Kind, Slot, COVERS, TWO_WHEELS, WHEELS};
 use crate::carplates::{self, joined, Triangle};
 use crate::carwrite::{self, Mesh, Nearest, Place, Vertex};
 use crate::farthin::Thinner;
 use crate::model::{self, Bone, Geometry, R};
-use crate::{carcage, carwheels, modpack, pedwrite, thin, ydr, yft};
+use crate::{carcage, carkinds, carwheels, modpack, pedwrite, thin, ydr, yft};
 use anyhow::{ensure, Context, Result};
 use rayon::prelude::*;
 use serde_json::{json, Value};
@@ -52,145 +53,6 @@ const FAR_SMALL: usize = 1_000;
 
 /// The bones of the panes. Some cars draw these with a trim shader in their lower levels.
 const PANES: [&str; 6] = ["windscreen", "windscreen_r", "window_lf", "window_rf", "window_lr", "window_rr"];
-
-/// The left one of each axle, and the right one after it.
-pub(crate) const WHEELS: [&str; 4] = ["wheel_lf", "wheel_rf", "wheel_lr", "wheel_rr"];
-/// A bike's wheels are on the left ones' bones, in both games.
-const TWO_WHEELS: [&str; 2] = ["wheel_lf", "wheel_lr"];
-
-/// A geometry of one level: its model, and its number in the model.
-pub(crate) type At = (usize, usize);
-
-/// One level of one of the donor's files.
-struct Slot {
-    /// 0 `_hi`, 1 `_mid`, 2 the far one
-    file: usize,
-    level: usize,
-    /// The geometries that can take each job, the best one first.
-    jobs: [&'static [At]; 4],
-    /// The covers over the lamps, only in the near files. In the far one they are the lamps.
-    covers: &'static [At],
-    /// The shader each job's geometries have.
-    shaders: [u32; 4],
-}
-
-/// A stock car or bike whose files can take a body. We looked at the geometries of these by hand.
-struct Donor {
-    name: &'static str,
-    archive: &'static str,
-    /// Its roof folds, so a new car can't be made from its record.
-    folds: bool,
-    /// It has two wheels, and takes only what has two.
-    bike: bool,
-    wheelbase: f64,
-    /// Panel numbers of its trim that the game can give the colour of the body.
-    tinted: &'static [u8],
-    slots: [Slot; 4],
-}
-
-/// The panel numbers for which the double's vehicleinfostr has the colour 0xE5194973. The engine of a bike had 87 and
-/// 88, and it came up in the colour of the body in the game. The others weren't seen on a part of any size.
-const DOUBLE_TINTED: &[u8] = &[7, 13, 18, 38, 42, 65, 87, 88, 91, 94, 95, 105, 106, 143, 163, 164, 165, 166, 249, 250];
-
-/// The shader of the clear covers over the lamps. The far files have no other one for lamps.
-const COVERS: u32 = 0x3892_06D1;
-const NEAR: [u32; 4] = [0x4AA3_8282, 0x4AA3_8282, 0xFA9C_C069, 0x03B2_7476];
-const LOW: [u32; 4] = [0x476A_C73A, 0x476A_C73A, 0xFA9C_C069, 0x476A_C73A];
-const FAR: [u32; 4] = [0x476A_C73A, 0x476A_C73A, 0xFA9C_C069, COVERS];
-
-/// The far file has its paint, trim and wheels in one geometry.
-const fn far(glass: &'static [At], lamps: &'static [At]) -> Slot {
-    Slot { file: 2, level: 0, jobs: [&[(0, 0)], &[], glass, lamps], covers: &[], shaders: FAR }
-}
-
-static DONORS: [Donor; 6] = [
-    Donor {
-        name: "banshee",
-        archive: "vehicles_cars_sport",
-        folds: false,
-        bike: false,
-        wheelbase: 2.633,
-        tinted: &[],
-        slots: [
-            Slot { file: 0, level: 0, jobs: [&[(1, 0)], &[(0, 1), (1, 1), (2, 0), (0, 2)], &[(0, 13)], &[(0, 5)]], covers: &[(0, 11), (0, 10), (0, 12)], shaders: NEAR },
-            Slot { file: 1, level: 0, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 0), (0, 2)], &[(0, 13)], &[(0, 5)]], covers: &[(0, 11), (0, 10), (0, 12)], shaders: NEAR },
-            Slot { file: 1, level: 1, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 0), (0, 2)], &[(0, 12)], &[(0, 5)]], covers: &[(0, 10), (0, 9), (0, 11)], shaders: LOW },
-            far(&[(0, 3)], &[(0, 2)]),
-        ],
-    },
-    Donor {
-        name: "zion2",
-        archive: "vehicles_cars_convertible",
-        folds: true,
-        bike: false,
-        wheelbase: 2.768,
-        tinted: &[],
-        slots: [
-            Slot { file: 0, level: 0, jobs: [&[(1, 0)], &[(0, 1), (2, 1), (2, 4), (0, 3), (2, 6)], &[(0, 13)], &[(0, 2)]], covers: &[(0, 10), (0, 11), (0, 12)], shaders: NEAR },
-            Slot { file: 1, level: 0, jobs: [&[(1, 0)], &[(0, 1), (2, 4), (0, 2), (2, 6)], &[(0, 11)], &[(0, 3)]], covers: &[(0, 8), (0, 9), (0, 10)], shaders: NEAR },
-            Slot { file: 1, level: 1, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 3), (0, 2)], &[(0, 10)], &[(0, 3)]], covers: &[(0, 7), (0, 8), (0, 9)], shaders: LOW },
-            far(&[(0, 3)], &[(0, 2)]),
-        ],
-    },
-    Donor {
-        name: "feroci",
-        archive: "vehicles_cars_sedan",
-        folds: false,
-        bike: false,
-        wheelbase: 2.819,
-        tinted: &[],
-        slots: [
-            Slot { file: 0, level: 0, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 1)], &[(0, 12)], &[(0, 2)]], covers: &[(0, 10), (0, 11)], shaders: NEAR },
-            Slot { file: 1, level: 0, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 1)], &[(0, 9)], &[(0, 2)]], covers: &[(0, 7), (0, 8)], shaders: NEAR },
-            Slot { file: 1, level: 1, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 0)], &[(0, 9)], &[(0, 2)]], covers: &[(0, 7), (0, 8)], shaders: LOW },
-            far(&[(0, 3)], &[(0, 2)]),
-        ],
-    },
-    Donor {
-        name: "stanier",
-        archive: "vehicles_cars_sedan",
-        folds: false,
-        bike: false,
-        wheelbase: 2.880,
-        tinted: &[],
-        slots: [
-            Slot { file: 0, level: 0, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 1), (0, 0)], &[(0, 10)], &[(0, 2)]], covers: &[(0, 8), (0, 7), (0, 9), (0, 6)], shaders: NEAR },
-            Slot { file: 1, level: 0, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 1), (0, 0)], &[(0, 9)], &[(0, 2)]], covers: &[(0, 7), (0, 6), (0, 8), (0, 5)], shaders: NEAR },
-            Slot { file: 1, level: 1, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 1), (0, 0)], &[(0, 8)], &[(0, 2)]], covers: &[(0, 7), (0, 6), (0, 5)], shaders: LOW },
-            far(&[(0, 3)], &[(0, 2)]),
-        ],
-    },
-    Donor {
-        name: "boxville",
-        archive: "vehicles_vans",
-        folds: false,
-        bike: false,
-        wheelbase: 3.571,
-        tinted: &[],
-        slots: [
-            Slot { file: 0, level: 0, jobs: [&[(0, 0)], &[(0, 1), (2, 1), (1, 1)], &[(0, 12)], &[(0, 3)]], covers: &[(0, 10), (0, 11)], shaders: NEAR },
-            Slot { file: 1, level: 0, jobs: [&[(0, 0)], &[(0, 1), (2, 1), (1, 1)], &[(0, 11)], &[(0, 2)]], covers: &[(0, 9), (0, 10)], shaders: NEAR },
-            Slot { file: 1, level: 1, jobs: [&[(0, 0)], &[(0, 1), (1, 1)], &[(0, 11)], &[(0, 2)]], covers: &[(0, 9), (0, 10)], shaders: LOW },
-            far(&[(0, 6)], &[(0, 4)]),
-        ],
-    },
-    // these files are the whole bike: its mudguards, exhausts and other parts for the shop are in files of their own.
-    // (0, 4) of the first and (0, 3) of the second have bone weights in a form carwrite doesn't write, so they get no trim
-    Donor {
-        name: "double",
-        archive: "vehicles_motorbikes",
-        folds: false,
-        bike: true,
-        wheelbase: 1.399,
-        tinted: DOUBLE_TINTED,
-        slots: [
-            Slot { file: 0, level: 0, jobs: [&[(0, 0)], &[(0, 1), (0, 2), (0, 3), (0, 6)], &[(0, 14)], &[(0, 5)]], covers: &[(0, 12), (0, 13)], shaders: NEAR },
-            Slot { file: 1, level: 0, jobs: [&[(0, 0)], &[(0, 1), (0, 2), (0, 5)], &[(0, 12)], &[(0, 4)]], covers: &[(0, 10), (0, 11)], shaders: NEAR },
-            Slot { file: 1, level: 1, jobs: [&[(0, 0)], &[(0, 1), (0, 2), (0, 5)], &[(0, 12)], &[(0, 4)]], covers: &[(0, 10), (0, 11)], shaders: LOW },
-            Slot { file: 2, level: 0, jobs: [&[(0, 0)], &[], &[(0, 2)], &[(0, 1)]], covers: &[], shaders: FAR },
-        ],
-    },
-];
 
 const ENDS: [&str; 3] = ["_hi", "_mid", ""];
 
@@ -298,36 +160,41 @@ fn has_rear_doors<V>(of: &HashMap<&str, V>) -> bool {
     ["door_dside_r", "door_pside_r"].iter().all(|d| of.contains_key(d))
 }
 
-/// The names bones of a plane or helicopter have, and no car's.
-const FLIES: [&str; 3] = ["rotor_main", "prop_1", "elevator_l"];
+/// What kind of vehicle these are the bones of, None when it is one that can't be converted.
+fn kind_of(at: &HashMap<&str, [f64; 3]>) -> Option<Kind> {
+    Kind::of_bones(at.keys().copied()).filter(|_| axles(at, "it").is_ok())
+}
 
 /// What the `.yft` in `d` is by its bones. None for one without wheels: a tuning part, a ped or an object.
 pub(crate) fn by_wheels(d: &[u8]) -> Result<Option<Wheels>> {
     let bones = yft::bones(d)?;
     let at = places(&bones);
-    let starts = |s: &str| at.keys().any(|n| n.starts_with(s));
-    if !starts("wheel_") {
+    if !at.keys().any(|n| n.starts_with("wheel_")) {
         return Ok(None);
     }
-    let other = starts("wheel_lm") || starts("wheel_rm") || FLIES.iter().any(|b| at.contains_key(b));
-    let bike = is_bike(&at);
-    Ok(Some(match axles(&at, "it") {
-        _ if other => Wheels::Other,
-        Ok(_) if bike && !starts("pedal_") => Wheels::Bike,
-        Ok((_, base)) if !bike && !at.contains_key("handlebars") => Wheels::Car { base, rear: has_rear_doors(&at) },
+    Ok(Some(match (kind_of(&at), axles(&at, "it")) {
+        (Some(Kind::Car), Ok((_, base))) => Wheels::Car { base, rear: has_rear_doors(&at) },
+        (Some(Kind::Bike), _) => Wheels::Bike,
         _ => Wheels::Other,
     }))
 }
 
-/// `by_wheels` of a file.
-pub(crate) fn wheels_of(p: &Path) -> Result<Option<Wheels>> {
-    file(p).and_then(|d| by_wheels(&d)).with_context(|| p.display().to_string())
+/// The kind of vehicle in the file `p`, None inside for one that can't be converted. None for a `.yft` that is no
+/// vehicle: a tuning part, a ped or an object.
+pub(crate) fn kind_in(p: &Path) -> Result<Option<Option<Kind>>> {
+    let of = |d: Vec<u8>| {
+        let bones = yft::bones(&d)?;
+        let at = places(&bones);
+        let kind = kind_of(&at);
+        Ok((kind.is_some() || at.keys().any(|n| n.starts_with("wheel_"))).then_some(kind))
+    };
+    file(p).and_then(of).with_context(|| p.display().to_string())
 }
 
-/// The one of `donors` whose axles are as far apart as `base`, or the nearest to it.
-pub(crate) fn closest(base: f64, donors: &[&'static str]) -> Option<&'static str> {
+/// The one of `names` whose axles are as far apart as `base`, or the nearest to it.
+pub(crate) fn closest(base: f64, names: &[&'static str]) -> Option<&'static str> {
     let off = |name: &str| named(name).map_or(f64::MAX, |d| (d.wheelbase - base).abs());
-    donors.iter().copied().min_by(|a, b| off(a).total_cmp(&off(b)))
+    names.iter().copied().min_by(|a, b| off(a).total_cmp(&off(b)))
 }
 
 fn fit(car: &HashMap<&str, [f64; 3]>, donor: &HashMap<&str, [f64; 3]>) -> Result<Fit> {
@@ -1890,7 +1757,7 @@ fn convert(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, stock: Vec<(V
                     jobs[j] = cut;
                 }
             }
-            if far.is_none() && !donor.bike {
+            if far.is_none() && donor.kind != Kind::Bike {
                 for (j, has) in ease(&mut jobs, &sorted.jobs, &small, std::array::from_fn(most), MOST_LEVEL) {
                     made.retain(|m| m.0 != j);
                     made.push((j, has, had(j)));
@@ -1951,7 +1818,7 @@ fn convert(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, stock: Vec<(V
             }
         }
     }
-    let (files, plates) = place_plates(&own, &body, donor.bike.then_some(&lamps), files);
+    let (files, plates) = place_plates(&own, &body, (donor.kind == Kind::Bike).then_some(&lamps), files);
     // the closest level with lamps says where they are. On a level that has none the light is at the same place
     let numbered = numbers(&all[0]);
     let lit_ones = |(c, l)| sort(c, l, &fit, &numbered, &spare, false, true).jobs.into_iter().nth(LAMPS).filter(|s| !lamp_places(s).is_empty());
@@ -1973,42 +1840,44 @@ pub(crate) const FOUR_DOORS: &str = "feroci";
 
 /// The donor called `name`.
 fn named(name: &str) -> Result<&'static Donor> {
-    let names = || DONORS.iter().filter(|d| d.name != ROUGH).map(|d| d.name).collect::<Vec<_>>().join(", ");
-    DONORS.iter().find(|d| d.name.eq_ignore_ascii_case(name)).with_context(|| format!("{name} can't be the donor. These can: {}", names()))
+    let names = || donors().filter(|d| d.name != ROUGH).map(|d| d.name).collect::<Vec<_>>().join(", ");
+    donors().find(|d| d.name.eq_ignore_ascii_case(name)).with_context(|| format!("{name} can't be the donor. These can: {}", names()))
 }
 
-/// Stops when `name` is not a car or bike that can take a body and be the start of a new one, before anything slow is done.
+/// The donors of `kind` that a new vehicle can be made from, for a sentence.
+fn names(kind: Kind) -> String {
+    and(&donors().filter(|d| !d.folds && d.kind == kind && d.name != ROUGH).map(|d| d.name).collect::<Vec<_>>())
+}
+
+/// Stops when `name` can't take a body and be the start of a new vehicle, before anything slow is done.
 pub fn check_donor(name: &str) -> Result<()> {
-    let fit = || DONORS.iter().filter(|d| !d.folds);
-    let names = |bike| {
-        let all: Vec<_> = fit().filter(|d| d.bike == bike && d.name != ROUGH).map(|d| d.name).collect();
-        let (last, rest) = all.split_last().unwrap();
-        if rest.is_empty() { last.to_string() } else { format!("{} and {last}", rest.join(", ")) }
-    };
-    ensure!(fit().any(|d| d.name.eq_ignore_ascii_case(name)), "{name} can't be the donor of a new car. These can: {}, and {} for a motorbike", names(false), names(true));
+    let more: String = carkinds::others().map(|r| format!(", and {} for {}", names(r.kind), r.one)).collect();
+    ensure!(donors().any(|d| !d.folds && d.name.eq_ignore_ascii_case(name)), "{name} can't be the donor of a new vehicle. These can: {}{more}", names(Kind::Car));
     Ok(())
 }
 
 /// The donor to use, and why.
 fn choose(car: &yft::Body, asked: Option<&str>) -> Result<(&'static Donor, String)> {
     let at = places(&car.bones);
-    let bike = is_bike(&at);
-    let double = named("double")?;
+    // one that is none of the kinds is still tried on what has as many wheels
+    let kind = kind_of(&at).unwrap_or(if is_bike(&at) { Kind::Bike } else { Kind::Car });
     if let Some(asked) = asked {
         let d = named(asked)?;
-        ensure!(!bike || d.bike, "{} can't be the donor: it is a car, and this is a bike with two wheels. {} can take it", d.name, double.name);
-        ensure!(bike || !d.bike, "{} can't be the donor: it is a bike, and this is not", d.name);
+        ensure!(d.kind == kind, "{} can't be the donor: it is {}, and this is {}. {} can take it", d.name, d.kind.row().one, kind.row().one, names(kind));
         return Ok((d, "you asked for it".to_string()));
     }
     let (_, base) = axles(&at, "the car")?;
-    if bike {
-        return Ok((double, "it is the one bike that can take a body".to_string()));
+    if kind != Kind::Car {
+        let all: Vec<_> = donors().filter(|d| d.kind == kind && d.name != ROUGH).collect();
+        let d = all.iter().min_by(|a, b| (a.wheelbase - base).abs().total_cmp(&(b.wheelbase - base).abs())).context("nothing can take it")?;
+        let why = if all.len() == 1 { format!("it is the one {} that can take a body", kind.row().word) } else { format!("its wheelbase of {:.2} m is the closest to {base:.2} m", d.wheelbase) };
+        return Ok((d, why));
     }
     // a long car is no van, so the boxville has to be asked for
     let van = named("boxville")?;
     let off = |d: &Donor| (d.wheelbase - base).abs();
     let rear = has_rear_doors(&at);
-    let d = DONORS.iter().filter(|d| !d.bike && d.name != ROUGH && d.name != van.name && rear == (d.name == FOUR_DOORS)).min_by(|a, b| off(a).total_cmp(&off(b))).unwrap();
+    let d = donors().filter(|d| d.kind == Kind::Car && d.name != ROUGH && d.name != van.name && rear == (d.name == FOUR_DOORS)).min_by(|a, b| off(a).total_cmp(&off(b))).unwrap();
     let mut why = if rear { "it has rear doors, and so does the car".to_string() } else { format!("its wheelbase of {:.2} m is the closest to the car's {base:.2} m", d.wheelbase) };
     if off(van) < off(d) {
         why += &format!(". If this is a van, use --donor {}", van.name);
@@ -2063,24 +1932,24 @@ fn looks(donor: &Donor, done: &Done, roof: bool) -> Vec<String> {
             Ok(_) => "the wheels are the donor's, at the places of the car's own. The car's file has no size that fits for one or more of them, so these keep the donor's".to_string(),
             Err(_) => "the wheels are the donor's".to_string(),
         },
-        format!("the collision {}is the donor's, so you can hit or walk through places where the two {} differ", if done.wheels.is_ok() { "of the body " } else { "" }, if donor.bike { "bikes" } else { "cars" }),
+        format!("the collision {}is the donor's, so you can hit or walk through places where the two {} differ", if done.wheels.is_ok() { "of the body " } else { "" }, if donor.kind == Kind::Bike { "bikes" } else { "cars" }),
     ];
-    if !donor.bike {
+    if donor.kind != Kind::Bike {
         out.push("the tail lamps stay dark or glow weakly at night. Brake lights and turn signals can be dark or weak too, and reverse lights haven't been tested".to_string());
     }
     if donor.name == ROUGH {
         out.insert(0, "cars on the stanier are not right yet: on a test car in the game the windows couldn't be seen, and hits move the wheels more than on the stock car. The banshee looks better".to_string());
     }
     if (done.fit.scale - 1.0).abs() > 0.05 {
-        let (what, better) = if donor.bike { ("bike", "") } else { ("car", ": a donor with a closer wheelbase keeps more of it") };
+        let (what, better) = if donor.kind == Kind::Bike { ("bike", "") } else { ("car", ": a donor with a closer wheelbase keeps more of it") };
         out.push(format!("the {what} is {:.0}% of its own size, so that its wheels sit on the {}'s{better}", done.fit.scale * 100.0, donor.name));
     }
-    if donor.bike {
+    if donor.kind == Kind::Bike {
         out.push("the rider's seat, hands and feet are in the donor's places".to_string());
     }
     let far = |list: &mut dyn Iterator<Item = (&str, [f64; 3])>| list.map(|(n, d)| format!("{n} {:.1} cm", cm(d))).collect::<Vec<_>>().join(", ");
     if let Err(why) = &done.wheels {
-        let from = if donor.bike { "where the bike had them" } else { "the wheel arches" };
+        let from = if donor.kind == Kind::Bike { "where the bike had them" } else { "the wheel arches" };
         out.push(format!("the wheels are off from {from}: {}. They could not be moved: {why}", far(&mut done.fit.wheels.iter().map(|w| (w.0, w.1)))));
     }
     if done.cage > carwheels::LOOSE {
@@ -2089,7 +1958,7 @@ fn looks(donor: &Donor, done: &Done, roof: bool) -> Vec<String> {
     match &done.plates.moved {
         Ok(ends) if ends.is_empty() => out.push(format!("it has no number plates, as the {} has no place for one", donor.name)),
         Ok(ends) => {
-            let on = if donor.bike { "Where it has none the plate is on its body or under its tail" } else { "Where it has none they are on its body" };
+            let on = if donor.kind == Kind::Bike { "Where it has none the plate is on its body or under its tail" } else { "Where it has none they are on its body" };
             out.push(format!("the number plates are the game's own, where the original has its plates. {on}"));
             for (end, _) in ends.iter().filter(|e| e.1.is_none()) {
                 out.push(format!("the {end} number plate is where the {} has it, as nothing of the body is behind it", donor.name));
@@ -2130,9 +1999,9 @@ fn looks(donor: &Donor, done: &Done, roof: bool) -> Vec<String> {
     if !done.shut.is_empty() {
         out.push(format!("these stay shut, as the donor has none: {}", done.shut.join(", ")));
     }
-    if donor.bike && !done.hinges.is_empty() {
+    if donor.kind == Kind::Bike && !done.hinges.is_empty() {
         out.push(format!("these turn around the donor's hinges, off by: {}", far(&mut done.hinges.iter().map(|h| (h.name.as_str(), h.off)))));
-    } else if !donor.bike {
+    } else if donor.kind != Kind::Bike {
         let own: Vec<_> = done.hinges.iter().filter(|h| h.moved.is_ok()).map(|h| h.name.as_str()).collect();
         if !own.is_empty() {
             out.push(format!("these open around the original's own hinges: {}", own.join(", ")));
@@ -2373,6 +2242,7 @@ pub fn print(exe: &Exe, yft: &Path, hi: Option<&Path>, donor: Option<&str>, game
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::carkinds::{LOW, NEAR};
     use crate::carwrite::tests::{cuboid, jointed, DRAWABLE, JOINTED, VIRT};
     use crate::farthin;
 
@@ -2520,7 +2390,7 @@ mod tests {
         let e = format!("{:#}", pick(frame(0.75, -0.5), Some("banshee")).unwrap_err());
         assert!(e.contains("banshee can't be the donor: it is a car") && e.ends_with("double can take it"), "{e}");
         let e = format!("{:#}", pick(chassis(1.4, -1.4, 0.8), Some("double")).unwrap_err());
-        assert!(e.contains("double can't be the donor: it is a bike"), "{e}");
+        assert!(e.contains("double can't be the donor: it is a motorbike"), "{e}");
         // a new car takes no donor with a folding roof
         for name in ["cheetah", "zion2"] {
             let e = format!("{:#}", check_donor(name).unwrap_err());
@@ -2684,7 +2554,7 @@ mod tests {
         let line = |written| {
             let levels = vec![Level { from: Some(0), written, extras: s.extras.clone(), ..Level::default() }];
             let done = Done { files: Vec::new(), spare: BTreeSet::new(), levels, fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new(), shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0, plates: bare(), lamps: dark() };
-            looks(&DONORS[1], &done, true).into_iter().find(|l| l.contains("extra parts"))
+            looks(&carkinds::CARS[1], &done, true).into_iter().find(|l| l.contains("extra parts"))
         };
         let mut both = [0; 4];
         (both[PAINT], both[TRIM]) = (2, 2);
@@ -2698,15 +2568,15 @@ mod tests {
             looks(d, &done, false).swap_remove(0)
         };
         assert!(first(named("stanier").unwrap()).starts_with("cars on the stanier are not right yet"));
-        assert!(!first(&DONORS[0]).contains("stanier"));
+        assert!(!first(&carkinds::CARS[0]).contains("stanier"));
         // doors the donor has none of are named, whoever picked it
         let shut = shut(&["door_dside_f", "door_dside_r", "bonnet", "boot"].map(|n| (n, 0)).into(), &["door_dside_f", "boot_mesh", "bonnet"].map(|n| (n, 0)).into());
         let done = Done { files: Vec::new(), spare: BTreeSet::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new(), shut, wheels: Ok([None; 4]), cage: 0.0, plates: bare(), lamps: dark() };
-        assert!(looks(&DONORS[0], &done, false).iter().any(|l| l == "these stay shut, as the donor has none: door_dside_r"));
+        assert!(looks(&carkinds::CARS[0], &done, false).iter().any(|l| l == "these stay shut, as the donor has none: door_dside_r"));
         // a car made much smaller or larger says so
         let sized = |scale| {
             let done = Done { files: Vec::new(), spare: BTreeSet::new(), levels: Vec::new(), fit: Fit { scale, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new(), shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0, plates: bare(), lamps: dark() };
-            looks(&DONORS[0], &done, false).into_iter().find(|l| l.contains("its own size"))
+            looks(&carkinds::CARS[0], &done, false).into_iter().find(|l| l.contains("its own size"))
         };
         assert!(sized(0.774).unwrap().starts_with("the car is 77% of its own size") && sized(1.04).is_none());
     }
@@ -2765,7 +2635,7 @@ mod tests {
         let (new, why, _) = place_wheels(&car, &fit, bad.clone());
         assert!(new == bad);
         assert!(why.as_ref().unwrap_err().contains("no bone over wheel_lf that is only that wheel's"));
-        let said = |wheels, cage| looks(&DONORS[1], &Done { files: Vec::new(), spare: BTreeSet::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: WHEELS.map(|w| (w, [0.05, 0.0, 0.0])).to_vec() }, hinges: Vec::new(), shut: Vec::new(), wheels, cage, plates: bare(), lamps: dark() }, true).join("\n");
+        let said = |wheels, cage| looks(&carkinds::CARS[1], &Done { files: Vec::new(), spare: BTreeSet::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: WHEELS.map(|w| (w, [0.05, 0.0, 0.0])).to_vec() }, hinges: Vec::new(), shut: Vec::new(), wheels, cage, plates: bare(), lamps: dark() }, true).join("\n");
         let text = said(why, 0.0);
         assert!(text.contains("wheel_lf 5.0 cm") && text.contains("could not be moved: the donor has no bone over wheel_lf"), "{text}");
         let text = said(got, 0.0);
@@ -2827,7 +2697,7 @@ mod tests {
         let bad = vec![stock.clone(), carwheels::tests::car()];
         let (same, why) = place_plates(&own, &[], None, bad.clone());
         assert!(same == bad && why.moved.is_err());
-        let said = |plates| looks(&DONORS[0], &Done { files: Vec::new(), spare: BTreeSet::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new(), shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0, plates, lamps: dark() }, false).join("\n");
+        let said = |plates| looks(&carkinds::CARS[0], &Done { files: Vec::new(), spare: BTreeSet::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new(), shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0, plates, lamps: dark() }, false).join("\n");
         let text = said(why);
         assert!(text.contains("the number plates are where the banshee has them") && text.contains("could not be moved: the donor's files"), "{text}");
         let text = said(none);
@@ -2867,7 +2737,7 @@ mod tests {
         assert!(some.extras[TRIM].iter().eq(["extra_2", "extra_3"]));
         let said = |spare| {
             let done = Done { files: Vec::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new(), shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0, plates: bare(), lamps: dark(), spare };
-            left(&car, None, &DONORS[0], &done).into_iter().map(|l| l.0).find(|n| n.contains("extra"))
+            left(&car, None, &carkinds::CARS[0], &done).into_iter().map(|l| l.0).find(|n| n.contains("extra"))
         };
         assert_eq!(said(spare).as_deref(), Some("the extra parts extra_1, extra_10"));
         assert_eq!(said(BTreeSet::new()), None);
@@ -3062,7 +2932,7 @@ mod tests {
         bad[1].0.truncate(100);
         let (same, why) = place_lamps(&near, &bones, bad.clone());
         assert!(same == bad && why.moved.is_err());
-        let said = |lamps| looks(&DONORS[0], &Done { files: Vec::new(), spare: BTreeSet::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new(), shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0, plates: bare(), lamps }, false).join("\n");
+        let said = |lamps| looks(&carkinds::CARS[0], &Done { files: Vec::new(), spare: BTreeSet::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new(), shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0, plates: bare(), lamps }, false).join("\n");
         assert!(said(why).contains("the light of each lamp is where the banshee has it"));
         assert!(!said(dark()).contains("the light of"));
         assert!(!said(dark()).contains("list of lamps"));
@@ -3432,7 +3302,7 @@ mod tests {
             }
         }
         let slot = |file| Slot { file, ..ONE };
-        let bike = Donor { name: "made_up", archive: "", folds: false, bike: true, wheelbase: 2.0, tinted: &[], slots: [slot(0), slot(1), slot(1), slot(2)] };
+        let bike = Donor { name: "made_up", archive: "", folds: false, kind: Kind::Bike, wheelbase: 2.0, tinted: &[], slots: [slot(0), slot(1), slot(1), slot(2)] };
         (stock, bike)
     }
 
@@ -3523,7 +3393,7 @@ mod tests {
         let r = R { d: &d, virt: JOINTED };
         assert_eq!((shader(&r, 0, (0, 0)).unwrap(), shader(&r, 0, (0, 1)).unwrap()), (5, 7));
         assert!(shader(&r, 0, (0, 2)).is_err() && shader(&r, 1, (0, 0)).is_err() && shader(&r, 0, (1, 0)).is_err());
-        let e = format!("{:#}", suits(&r, &DONORS[0], 2).unwrap_err());
+        let e = format!("{:#}", suits(&r, &carkinds::CARS[0], 2).unwrap_err());
         assert!(e.contains("banshee") && e.contains("00000005"), "{e}");
     }
 
@@ -3657,7 +3527,7 @@ mod tests {
             let s = sort(&car, &level, &Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, &donor, &BTreeSet::new(), covers, true);
             assert_eq!((s.jobs[LAMPS].triangles.len(), &s.jobs[LAMPS].names[..]), (1, &[name.to_string()][..]));
         }
-        assert!(DONORS.iter().flat_map(|d| &d.slots).all(|s| (s.file == 2) == (s.shaders[LAMPS] == COVERS)));
+        assert!(donors().flat_map(|d| &d.slots).all(|s| (s.file == 2) == (s.shaders[LAMPS] == COVERS)));
     }
 
     #[test]
@@ -3796,7 +3666,7 @@ mod tests {
     fn the_donors_are_in_the_game() {
         let game = std::path::PathBuf::from(std::env::var("GTA6_DIR").unwrap());
         let exe = Exe::load(&Exe::find(&game).unwrap()).unwrap();
-        for d in &DONORS {
+        for d in donors() {
             let files = stock(&exe, &game, d).unwrap();
             // Its own vertices are right in its crash cage already, and only the bike has none. A few of some stock cars are in
             // cells while the rest of their part only follows its bone, and those would follow it too.

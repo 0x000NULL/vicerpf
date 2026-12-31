@@ -10,6 +10,7 @@ mod awc;
 mod bound;
 mod carbody;
 mod carcage;
+mod carkinds;
 mod carplates;
 mod carwheels;
 mod carwrite;

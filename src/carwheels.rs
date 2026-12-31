@@ -4,7 +4,7 @@
 //! hangs its number plates on move the same way, and so do the hinges of its doors, bonnet and boot, and its lamps. The
 //! list of how large each lamp is changes here too.
 
-use crate::carbody::WHEELS;
+use crate::carkinds::WHEELS;
 use crate::carplates::Hook;
 use crate::carwrite::{half_up, put_bounds, tilted_boxes, Grid, Place};
 use crate::model::{self, R};
