@@ -10,6 +10,7 @@ use crate::cloth::{self, Hair, Kind};
 use crate::model::{Bone, Drawable, Geometry, Stores};
 use crate::{catalog, tint, Ctx};
 use anyhow::{Context, Result};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
 use vicerpf_core::hash::{joaat, name64};
@@ -62,16 +63,41 @@ fn enough(h: &Hair) -> usize {
     }).unwrap_or(h.each)
 }
 
+/// The triangles of `h`, and of each strand one that it is in. Strands that stand alone, like lashes, are in no real triangles: their file
+/// only puts each with the next two of its list, so the last of one eye with the first of the other. They get the two nearest to them.
+fn triangles(h: &Hair) -> (Cow<'_, [[u16; 3]]>, Cow<'_, [u32]>) {
+    let strands = h.points.len() / h.each;
+    let listed = h.triangles.len() == strands && h.triangles.iter().enumerate().all(|(i, t)| (0..3).all(|k| t[k] as usize == (i + k) % strands));
+    // the game has 489 at most in such a file: a broken one with far more would take too long
+    if !listed || !(4..=4096).contains(&strands) {
+        return (Cow::Borrowed(&h.triangles), Cow::Borrowed(&h.within));
+    }
+    let nearest = |i: usize| {
+        let mut two = [(f32::INFINITY, i); 2];
+        for s in (0..strands).filter(|&s| s != i) {
+            let far = sub(h.points[s * h.each], h.points[i * h.each]).iter().map(|c| c * c).sum::<f32>();
+            if far < two[0].0 {
+                two = [(far, s), two[0]];
+            } else if far < two[1].0 {
+                two[1] = (far, s);
+            }
+        }
+        [i, two[0].1, two[1].1].map(|s| s as u16)
+    };
+    ((0..strands).map(nearest).collect(), (0..strands as u32).collect())
+}
+
 /// The hairs of `h` as strips of `n` points, in the space of the ped: `u` is the middle of its material's column of the picture, of four,
 /// and `v` how far along the hair it is.
 fn strips(h: &Hair, n: usize) -> Geometry {
     let strand = |s: u16| &h.points[s as usize * h.each..][..h.each];
+    let (triangles, within) = triangles(h);
     // three strands and how many hairs between them, and for those around one strand which of the three it is
     let around = h.around.iter().map(|&n| n as usize).sum::<usize>();
     let of_strands = around == h.hairs[1];
-    let between = h.triangles.iter().zip(&h.fill).map(|(t, f)| (*t, None, f[0] as usize + if of_strands { 0 } else { f[1] as usize }));
+    let between = triangles.iter().zip(&h.fill).map(|(t, f)| (*t, None, f[0] as usize + if of_strands { 0 } else { f[1] as usize }));
     let close = h.around.iter().enumerate().filter(|_| of_strands).filter_map(|(s, &n)| {
-        let t = *h.triangles.get(*h.within.get(s)? as usize)?;
+        let t = *triangles.get(*within.get(s)? as usize)?;
         Some((t, Some(t.iter().position(|&x| x as usize == s)?), n as usize))
     });
     let all: Vec<_> = between.chain(close).collect();
@@ -81,10 +107,10 @@ fn strips(h: &Hair, n: usize) -> Geometry {
     let at = kept(h.each, n);
     // which way is out: at each point of a strand across its triangles, whose corners go round clockwise when seen from outside, or for
     // locks of three strands away from their middle
-    let locks = h.triangles.len() * 3 == h.points.len() / h.each;
+    let locks = triangles.len() * 3 == h.points.len() / h.each;
     let middle: V = [0, 1, 2].map(|k| h.points.iter().map(|p| p[k]).sum::<f32>() / h.points.len() as f32);
     let mut out_of = vec![[0.0f32; 3]; h.points.len()];
-    for t in h.triangles.iter().filter(|_| !locks) {
+    for t in triangles.iter().filter(|_| !locks) {
         for i in 0..h.each {
             let [a, b, c] = t.map(|s| strand(s)[i]);
             if let Some(n) = unit(cross(sub(c, a), sub(b, a))) {
@@ -283,6 +309,27 @@ mod tests {
         assert!((wide(0) - WIDE).abs() < 1e-6 && (wide(4) - WIDE / 2.0).abs() < 1e-6);
         // the second number of the triangle, when the strands' own do not add up to what the file has
         assert_eq!(strips(&hair([20, 9], [0, 0, 4], [20, 9]), 3).positions.len(), 29 * 6);
+    }
+
+    /// Lashes: the list of strands goes from one eye to the other, and no hair lies between the two.
+    #[test]
+    fn lashes_stay_at_their_own_eye() {
+        let mut h = hair([0, 2], [0; 3], [0, 20]);
+        h.points = [-0.03f32, 0.03].iter().flat_map(|eye| (0..5).map(move |i| eye + 0.001 * i as f32)).flat_map(|x| [0.0, 0.005, 0.01].map(|z| [x, 0.0, z])).collect();
+        h.triangles = (0..10).map(|i| [i, (i + 1) % 10, (i + 2) % 10]).collect();
+        (h.within, h.fill, h.joints, h.weights, h.shares) = ((0..10).collect(), vec![[0, 2]; 10], vec![[0; 8]; 10], vec![[255, 0, 0, 0, 0, 0, 0, 0]; 10], vec![[255; 4]; 10]);
+        // around the strands, and in the triangles when those do not add up
+        for around in [2, 1] {
+            h.around = vec![around; 10];
+            let g = strips(&h, 3);
+            assert_eq!(g.positions.len(), 20 * 6);
+            for p in &g.positions {
+                assert!((-0.0302..-0.0258).contains(&p[0]) || (0.0298..0.0342).contains(&p[0]), "{p:?}");
+            }
+        }
+        // real triangles stay as they are
+        h.triangles.swap(0, 1);
+        assert_eq!(triangles(&h).0[..], h.triangles[..]);
     }
 
     /// Hairs that lie flat on the skin are lit as it is: the corners of their triangles go round clockwise when seen from outside.
