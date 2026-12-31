@@ -4571,6 +4571,8 @@ mod tests {
         assert!(port != 0 && !token.is_empty(), "the server did not start");
         let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
         write!(c, "GET /api/launcher?t={token} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 0\r\n\r\n").unwrap();
+        // the server keeps a connection open for the next request: this says there is none
+        c.shutdown(std::net::Shutdown::Write).unwrap();
         let mut out = String::new();
         let _ = c.read_to_string(&mut out);
         let l: Value = serde_json::from_str(out.split_once("\r\n\r\n").expect("an answer").1).unwrap();
