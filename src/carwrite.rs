@@ -103,7 +103,7 @@ pub fn write(data: &[u8], virt: usize, at: Place, mesh: &Mesh, keep: bool) -> Re
 
     // the entry's own meshlets
     let flags = r.u16(md + 2)?;
-    let whole = whole(flags, data[decl + 0xD0 + 20] != 0);
+    let whole = whole(flags, *data.get(decl + 0xD0 + 20).context("the vertex declaration is cut off")? != 0);
     ensure!(whole.is_some() || matches!(flags, 0xC000 | 0xC002 | NO_BONES), "meshlet flags 0x{flags:04x} are not handled");
     // a weapon's model: each vertex has its bone, but there is no bone table and no row of bone bits
     let weapon = whole.is_none() && flags == NO_BONES && r.v(model + 0x28).is_none();

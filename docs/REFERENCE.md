@@ -1921,16 +1921,17 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   missing. Two bikes made this way have been driven in the game. An earlier build of one stood on its nose
   the first time it was spawned, and that is not fixed yet.
 - A helicopter goes on the `maverick`, a plane on the `shamal` or the `duster`, and a boat on the `squalo` or the
-  `seashark`. None of these has been tried in the game yet. They keep their own size. The seats, lights, collision and
+  `seashark`. None of these has been tried in the game yet. They keep their own size. The lights, collision and
   sound are the donor's, badges and decals are missing, and all paint has one colour.
 - A helicopter stands on the donor's skids' height, with the pilot's seat where the donor has it. Its rotors turn at its
   own hubs. It needs one rotor on top and one at the tail, on the bones `rotor_main` and `rotor_rear`. One with two rotors
-  on top stops with an error. A wheel under a helicopter is left out, because the donor has skids.
+  on top or without one at the tail stops with an error. The seats are the donor's. Wheels under a helicopter are left out,
+  because the donor has skids, so it stands on what is lowest without them.
 - A plane with a wheel under its nose goes on the `shamal`, a jet. If it has propellers, they stand still. A plane with a
   wheel at its tail and one propeller goes on the `duster`, and its propeller turns. One with a tail wheel and two
   propellers stops with an error, and so does a plane on floats or skids. The donor's three wheels go where the plane has
   its own, in their size. The rudder, ailerons, elevators, flaps and gear doors turn around the plane's own hinges where the
-  donor has the same part.
+  donor has the same part. The two front seats of a plane or a boat go to its own places.
 - A jet ski, which has handlebars, goes on the `seashark`. Any other boat goes on the `squalo`. The keel is at the height of the
   donor's. The shape that keeps the water out of a boat is the donor's, stretched to the size of the hull. The wake is the
   donor's.

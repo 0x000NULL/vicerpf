@@ -11,7 +11,7 @@ use crate::carwrite::{self, Mesh, Nearest, Place, Vertex};
 use crate::farthin::Thinner;
 use crate::model::{self, Bone, Geometry, R};
 use crate::{carcage, carkinds, carwheels, modpack, pedwrite, thin, ydr, yft};
-use anyhow::{ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use rayon::prelude::*;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -302,12 +302,17 @@ fn kind_of(at: &HashMap<&str, [f64; 3]>) -> Option<Kind> {
     })
 }
 
+/// Whether one that is none of the kinds is still a vehicle: it has wheels, or something that only flies or floats with.
+fn drives(at: &HashMap<&str, [f64; 3]>) -> bool {
+    at.keys().any(|n| n.starts_with("wheel_")) || Kind::almost(at.keys().copied()).is_some()
+}
+
 /// What the `.yft` in `d` is by its bones. None for one that is no vehicle: a tuning part, a ped or an object.
 pub(crate) fn by_wheels(d: &[u8]) -> Result<Option<Wheels>> {
     let bones = yft::bones(d)?;
     let at = places(&bones);
     let kind = kind_of(&at);
-    if kind.is_none() && !at.keys().any(|n| n.starts_with("wheel_")) {
+    if kind.is_none() && !drives(&at) {
         return Ok(None);
     }
     Ok(Some(match (kind, axles(&at, "it")) {
@@ -324,7 +329,7 @@ pub(crate) fn kind_in(p: &Path) -> Result<Option<Option<Kind>>> {
         let bones = yft::bones(&d)?;
         let at = places(&bones);
         let kind = kind_of(&at);
-        Ok((kind.is_some() || at.keys().any(|n| n.starts_with("wheel_"))).then_some(kind))
+        Ok((kind.is_some() || drives(&at)).then_some(kind))
     };
     file(p).and_then(of).with_context(|| p.display().to_string())
 }
@@ -423,6 +428,11 @@ fn seated(own: &HashMap<&str, [f64; 3]>, to: &HashMap<&str, [f64; 3]>) -> Option
     Some(seat(to)? - seat(own)?)
 }
 
+/// Whether a bone is that of a wheel, or of a part under it, like wheelmesh_lf or a bike's wheelmeshbk_lf.
+fn is_wheel(name: &str) -> bool {
+    ["wheel_", "wheelmesh"].iter().any(|n| name.starts_with(n))
+}
+
 /// Fits a helicopter: in its own size, with its skids on the ground and its pilot as far from the front as the donor's.
 /// `drawn` is what is drawn of the donor, as the bone of each vertex and its place.
 fn fit_helicopter(car: &yft::Body, donor: &Donor, bones: &[Bone], drawn: &[(usize, [f64; 3])]) -> Result<Fit> {
@@ -434,10 +444,12 @@ fn fit_helicopter(car: &yft::Body, donor: &Donor, bones: &[Bone], drawn: &[(usiz
             // the blur is wider than the blades
             Some((k, false)) => turning.push((k, p)),
             Some(_) => {}
+            // its wheels are left out, so it can't stand on them
+            None if car.bones.get(bone).is_some_and(|b| is_wheel(&b.name)) => {}
             None => low = low.min(p[2]),
         }
     }
-    ensure!(low < f64::MAX, "nothing but its rotors is drawn");
+    ensure!(low < f64::MAX, "nothing but its rotors and wheels is drawn");
     let (mut under, mut blades) = (f64::MAX, Vec::new());
     for &(bone, p) in drawn {
         match blade_of(bones, bone, &ROTORS) {
@@ -690,8 +702,8 @@ pub(crate) fn heaviest(g: &Geometry, v: usize) -> usize {
 fn sort(car: &yft::Body, level: &[yft::BodyPart], fit: &Fit, donor: &HashMap<&str, usize>, spare: &BTreeSet<String>, covers: bool, edges: bool) -> Sorted {
     let mut out = Sorted::default();
     let homes: Vec<String> = (0..car.bones.len()).map(|i| home(&car.bones, i, donor)).collect();
-    // a part under a wheel's bone, like wheelmesh_lf or a bike's wheelmeshbk_lf, would go on the donor's wheel
-    let wheel: Vec<bool> = car.bones.iter().zip(&homes).map(|(b, home)| [b.name.as_str(), home].iter().any(|n| n.starts_with("wheel_") || n.starts_with("wheelmesh"))).collect();
+    // a part under a wheel's bone would go on the donor's wheel
+    let wheel: Vec<bool> = car.bones.iter().zip(&homes).map(|(b, home)| is_wheel(&b.name) || is_wheel(home)).collect();
     let extras: Vec<Option<&str>> = (0..car.bones.len()).map(|i| extra(&car.bones, i)).collect();
     let pane: Vec<bool> = car.bones.iter().map(|b| PANES.contains(&b.name.as_str())).collect();
     let number = |c: f32| if c.is_finite() { c as f64 } else { 0.0 };
@@ -703,7 +715,7 @@ fn sort(car: &yft::Body, level: &[yft::BodyPart], fit: &Fit, donor: &HashMap<&st
         let (k, fast) = turning.get(bone).copied().flatten().filter(|t| fit.rotors[t.0].two)?;
         let Rotor { turns, hub, .. } = &fit.rotors[k];
         // what is on the hub itself is there at any speed
-        if turns.single() && car.bones[bone].name == turns.name {
+        if car.bones[bone].name == turns.name {
             return Some(turns.hub);
         }
         let side = (p[turns.along] < hub[turns.along]) as usize;
@@ -2331,6 +2343,10 @@ fn choose(car: &yft::Body, asked: Option<&str>) -> Result<(&'static Donor, Strin
     if Kind::of_bones(at.keys().copied()) == Some(Kind::Plane) {
         gear(&at, "the plane")?;
     }
+    // and one that only looks like something that flies or floats is no car, whatever wheels it has
+    if let Some(why) = Kind::almost(at.keys().copied()) {
+        bail!("{why}");
+    }
     // one that is none of the kinds is still tried on what has as many wheels
     let known = kind_of(&at);
     let kind = known.unwrap_or(if is_bike(&at) { Kind::Bike } else { Kind::Car });
@@ -3010,6 +3026,26 @@ mod tests {
         let boat = |more: &str| vec![bone("chassis", None, [0.0; 3]), bone("static_prop", Some(0), [0.0; 3]), bone(more, Some(0), [0.0; 3])];
         assert_eq!((pick(boat("steeringwheel"), None).unwrap(), pick(boat("handlebars"), None).unwrap()), ("squalo", "seashark"));
         assert_eq!(pick(boat("handlebars"), Some("squalo")).unwrap(), "squalo");
+        // what lacks a part of its kind goes on no car, also with a car's wheels
+        for (more, wheels, said) in [
+            (&["rotor_main"][..], true, "it looks like a helicopter, and it has no bone rotor_rear. Such helicopters can't be converted yet"),
+            (&["rotor_main", "rotor_main2"], false, "it looks like a helicopter, and it has no bone rotor_rear"),
+            (&["rotor_main", "rotor_rear", "prop_1"], true, "it looks like a helicopter, and it has a bone prop_1 too"),
+            (&["elevator_l", "prop_1"], true, "it looks like a plane, and it has no bone rudder"),
+            (&["rudder", "prop_1"], true, "it looks like a plane, and it has no bone elevator_l"),
+            (&["moving_prop", "rudder"], false, "it looks like a boat, and it has no bone static_prop"),
+        ] {
+            for asked in [None, Some("banshee"), Some("maverick")] {
+                let mut bones = if wheels { chassis(1.4, -1.4, 0.8) } else { vec![bone("chassis", None, [0.0; 3])] };
+                bones.extend(more.iter().map(|n| bone(n, Some(0), [0.0; 3])));
+                let e = format!("{:#}", pick(bones, asked).unwrap_err());
+                assert!(e.starts_with(said), "{said}: {e}");
+            }
+        }
+        // a car that can swim is a car
+        let mut swims = chassis(1.4, -1.4, 0.8);
+        swims.push(bone("static_prop", Some(0), [0.0; 3]));
+        assert_eq!(pick(swims, None).unwrap(), "zion2");
         // a new car takes no donor with a folding roof
         for name in ["cheetah", "zion2"] {
             let e = format!("{:#}", check_donor(name).unwrap_err());
@@ -3040,6 +3076,8 @@ mod tests {
         // a trailer, and three wheels
         assert_eq!(of(&["wheel_lr", "wheel_rr"]), Some(Wheels::Other));
         assert_eq!(of(&["wheel_lf", "wheel_lr", "wheel_rr"]), Some(Wheels::Other));
+        // no wheels, and still a vehicle
+        assert_eq!([&["rotor_main"][..], &["moving_prop"], &["elevator_l"]].map(of), [Some(Wheels::Other); 3]);
         // a tuning part has the car's name for its own bone at most
         assert_eq!(of(&["bumper_f"]), None);
         assert!(by_wheels(b"RSC7").is_err());
@@ -3107,6 +3145,11 @@ mod tests {
         let mut car = helicopter(&TWO);
         car.bones[7].name = "seat".to_string();
         assert_eq!(fit(&car).unwrap().shift, [0.0, -0.5, -0.5]);
+        // it can't stand on its wheels, as those are left out
+        let mut car = helicopter(&TWO);
+        car.bones.push(bone("wheel_lf", Some(0), [-1.0, 1.0, -1.5]));
+        car.levels[0].push(part(0, 8, vec![[-1.0, 1.0, -2.0], [-1.0, 1.5, -2.0], [-1.0, 1.0, -1.0]], vec![0, 1, 2], None));
+        assert_eq!(fit(&car).unwrap().shift, [0.0, 0.5, -0.5]);
     }
 
     #[test]
@@ -3128,7 +3171,7 @@ mod tests {
         assert!(why(&helicopter(&TWO), &drawn[..2]).contains("no blades on ROTOR_MAIN"));
         let mut car = helicopter(&TWO);
         car.levels[0].remove(0);
-        assert!(why(&car, &drawn).contains("nothing but its rotors"));
+        assert!(why(&car, &drawn).contains("nothing but its rotors and wheels"));
     }
 
     /// Each blade goes to the donor's on its side, also when it turns fast. Blades that the donor has no place for are on the
@@ -3152,6 +3195,13 @@ mod tests {
         let (four, fast) = on(&[[0.0, 5.0], [0.0, -5.0], [5.0, 0.0], [-5.0, 0.0]]);
         assert_eq!(four.iter().filter(|t| t.0 == "ROTOR_MAIN").count(), 4);
         assert!(four.iter().all(|t| !t.0.contains("main_fast") && !t.0.starts_with("slow_")) && four.len() == 9 && fast == 4, "{four:?} {fast}");
+        // what is on the hub itself is there at any speed, on whatever side it is
+        let mut car = helicopter(&TWO);
+        car.levels[0].extend([1.0f32, -1.0].map(|y| part(0, 1, vec![[0.0, y, 2.0], [0.1, y, 2.0], [0.0, y, 2.1]], vec![0, 1, 2], None)));
+        let fit = fit_helicopter(&car, &carkinds::FLYERS[0], &bones, &drawn).unwrap();
+        let s = sort(&car, &car.levels[0], &fit, &names, &BTreeSet::new(), false, true);
+        let paint = &s.jobs[PAINT];
+        assert_eq!(paint.triangles.iter().filter(|t| paint.names[paint.bones[t[0] as usize] as usize] == "ROTOR_MAIN").count(), 2);
     }
 
     #[test]

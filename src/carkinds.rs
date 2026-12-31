@@ -127,6 +127,9 @@ const ROWS: &[Row] = &[
     },
 ];
 
+/// How the bones start that no car has. A boat comes before a plane, as both have a rudder.
+const SIGNS: [(Kind, &[&str]); 3] = [(Kind::Helicopter, &["rotor_main", "rotor_rear"]), (Kind::Boat, &["static_prop", "moving_prop"]), (Kind::Plane, &["prop_1", "elevator_l", "rudder"])];
+
 impl Kind {
     pub(crate) fn row(self) -> &'static Row {
         // a test looks that each kind has one
@@ -148,6 +151,24 @@ impl Kind {
         let has = |b: &str| bones.clone().any(|n| n == b);
         let starts = |s: &str| bones.clone().any(|n| n.starts_with(s));
         ROWS.iter().find(|r| r.bones.iter().all(|b| has(b)) && !r.never.iter().any(|s| starts(s))).map(|r| r.kind)
+    }
+
+    /// Why one that is none of the kinds, but has a part that only something that flies or floats has, can't be converted. None
+    /// for one of the kinds, and for one without such a part.
+    pub(crate) fn almost<'a>(bones: impl Iterator<Item = &'a str> + Clone) -> Option<String> {
+        let first = |s: &str| bones.clone().filter(|n| n.starts_with(s)).min();
+        if Kind::of_bones(bones.clone()).is_some() {
+            return None;
+        }
+        // a truck that can swim has a screw too
+        let wheels = first("wheel_").is_some();
+        let (kind, _) = SIGNS.iter().find(|(k, signs)| !(*k == Kind::Boat && wheels) && signs.iter().any(|s| first(s).is_some()))?;
+        let r = kind.row();
+        let why = match r.bones.iter().find(|b| !bones.clone().any(|n| n == **b)) {
+            Some(lacks) => format!("no bone {lacks}"),
+            None => format!("a bone {} too", r.never.iter().find_map(|s| first(s))?),
+        };
+        Some(format!("it looks like {}, and it has {why}. Such {} can't be converted yet", r.one, r.many))
     }
 
     /// The kind of a vehicles.meta's `type`. More than one can have the same, and then its bones say which one it is.

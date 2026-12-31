@@ -247,7 +247,7 @@ Since 0.20.0 it also takes a helicopter, a plane or a boat. We haven't tried one
 | a boat | `squalo` | |
 | a jet ski | `seashark` | Handlebars. |
 
-These keep their own size. The seats, lights, collision and sound are the donor's.
+These keep their own size. The lights, collision and sound are the donor's. So are a helicopter's seats. The front seats of a plane or a boat go to its own places. Wheels under a helicopter are left out.
 
 | Option | Default | What it does |
 |---|---|---|

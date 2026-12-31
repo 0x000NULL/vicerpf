@@ -3319,8 +3319,8 @@ dictionary's or a fragment's drawables without their own roots.
     add up to 255, format 0x1C. Its bone numbers (slot 20) are four u16 (format 0x0C, 33 geometries) or four u8
     (format 0x1E, 15), and bit 1 does not tell them apart. A vertex on one bone has the weights 255, 0, 0, 0 and the
     numbers b, 0, 0, 0. `carwrite` writes that for each new vertex. It is checked against the files only and not
-    seen in the game yet. The windscreen and the shocks have weights and no bone table (0x8000), `carwrite` refuses
-    them.
+    seen in the game yet. The windscreen and the shocks have weights and no bone table (0x8000). `carwrite` writes these
+    the same way, also without a table.
   - Weapon models (4,033 geometries of the 2,895 in weapons.rpf) have the flags 0x8000 too, and 4,026 have weights with
     four u8 as bone numbers. Their models have no bone rows: the pointer at +0x28 is 0 in all of them. In five vehicle
     archives all 763 geometries with weights and no bone table have the rows, and that is how `carwrite` tells them
