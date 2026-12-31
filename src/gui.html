@@ -33,6 +33,7 @@
   nav { overflow: auto; border-right: 1px solid var(--line); padding: 6px 0; }
   .row { display: flex; align-items: center; gap: 6px; padding: 2px 10px; cursor: pointer; white-space: nowrap; }
   .row:hover { background: #20242e; }
+  .row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   .row.sel { background: var(--sel); }
   .row.drop { outline: 2px dashed var(--accent); }
   .row .size { margin-left: auto; color: var(--dim); font-size: 11px; white-space: nowrap; overflow-wrap: normal; }
@@ -1210,6 +1211,9 @@ function showClips() {
     const r = document.createElement('div');
     r.className = 'row'; r.style.paddingLeft = 10 + depth * 14 + 'px'; r.title = title;
     r.innerHTML = `<span class="tw">${mark}</span><span class="nm">${esc(name)}</span><span class="size">${count}</span>`;
+    r.tabIndex = 0;
+    r.setAttribute('role', 'button');
+    r.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); r.click(); } };
     box.append(r);
     return r;
   };
@@ -1225,11 +1229,13 @@ function showClips() {
       if (kid.n === 1) { clip(box, depth, name + '@' + kid.own[0][0], kid.own[0][1]); continue; }
       const r = line(box, depth, '▸', name, kid.n, name), below = document.createElement('div');
       below.hidden = true;
+      r.setAttribute('aria-expanded', false);
       box.append(below);
       r.onclick = () => {
         if (!below.firstChild) fill(below, kid, depth + 1, open);
         below.hidden = !below.hidden;
         r.firstChild.textContent = below.hidden ? '▸' : '▾';
+        r.setAttribute('aria-expanded', !below.hidden);
       };
       if (open) r.onclick();
     }
@@ -1244,13 +1250,13 @@ $('#clip-find').oninput = () => { clearTimeout(clipTimer); clipTimer = setTimeou
 let clipPed = '';   // who was picked (woman or man), kept from clip to clip. Empty: the ped the clip is for
 const PARTS = [['clothes', 'Clothes'], ['accessories', 'Accessories'], ['hair', 'Hair'], ['body hair', 'Beard and body hair']];   // of a person, as src/player.rs calls them
 const clipOff = new Set();   // what of a ped is not shown, kept from clip to clip: some of PARTS, or `ped`, which leaves its skeleton
-let noPed = '';     // why the game folder gives no ped, once that is known: the skeleton alone is shown then
+let noPed = {};     // why the game folder gives no woman or no man, once that is known: the skeleton alone is shown then
 const clipEye = { yaw: Math.PI - 0.6, pitch: 0.15, zoom: 1 };   // where a ped is looked at from, kept from clip to clip: from the front
 // `at` is the moment to go on from when the clip is on already: { take, now, runs }
 async function playClip(path, info, pane, left, at) {
   // an animal that was picked is for this clip only, and a ped for the next ones too
-  const { animals = [], unknown = [], ped: theirs } = info.clip, bones = a => a + ' skeleton';
-  const animal = info.clip.pick ?? (theirs ? '' : animals[0] || ''), why = animal ? info.clip.bare : clipPed ? '' : noPed;
+  const { animals = [], unknown = [], ped: theirs } = info.clip, bones = a => a + ' skeleton', person = clipPed || theirs;
+  const animal = info.clip.pick ?? (theirs ? '' : animals[0] || ''), why = animal ? info.clip.bare : noPed[person];
   // a child's movement comes on the child's skeleton
   const child = !animal && !clipPed && theirs === 'skeleton';
   const alone = child || clipOff.has('ped') || !!why, ask = animal ? (alone ? bones(animal) : animal) : alone ? 'skeleton' : clipPed;
@@ -1261,16 +1267,20 @@ async function playClip(path, info, pane, left, at) {
   try { buf = await (await api('/api/glb?p=' + enc(path) + '&ped=' + enc(ask))).arrayBuffer(); }
   catch (e) {
     if (!note.isConnected) return;
-    // 400: it is the clip that cannot be shown
-    if (e.status === 400 || alone) throw e;
-    if (animal) info.clip.bare = e.message;
-    else { noPed = e.message; clipPed = ''; }
-    return playClip(path, info, pane, left, at);
+    // 400: it is the clip that cannot be shown. No status: there was no answer, which says nothing of the ped
+    if (e.status === 400 || !e.status || alone) throw e;
+    if (animal) info.clip.bare = e.message; else noPed[person] = e.message;
+    try { return await playClip(path, info, pane, left, at); }
+    catch (again) {
+      // not even the skeleton: it was not the ped
+      if (animal) info.clip.bare = ''; else delete noPed[person];
+      throw again;
+    }
   }
   if (left() || !note.isConnected) return;
   // the file to edit has everybody's animations, as it takes them all to go back in
   $('#xglb').href = u('/api/glb?p=' + enc(path) + '&ped=' + enc(ask) + '&whole=1');
-  const who = animal || clipPed || theirs, people = theirs ? [['woman', 'Woman'], ['man', 'Man']].concat(theirs === 'skeleton' ? [['skeleton', 'Child']] : []) : [], option = (v, t, on) => `<option value="${v}"${on ? ' selected' : ''}>${esc(t)}</option>`;
+  const who = animal || person, people = theirs ? [['woman', 'Woman'], ['man', 'Man']].concat(theirs === 'skeleton' ? [['skeleton', 'Child']] : []) : [], option = (v, t, on) => `<option value="${esc(v)}"${on ? ' selected' : ''}>${esc(t)}</option>`;
   const tick = (part, text, on, off) => `<label><input type="checkbox" data-part="${part}"${on ? ' checked' : ''}${off ? ' disabled' : ''}>${text}</label>`;
   pane.innerHTML = `<div class="bar clip"><button class="primary" id="cplay">Pause</button>
       <input id="ctime" type="range" min="0" step="any" value="0" aria-label="Time"><span class="meta" id="cnow"></span>
@@ -1284,7 +1294,7 @@ async function playClip(path, info, pane, left, at) {
   el('cped').onchange = () => {
     const picked = el('cped').value;
     info.clip.pick = animals.includes(picked) ? picked : '';
-    info.clip.bare = noPed = '';
+    info.clip.bare = ''; noPed = {};
     if (!info.clip.pick) clipPed = picked === 'skeleton' ? '' : picked;
     preview(path, info);
   };
@@ -1303,7 +1313,7 @@ async function playClip(path, info, pane, left, at) {
     if (on) clipOff.delete(part); else clipOff.add(part);
     if (part !== 'ped') { view.without(clipOff); return show(); }
     // the skeleton is another file. The clip goes on from the same moment in it
-    info.clip.bare = noPed = '';
+    info.clip.bare = ''; noPed = {};
     parts.querySelectorAll('input').forEach(i => i.disabled = true);
     try { await playClip(path, info, pane, left, { get take() { return take; }, get now() { return now; }, get runs() { return runs; } }); }
     catch (err) { if (parts.isConnected) pane.innerHTML = '<div class="meta">' + esc(err.message) + '</div>'; }
