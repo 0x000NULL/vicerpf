@@ -11,6 +11,7 @@ use crate::farthin::Thinner;
 use crate::model::{self, Bone, Geometry, R};
 use crate::{carcage, carwheels, modpack, pedwrite, thin, ydr, yft};
 use anyhow::{ensure, Context, Result};
+use rayon::prelude::*;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -983,7 +984,7 @@ fn one_panel(r: &R, g: usize, tinted: &[u8], paint: &[[u8; 4]], mesh: &mut Mesh)
         return None;
     }
     let near = Nearest::new(&points);
-    let mut new: Vec<[u8; 4]> = mesh.vertices.iter().map(|v| theirs[near.find(v.position)]).collect();
+    let mut new: Vec<[u8; 4]> = mesh.vertices.par_iter().map(|v| theirs[near.find(v.position)]).collect();
     let corners = |t: &[u32; 3]| t.map(|v| mesh.vertices[v as usize].position);
     let pieces = joined(mesh.triangles.iter().map(corners));
     let mut areas = HashMap::<usize, BTreeMap<u8, f64>>::new();

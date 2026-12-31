@@ -9,6 +9,7 @@
 use crate::model::{skeleton, R};
 use crate::modeledit::{encode_normal, encode_tangent, field_axes, fields, pack, FIELD_MAX};
 use anyhow::{bail, ensure, Context, Result};
+use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The most vertices and the most triangles of a meshlet.
@@ -180,7 +181,7 @@ pub fn write(data: &[u8], virt: usize, at: Place, mesh: &Mesh, keep: bool) -> Re
 
     // the vertex data
     let near = Nearest::new(&old);
-    let donors: Vec<usize> = mesh.vertices.iter().map(|v| v.like.unwrap_or_else(|| near.find(v.position))).collect();
+    let donors: Vec<usize> = mesh.vertices.par_iter().map(|v| v.like.unwrap_or_else(|| near.find(v.position))).collect();
     ensure!(donors.iter().all(|&d| d < n), "a vertex is to be like one the geometry does not have, it has {n}");
     let mut vertex_data = data[vd..vd + 128].to_vec();
     for k in 0..3 {
