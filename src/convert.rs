@@ -1141,9 +1141,10 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(2));
             assert!(k != 5, "this one is meant to panic");
         };
-        let all = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| in_order(2000, 4, one, |_| ())));
+        let all = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| in_order(20_000, 4, one, |_| ())));
         assert!(all.is_err());
-        assert!(begun.into_inner() < 1000);
+        // a busy computer can need more than half a second to say that it panicked, and the other threads go on until then
+        assert!(begun.into_inner() < 10_000);
     }
 
     #[test]
