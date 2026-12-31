@@ -1009,7 +1009,7 @@ pub fn print(yft: &Path, hi: Option<&Path>, out: &Path, json: bool) -> Result<()
     let (size, counts, bones) = (car.size(), car.counts(), car.bones().len());
     if json {
         let sum = |[g, v, t]: [usize; 3]| json!({ "geometries": g, "vertices": v, "triangles": t });
-        println!("{}", json!({ "file": out, "bones": bones, "size": size,
+        println!("{}", json!({ "file": crate::shown(out), "bones": bones, "size": size,
             "levels": counts.iter().map(|(l, body, wheels)| json!({ "level": l, "body": sum(*body), "wheels": sum(*wheels) })).collect::<Vec<_>>(),
             "distances": car.files[0].distances, "wheels": wheels(&car), "doors": doors(&car), "extras": car.extras(),
             "textures": t.written, "textures_elsewhere": t.away, "geometries_without_texture": t.bare,

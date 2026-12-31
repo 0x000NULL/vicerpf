@@ -861,7 +861,7 @@ pub fn print(from: &Path, into: Option<&Path>, out: &Path, spot: Option<Spot>, j
     ydr::write_new(&[(out, file)])?;
     let kinds: Vec<(&str, usize)> = NAMES.into_iter().zip(n.kinds).filter(|k| k.1 > 0).collect();
     if json {
-        println!("{}", serde_json::json!({ "file": out, "bytes": bytes, "meshes": n.meshes, "shapes": kinds.iter().copied().collect::<BTreeMap<_, _>>(),
+        println!("{}", serde_json::json!({ "file": crate::shown(out), "bytes": bytes, "meshes": n.meshes, "shapes": kinds.iter().copied().collect::<BTreeMap<_, _>>(),
             "materials": n.materials.iter().map(|(&k, c)| serde_json::json!({ "gta5": k, "gta6": material(k).0, "known": material(k).1, "shapes": c })).collect::<Vec<_>>(),
             "left_out": { "thin_triangles": n.thin, "flat_shapes": n.flat }, "flags_not_known": n.flags.iter().map(|(&f, c)| serde_json::json!({ "gta5": f.0, "gta5_meets": f.1, "gta6": pair(f).0 .0, "gta6_meets": pair(f).0 .1, "meshes": c })).collect::<Vec<_>>(),
             "material_bits_lost": { "shapes": n.lost.0, "bits": n.lost.1 } }));

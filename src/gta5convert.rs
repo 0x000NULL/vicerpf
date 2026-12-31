@@ -81,7 +81,7 @@ fn all(ctx: &Ctx, c: &Convert, parts: &Parts) -> Result<()> {
                         println!("Before you put {} in the game: {bad}", w.name);
                     }
                 }
-                made.push(json!({ "title": w.item.title, "kind": w.item.kind, "name": w.name, "dir": m.dir, "package": m.package, "pack": m.pack, "warning": bad }));
+                made.push(json!({ "title": w.item.title, "kind": w.item.kind, "name": w.name, "dir": crate::shown(&m.dir), "package": crate::shown(&m.package), "pack": m.pack.as_ref().map(crate::shown), "warning": bad }));
             }
             Err(e) => {
                 // the folder was new, but the peds share one

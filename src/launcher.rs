@@ -132,10 +132,10 @@ impl Launcher {
             .into_iter()
             .map(|l| {
                 let root = self.root_of(l, env).ok();
-                json!({ "id": l.id(), "name": l.name(), "root": root, "found": root.as_deref().is_some_and(there) })
+                json!({ "id": l.id(), "name": l.name(), "root": root.as_ref().map(crate::shown), "found": root.as_deref().is_some_and(there) })
             })
             .collect();
-        json!({ "id": self.layer.map(Layer::id), "name": self.layer.map(Layer::name), "root": self.root, "chosen": self.chosen(), "fixed": self.fixed, "choices": choices })
+        json!({ "id": self.layer.map(Layer::id), "name": self.layer.map(Layer::name), "root": self.root.as_ref().map(crate::shown), "chosen": self.chosen(), "fixed": self.fixed, "choices": choices })
     }
 }
 

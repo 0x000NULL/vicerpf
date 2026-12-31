@@ -254,7 +254,7 @@ pub fn print(ctx: &Ctx, ydr: &Path, game: &Path, into: &str, out: &Path) -> Resu
     ydr::write_new(&[(&to, file)])?;
     let (triangles, left) = (mesh.triangles.len(), left_out(&m, flat_ones));
     if ctx.json {
-        println!("{}", serde_json::json!({ "out": out, "into": into, "triangles": triangles, "vertices": mesh.vertices.len(), "levels": levels, "parts": m.drawable.geometries.len(), "turned_normals": turned,
+        println!("{}", serde_json::json!({ "out": crate::shown(out), "into": into, "triangles": triangles, "vertices": mesh.vertices.len(), "levels": levels, "parts": m.drawable.geometries.len(), "turned_normals": turned,
             "left_out": left.iter().map(|(n, why)| serde_json::json!({ "name": n, "why": why })).collect::<Vec<_>>() }));
         return Ok(());
     }

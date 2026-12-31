@@ -892,7 +892,7 @@ impl App<'_> {
         // the page shows these as warnings: nobody reads the console of a window they double-clicked. Building their own mod
         // again replaces it every time, so that is not one
         let notes: Vec<&String> = done.notes.iter().filter(|n| !done.same_author || Some(*n) != done.replaced.as_ref()).collect();
-        Ok(json!({ "installed": name, "mods": root, "warning": mods::loader_missing(&root), "old": old_loader(&root), "notes": notes, "leftovers": mods::leftover_paths(&root)? }))
+        Ok(json!({ "installed": name, "mods": crate::shown(&root), "warning": mods::loader_missing(&root), "old": old_loader(&root), "notes": notes, "leftovers": mods::leftover_paths(&root)? }))
     }
 
     /// `mod install` of the zip that is `len` bytes of `r`, called `name` in the person's own folder: written to a temporary
@@ -907,7 +907,7 @@ impl App<'_> {
         match mods::install_zip(self.ctx(), &self.game, &root, &zip, force) {
             Ok(i) => {
                 let notes: Vec<String> = i.notes.into_iter().map(crate::no_temp).collect();
-                ok_json(json!({ "installed": i.name, "mods": root, "warning": mods::loader_missing(&root), "old": old_loader(&root), "notes": notes, "leftovers": mods::leftover_paths(&root)? }))
+                ok_json(json!({ "installed": i.name, "mods": crate::shown(&root), "warning": mods::loader_missing(&root), "old": old_loader(&root), "notes": notes, "leftovers": mods::leftover_paths(&root)? }))
             }
             Err(e) => Ok(not_installed(&e)),
         }
@@ -924,7 +924,7 @@ impl App<'_> {
         let live = self.jobs.lock().unwrap().iter().any(|j| j.kind == "live" && j.running());
         let left: Vec<String> = said.into_iter().chain(mods::leftover_note(&root)?).collect();
         let left = (!left.is_empty()).then(|| left.join("\n"));
-        Ok(json!({ "root": root, "all": all, "mods": list, "live": live, "leftover": left, "leftovers": mods::leftover_paths(&root)? }))
+        Ok(json!({ "root": crate::shown(&root), "all": all, "mods": list, "live": live, "leftover": left, "leftovers": mods::leftover_paths(&root)? }))
     }
 
     /// Puts right, the first time the mods folder `root` is shown, what a change left that was stopped (vicerpf ended, or the PC): the
@@ -1189,7 +1189,7 @@ impl App<'_> {
     /// gives. Only `--serve` without `--ask-launcher` may send none: its program shows no launcher.
     fn same_mods_root(&self, shown: Option<&str>) -> Result<PathBuf> {
         let now = self.mods_root();
-        ensure!(shown.map_or(!self.asks, |s| Path::new(s) == now), Refused(LIST_CHANGED.into()));
+        ensure!(shown.map_or(!self.asks, |s| Path::new(s) == now || s == crate::shown(&now)), Refused(LIST_CHANGED.into()));
         Ok(now)
     }
 
@@ -1273,7 +1273,7 @@ impl App<'_> {
     /// Why the loader is missing (or null), what to say when it is too old, whether the page may offer to copy it from beside the program, and the mods folder.
     fn loader(&self) -> Value {
         let root = self.mods_root();
-        json!({ "warning": mods::loader_missing(&root), "old": old_loader(&root), "beside": mods::loader_beside().is_some(), "root": root })
+        json!({ "warning": mods::loader_missing(&root), "old": old_loader(&root), "beside": mods::loader_beside().is_some(), "root": crate::shown(&root) })
     }
 
     /// Put the mod loader into the mods folder: the file in the body; with none, the one beside the program (a release zip

@@ -1325,6 +1325,12 @@ fn plugins() -> Result<Vec<Box<dyn vicerpf_core::plugin::Converter>>> {
     Ok(found.into_iter().map(|p| Box::new(p) as Box<dyn vicerpf_core::plugin::Converter>).collect())
 }
 
+/// A path for JSON output, as `display` prints it. A path itself ends the program there when its name is not Unicode text,
+/// after the work is done.
+pub(crate) fn shown(p: impl AsRef<Path>) -> String {
+    p.as_ref().display().to_string()
+}
+
 /// One line of JSON output.
 fn emit(out: &mut dyn Write, v: serde_json::Value) -> Result<()> {
     writeln!(out, "{v}")?;
@@ -1673,7 +1679,7 @@ fn run(cli: Cli) -> Result<()> {
         for (c, b) in &parts {
             put_new(&out.join(format!("{}.bin", c.offset)), b, true)?;
         }
-        let j = serde_json::json!({ "key": format!("{:016x}", t.hash), "store": store, "chunks": parts.iter().map(|(c, _)| { let mut v = c.json(); v["file"] = format!("{}.bin", c.offset).into(); v }).collect::<Vec<_>>() });
+        let j = serde_json::json!({ "key": format!("{:016x}", t.hash), "store": shown(store), "chunks": parts.iter().map(|(c, _)| { let mut v = c.json(); v["file"] = format!("{}.bin", c.offset).into(); v }).collect::<Vec<_>>() });
         put_new(&out.join("chunks.json"), (serde_json::to_string_pretty(&j)? + "\n").as_bytes(), true)?;
         eprintln!("{}: {} chunks", out.display(), parts.len());
         return Ok(());
@@ -1730,7 +1736,7 @@ fn run(cli: Cli) -> Result<()> {
         make_folder_of(out)?;
         write_whole(out, |f| Ok(f.write_all(&glb)?), |_| free_name(out, *overwrite))?;
         if cli.json {
-            println!("{}", serde_json::json!({ "out": out, "triangles": used, "donor_free": could }));
+            println!("{}", serde_json::json!({ "out": shown(out), "triangles": used, "donor_free": could }));
         } else {
             println!("{}: {used} triangles of the model placed, of {could} the donor could give", out.display());
         }
@@ -2471,7 +2477,7 @@ impl Ctx {
         })?;
         if quiet() {
         } else if self.json {
-            emit(&mut std::io::stdout(), serde_json::json!({ "written": out, "changed": n, "archive": label }))?;
+            emit(&mut std::io::stdout(), serde_json::json!({ "written": shown(out), "changed": n, "archive": label }))?;
         } else {
             println!("{} written: {}{label}", out.display(), match (n, edits_n) {
                 (n, (0, 0)) => format!("{n} entries changed in "),

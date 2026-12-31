@@ -403,3 +403,24 @@ fn a_path_that_is_not_utf_8_is_no_error_of_a_change() {
     }
     std::fs::remove_dir_all(&d).unwrap();
 }
+
+/// A folder whose name is not Unicode text: `--json` prints it with a stand-in for the odd letter, as the text output does.
+/// (macOS makes no such folder.)
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn a_path_that_is_not_text_does_not_end_the_json_output() {
+    #[cfg(windows)]
+    let odd = <std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&[b'a' as u16, 0xD800, b'b' as u16]);
+    #[cfg(unix)]
+    let odd = <std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(b"a\xE9b".to_vec());
+    let d = scratch("odd-path");
+    let (meta, out) = (d.join("handling.meta"), d.join(odd));
+    std::fs::write(&meta, r#"<a><Item type="CHandlingData"><handlingName>MYCAR</handlingName><fMass value="1200" /></Item></a>"#).unwrap();
+    let r = Command::new(env!("CARGO_BIN_EXE_vicerpf")).args(["--json", "gta5", "handling"]).arg(&meta).args(["--to", "banshee", "--out"]).arg(&out).env_remove("VICERPF_NAMES").output().unwrap();
+    let (said, err) = (String::from_utf8(r.stdout).unwrap(), String::from_utf8_lossy(&r.stderr).into_owned());
+    assert_eq!(r.status.code(), Some(0), "{err}");
+    let v: serde_json::Value = serde_json::from_str(said.trim_end()).unwrap_or_else(|e| panic!("{said}: {e}"));
+    assert!(v["file"].as_str().is_some_and(|f| f.contains("a\u{FFFD}b") && f.ends_with("vehiclehandling.zmt.patch.json")), "{v}");
+    assert!(out.join("data.rpf/data/vehiclehandling.zmt.patch.json").is_file());
+    std::fs::remove_dir_all(&d).unwrap();
+}

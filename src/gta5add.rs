@@ -788,7 +788,7 @@ impl App<'_> {
             let _ = std::fs::remove_dir_all(set.dir.join(d));
         }
         let menu = [root.join("ViceMenu.asi"), root.join("plugins").join("ViceMenu.asi")].iter().any(|p| p.is_file());
-        Ok(json!({ "at": "done", "added": added, "menu": menu, "kept": kept, "title": null, "why": null, "details": null, "note": null, "undo": false, "replace": false }))
+        Ok(json!({ "at": "done", "added": added, "menu": menu, "kept": kept.iter().map(|k| k.as_ref().map(crate::shown)).collect::<Vec<_>>(), "title": null, "why": null, "details": null, "note": null, "undo": false, "replace": false }))
     }
 
     /// The mod loader in the mods folder, new enough for what is converted.

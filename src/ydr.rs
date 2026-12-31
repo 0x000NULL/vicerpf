@@ -641,9 +641,9 @@ pub fn print(ydr: &Path, out: &Path, collision: Option<&Path>, json: bool) -> Re
         *materials.entry(*k).or_default() += 1;
     }
     if json {
-        println!("{}", serde_json::json!({ "file": out, "geometries": geometries, "vertices": vertices, "triangles": triangles, "textures": t.written,
+        println!("{}", serde_json::json!({ "file": crate::shown(out), "geometries": geometries, "vertices": vertices, "triangles": triangles, "textures": t.written,
             "textures_elsewhere": t.away, "geometries_without_texture": t.bare, "left_out": left.iter().map(|(n, why)| serde_json::json!({ "name": n, "why": why })).collect::<Vec<_>>(),
-            "collision": { "file": collision, "triangles": m.collision.triangles.len(), "materials": materials, "not_converted": m.collision.left } }));
+            "collision": { "file": collision.map(crate::shown), "triangles": m.collision.triangles.len(), "materials": materials, "not_converted": m.collision.left } }));
         return Ok(());
     }
     println!("{}: {triangles} triangles, {vertices} vertices, {geometries} geometries, {} textures", out.display(), t.written);
