@@ -63,8 +63,8 @@ game's package: `data.rpf/data/lang/american_final.rpf/global.zldbmt.json`, `dat
      gets the name in `path`, and `from` is the name it had.
    - It has the archives in `rpf` (the other installed mods' files are in those too), the pack of new people or of a place, the
      streamed files in `loose`, and the mod's own copy in `vicerpf/packages`. An upgrade also removes what only the old version had.
-     Streamed files that vicerpf put there for a mod that is gone are removed too. 0.18.0 removes them but doesn't list them, the next
-     release does.
+     Streamed files that vicerpf put there for a mod that is gone are removed too. 0.18.0 removes them but doesn't list them,
+     0.19.0 and newer do.
    - It leaves out vicerpf's own lists (`vicerpf/mods.json`, `vicerpf/loose.json`, `vicerpf/lock` and `rpf/vicerpf-signed.txt`)
      and half files from a command that was stopped.
    - `writes` is null when it can't be known, and `writes_unknown` says why in plain text, without a code. Else `writes_unknown` is
@@ -72,7 +72,7 @@ game's package: `data.rpf/data/lang/american_final.rpf/global.zldbmt.json`, `dat
      - there is no `--mods`
      - the mod has errors
      - an earlier mod command was stopped half way, or an upgrade left an old copy (`<name>~old`) in `vicerpf/packages`:
-       `vicerpf mod list` puts both right (0.18.0 doesn't look for the old copy, the next release does)
+       `vicerpf mod list` puts both right (0.18.0 doesn't look for the old copy, 0.19.0 and newer do)
      - `vicerpf/loose.json` can't be read, so it isn't known which streamed files are vicerpf's
      - a file or folder that only the list needs can't be read, or another program has it open. The rest of the check is still
        true then, so this one exits 0 and not 3

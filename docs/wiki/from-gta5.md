@@ -23,7 +23,7 @@ The runs were under larp. [Tested in the game](tested-in-game.md) has the dates.
 
 ## What kind of file it can be
 
-The window takes a `.zip`, an `.oiv`, a `dlc.rpf` or a folder of any of these mods as it is, but [it refuses most downloaded maps](gta5-window.md#maps) in this version. [`gta5 convert`](#vicerpf-gta5-convert) takes them as you downloaded them too, also a `.rar` or `.7z`. Since next. For the other commands it depends on the kind:
+The window takes a `.zip`, an `.oiv`, a `dlc.rpf` or a folder of any of these mods as it is, but [it refuses most downloaded maps](gta5-window.md#maps) in this version. [`gta5 convert`](#vicerpf-gta5-convert) takes them as you downloaded them too, also a `.rar` or `.7z`. Since 0.19.0. For the other commands it depends on the kind:
 
 | What you have | What to do for the other commands |
 |---|---|
@@ -75,7 +75,7 @@ Each command says what it left out. Read that before you install.
 
 ### `vicerpf gta5 convert`
 
-It takes a mod as you downloaded it: a `.zip`, `.rar`, `.7z`, `.oiv`, a `.rpf` that isn't encrypted, or a folder. It finds what is in it and makes a folder for each car, van, bike, map or handling. All peds go in one folder. Then it prints the command that puts it in the game. It needs a new, empty folder for `-o`. Since next.
+It takes a mod as you downloaded it: a `.zip`, `.rar`, `.7z`, `.oiv`, a `.rpf` that isn't encrypted, or a folder. It finds what is in it and makes a folder for each car, van, bike, map or handling. All peds go in one folder. Then it prints the command that puts it in the game. It needs a new, empty folder for `-o`. Since 0.19.0.
 
 ```bat
 vicerpf gta5 convert "C:\Downloads\my car.rar" --game "C:\Games\GTA6" -o converted

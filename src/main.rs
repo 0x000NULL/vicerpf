@@ -653,7 +653,7 @@ enum Cmd {
         skeleton: Option<String>,
         /// An animation clip (a .zcd or .zad entry, by its full path) to add to each model written, as a glTF animation:
         /// the bone rotations and translations of the bones the model has (a ped's walk on its skeleton).
-        /// A .zcd with several clips gives all of its animations; <file>.zcd/<clip> gives what that one clip shows (in versions after 0.18.0)
+        /// A .zcd with several clips gives all of its animations; <file>.zcd/<clip> gives what that one clip shows (since 0.19.0)
         #[arg(long, value_name = "ENTRY")]
         clip: Option<String>,
         /// Add the expressions of a ped's head to its model as shape keys (glTF morph targets): `expression 0` and on,
