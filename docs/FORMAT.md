@@ -3818,7 +3818,7 @@ clip_male_generic.rpf). Offsets are in the decoded entry; pointers are 0x5000000
 
 Checked: quaternions come out unit length (46,410 in a female walk, `a_walk_clip_decodes_into_its_parts`); a
 walk's thighs swing in opposite phase; static rotations are the ped's rest pose once turned to glTF's axes (x,
-z, -y, w); 39,413 linear float headers are used to their last bit. Not known: a sequence's root motion data, and two lists of records each clip has (6 and 47 in the sprint landing) that the tracks
+z, -y, w); 39,413 linear float headers are used to their last bit. Not known: two lists of records each clip has (6 and 47 in the sprint landing) that the tracks
 don't need.
 
 The u16 at +0x14 is 2 in all 9,336 sequences read for it (each 40th `.zad` and `.zcd`), with and without linear float
@@ -3827,10 +3827,28 @@ channels, so it does not say which of types 9 and 10 a sequence has. No type 9 i
 A clip can hold two animations that move one bone: 520 of 1,562 `.zcd` and 116 of 638 `.zad` do. No animation has a
 bone's rotation or translation twice.
 
+The root motion index: the tracks `moverabsolutetranslation` and `moverabsoluterotation` have their channels listed once more
+after the slot lists. The byte at +0x1F of the sequence
+counts them, the translation's in the high 4 bits and the rotation's in the low 4 (0x35 is three and five), and is 0 in
+a sequence without those tracks. Each is 6 bytes, the translation's first, each part sorted by type and component:
+
+| Offset | Type | Meaning |
+|---|---|---|
+| 0x00 | u8 | the channel's type |
+| 0x01 | u8 | its component in the track, the slot's low 2 bits |
+| 0x02 | u16 | its data, in 32-bit words from the start of the channel data |
+| 0x04 | u16 | types 4 and 5: its first bit in a frame. Types 0, 1 and 2: 0 |
+
+Types 7 and 8 have no data: there the two numbers are the end of the data of types 0 to 5 and the end of a frame's bits. Checked on
+3,518 sequences of 720 `.zcd` and 965 of 394 `.zad`: every place of types 0, 1, 2, 4 and 5 is the channel's own. No type 3, 9 or 10
+is in an index there. What the game does with it was not looked up. vicerpf up to 0.18.0 kept the old index when it wrote a
+sequence again, so it pointed at other channels' data.
+
 Writing back (src/clip.rs `replace`): a sequence's u32 at +0x04 is its length after the header, and the u32 at
-+0x10 is 0x20 more than the end of its slot lists. They are equal but in the body part, whose sequence holds
-0x30 bytes more after its lists (+0x04 covers them, +0x10 does not); vicerpf keeps those bytes. An animation's
-u32 at +0x34 is its longest sequence's +0x04 plus 0x20. The byte at +0x1E is 11, the number of channel types.
++0x10 is 0x20 more than the end of its slot lists. They are equal but where the
+sequence has root motion, whose index comes after the lists (+0x04 covers it, +0x10 does not). An animation's
+u32 at +0x38 is its longest sequence's +0x04 plus 0x20, and the u32 at +0x34 is 0 (all 2,881 animations of 720 `.zcd` and all 547 of
+394 `.zad` read for it). vicerpf up to 0.18.0 took +0x34 for the size and wrote it there. The byte at +0x1E is 11, the number of channel types.
 The u32 at +0x00 is not known: it is not crc32, adler32, joaat or FNV-1a of the sequence's bytes, and vicerpf
 keeps it. Sequences sit 16-byte aligned. A clip that grows past its memory block, or whose new sequence would lie across two, is padded to a whole 64 KiB: one
 block more than its page map has slots for stops the game at an assert when it loads the clip.

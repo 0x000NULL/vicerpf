@@ -22,6 +22,8 @@ pub(crate) const MOST: usize = 1 << 29;
 const ONE: usize = 1 << 26;
 pub const ROTATION: u32 = 0x98E1_750C;
 pub const TRANSLATION: u32 = 0xF791_A95F;
+/// The two tracks of a clip's root motion, in the order of a sequence's index of them (docs/FORMAT.md, Clips).
+const MOVER: [u32; 2] = [0x7E58_C0A0, 0x103C_A38A];
 
 /// One animation of a clip: its frames, duration, tracks (bone, kind, format) and the decoded slots,
 /// `frames` rows of 4 x tracks values (NaN where nothing writes).
@@ -129,9 +131,9 @@ fn lists_end(d: &[u8], h: usize) -> Result<usize> {
 
 /// A sequence written again from `rows` (its frames of 4 x tracks slots): a constant value as a static channel
 /// (0 quaternion, 1 vector, 2 float), a changing one as a 16-bit quantized float (4), a changing quaternion's w
-/// rebuilt (7). `hdr` is the old sequence's header, kept where its fields are not known (+0x00 among them), and
-/// `extra` what the old one held after its lists.
-pub(crate) fn write_sequence(hdr: &[u8], extra: &[u8], tracks: &[(u32, u32, u32)], rows: &[Vec<f32>]) -> Result<Vec<u8>> {
+/// rebuilt (7). `hdr` is the old sequence's header, kept where its fields are not known (+0x00 among them). When it
+/// counts root motion channels (+0x1F), the index of them after the lists is made for the new channels.
+pub(crate) fn write_sequence(hdr: &[u8], tracks: &[(u32, u32, u32)], rows: &[Vec<f32>]) -> Result<Vec<u8>> {
     let nf = rows.len();
     ensure!(nf > 0 && hdr.len() == 0x20, "clip: a sequence of no frames");
     let col = |s: usize| -> Result<Vec<f32>> { rows.iter().enumerate().map(|(f, r)| r.get(s).copied().filter(|v| v.is_finite()).with_context(|| format!("clip: slot {s} has no value in frame {f}"))).collect() };
@@ -215,7 +217,29 @@ pub(crate) fn write_sequence(hdr: &[u8], extra: &[u8], tracks: &[(u32, u32, u32)
     }
     let n = data.len();
     let mut out = hdr.to_vec();
-    out[4..8].copy_from_slice(&((n + extra.len()) as u32).to_le_bytes());
+    if hdr[0x1F] != 0 {
+        let (w1, w2) = (3 * st0.len(), 3 * (st0.len() + st1.len()));
+        let w4 = w2 + st2.len();
+        // (type, slot, its data in words from the channel data's start, its bit in a frame)
+        let places: Vec<(u8, usize, usize, usize)> = lists[0].iter().enumerate().map(|(k, &s)| (0, s, 3 * k, 0))
+            .chain(lists[1].iter().enumerate().map(|(k, &s)| (1, s, w1 + 3 * k, 0)))
+            .chain(lists[2].iter().enumerate().map(|(k, &s)| (2, s, w2 + k, 0)))
+            .chain(lists[4].iter().enumerate().map(|(k, &s)| (4, s, w4 + 3 * k, 16 * k)))
+            .chain(lists[7].iter().map(|&s| (7, s, foff / 4, bits)))
+            .collect();
+        let mut counts = [0u8; 2];
+        for (count, kind) in counts.iter_mut().zip(MOVER) {
+            let i = tracks.iter().position(|t| t.1 == kind).context("clip: a sequence with root motion and no track of it")?;
+            for &(t, s, word, bit) in places.iter().filter(|p| p.1 / 4 == i) {
+                data.extend([t, (s % 4) as u8]);
+                data.extend(u16::try_from(word)?.to_le_bytes());
+                data.extend(u16::try_from(bit)?.to_le_bytes());
+                *count += 1;
+            }
+        }
+        out[0x1F] = counts[0] << 4 | counts[1];
+    }
+    out[4..8].copy_from_slice(&(data.len() as u32).to_le_bytes());
     out[12..16].copy_from_slice(&(foff as u32).to_le_bytes());
     out[16..20].copy_from_slice(&((n + 0x20) as u32).to_le_bytes());
     out[0x16..0x18].copy_from_slice(&u16::try_from(nf)?.to_le_bytes());
@@ -224,7 +248,6 @@ pub(crate) fn write_sequence(hdr: &[u8], extra: &[u8], tracks: &[(u32, u32, u32)
     out[0x1A..0x1C].fill(0);
     out[0x1C..0x1E].copy_from_slice(&u16::try_from(bits)?.to_le_bytes());
     out.extend(data);
-    out.extend(extra);
     Ok(out)
 }
 
@@ -232,7 +255,7 @@ pub(crate) fn write_sequence(hdr: &[u8], extra: &[u8], tracks: &[(u32, u32, u32)
 /// by `new` (the same animations, tracks and frames, as `animations` gives them, values changed). A sequence
 /// whose values did not change is kept as it is, so an unedited clip gives its own bytes; a changed one is
 /// written again (`write_sequence`) at the end of the virtual block and pointed to, and its animation's largest
-/// sequence length (+0x34) set.
+/// sequence length (+0x38) set.
 pub fn replace(d: &[u8], virt: usize, new: &[Animation]) -> Result<Vec<u8>> {
     ensure!(virt <= d.len() && virt % 16 == 0, "clip: a virtual block of {virt} bytes");
     let heads = heads(&d[..virt])?;
@@ -246,7 +269,6 @@ pub fn replace(d: &[u8], virt: usize, new: &[Animation]) -> Result<Vec<u8>> {
             continue;
         }
         let per = u16_at(d, x + 0x16)? as usize;
-        let mut longest = u32_at(d, x + 0x34)? as usize;
         let mut changed = false;
         for (k, &h) in seqs.iter().enumerate() {
             let nf = u16_at(d, h + 0x16)? as usize;
@@ -259,12 +281,11 @@ pub fn replace(d: &[u8], virt: usize, new: &[Animation]) -> Result<Vec<u8>> {
                 continue;
             }
             let end = h + 0x20 + lists_end(d, h)?;
-            let extra = d.get(end..h + 0x20 + u32_at(d, h + 4)? as usize).context("clip: a sequence's length runs past the end")?;
-            let s = write_sequence(&d[h..h + 0x20], extra, &n.tracks, &rows)?;
-            if !changed {
-                longest = 0;
-                changed = true;
-            }
+            // what is after the lists is the index of the root motion, 6 bytes a channel, which is written again
+            let index = 6 * ((d[h + 0x1F] >> 4) + (d[h + 0x1F] & 15)) as usize;
+            ensure!(end + index == h + 0x20 + u32_at(d, h + 4)? as usize, "clip: a sequence with something after its lists that vicerpf does not know");
+            let s = write_sequence(&d[h..h + 0x20], &n.tracks, &rows)?;
+            changed = true;
             v.resize(v.len().div_ceil(16) * 16, 0);
             let at = v.len();
             v.extend(&s);
@@ -274,11 +295,14 @@ pub fn replace(d: &[u8], virt: usize, new: &[Animation]) -> Result<Vec<u8>> {
         }
         if changed {
             // every sequence's length, the kept ones included
+            let mut longest = 0;
             for k in 0..seqs.len() {
                 let h = ptr(&v, ptr(&v, x + 0x40).unwrap() + 8 * k).context("clip: a sequence pointer")?;
                 longest = longest.max(u32_at(&v, h + 4)? as usize + 0x20);
             }
-            v[x + 0x34..x + 0x38].copy_from_slice(&(longest as u32).to_le_bytes());
+            v[x + 0x38..x + 0x3C].copy_from_slice(&(longest as u32).to_le_bytes());
+            // up to 0.18.0 vicerpf put it here, where the game's own clips have 0
+            v[x + 0x34..x + 0x38].fill(0);
         }
     }
     // the page map has a slot for each memory block of the original (docs/FORMAT.md, Resources): a virtual block
@@ -822,7 +846,7 @@ mod tests {
         let mut hdr = vec![0u8; 0x20];
         hdr[0x1E] = 11;
         hdr[0x1A] = 9;
-        let s = write_sequence(&hdr, &[], &tracks, &rows).unwrap();
+        let s = write_sequence(&hdr, &tracks, &rows).unwrap();
         assert_eq!(u32_at(&s, 4).unwrap() as usize + 0x20, s.len());
         assert_eq!(lists_end(&s, 0).unwrap(), u32_at(&s, 4).unwrap() as usize);
         assert_eq!(u16_at(&s, 0x1A).unwrap(), 0, "no type 5 words are written");
@@ -836,6 +860,139 @@ mod tests {
             }
             assert!(b[4..8].iter().zip(&a[4..8]).all(|(x, y)| (x - y).abs() < 1e-6), "the still rotation is kept");
         }
+    }
+
+    /// The root motion of the sequence at `h`, read only through its index: (slot, value in frame `f`). The channels of
+    /// types 7 and 8 hold no value and have to say where the data and a frame's bits end.
+    fn by_index(d: &[u8], h: usize, tracks: &[(u32, u32, u32)], f: usize) -> Vec<(usize, f32)> {
+        let (at16, at32) = (|o| u16_at(d, o).unwrap() as usize, |o| u32_at(d, o).unwrap());
+        let (data, flen, end) = (h + 0x20, at16(h + 0x18), h + 0x20 + lists_end(d, h).unwrap());
+        let frame = data + at32(h + 12) as usize + f * flen;
+        let field = |p: usize, n: u32| bits(&|i| at32(frame + 4 * i), p, n);
+        let counts = [(d[h + 0x1F] >> 4) as usize, (d[h + 0x1F] & 15) as usize];
+        assert_eq!(at32(h + 4) as usize + 0x20, end + 6 * (counts[0] + counts[1]) - h, "the length has the index in it");
+        let (mut out, mut last) = (Vec::new(), (0, 0));
+        for k in 0..counts[0] + counts[1] {
+            let e = end + 6 * k;
+            let track = tracks.iter().position(|t| t.1 == MOVER[(k >= counts[0]) as usize]).unwrap();
+            let (slot, word, bit) = (4 * track + d[e + 1] as usize, at16(e + 2), at16(e + 4));
+            let o = data + 4 * word;
+            let num = |o| f32_at(d, o).unwrap();
+            match d[e] {
+                0 | 1 => (0..3).for_each(|c| out.push((slot + c, num(o + 4 * c)))),
+                2 => out.push((slot, num(o))),
+                4 => {
+                    out.push((slot, field(bit, at32(o)) as f32 * num(o + 4) + num(o + 8)));
+                    last = last.max((word + 3, bit + at32(o) as usize));
+                }
+                5 => {
+                    let i = field(bit, at32(o)) as usize;
+                    let n = at32(o + 4);
+                    out.push((slot, bits(&|w| at32(o + 20 + 4 * w), i * n as usize, n) as f32 * num(o + 12) + num(o + 16)));
+                    last = last.max((word + 5 + at32(o + 8) as usize, bit + at32(o) as usize));
+                }
+                t => assert!((t == 7 || t == 8) && (word, bit) >= last, "type {t} at word {word}, bit {bit}"),
+            }
+        }
+        out
+    }
+
+    /// The root motion read through a sequence's index is what the decoder gives, in the first, a middle and the last
+    /// frame. Types 7 and 8 rebuild or normalize a rotation, so those values may differ by the 16-bit steps.
+    fn index_is_right(d: &[u8], h: usize, tracks: &[(u32, u32, u32)]) {
+        let rows = sequence(d, h, tracks.len()).unwrap();
+        for f in [0, rows.len() / 2, rows.len() - 1] {
+            for (slot, v) in by_index(d, h, tracks, f) {
+                assert!((v - rows[f][slot]).abs() < 1e-3, "frame {f} slot {slot}: {v} by the index, {} decoded", rows[f][slot]);
+            }
+        }
+    }
+
+    /// Tracks and frames of a ped that turns and walks along y while a bone turns too: the mover's x and z stand still,
+    /// its rotation turns about z, and `turn` is how far the bone goes. With `still` the ped stays where it is.
+    fn walk(turn: f32, still: bool) -> (Vec<(u32, u32, u32)>, Vec<Vec<f32>>) {
+        let tracks = vec![(9, ROTATION, 0), (0, MOVER[0], 2), (0, MOVER[1], 0), (8, TRANSLATION, 2)];
+        let rows = (0..40).map(|f| {
+            let (a, w, y) = (turn * f as f32, if still { 0.2 } else { 0.01 * f as f32 }, if still { 0.5 } else { 0.03 * f as f32 });
+            vec![a.sin(), 0.0, 0.0, a.cos(), 0.25, y, -0.5, f32::NAN, 0.0, 0.0, w.sin(), w.cos(), 1.0, 2.0, 0.1 * f as f32, f32::NAN]
+        }).collect();
+        (tracks, rows)
+    }
+
+    /// The index after a sequence's lists says where the root motion's channels are in the sequence as it is written.
+    #[test]
+    fn a_written_sequence_has_an_index_of_its_root_motion() {
+        let mut hdr = vec![0u8; 0x20];
+        hdr[0x1E] = 11;
+        hdr[0x1F] = 0x35;
+        // (the bone, the ped) moving or not: the channels before the mover's change with the bone
+        for (turn, still, counts) in [(0.02, false, 0x34), (0.0, false, 0x34), (0.02, true, 0x11), (0.0, true, 0x11)] {
+            let (tracks, rows) = walk(turn, still);
+            let s = write_sequence(&hdr, &tracks, &rows).unwrap();
+            assert_eq!(s[0x1F], counts, "turn {turn}, still {still}");
+            assert_eq!(by_index(&s, 0, &tracks, 0).len(), 6, "every value but the rotation's w");
+            index_is_right(&s, 0, &tracks);
+            if !still {
+                let e = s.len() - 6;
+                assert_eq!((s[e], s[e + 1]), (7, 3), "the rebuilt w is last");
+                assert_eq!((4 * u16_at(&s, e + 2).unwrap() as u32, u16_at(&s, e + 4).unwrap()), (u32_at(&s, 12).unwrap(), u16_at(&s, 0x1C).unwrap()));
+            }
+        }
+        // a sequence that had none gets none
+        hdr[0x1F] = 0;
+        let (tracks, rows) = walk(0.02, false);
+        let s = write_sequence(&hdr, &tracks, &rows).unwrap();
+        assert_eq!((s[0x1F], s.len()), (0, 0x20 + lists_end(&s, 0).unwrap()));
+        // and one that says it has root motion needs the tracks
+        hdr[0x1F] = 0x11;
+        let e = write_sequence(&hdr, &[(9, ROTATION, 0)], &rows).unwrap_err().to_string();
+        assert!(e.contains("no track of it"), "{e}");
+    }
+
+    /// An edited clip has its longest sequence's size at +0x38 and 0 at +0x34, as the game's own have, and the root motion
+    /// of the new sequence is found through its index. An unedited one gives its own bytes.
+    #[test]
+    fn an_edited_clip_has_the_size_and_the_root_motion_in_place() {
+        let mut hdr = vec![0u8; 0x20];
+        hdr[0x1E] = 11;
+        hdr[0x1F] = 0x11;
+        let (tracks, rows) = walk(0.0, true);
+        let seq = write_sequence(&hdr, &tracks, &rows).unwrap();
+        let mut d = vec![0u8; 0x200];
+        let mut put = |o: usize, b: &[u8]| d[o..o + b.len()].copy_from_slice(b);
+        put(0x54, &40u16.to_le_bytes());
+        put(0x56, &47u16.to_le_bytes());
+        put(0x58, &1.3f32.to_le_bytes());
+        // as a clip that vicerpf up to 0.18.0 wrote
+        put(0x74, &7u32.to_le_bytes());
+        put(0x78, &(seq.len() as u32).to_le_bytes());
+        put(0x80, &(BASE + 0xC0).to_le_bytes());
+        put(0x88, &[1, 0, 1, 0]);
+        put(0x90, &(BASE + 0xD0).to_le_bytes());
+        put(0x98, &[4, 0, 4, 0]);
+        put(0xC0, &(BASE + 0x200).to_le_bytes());
+        for (i, t) in tracks.iter().enumerate() {
+            put(0xD0 + 12 * i, &[t.0.to_le_bytes(), t.1.to_le_bytes(), t.2.to_le_bytes()].concat());
+        }
+        d.extend(&seq);
+        d.resize(d.len().next_multiple_of(16), 0);
+        let mut anims = animations(&d).unwrap();
+        assert_eq!(replace(&d, d.len(), &anims).unwrap(), d, "unchanged values give the clip's own bytes");
+        for (row, new) in anims[0].slots.iter_mut().zip(walk(0.02, false).1) {
+            *row = new;
+        }
+        let out = replace(&d, d.len(), &anims).unwrap();
+        let h = heads(&out).unwrap()[0].1[0];
+        assert!(h >= d.len(), "a new sequence");
+        let size = u32_at(&out, h + 4).unwrap() + 0x20;
+        assert!(size > seq.len() as u32);
+        assert_eq!((u32_at(&out, 0x40 + 0x34).unwrap(), u32_at(&out, 0x40 + 0x38).unwrap()), (0, size));
+        index_is_right(&out, h, &tracks);
+        // more after the lists than the index: not known, so not written over
+        let mut odd = d.clone();
+        odd[0x204..0x208].copy_from_slice(&(seq.len() as u32 - 0x20 + 6).to_le_bytes());
+        let e = replace(&odd, odd.len(), &anims).unwrap_err().to_string();
+        assert!(e.contains("after its lists"), "{e}");
     }
 
     /// A clip exported to glTF (`add_to_glb`, axes turned to y up) reads back (`from_glb`, turned back) to the
@@ -974,6 +1131,20 @@ mod tests {
             assert_eq!(cut_sequence(&d, e.virt as usize), None, "{}", ctx.name(e));
         }
         println!("{clips} clips read, {two} with a virtual block in two parts");
+        // so are the size at +0x38 and the root motion's index, in the clip as it was and as it is written again
+        let placed = |d: &[u8]| {
+            let mut n = 0;
+            for ((x, seqs), a) in heads(d).unwrap().into_iter().zip(animations(d).unwrap()) {
+                let longest = seqs.iter().map(|&h| u32_at(d, h + 4).unwrap() + 0x20).max().unwrap();
+                assert_eq!((u32_at(d, x + 0x34).unwrap(), u32_at(d, x + 0x38).unwrap()), (0, longest));
+                for h in seqs {
+                    index_is_right(d, h, &a.tracks);
+                    n += (d[h + 0x1F] != 0) as usize;
+                }
+            }
+            n
+        };
+        assert!(placed(&d[..virt]) > 0, "this clip has root motion");
         assert!(two > 0, "no clip here has two blocks, so the rule was not tried");
         let arm = vicerpf_core::hash::joaat("skel_l_upperarm");
         let i = anims[0].tracks.iter().position(|&(b, k, f)| b == arm && k == ROTATION && f == 0).unwrap();
@@ -988,6 +1159,7 @@ mod tests {
         // one memory block as before (a whole 64 KiB): the page map has no slot for a second
         assert!(out.len() > d.len() && nv % 0x1_0000 == 0, "a virtual block of 0x{nv:x}");
         assert_eq!(cut_sequence(&out, nv), None);
+        assert_eq!(placed(&out[..nv]), placed(&d[..virt]));
         let back = animations(&out[..out.len() - (e.size - e.virt) as usize]).unwrap();
         for (n, b) in anims.iter().zip(&back) {
             for (f, (r, q)) in n.slots.iter().zip(&b.slots).enumerate() {

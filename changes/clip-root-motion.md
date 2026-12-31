@@ -1,0 +1,1 @@
+- An edited animation clip (`.zcd.glb` or `.zad.glb`) keeps the ped's own movement, its root motion, in the right place. Since 0.6.0 the clip still pointed at where it was before the edit, and the size of its longest part was written in the wrong field. Make clips from those versions again from their `.glb`. This was checked on the files, not in the game yet.
