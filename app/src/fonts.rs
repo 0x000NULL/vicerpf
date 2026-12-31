@@ -156,6 +156,19 @@ mod tests {
         assert_eq!(missing("en", "a\u{f0f0f}"), "\u{f0f0f}");
     }
 
+    /// The arrows, dots and other signs in the code. A sign no font has is an empty box on the button.
+    #[test]
+    fn every_sign_in_the_code_can_be_drawn() {
+        let mut signs = String::from("×");
+        for f in std::fs::read_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")).unwrap() {
+            let code = std::fs::read_to_string(f.unwrap().path()).unwrap();
+            let written = code.split("\\u{").skip(1).filter_map(|p| u32::from_str_radix(p.split('}').next()?, 16).ok()).filter_map(char::from_u32);
+            signs.extend(code.chars().chain(written).filter(|c| (0x2000..0x2e00).contains(&(*c as u32))));
+        }
+        assert!(signs.contains('\u{2193}') && signs.contains('\u{2026}'), "{signs}");
+        assert_eq!(missing("en", &signs), "");
+    }
+
     /// A file that is no font is passed over, and so is a font without the script's characters.
     #[test]
     fn a_broken_font_file_is_passed_over() {
