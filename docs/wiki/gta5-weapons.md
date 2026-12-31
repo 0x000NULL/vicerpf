@@ -39,8 +39,9 @@ The check warns about each new picture. That's fine here. The install writes abo
 ## Limits
 
 - The new gun is one part. Its slide, bolt and trigger don't move when it fires.
-- The new magazine moves in a reload only if the old gun has a magazine of its own. If the old gun uses another gun's magazine, that one stays. The command says so.
-- Sights, lamps, silencers and grips of the game stay where the old gun has them, so they can be a bit off on the new one.
+- The new magazine moves in a reload only if the old gun has a magazine of its own. If the old gun uses another gun's magazine, that one stays. The command says so. The magazines of the shotguns `w_sg_fortune_01`, `w_sg_girardi_01` and `w_sg_goodwin_01` have no bone that a reload moves.
+- Grips, stocks and other parts named after the old gun, like `w_ar_duke_01_pgrip_01`, are gone from the new one. Other guns that can take those parts lose them too. The command names those guns.
+- Sights, lamps, silencers and grips with another name stay where the old gun has them, so they can be a bit off on the new one.
 - Glass and decals don't come over.
 - A gun with a palette gets its normal finish. The green, gold and other finishes don't come over.
 - The flare gun `w_lr_flaregun_01` and the `w_lr_speargun` can't be replaced yet.
