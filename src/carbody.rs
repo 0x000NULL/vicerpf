@@ -1787,24 +1787,20 @@ fn convert(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, stock: Vec<(V
     let hooks = carwheels::hooks(&files[0].0, files[0].1).unwrap_or_default();
     let plated = SOURCES[0].iter().filter_map(|&k| source(k)).find(|(c, l)| !own_plates(c, l, &fit).is_empty());
     let spare = plated.map(|(c, l)| spare_parts(c, l, &fit, &hooks)).unwrap_or_default();
-    let mut levels = Vec::new();
-    let mut used = BTreeSet::new();
-    for (s, slot) in donor.slots.iter().enumerate() {
+    let one = |s: usize, slot: &Slot, (blocks, virt): &mut (Vec<u8>, usize)| -> Result<Level> {
         let names = numbers(&all[slot.file]);
         let small = |n: &str| names.get(n).is_some_and(|&i| i < 256);
         let mut level = Level::default();
         // in the far file these are in the paint's geometry
         let wheels = if slot.file == 2 {
-            let (d, virt) = &files[slot.file];
-            let r = R { d, virt: *virt };
+            let r = R { d: blocks, virt: *virt };
             Some(wheels(&r, geometry(&r, slot.level, slot.jobs[PAINT][0])?, &all[slot.file])?)
         } else {
             None
         };
         // the bone all lamps have to be on, where the donor's geometry for them follows one bone as a whole
         let lamp = {
-            let (d, virt) = &files[slot.file];
-            let r = R { d, virt: *virt };
+            let r = R { d: blocks, virt: *virt };
             let whole = slot.jobs[LAMPS].iter().find_map(|&at| carwrite::whole_bone(&r, geometry(&r, slot.level, at).ok()?));
             whole.and_then(|w| all[slot.file].get(w as usize)).map(|b| b.name.as_str())
         };
@@ -1885,9 +1881,11 @@ fn convert(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, stock: Vec<(V
                 far[GLASS] = 2 * FAR_SMALL - all(&jobs[LAMPS]).min(FAR_SMALL);
             }
             // what the donor has no room for would be holes, so all of it is made lighter
-            for j in [TRIM, GLASS, LAMPS] {
-                let whole = jobs[j].rest == 0 && far.is_none_or(|f| jobs[j].vertices() <= f[j]) && (j != TRIM || fits_with(&[&jobs[PAINT], &jobs[TRIM]]));
-                if let Some(cut) = (!whole).then(|| light(j, far)).flatten() {
+            let whole = |j: usize| jobs[j].rest == 0 && far.is_none_or(|f| jobs[j].vertices() <= f[j]) && (j != TRIM || fits_with(&[&jobs[PAINT], &jobs[TRIM]]));
+            let less: Vec<_> = [TRIM, GLASS, LAMPS].into_iter().filter(|&j| !whole(j)).collect();
+            let less: Vec<_> = less.into_par_iter().map(|j| (j, light(j, far))).collect();
+            for (j, cut) in less {
+                if let Some(cut) = cut {
                     made.push((j, cut.triangles(), had(j)));
                     jobs[j] = cut;
                 }
@@ -1899,7 +1897,6 @@ fn convert(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, stock: Vec<(V
                 }
             }
             let mut tried = Level { from: Some(k), lighter: made, others: sorted.others, wheels: sorted.wheels, flat: sorted.flat, extras: sorted.extras, clear: sorted.clear, ..Level::default() };
-            let (blocks, virt) = &mut files[slot.file];
             fill(blocks, *virt, slot, donor.tinted, &jobs, &mut tried).with_context(|| format!("{}{} level {}", donor.name, ENDS[slot.file], slot.level))?;
             if tried.from.is_none() {
                 let why = tried.left.into_iter().find(|l| l.0.starts_with(JOBS[PAINT])).map(|l| l.1).unwrap_or_default();
@@ -1911,9 +1908,14 @@ fn convert(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, stock: Vec<(V
             level = tried;
             break;
         }
-        used.extend(level.puts.iter().flat_map(|p| &p.mesh.vertices).filter_map(|v| v.bone.clone()));
-        levels.push(level);
-    }
+        Ok(level)
+    };
+    // each file has its own levels, so the three are written side by side. The slots are in the order of the files, and the first
+    // one that failed says why, whichever was done first
+    let of = |(f, file): (usize, &mut _)| donor.slots.iter().enumerate().filter(|(_, slot)| slot.file == f).map(|(s, slot)| one(s, slot, file)).collect::<Result<Vec<_>>>();
+    let made: Vec<_> = files.par_iter_mut().enumerate().map(of).collect();
+    let levels = made.into_iter().collect::<Result<Vec<_>>>()?.into_iter().flatten().collect::<Vec<_>>();
+    let used: BTreeSet<String> = levels.iter().flat_map(|l| &l.puts).flat_map(|p| &p.mesh.vertices).filter_map(|v| v.bone.clone()).collect();
     ensure!(levels.iter().any(|l| l.from.is_some()), "nothing of it could be written: {}", levels.iter().flat_map(|l| &l.left).map(|(n, w)| format!("{n}: {w}")).collect::<Vec<_>>().join("; "));
     let shut = shut(&from, &to);
     let mut hinges = Vec::new();
