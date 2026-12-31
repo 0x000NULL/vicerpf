@@ -2,7 +2,8 @@
 //! animation has every bone at a moment, how much of a ped is shown). gpu.rs draws it, model.rs and clips.rs show it.
 //!
 //! A file without animations is taken as it stands: its nodes' places are in the vertices. In one with animations every mesh follows
-//! bones: those of its skin, or its own node as the only one.
+//! bones: those of its skin, or its own node as the only one. Shapes (glTF's morph targets, a face's lips) move the vertices before the
+//! bones do: `Scene::shaped` has those vertices at a moment.
 
 use rayon::prelude::*;
 use std::collections::HashSet;
@@ -14,6 +15,8 @@ pub const ONE: M4 = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0,
 
 /// The most vertices a scene can have: what fits in a buffer that every graphics card has to give (256 MiB).
 const MOST: usize = (256 << 20) / 48;
+/// The most vertices all shapes of a scene can move together (about 450 MB of memory). The game's largest head has 437 shapes.
+const MOST_MOVES: usize = 16 << 20;
 
 /// The view's opening angle, up and down.
 pub const FOV: f32 = 0.8;
@@ -74,15 +77,49 @@ pub struct Part {
     limbs: Option<u32>,
     /// some of its points, each with the bone it follows most
     some: Vec<([f32; 3], usize)>,
+    /// that a file with animations has shapes for it
+    pub shaped: Option<Shaped>,
 }
 
-/// The values one animation gives a node: its translation (0), rotation (1) or scale (2).
+/// Where the vertices of a part with shapes are.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shaped {
+    /// its first one in `Scene::verts`, and how many it has
+    pub first: usize,
+    pub n: usize,
+    /// its first one in what `Scene::shaped` gives
+    pub at: usize,
+}
+
+/// One shape of a part: what it adds to a vertex at a weight of 1.
+struct Shape {
+    /// whose weights it goes by (a place in `Scene::nodes`), and which of them is its own
+    node: usize,
+    which: usize,
+    /// the vertices it moves (places in what `Scene::shaped` gives), and what it adds to their points and their normals
+    moves: Vec<(u32, [f32; 3], [f32; 3])>,
+}
+
+/// How a track goes from one key to the next.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Way {
+    /// it stays, and jumps at the next key
+    Step,
+    Line,
+    /// each key has three values: the slope it is reached with, its value and the slope it is left with
+    Curve,
+}
+
+/// The values one animation gives a node: its translation (0), rotation (1), scale (2) or the weights of its mesh's shapes (3).
 #[derive(Debug)]
 struct Track {
     node: usize,
     what: usize,
+    way: Way,
     times: Vec<f32>,
-    values: Vec<[f32; 4]>,
+    /// `n` for each key (three times as many for a curve)
+    values: Vec<f32>,
+    n: usize,
 }
 
 #[derive(Debug)]
@@ -98,6 +135,8 @@ struct Node {
     up: Option<usize>,
     rest: M4,
     trs: [[f32; 4]; 3],
+    /// the weights of its mesh's shapes where no animation says any
+    weights: Vec<f32>,
 }
 
 #[derive(Default)]
@@ -117,6 +156,9 @@ pub struct Scene {
     nodes: Vec<Node>,
     /// each bone's node (a place in `nodes`) and what brings a vertex to it
     bones: Vec<(usize, M4)>,
+    shapes: Vec<Shape>,
+    /// how many vertices all of them can move together
+    most: usize,
     /// the file itself, for Export glTF
     pub glb: Vec<u8>,
 }
@@ -134,6 +176,10 @@ pub struct Shown {
 
 /// The glb's meshes, pictures and animations: the default scene's nodes (else every node) and their children.
 pub fn read(glb: Vec<u8>) -> Result<Scene, String> {
+    limited(glb, MOST_MOVES)
+}
+
+fn limited(glb: Vec<u8>, most: usize) -> Result<Scene, String> {
     static IDS: AtomicUsize = AtomicUsize::new(1);
     let g = gltf::Gltf::from_slice(&glb).map_err(|e| format!("not a glTF binary: {e}"))?;
     let blob = g.blob.as_deref().unwrap_or(&[]);
@@ -145,7 +191,7 @@ pub fn read(glb: Vec<u8>) -> Result<Scene, String> {
         })
         .collect();
     let images = files.into_par_iter().map(|f| png_rgba(f?)).collect();
-    let mut s = Scene { id: IDS.fetch_add(1, Ordering::Relaxed), images, lo: [f32::MAX; 3], hi: [f32::MIN; 3], ..Default::default() };
+    let mut s = Scene { id: IDS.fetch_add(1, Ordering::Relaxed), images, lo: [f32::MAX; 3], hi: [f32::MIN; 3], most, ..Default::default() };
     s.takes = g
         .animations()
         .map(|a| {
@@ -187,6 +233,9 @@ pub fn read(glb: Vec<u8>) -> Result<Scene, String> {
     if s.verts.len() > MOST {
         return Err(format!("{} vertices are too many to show here. Extract as glTF still works", s.verts.len()));
     }
+    if s.shapes.iter().map(|k| k.moves.len()).sum::<usize>() > s.most {
+        return Err("the shapes of this model are too many to show".into());
+    }
     s.glb = glb;
     Ok(s)
 }
@@ -197,24 +246,38 @@ fn flat(m: [[f32; 4]; 4]) -> M4 {
 
 fn track(c: &gltf::animation::Channel, blob: &[u8]) -> Option<Track> {
     use gltf::animation::util::ReadOutputs::*;
+    use gltf::animation::Interpolation;
     let r = c.reader(|b| matches!(b.source(), gltf::buffer::Source::Bin).then_some(blob));
-    let three = |[x, y, z]: [f32; 3]| [x, y, z, 0.0];
-    let (what, values): (usize, Vec<[f32; 4]>) = match r.read_outputs()? {
-        Translations(v) => (0, v.map(three).collect()),
-        Rotations(v) => (1, v.into_f32().collect()),
-        Scales(v) => (2, v.map(three).collect()),
-        MorphTargetWeights(_) => return None,
+    let mut times: Vec<f32> = r.read_inputs()?.collect();
+    let (what, n, mut values): (usize, usize, Vec<f32>) = match r.read_outputs()? {
+        Translations(v) => (0, 3, v.flatten().collect()),
+        Rotations(v) => (1, 4, v.into_f32().flatten().collect()),
+        Scales(v) => (2, 3, v.flatten().collect()),
+        // as many for each key as the mesh has shapes
+        MorphTargetWeights(v) => (3, c.target().node().mesh()?.primitives().map(|p| p.morph_targets().len()).max()?, v.into_f32().collect()),
     };
-    let times: Vec<f32> = r.read_inputs()?.take(values.len()).collect();
-    (!times.is_empty()).then(|| Track { node: c.target().node().index(), what, times, values })
+    let (way, each) = match c.sampler().interpolation() {
+        Interpolation::Step => (Way::Step, n),
+        Interpolation::Linear => (Way::Line, n),
+        Interpolation::CubicSpline => (Way::Curve, 3 * n),
+    };
+    let keys = times.len().min(values.len().checked_div(each)?);
+    times.truncate(keys);
+    values.truncate(keys * each);
+    (keys > 0).then(|| Track { node: c.target().node().index(), what, way, times, values, n })
 }
 
 fn visit(node: gltf::Node, up: Option<usize>, parent: &M4, blob: &[u8], skins: &[usize], s: &mut Scene) {
+    // every node is in one place only. A damaged file's can be in several, or in itself, which has no end
+    if s.nodes.iter().any(|n| n.index == node.index()) {
+        return;
+    }
     let rest = flat(node.transform().matrix());
     let at = mul(parent, &rest);
     let (t, r, z) = node.transform().decomposed();
     let me = s.nodes.len();
-    s.nodes.push(Node { index: node.index(), up, rest, trs: [[t[0], t[1], t[2], 0.0], r, [z[0], z[1], z[2], 0.0]] });
+    let weights = node.weights().or_else(|| node.mesh()?.weights()).unwrap_or_default().to_vec();
+    s.nodes.push(Node { index: node.index(), up, rest, trs: [[t[0], t[1], t[2], 0.0], r, [z[0], z[1], z[2], 0.0]], weights });
     // the bone of the meshes here that have none
     let mut alone = None;
     if let Some(mesh) = node.mesh() {
@@ -231,6 +294,20 @@ fn visit(node: gltf::Node, up: Option<usize>, parent: &M4, blob: &[u8], skins: &
                 Some(i) => i.into_u32().collect::<Vec<_>>().chunks_exact(3).filter(|t| t.iter().all(|&i| (i as usize) < v.len())).flatten().copied().collect(),
                 None => (0..v.len() as u32 / 3 * 3).collect(),
             };
+            let mut shapes: Vec<Shape> = Vec::new();
+            for (which, (points, normals, _)) in r.read_morph_targets().enumerate() {
+                let shape = || Shape { node: me, which, moves: moves(v.len(), points, normals.filter(|_| normal)) };
+                if s.takes.is_empty() {
+                    // as strong as the file has it, for good
+                    if s.nodes[me].weights.get(which).is_some_and(|w| *w != 0.0) {
+                        let shape = shape();
+                        add(&mut v, &[shape], |_| &s.nodes[me].weights);
+                    }
+                } else if s.shapes.iter().chain(&shapes).map(|k| k.moves.len()).sum::<usize>() <= s.most {
+                    // (past that many the file is refused)
+                    shapes.extend(Some(shape()).filter(|k| !k.moves.is_empty()));
+                }
+            }
             let (more, m) = (extras(p.extras()), p.material());
             let pbr = m.pbr_metallic_roughness();
             let limbs = more["limbs"].as_u64().map(|n| n.min(idx.len() as u64) as u32);
@@ -288,7 +365,7 @@ fn visit(node: gltf::Node, up: Option<usize>, parent: &M4, blob: &[u8], skins: &
             }
             let (base, start) = (s.verts.len(), s.idx.len());
             let some = (0..v.len())
-                .step_by(v.len().div_ceil(400).max(1))
+                .step_by(apart(v.len()))
                 .map(|i| {
                     let bone = first.map_or(0, |()| {
                         let f = &s.follows[base + i];
@@ -298,6 +375,11 @@ fn visit(node: gltf::Node, up: Option<usize>, parent: &M4, blob: &[u8], skins: &
                     (v[i].pos, bone)
                 })
                 .collect();
+            let shaped = (!shapes.is_empty()).then(|| Shaped { first: base, n: v.len(), at: s.parts.iter().filter_map(|p| p.shaped).map(|p| p.n).sum() });
+            if let Some(Shaped { at, .. }) = shaped {
+                shapes.iter_mut().flat_map(|k| &mut k.moves).for_each(|m| m.0 += at as u32);
+                s.shapes.append(&mut shapes);
+            }
             s.verts.extend(v);
             s.idx.extend(idx.iter().map(|i| base as u32 + i));
             s.parts.push(Part {
@@ -312,12 +394,40 @@ fn visit(node: gltf::Node, up: Option<usize>, parent: &M4, blob: &[u8], skins: &
                 bare: about["bare"] == true,
                 limbs,
                 some,
+                shaped,
             });
         }
     }
     for c in node.children() {
         visit(c, Some(me), &at, blob, skins, s);
     }
+}
+
+/// What a shape adds to which of the `n` vertices of its part.
+fn moves(n: usize, points: Option<impl Iterator<Item = [f32; 3]>>, normals: Option<impl Iterator<Item = [f32; 3]>>) -> Vec<(u32, [f32; 3], [f32; 3])> {
+    let (mut points, mut normals) = (points.into_iter().flatten(), normals.into_iter().flatten());
+    (0..n as u32).map(|i| (i, points.next().unwrap_or_default(), normals.next().unwrap_or_default())).filter(|m| (m.1, m.2) != ([0.0; 3], [0.0; 3])).collect()
+}
+
+/// Adds `shapes` to the vertices they move, each as much as `weights` of its node says.
+fn add<'a>(v: &mut [Vertex], shapes: &[Shape], weights: impl Fn(usize) -> &'a [f32]) {
+    for k in shapes {
+        let w = weights(k.node).get(k.which).copied().unwrap_or(0.0);
+        if w != 0.0 {
+            for (i, point, normal) in &k.moves {
+                let v = &mut v[*i as usize];
+                for c in 0..3 {
+                    v.pos[c] += w * point[c];
+                    v.normal[c] += w * normal[c];
+                }
+            }
+        }
+    }
+}
+
+/// How far apart the points of `Part::some` are among a part's `n` vertices.
+fn apart(n: usize) -> usize {
+    n.div_ceil(400).max(1)
 }
 
 fn extras(e: &gltf::json::Extras) -> serde_json::Value {
@@ -437,24 +547,41 @@ fn half(p: &[u8], w: usize, h: usize) -> Vec<u8> {
     out
 }
 
-/// A track's value at second `t`: between two keys on the straight line. A rotation goes the short way and comes out at unit length.
-fn keyed(k: &Track, t: f32) -> [f32; 4] {
+/// Puts a track's values at second `t` into `out`: before its first key they are the first one's, after its last the last one's. A rotation
+/// goes the short way and comes out at unit length.
+fn keyed(k: &Track, t: f32, out: &mut [f32]) {
     let b = k.times.partition_point(|&x| x <= t).min(k.times.len() - 1);
     let a = b.saturating_sub(1);
-    let part = if k.times[b] > k.times[a] { ((t - k.times[a]) / (k.times[b] - k.times[a])).clamp(0.0, 1.0) } else { 0.0 };
-    let (x, y) = (k.values[a], k.values[b]);
-    let way = if k.what == 1 && (0..4).map(|i| x[i] * y[i]).sum::<f32>() < 0.0 { -1.0 } else { 1.0 };
-    let v: [f32; 4] = std::array::from_fn(|i| x[i] * (1.0 - part) + way * y[i] * part);
-    let long = v.iter().map(|x| x * x).sum::<f32>().sqrt();
-    if k.what == 1 && long > 0.0 { v.map(|x| x / long) } else { v }
+    let long = k.times[b] - k.times[a];
+    let part = if long > 0.0 { ((t - k.times[a]) / long).clamp(0.0, 1.0) } else { 0.0 };
+    let (n, each) = (k.n, if k.way == Way::Curve { 3 } else { 1 });
+    // the values of a key, or for a curve its slopes (0 and 2)
+    let key = |i: usize, which: usize| &k.values[(i * each + which) * n..][..n];
+    let (x, y) = (key(a, each / 2), key(b, each / 2));
+    match k.way {
+        Way::Step => out.copy_from_slice(if part < 1.0 { x } else { y }),
+        Way::Line => {
+            let way = if k.what == 1 && x.iter().zip(y).map(|(x, y)| x * y).sum::<f32>() < 0.0 { -1.0 } else { 1.0 };
+            out.iter_mut().enumerate().for_each(|(i, o)| *o = x[i] * (1.0 - part) + way * y[i] * part);
+        }
+        Way::Curve => {
+            let (p, p2, p3) = (part, part * part, part * part * part);
+            let (leaves, comes) = (key(a, 2), key(b, 0));
+            out.iter_mut().enumerate().for_each(|(i, o)| *o = (2.0 * p3 - 3.0 * p2 + 1.0) * x[i] + (3.0 * p2 - 2.0 * p3) * y[i] + long * ((p3 - 2.0 * p2 + p) * leaves[i] + (p3 - p2) * comes[i]));
+        }
+    }
+    let long = out.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if k.what == 1 && long > 0.0 {
+        out.iter_mut().for_each(|x| *x /= long);
+    }
 }
 
 impl Scene {
     /// What every bone does to a vertex at second `t` of the animation `take`.
     pub fn pose(&self, take: usize, t: f32) -> Vec<M4> {
         let mut moved: Vec<Option<[[f32; 4]; 3]>> = vec![None; self.nodes.len()];
-        for k in self.takes.get(take).map_or(&[][..], |t| &t.tracks).iter().filter(|k| k.node < self.nodes.len()) {
-            moved[k.node].get_or_insert(self.nodes[k.node].trs)[k.what] = keyed(k, t);
+        for k in self.tracks(take).filter(|k| k.what < 3) {
+            keyed(k, t, &mut moved[k.node].get_or_insert(self.nodes[k.node].trs)[k.what][..k.n]);
         }
         let mut at: Vec<M4> = Vec::with_capacity(self.nodes.len());
         for (n, m) in self.nodes.iter().zip(&moved) {
@@ -464,14 +591,38 @@ impl Scene {
         self.bones.iter().map(|(n, inverse)| mul(&at[*n], inverse)).collect()
     }
 
+    /// The tracks of the animation `take` that move something here.
+    fn tracks(&self, take: usize) -> impl Iterator<Item = &Track> {
+        self.takes.get(take).map_or(&[][..], |t| &t.tracks).iter().filter(|k| k.node < self.nodes.len())
+    }
+
+    /// The vertices of the parts that have shapes, one part after the other, as the shapes have them at second `t` of the animation `take`.
+    /// The bones move them after that.
+    pub fn shaped(&self, take: usize, t: f32) -> Vec<Vertex> {
+        let mut v: Vec<Vertex> = self.parts.iter().filter_map(|p| p.shaped).flat_map(|p| &self.verts[p.first..][..p.n]).copied().collect();
+        if !v.is_empty() {
+            let mut now: Vec<Option<Vec<f32>>> = vec![None; self.nodes.len()];
+            for k in self.tracks(take).filter(|k| k.what == 3) {
+                keyed(k, t, now[k.node].insert(vec![0.0; k.n]));
+            }
+            add(&mut v, &self.shapes, |n| now[n].as_ref().unwrap_or(&self.nodes[n].weights));
+            for p in self.parts.iter().filter(|p| p.hair.is_some()).filter_map(|p| p.shaped) {
+                halfway(&mut v[p.at..][..p.n]);
+            }
+        }
+        v
+    }
+
     /// The box that holds all the animation `take` shows, from start to end.
     pub fn reach(&self, take: usize) -> ([f32; 3], [f32; 3]) {
         let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
         let seconds = self.takes.get(take).map_or(0.0, |t| t.seconds);
         for k in 0..=16 {
-            let bones = self.pose(take, seconds * k as f32 / 16.0);
-            for (p, bone) in self.parts.iter().flat_map(|p| &p.some) {
-                let w = bones.get(*bone).map_or(*p, |b| apply(b, *p));
+            let t = seconds * k as f32 / 16.0;
+            let (bones, shaped) = (self.pose(take, t), self.shaped(take, t));
+            let points = self.parts.iter().flat_map(|p| p.some.iter().enumerate().map(|(i, (at, bone))| (p.shaped.map_or(*at, |s| shaped[s.at + i * apart(s.n)].pos), bone)));
+            for (p, bone) in points {
+                let w = bones.get(*bone).map_or(p, |b| apply(b, p));
                 for c in 0..3 {
                     (lo[c], hi[c]) = (lo[c].min(w[c]), hi[c].max(w[c]));
                 }
@@ -708,6 +859,51 @@ pub(crate) mod tests {
         b.glb(j)
     }
 
+    /// Three triangles beside each other, each one metre high: a green one without shapes, a red one, and a blue one that the file has at
+    /// full height. The shapes of the red and the blue one: 0 makes them one metre higher and tips their normals up, 1 moves their top one
+    /// metre to the left. In `talk` the red one's weights go from 0, 0 to 1, 0 and 1, 1 in two seconds, in the way of `how`. In `turn` it
+    /// makes a quarter turn to its left in two seconds, and its shapes stay as the file has them: half of 1.
+    pub(crate) fn talking(how: &str) -> Vec<u8> {
+        faces(how, |_| ())
+    }
+
+    pub(crate) fn faces(how: &str, change: impl Fn(&mut Value)) -> Vec<u8> {
+        let mut b = Bin::default();
+        let pos = b.numbers("VEC3", 3, &[-0.5, 0., 0., 0.5, 0., 0., 0., 1., 0.]);
+        let normal = b.numbers("VEC3", 3, &[0., 0., 1.].repeat(3));
+        let higher = b.numbers("VEC3", 3, &[0., 0., 0., 0., 0., 0., 0., 1., 0.]);
+        let up = b.numbers("VEC3", 3, &[0., 1., 0.].repeat(3));
+        // only the third point is in the file, as Extract as glTF writes them
+        let (which, value) = (b.view(&2u32.to_le_bytes()), b.view(&[-1f32, 0., 0.].map(f32::to_le_bytes).concat()));
+        b.2.push(json!({ "componentType": 5126, "count": 3, "type": "VEC3", "min": [-1, 0, 0], "max": [0, 0, 0], "sparse": { "count": 1, "indices": { "bufferView": which, "componentType": 5125 }, "values": { "bufferView": value } } }));
+        let left = b.2.len() - 1;
+        let times = b.numbers("SCALAR", 1, &[0., 1., 2.]);
+        let weights = b.numbers("SCALAR", 1, if how == "CUBICSPLINE" {
+            // (each key: how fast it comes, where it is, how fast it goes)
+            &[0., 0., 0., 0., 2., 0., 0., 0., 1., 0., 0., 0., 0., 0., 1., 1., 0., 0.]
+        } else {
+            &[0., 0., 1., 0., 1., 1.]
+        });
+        let (two, h) = (b.numbers("SCALAR", 1, &[0., 2.]), 0.5f32.sqrt());
+        let turn = b.numbers("VEC4", 4, &[0., 0., 0., 1., 0., 0., h, h]);
+        let mesh = |material: usize| json!({ "weights": [0.0, 0.5], "primitives": [{ "attributes": { "POSITION": pos, "NORMAL": normal }, "targets": [{ "POSITION": higher, "NORMAL": up }, { "POSITION": left }], "material": material }] });
+        let colour = |c: [f32; 4]| json!({ "pbrMetallicRoughness": { "baseColorFactor": c } });
+        let mut j = json!({
+            "scenes": [{ "nodes": [0, 1, 2] }],
+            "nodes": [{ "mesh": 0, "translation": [-1, 0, 0] }, { "mesh": 1 }, { "mesh": 2, "translation": [1, 0, 0], "weights": [1.0, 0.0] }],
+            "meshes": [{ "primitives": [{ "attributes": { "POSITION": pos }, "material": 0 }] }, mesh(1), mesh(2)],
+            "materials": [colour([0., 1., 0., 1.]), colour([1., 0., 0., 1.]), colour([0., 0., 1., 1.])],
+            "animations": [
+                { "name": "talk", "channels": [{ "sampler": 0, "target": { "node": 1, "path": "weights" } }], "samplers": [{ "input": times, "output": weights, "interpolation": how }] },
+                { "name": "turn", "channels": [{ "sampler": 0, "target": { "node": 1, "path": "rotation" } }], "samplers": [{ "input": two, "output": turn }] }
+            ]
+        });
+        j["accessors"] = json!(b.2);
+        change(&mut j);
+        b.2 = serde_json::from_value(j["accessors"].take()).unwrap();
+        b.glb(j)
+    }
+
     fn near(a: [f32; 3], b: [f32; 3]) {
         assert!((0..3).all(|k| (a[k] - b[k]).abs() < 1e-4), "{a:?}, not {b:?}");
     }
@@ -765,6 +961,66 @@ pub(crate) mod tests {
         near(lo, [-1.0, 0.0, 0.0]);
         near(hi, [0.5, 2.0, 0.0]);
         near(m.reach(1).1, [0.5, 5.0, 0.0]);
+    }
+
+    /// The shapes are as strong as the animation has them, in each of the three ways from key to key.
+    #[test]
+    fn an_animation_moves_the_shapes() {
+        for (how, half, more) in [("LINEAR", [0.0, 1.5, 0.0], [-0.5, 2.0, 0.0]), ("STEP", [0.0, 1.0, 0.0], [0.0, 2.0, 0.0]), ("CUBICSPLINE", [0.0, 1.75, 0.0], [-0.5, 2.0, 0.0])] {
+            let m = read(talking(how)).unwrap();
+            assert_eq!(m.takes.iter().map(|t| (t.name.as_str(), t.seconds)).collect::<Vec<_>>(), [("talk", 2.0), ("turn", 2.0)]);
+            assert_eq!(m.parts.iter().map(|p| p.shaped.map(|s| (s.first, s.n, s.at))).collect::<Vec<_>>(), [None, Some((3, 3, 0)), Some((6, 3, 3))]);
+            let red = |t| m.shaped(0, t)[2].pos;
+            for (t, at) in [(0.0, [0.0, 1.0, 0.0]), (0.5, half), (1.0, [0.0, 2.0, 0.0]), (1.5, more), (2.0, [-1.0, 2.0, 0.0]), (9.0, [-1.0, 2.0, 0.0])] {
+                near(red(t), at);
+            }
+            // what no shape moves stays, and the blue one is as its node has it, which says more than its mesh
+            let v = m.shaped(0, 2.0);
+            assert_eq!(v.len(), 6);
+            near(v[0].pos, [-0.5, 0.0, 0.0]);
+            near(v[5].pos, [0.0, 2.0, 0.0]);
+            near(v[0].normal, [0.0, 1.0, 1.0]);
+            near(m.shaped(0, 0.0)[0].normal, [0.0, 0.0, 1.0]);
+        }
+    }
+
+    /// The bones move what the shapes have made, and all of it is in view.
+    #[test]
+    fn the_shapes_go_before_the_bones() {
+        let m = read(talking("LINEAR")).unwrap();
+        let (bones, v) = (m.pose(1, 2.0), m.shaped(1, 2.0));
+        near(v[2].pos, [-0.5, 1.0, 0.0]);
+        near(apply(&bones[usize::from(m.follows[5].bones[0])], v[2].pos), [-1.0, -0.5, 0.0]);
+        let (lo, hi) = m.reach(0);
+        near(lo, [-1.5, 0.0, 0.0]);
+        near(hi, [1.5, 2.0, 0.0]);
+        near(m.reach(1).0, [-1.5, -0.5, 0.0]);
+    }
+
+    /// A file without animations has its shapes for good, and one without shapes has no more to move than it had.
+    #[test]
+    fn a_still_file_has_its_shapes_in_it() {
+        let m = read(faces("LINEAR", |j| j["animations"] = json!([]))).unwrap();
+        assert!(m.takes.is_empty() && m.parts.iter().all(|p| p.shaped.is_none()) && m.shaped(0, 0.0).is_empty());
+        near(m.verts[2].pos, [-1.0, 1.0, 0.0]);
+        near(m.verts[5].pos, [-0.5, 1.0, 0.0]);
+        near(m.verts[8].pos, [1.0, 2.0, 0.0]);
+        for glb in [still(), moving()] {
+            let m = read(glb).unwrap();
+            assert!(m.parts.iter().all(|p| p.shaped.is_none()) && m.shaped(0, 0.5).is_empty());
+        }
+    }
+
+    /// More shapes than there is room for are refused, and a node that is in itself does not go on for ever.
+    #[test]
+    fn a_file_that_does_not_end_is_not_read_for_ever() {
+        // two shapes on two parts: 0 moves all three points (their normals), 1 only one
+        assert!(limited(talking("LINEAR"), 8).is_ok());
+        assert_eq!(limited(talking("LINEAR"), 7).err().as_deref(), Some("the shapes of this model are too many to show"));
+        for inside in [1, 2] {
+            let m = read(faces("LINEAR", |j| j["nodes"][1]["children"] = json!([inside]))).unwrap();
+            assert_eq!(m.parts.len(), 3);
+        }
     }
 
     /// What is under the clothes is there only without them, and the body it stands for goes.

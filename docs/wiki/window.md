@@ -86,6 +86,18 @@ Click a clip, and a ped does the movement. The first one takes longer, because v
 - A clip with more than one animation for the same bones gets a list to pick one.
 - **Export glTF** saves the ped with the clip on it, for Blender. [Animations](animations.md) shows how to change it and put it back.
 
+The game's own clips do not move the faces here yet.
+
+### Play a file of your own
+
+**Open a .glb file…** at the top of the list plays a `.glb` from your PC. You can also drop the file on the page. Its bones move, and so do its shape keys (glTF calls them morph targets), so a face you animated in Blender moves its lips here too. It only shows the file. Nothing of it goes into a mod.
+
+1. In Blender, choose **File > Export > glTF 2.0** and the format **glTF Binary (.glb)**.
+2. Open the file here. A file with more than one animation has a list to pick one.
+3. After you change it in Blender, export it again to the same place and press **Read again**. The animation stays at the moment where you were.
+
+Pictures have to be PNG and inside the file. A part with a JPEG picture shows without it. To get a head of the game with its shape keys, use [`convert --face`](convert.md#options).
+
 ## Save a copy
 
 The buttons above the preview save the file to your PC. On Windows it goes to your Downloads folder. You only see the buttons that fit the file:
