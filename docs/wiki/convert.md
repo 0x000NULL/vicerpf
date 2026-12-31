@@ -71,7 +71,7 @@ These go back in too. They haven't been tried in the game yet.
 
 Face shapes: the numbers go with the head's model. If you move a point of the head, change its row by the same amount, or the two no longer fit. Each head has four of these files: the plain one, `_lod`, `_lod2` and `_lod3`. The last three are for the face seen from further away, so change all four.
 
-Motions: the new clip has to be in the dictionary you name, and that dictionary has to be in the file's `dictionaries` list. Write the new clip's length in `seconds`. `mod pack` doesn't check either in the clip itself.
+Motions: the new clip has to be in the dictionary you name, and that dictionary has to be in the file's `dictionaries` list. Write the new clip's length in `seconds`. `mod pack` doesn't check either in the clip itself. About three in four clips of the game can't get a new length, and `mod pack` says so. Pick a new clip that is as long as the old one there.
 
 ## Only to look at
 
