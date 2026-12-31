@@ -45,9 +45,8 @@ le jeu doit déjà tourner dans ton launcher : VIctory, larp, darner ou VODKA.
    [versions](https://github.com/0x000NULL/vicerpf/releases). Fais un clic droit dessus, puis clique sur « Extraire
    tout ». Ouvre le dossier obtenu, puis celui qui est dedans.
 2. Ferme le jeu. Double-clique sur `vicerpf.exe`. Quand il le demande, choisis le dossier du jeu. C'est celui qui contient
-   `game_scarlett_master.exe`. La fenêtre de vicerpf s'ouvre. La première fois, il crée aussi une liste de noms de
-   fichiers, ce qui a pris environ 5 minutes sur un PC rapide. Tu n'as pas besoin d'attendre la fin. Laisse juste la
-   fenêtre ouverte.
+   `game_scarlett_master.exe`. La fenêtre de vicerpf s'ouvre. Tu n'as pas besoin de la liste de noms de fichiers qu'il
+   propose de créer.
 3. Clique sur « Changes » (Modifications). Quand il demande « Which launcher do you play with? » (Avec quel launcher
    joues-tu ?), clique sur le tien. Pour VODKA, il demande le dossier qui contient `vodka.exe`.
 4. S'il signale que le chargeur de mods manque, clique sur « Download the mod loader » (Télécharger le chargeur de mods).
@@ -128,11 +127,12 @@ VIctory, darner, larp et leurs forks.
 1. Télécharge `vicerpf-v<version>-windows-x64.zip` depuis les
    [versions](https://github.com/0x000NULL/vicerpf/releases) et décompresse-le où tu veux.
 2. Double-clique sur `vicerpf.exe`. Quand il le demande, choisis le dossier du jeu. C'est celui qui contient
-   `game_scarlett_master.exe`. Il s'en souvient. Le premier démarrage crée aussi la liste de noms en arrière-plan, pour que
-   les entrées s'affichent par leur nom. Cela n'arrive qu'une fois, et a pris environ 5 minutes sur un PC rapide. Tant que
-   les premiers noms ne sont pas là, les entrées s'affichent sous forme de codes. Une ligne en haut te dit quand ils sont
-   prêts, et **Show them** (Les afficher) les met en place. Les étapes suivantes n'ont pas besoin de l'attendre, sauf la
-   recherche de l'étape 4.
+   `game_scarlett_master.exe`. Il s'en souvient. Clique ensuite en haut sur **Build it and add ViceViewerVI's list** (La
+   créer et ajouter la liste de ViceViewerVI), pour que les entrées s'affichent par leur nom. Cette liste se télécharge
+   depuis GitHub. Tu ne le fais qu'une fois, et cela a pris environ 5 minutes sur un PC rapide. Tant que les premiers noms
+   ne sont pas là, les entrées s'affichent sous forme de codes. La ligne en haut te dit quand ils sont prêts, et
+   **Show them** (Les afficher) les met en place. Les étapes suivantes n'ont pas besoin de l'attendre, sauf la recherche de
+   l'étape 4.
 3. Dans la fenêtre, clique sur « Changes » (Modifications) et choisis le launcher avec lequel tu joues : VIctory, larp,
    darner ou VODKA. Pour VODKA, il demande le dossier qui contient `vodka.exe`. Il se souvient de ton choix. S'il signale
    ensuite que le chargeur de mods manque, clique sur « Download the mod loader » (Télécharger le chargeur de mods). Il

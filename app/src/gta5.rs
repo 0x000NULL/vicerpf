@@ -1,6 +1,6 @@
 //! "Add a GTA V mod...", a page of the Player tab. What is dropped or picked goes to the server (/api/gta5/new, file, find), which says what
 //! it is, and one button adds it to the game (/api/gta5/add). The state (/api/gta5/state) says how far that is, Cancel stops it, and Undo
-//! takes it out again. As the old window's page. It is part of `ChangesView`: one change of the mods at a time, whichever page it is from.
+//! takes it out again. It is part of `ChangesView`: one change of the mods at a time, whichever page it is from.
 
 use super::*;
 use std::sync::mpsc::RecvTimeoutError;

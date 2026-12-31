@@ -1,5 +1,5 @@
 //! Changes: the staged files, building and installing a mod from them, the installed mods (order, uninstall), the
-//! mod loader, mods that were downloaded (/api/install), and the launcher whose mods folder they go to. As the old window's Changes panel (/api/staged, /api/unstage,
+//! mod loader, mods that were downloaded (/api/install), and the launcher whose mods folder they go to (/api/staged, /api/unstage,
 //! /api/build, /api/mods, /api/order, /api/uninstall, /api/loader, /api/launcher), plus Check, Live and Redeploy all (/api/job,
 //! /api/jobs, /api/job-log, /api/job-stop). A change names the mods folder shown here (`root`), so the server refuses it when
 //! the launcher was changed since.

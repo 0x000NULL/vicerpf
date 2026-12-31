@@ -7,7 +7,7 @@
     uv run assets/src/icon.py <art.png or art.svg>
 
 writes assets/icon.ico (16, 24, 32, 48, 64, 128 and 256 px: build.rs puts it in vicerpf.exe) and
-assets/icon-256.png (the window and taskbar icon of the WebView window and of vicerpf-app).
+assets/icon-256.png (the window and taskbar icon of vicerpf-app).
 """
 import sys
 import tempfile

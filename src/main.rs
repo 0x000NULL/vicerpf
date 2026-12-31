@@ -1037,10 +1037,7 @@ enum Cmd {
         /// The mods folder mods are installed into (default: the --layer's; without one, the launcher picked in the window, else VIctory's)
         #[arg(long, value_parser = mods::folder_arg())]
         mods: Option<PathBuf>,
-        /// Open the older window, in the web browser
-        #[arg(long)]
-        browser: bool,
-        /// Only serve it (print the address; open it in any browser)
+        /// Open no window, only serve what one shows (docs/REFERENCE.md, Desktop app: prints the address and the token of its calls)
         #[arg(long)]
         serve: bool,
         /// With --serve: end when standard input closes, after a change to the mods that is under way is through
@@ -1376,13 +1373,6 @@ fn emit(out: &mut dyn Write, v: serde_json::Value) -> Result<()> {
     Ok(())
 }
 
-/// The game folder a start from the desktop opens without asking: the one the program is in (or under),
-/// else the one in `saved`, written when one was last chosen.
-#[cfg(any(windows, test))]
-fn known_game_folder(here: &Path, saved: &Path) -> Option<PathBuf> {
-    game_folder(here).or_else(|| game_folder(Path::new(std::fs::read_to_string(saved).ok()?.trim())))
-}
-
 /// `d` or the folder above it that holds the game: the executable and at least one archive (a copy of
 /// the executable alone, kept for study, is not the game). The window checks a build to compare with by it, on any system.
 pub(crate) fn game_folder(d: &Path) -> Option<PathBuf> {
@@ -1405,36 +1395,6 @@ fn double_clicked() -> bool {
 #[cfg(not(windows))]
 fn double_clicked() -> bool {
     false
-}
-
-/// The game folder the window opens after a double click, asked for once.
-#[cfg(windows)]
-fn desktop_folder() -> Option<PathBuf> {
-    let here = std::env::current_exe().ok()?.parent()?.to_path_buf();
-    let saved = Names::default_path()?.with_file_name("gui-folder.txt");
-    if let Some(d) = known_game_folder(&here, &saved) {
-        return Some(d);
-    }
-    let exe = vicerpf_core::platform::PLATFORMS.iter().map(|p| p.exe).collect::<Vec<_>>().join(" or ");
-    println!("Choose the GTA VI game folder (the one that holds {exe}) in the dialog.");
-    fn fail(msg: String) -> ! {
-        eprintln!("{msg} Press Enter to close.");
-        let _ = std::io::stdin().read_line(&mut String::new());
-        std::process::exit(1);
-    }
-    let picked = match browse_folder(&format!("vicerpf: choose the GTA VI game folder (the one that holds {exe})")) {
-        Ok(Some(p)) => p,
-        Ok(None) => std::process::exit(0), // cancelled
-        Err(e) => fail(e.into()),
-    };
-    match game_folder(&picked) {
-        Some(d) => {
-            let _ = saved.parent().map(std::fs::create_dir_all);
-            let _ = std::fs::write(&saved, d.display().to_string());
-            Some(d)
-        }
-        None => fail(format!("{} is not the game folder: neither it nor a folder above it holds {exe} and archives (.rpf).", picked.display())),
-    }
 }
 
 /// The system's folder dialog (in this process: no other program to find, start or trust): the folder
@@ -1486,9 +1446,9 @@ pub(crate) fn browse_folder(title: &str) -> std::result::Result<Option<PathBuf>,
     // folders on disk only (1), a box to type or paste the path in (0x10) checked (0x20), the resizable dialog (0x40), no New Folder button (0x200)
     let mut info = BrowseInfo { owner: std::ptr::null_mut(), root: std::ptr::null(), display: display.as_mut_ptr(), title: title.as_ptr(), flags: 0x271, callback: Some(typed), param: &mut bad as *mut _ as isize, image: 0 };
     unsafe {
-        // drawn sharp on a scaled display: per-monitor v2 (-4), what the window sets later anyway
+        // drawn sharp on a scaled display: per-monitor v2 (-4)
         SetProcessDpiAwarenessContext(-4);
-        // the resizable dialog needs COM in a single-threaded apartment, which the window's WebView wants too
+        // the resizable dialog needs COM in a single-threaded apartment
         CoInitializeEx(std::ptr::null(), 2);
         let list = SHBrowseForFolderW(&mut info);
         // after a failed check the dialog still returns the folder selected in the tree: the typed path wins
@@ -1503,11 +1463,6 @@ pub(crate) fn browse_folder(title: &str) -> std::result::Result<Option<PathBuf>,
         }
         Ok(Some(wide(path.as_ptr())))
     }
-}
-
-#[cfg(not(windows))]
-fn desktop_folder() -> Option<PathBuf> {
-    None
 }
 
 /// `text` with no path into the temporary folders a mod goes through (`vicerpf_core::temp::folder`: a zip sent to the window, a zip
@@ -1588,22 +1543,18 @@ pub(crate) fn failure(e: &anyhow::Error) -> (i32, String) {
 }
 
 fn main() {
-    let desktop = if double_clicked() {
+    if double_clicked() {
         // the app finds the game folder itself, or asks for it
-        if let Some(app) = std::env::current_exe().ok().and_then(|me| appwindow::beside(&me)) {
-            match appwindow::start(&app, None, &[]) {
-                Ok(()) => return,
-                Err(e) => eprintln!("warning: {e:#}"),
-            }
+        if let Err(e) = appwindow::open(None, &[]) {
+            // the console closes with the program: leave the message up until it is read
+            let (code, line) = failure(&e);
+            eprintln!("error: {line}\nPress Enter to close.");
+            let _ = std::io::stdin().read_line(&mut String::new());
+            std::process::exit(code);
         }
-        desktop_folder()
-    } else {
-        None
-    };
-    let cli = match &desktop {
-        Some(d) => Cli::parse_from([std::ffi::OsString::from("vicerpf"), "gui".into(), d.clone().into_os_string()]),
-        None => Cli::parse(),
-    };
+        return;
+    }
+    let cli = Cli::parse();
     // only the `mod` commands: the others' output is as their readers know it, and `cat` writes a file there
     let json = cli.json && matches!(cli.cmd, Cmd::Mod { .. });
     said::set_json(json);
@@ -1613,17 +1564,6 @@ fn main() {
             return;
         }
         let (code, line) = failure(&e);
-        if desktop.is_some() {
-            // a remembered folder that cannot be read fails the same way at every start: ask again next time
-            if Names::default_path().is_some_and(|p| std::fs::remove_file(p.with_file_name("gui-folder.txt")).is_ok()) {
-                eprintln!("The next start asks for the game folder again.");
-            }
-            // the console closes with the program: leave the message up until it is read
-            eprintln!("error: {line}");
-            eprintln!("Press Enter to close.");
-            let _ = std::io::stdin().read_line(&mut String::new());
-            std::process::exit(code);
-        }
         if json && !quiet() {
             // (a program that stopped reading is no second error)
             let _ = emit(&mut std::io::stdout(), said::error_line(&e, &line));
@@ -1645,17 +1585,13 @@ fn run(cli: Cli) -> Result<()> {
     if let Some(p) = cli.names.as_ref().filter(|p| !p.is_file() && !matches!(cli.cmd, Cmd::Names { cmd: NamesCmd::Build { .. } })) {
         bail!("--names {}: no such file (`vicerpf names build <game> --names {}` makes one)", p.display(), p.display());
     }
-    if let Cmd::Gui { dir, work, mods, browser: false, serve: false, .. } = &cli.cmd {
-        // without the app beside it (only this file was copied, or it came with cargo) the window is the WebView one, and so it is after a
-        // double click that could not start the app
-        if let Some(app) = std::env::args_os().nth(1).and_then(|_| std::env::current_exe().ok()).and_then(|me| appwindow::beside(&me)) {
-            if cli.exe.is_none() {
-                // a folder that is not the game's is said here, not in a window
-                Exe::find(dir)?;
-            }
-            let path = |p: &Option<PathBuf>| p.as_ref().map(|p| p.clone().into_os_string());
-            return appwindow::start(&app, Some(dir), &[("--work", path(work)), ("--mods", path(mods)), ("--exe", path(&cli.exe)), ("--names", path(&cli.names)), ("--layer", cli.layer.map(|l| l.id().into()))]);
+    if let Cmd::Gui { dir, work, mods, serve: false, .. } = &cli.cmd {
+        if cli.exe.is_none() {
+            // a folder that is not the game's is said here, not in a window
+            Exe::find(dir)?;
         }
+        let path = |p: &Option<PathBuf>| p.as_ref().map(|p| p.clone().into_os_string());
+        return appwindow::open(Some(dir), &[("--work", path(work)), ("--mods", path(mods)), ("--exe", path(&cli.exe)), ("--names", path(&cli.names)), ("--layer", cli.layer.map(|l| l.id().into()))]);
     }
     // mod commands that need no game executable
     let mods_root = |m: &Option<PathBuf>| m.clone().map_or_else(mods::default_root, Ok);
@@ -2056,7 +1992,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Mod { cmd: ModCmd::Live { game, src, out, stop_on_stdin_close } } => {
             live::live(&ctx, &game, &src, out.as_deref(), cli.exe.as_deref(), stop_on_stdin_close)
         }
-        Cmd::Gui { dir, work, mods, browser, serve, stop_on_stdin_close, ask_launcher } => gui::run(&ctx, &dir, &exe_path, names_path, std::env::args_os().len() == 1, work, mods, if serve { gui::Open::No { until_stdin_closes: stop_on_stdin_close, asks: ask_launcher } } else if browser { gui::Open::Browser } else { gui::Open::Window }),
+        Cmd::Gui { dir, work, mods, serve: _, stop_on_stdin_close, ask_launcher } => gui::run(&ctx, &dir, &exe_path, names_path, work, mods, stop_on_stdin_close, ask_launcher),
         Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } | ModCmd::Loader { .. } | ModCmd::Zip { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } | Cmd::Names { cmd: NamesCmd::Export { .. } } => unreachable!(),
         Cmd::Tui { path, out, overwrite: _ } => tui::run(&ctx, &exe_path, &path, &out),
         Cmd::Grep { path, pattern, ignore_case, max_mb } => {
@@ -4600,26 +4536,6 @@ mod tests {
             let (code, line) = failure(&anyhow::Error::from(std::io::Error::from_raw_os_error(32)).context("opening packs.rpf"));
             assert!(code == 3 && line.starts_with("a game file is open in another program") && line.contains("close the game and try again (opening packs.rpf") && !line.contains('\n'), "{line}");
         }
-    }
-
-    /// A start from the desktop finds the game folder the program is in or under, else the one saved.
-    /// A folder with the executable but no archive is not the game.
-    #[test]
-    fn a_double_click_finds_the_game_folder() {
-        let dir = std::env::temp_dir().join(format!("vicerpf-desktop-{}", std::process::id()));
-        let (game, tools, other, saved) = (dir.join("game"), dir.join("game").join("tools"), dir.join("other"), dir.join("saved.txt"));
-        std::fs::create_dir_all(&tools).unwrap();
-        std::fs::create_dir_all(&other).unwrap();
-        // a game folder above the temp folder on this machine is what every folder here finds first
-        let outside = known_game_folder(&dir, &saved);
-        std::fs::write(game.join("game_scarlett_master.exe"), b"").unwrap();
-        std::fs::write(game.join("common.rpf"), b"").unwrap();
-        std::fs::write(other.join("game_scarlett_master.exe"), b"").unwrap();
-        assert_eq!(known_game_folder(&tools, &saved), Some(game.clone()));
-        assert_eq!(known_game_folder(&other, &saved), outside);
-        std::fs::write(&saved, format!("{}\n", game.display())).unwrap();
-        assert_eq!(known_game_folder(&other, &saved), outside.or(Some(game)));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     pub(crate) fn game() -> Option<(PathBuf, Ctx)> {
