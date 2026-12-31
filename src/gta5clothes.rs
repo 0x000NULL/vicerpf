@@ -18,8 +18,13 @@ use vicerpf_core::hash::{joaat, name64};
 const FROM: &str = "cs_ricky_diaz_legacypedcs_mr1_000_fullbody_ws00_full";
 /// The parameter of a shader with the picture of the colours, DiffuseTex.
 const DIFFUSE: u32 = 0xC8E8_C282;
-/// What the players and the catalogue wear, by model.
-const KITS: &str = "packs/base/data/character_kits_streamed.zmt";
+/// What the players and the catalogue wear, by model: the kits of everything, and the kits of Lucia and of Jason, which have
+/// copies of some of the same records. A change goes in every one of them, because either copy can be the one that is drawn.
+const KITS: [&str; 3] = [
+    "packs/base/data/character_kits_streamed.zmt",
+    "packs/base/data/character_kits_streamed.rpf/player_story000_00.zkit",
+    "packs/base/data/character_kits_streamed.rpf/player_story000_01.zkit",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
@@ -182,6 +187,22 @@ fn kits_patch(xml: &str, models: &[String], ab: u64) -> Option<serde_json::Value
     (!patches.is_empty()).then(|| json!({ "patches": patches }))
 }
 
+/// The files of KITS with their XML.
+fn kits(ctx: &Ctx, game: &Path) -> Result<Vec<(&'static str, String)>> {
+    let read = |file: &'static str| -> Result<(&'static str, String)> {
+        let (archive, entry) = catalog::open_top(ctx, game, "packs", file)?;
+        let entry = entry.context("the kits are an archive")?;
+        let xml = crate::pso::to_xml(&archive.read(&ctx.exe, &entry)?, entry.virt, &crate::psin::Dict(&|_| None))?.context("the kits are not PSO data")?;
+        Ok((file, xml))
+    };
+    KITS.into_iter().map(|file| read(file).with_context(|| file)).collect()
+}
+
+/// `kits_patch` for each of the `kits` (a file and its XML) with a record of the `models`, by the file of the patch.
+fn kits_patches(kits: &[(&str, String)], models: &[String], ab: u64) -> Vec<(String, serde_json::Value)> {
+    kits.iter().filter_map(|(file, xml)| Some((format!("{file}.patch.json"), kits_patch(xml, models, ab)?))).collect()
+}
+
 /// What `gta5 clothes` is asked for.
 pub struct Clothes<'a> {
     pub ydd: &'a Path,
@@ -267,11 +288,11 @@ pub fn print(ctx: &Ctx, a: &Clothes) -> Result<()> {
     let stock = model::drawables(&models.read(&ctx.exe, first)?, first.virt as usize)?;
     let (was_low, was_high) = carwrite::bounds(stock.iter().flat_map(|d| &d.geometries).flat_map(|g| &g.positions).map(|p| p.map(f64::from)));
 
-    let (kits, entry) = catalog::open_top(ctx, a.game, "packs", KITS)?;
-    let bytes = kits.read(&ctx.exe, &entry.context("the kits are an archive")?)?;
-    let xml = crate::pso::to_xml(&bytes, bytes.len() as u64, &crate::psin::Dict(&|_| None))?.context("the kits are not PSO data")?;
-    let patch = kits_patch(&xml, &names, name64(&ab)).with_context(|| format!("no kit of the players has {set}: name another garment"))?;
-    files.push((a.out.join(format!("{top}/{KITS}.patch.json")), serde_json::to_vec_pretty(&patch)?));
+    let patches = kits_patches(&kits(ctx, a.game)?, &names, name64(&ab));
+    ensure!(!patches.is_empty(), "no kit of the players has {set}: name another garment");
+    for (file, patch) in patches {
+        files.push((a.out.join(format!("{top}/{file}")), serde_json::to_vec_pretty(&patch)?));
+    }
     files.push((a.out.join(picture(&ab)), pedpicture::png(&image)?));
     ydr::write_new(&files.iter().map(|(p, b)| (p.as_path(), b.clone())).collect::<Vec<_>>())?;
 
@@ -428,6 +449,36 @@ mod tests {
         assert_eq!(all[0]["xpath"], format!("//_0xE7CB9E1B[_0x41ACF8EB='{}']/_0xEAD733FC", swapped(name64("a_full"))));
         assert_eq!(all[0]["set"], "0807060504030201");
         assert!(kits_patch(&record("b_full"), &["a_full".into()], 1).is_none());
+    }
+
+    #[test]
+    fn every_kit_file_with_the_garment_is_changed() {
+        let xml = |m: &str| format!("<_0xE7CB9E1B><_0x41ACF8EB hex=\"1\">{}</_0x41ACF8EB></_0xE7CB9E1B>", swapped(name64(m)));
+        let files = |has: [&str; 3]| {
+            let kits: Vec<_> = KITS.into_iter().zip(has.map(xml)).collect();
+            kits_patches(&kits, &["a_full".into(), "a_cull_00".into()], 1).into_iter().map(|p| p.0).collect::<Vec<_>>()
+        };
+        let kits = "packs/base/data/character_kits_streamed";
+        let (all, lucia, jason) = (format!("{kits}.zmt.patch.json"), format!("{kits}.rpf/player_story000_00.zkit.patch.json"), format!("{kits}.rpf/player_story000_01.zkit.patch.json"));
+        assert_eq!(files(["a_full", "a_cull_00", "b_full"]), [all.clone(), lucia]);
+        assert_eq!(files(["a_full", "b_full", "a_full"]), [all.clone(), jason.clone()]);
+        assert_eq!(files(["a_full", "b_full", "b_full"]), [all]);
+        assert_eq!(files(["b_full", "b_full", "a_full"]), [jason]);
+        assert!(files(["b_full"; 3]).is_empty());
+    }
+
+    /// With VICERPF_GAME_DIR: the kit files are read, and the garments --into takes without a name are in those they should be.
+    #[test]
+    #[ignore = "needs the game (VICERPF_GAME_DIR)"]
+    fn stock_kits_have_the_usual_garments() {
+        let Some((dir, ctx)) = crate::tests::game() else { return };
+        let kits = kits(&ctx, &dir).unwrap();
+        for set in USUAL.iter().flat_map(|u| u.1) {
+            let records = kits.iter().map(|(_, xml)| models_of(set).iter().map(|m| xml.matches(&swapped(name64(m))).count()).sum::<usize>()).collect::<Vec<_>>();
+            println!("{set} {records:?}");
+            assert!(records[0] > 0, "{set}");
+            assert_eq!(kits_patches(&kits, &models_of(set), 1).len(), records.iter().filter(|r| **r > 0).count(), "{set}");
+        }
     }
 
     #[test]

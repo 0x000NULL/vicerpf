@@ -2092,6 +2092,8 @@ one piece of clothing of a GTA V mod in the place of a stock garment: a top (`jb
 - The piece has one picture, drawn as it is. The stock garment's colours, prints and bumps are gone from it.
   It goes in as `<garment>_c0_000_ab`, in the place of the garment's own first picture when it has one. Taking the mod
   out puts that back.
+- The kits that name the picture are in up to three files: `character_kits_streamed.zmt`, and Lucia's and Jason's own
+  `player_story000_00.zkit` and `player_story000_01.zkit`. Each of them that has the garment gets a patch.
 - A top, trousers and shoes can go in together, each as a mod folder of its own.
 - The skin the stock garment hides stays hidden. So a piece that covers less than the garment shows a gap: pick a garment
   that covers about as much. An `uppr` has skin of its own, and that comes on top of the skin the ped has.
