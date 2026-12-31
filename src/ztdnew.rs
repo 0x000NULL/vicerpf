@@ -322,6 +322,16 @@ pub(crate) mod tests {
         let (hashes, heads) = (at(new, 0x20, v)?, at(new, 0x30, v)?);
         let hash = |i: usize| u32::from_le_bytes(new[hashes + 4 * i..][..4].try_into().unwrap());
         let head = |d: &[u8], list: usize, i: usize, virt: usize| at(d, list + 8 * i, virt);
+        // no header, name or list lies across two memory blocks. The pixels are asked by `unreadable` below
+        let mut parts = vec![(hashes, 4 * n), (heads, 8 * n)];
+        for i in 0..n {
+            let h = head(new, heads, i, v)?;
+            let name = at(new, h + 0x30, v)?;
+            parts.extend([(h, 0x70), (name, 8 + is[i].name.len() + 1)]);
+        }
+        if let Some((i, c)) = vicerpf_core::write::cut_part(v, new.len() - v, parts.iter().copied()) {
+            anyhow::bail!("0x{:x} bytes at 0x{:x} lie across two memory blocks, cut at 0x{c:x}", parts[i].1, parts[i].0);
+        }
         // the page map's slots end before whatever comes after it: a list, a header, a name's record or the block's end
         let mut next = vec![hashes, heads, v];
         for i in 0..n {
