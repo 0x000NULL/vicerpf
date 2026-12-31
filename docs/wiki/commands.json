@@ -1309,7 +1309,7 @@
   },
   "gta5 map": {
    "since": "0.11.0",
-   "about": "What a GTA V map file places (.ymap), or what a .ytyp describes: models and interiors",
+   "about": "What a GTA V map file places (.ymap), or what a .ytyp describes: models and interiors. Reads their XML form too",
    "usage": "vicerpf gta5 map [OPTIONS] <FILES>...",
    "arguments": [
     {
