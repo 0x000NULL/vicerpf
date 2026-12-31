@@ -4402,7 +4402,8 @@ The parts follow one after the other. All numbers are little-endian:
 4. u32 a size and that many bytes. This part is not read.
 5. The index (0x141AB24D0): u32 n, n of { u32 joaat of the item's name, u32 its place in the items }. It is sorted by the hash's low
    byte, then by the hash. An item ends where the next one starts.
-6. The same index with the u64 name64 of each name, only in types 61 and 581.
+6. The same index with the u64 name64 of each name, only in types 61 and 581. It has the same order: the hash's low byte, then the
+   hash.
 7. List A (0x1425A03E0): u32 n, n places in the items that hold a hash of something outside the file. What it names is not known.
 8. List B: the places that hold the hash of a sound bank, the same hash as in the bank table (AWC, above).
 9. List C (0x145561CF0): the places that hold the number of a group, or -1. Not in type 18.
@@ -4445,6 +4446,9 @@ What the rest of the fields mean is not known.
 The game reads parts 3 and 10 by their counts, so both can grow. It keeps a pair's number in 20 bits. Many items share a pair or a
 group: in the biggest GameObjects file 450,138 places use 112,077 pairs, 22,188 of them more than once. So another name for one item
 needs a pair of its own.
+A new item can go after the last one: its bytes, a row in each index, and its places in the lists. Many kinds hold their own name, so
+a copy needs its new one there: a car's item (GameObjects, kind 9, 108 bytes, 260 items) has the joaat at +0x08. In Sounds an item's
+hash can be in it as the id of the sound it plays, which has to stay.
 The hashes of each group are sorted, and no group is empty. The pairs lie in the order of their first use.
 
 The two AudioConfig files have a name table each (the same name and `.nametable`): the names of the items in their order, each with a

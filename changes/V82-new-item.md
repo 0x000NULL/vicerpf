@@ -1,0 +1,1 @@
+- `vicerpf mod pack` can add items to the audio settings (`.dat<number>.rel`). Put `{"name": "my_car", "like": "banshee"}` at the end of `items` in the JSON, and `my_car` starts as a copy of `banshee`. Not tried in the game yet.
