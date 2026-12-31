@@ -3845,7 +3845,8 @@ The length of a clip is in these places (checked on 2,880 `.zcd` with 11,496 ani
   (3 and 3), 0 at +0x1C. All of it is 0 when the part ends with the clip, or when no whole frame of the part but its first lies in the clip.
   A point is 16 bytes: f32 clip seconds, f32 mapped seconds, 8 zero bytes. The three are (0, 0), (T, T / rate) and
   (seconds, seconds), where T is the part's last whole frame inside the clip. So the part plays at its own speed up to T, and only its last
-  frame is squeezed in to the clip's end. 27,690 entries of each ninth `.zcd` have a map and 57,972 have none, and each map is one entry's.
+  frame is squeezed in to the clip's end. From 256 seconds on, T / rate can be the clip's very end as an f32, and vicerpf takes the frame before
+  it as T then. 27,690 entries of each ninth `.zcd` have a map and 57,972 have none, and each map is one entry's.
 - The frames a sequence are one less than a multiple of 16. An animation in one sequence has its frames rounded up to that. There are
   (frames - 1) over (frames a sequence) sequences, rounded up.
 - No sequence is over 0x18000 bytes, header and index counted, and one is exactly that. The longest animations have 57 of them.

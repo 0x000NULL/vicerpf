@@ -383,8 +383,12 @@ impl Due {
             return Due { last, fps: 30.0, whole: 0.0, seconds: last / 30.0 };
         }
         let fps = last / duration as f64;
-        let fps = if (fps - fps.round()).abs() < 0.02 { fps.round() } else { fps };
-        let whole = if duration - seconds > 1e-3 { (seconds as f64 * fps + 2e-3).floor().min(last - 1.0) } else { 0.0 };
+        let fps = if fps.round() >= 1.0 && (fps - fps.round()).abs() < 0.02 { fps.round() } else { fps };
+        let mut whole = if duration - seconds > 1e-3 { (seconds as f64 * fps + 2e-3).floor().min(last - 1.0) } else { 0.0 };
+        // from 256 seconds on it can have the very second of the clip's end, as an f32: one frame less
+        if whole > 0.0 && (whole / fps) as f32 >= seconds {
+            whole -= 1.0;
+        }
         Due { last, fps, whole, seconds: seconds as f64 }
     }
 
@@ -987,6 +991,10 @@ pub fn from_glb(glb: &[u8], anims: &mut [Animation], name: &str, own: Option<f32
             notes.push(format!("the glTF animation ends at {end:.2} s. The clip keeps its {clip:.2} s, as nothing new moves after that. For a longer clip, let a bone move up to the end"));
         }
     }
+    if let Some(s) = other.filter(|&s| s <= SAME_LENGTH) {
+        notes.push(format!("the glTF animation is only {s:.3} seconds long, too short for a clip. The clip keeps its {clip:.2} s and holds the last pose"));
+        other = None;
+    }
     // with more than one glTF animation, one that ends before the parts it goes in
     for i in found.iter().map(|f| f.0).filter(|_| found.len() > 1) {
         let mine: Vec<_> = channels.iter().filter(|c| takes[c.0] == i).collect();
@@ -1000,7 +1008,6 @@ pub fn from_glb(glb: &[u8], anims: &mut [Animation], name: &str, own: Option<f32
         }
     }
     if let (Some(s), Some(_)) = (other, own) {
-        ensure!(s > SAME_LENGTH, "the glTF animation is only {s:.3} seconds long");
         let mut size = 0;
         for a in anims.iter_mut() {
             stretch(a, clip, s)?;
@@ -1848,11 +1855,16 @@ pub(crate) mod tests {
             near(&long[0].slots[200 * f], x, &stock[0].tracks, &format!("long, frame {f}"));
         }
 
-        // no length: too short, or more frames than there is room for
-        for (by, why) in [(0.02, "only 0.027 seconds"), (2000.0, "65,535")] {
-            let e = from_glb(&slower(&glb, by), &mut animations(&d).unwrap(), "walk", Some(s)).unwrap_err().to_string();
-            assert!(e.contains(why), "{e}");
-        }
+        // no length: more frames than there is room for
+        let e = from_glb(&slower(&glb, 2000.0), &mut animations(&d).unwrap(), "walk", Some(s)).unwrap_err().to_string();
+        assert!(e.contains("65,535"), "{e}");
+        // too short for one: the clip keeps its own, holds the last pose and the caller hears of it
+        let mut anims = animations(&d).unwrap();
+        let (_, _, new, notes) = from_glb(&slower(&glb, 0.02), &mut anims, "walk", Some(s)).unwrap();
+        assert_eq!((new, notes.len(), anims[0].frames), (None, 1, 41));
+        assert!(notes[0].contains("only 0.027 seconds"), "{notes:?}");
+        near(&anims[0].slots[40], &stock[0].slots[40], &stock[0].tracks[..2], "its last pose");
+        near(&anims[0].slots[2], &stock[0].slots[40], &stock[0].tracks[..2], "held from the first frames on");
         // where the length can't change, the clip keeps its frames and the caller hears of the other length
         let mut anims = animations(&d).unwrap();
         let (_, _, new, _) = from_glb(&slower(&old, 2.0), &mut anims, "walk", None).unwrap();
@@ -1869,6 +1881,24 @@ pub(crate) mod tests {
         let mut anims = animations(&d).unwrap();
         assert_eq!(from_glb(&g, &mut anims, "walk", Some(s)).unwrap().2, None);
         near(&anims[0].slots[40], &stock[0].slots[3], &stock[0].tracks[..2], "held");
+    }
+
+    /// A part's last frame at its own speed comes before the clip's end also where an f32 has the two at one second, and a
+    /// part of almost no frames a second has a time for each.
+    #[test]
+    fn the_frames_of_long_and_slow_parts() {
+        for (rate, from) in [(120.0f64, 256), (60.0, 512), (30.0, 1024)] {
+            // a clip that ends on a whole frame which the f32 puts a little later, so the part has one frame more
+            let (own, s) = (from * rate as usize..).map(|f| (f as f64, (f as f64 / rate) as f32)).find(|&(f, s)| s as f64 * rate - f > 1e-3).unwrap();
+            let due = Due::new(own as usize + 2, ((own + 1.0) / rate) as f32, s);
+            assert_eq!(due.whole, own - 1.0, "{s} seconds at {rate}");
+            let t = [own - 1.0, own, own + 1.0].map(|f| due.time(f as usize) as f32);
+            assert!(t[0] < t[1] && t[1] < t[2] && t[2] == s, "{t:?}");
+        }
+        let due = Due::new(3, 200.0, 200.0);
+        assert_eq!([0, 1, 2].map(|f| due.time(f)), [0.0, 100.0, 200.0]);
+        let due = Due::new(3, 300.0, 200.0);
+        assert_eq!([0, 1, 2].map(|f| due.time(f)), [0.0, 150.0, 200.0]);
     }
 
     /// A glTF animation that ends between the clip's end and that of a slower part: a new length when something moves on,
@@ -2037,7 +2067,7 @@ pub(crate) mod tests {
     #[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
     fn the_games_clips_take_a_new_length() {
         let Some((dir, ctx)) = crate::tests::game() else { return };
-        let (mut clips, mut can, mut seqs, mut whys) = (0, 0, 0, std::collections::BTreeMap::new());
+        let (mut clips, mut can, mut tried, mut seqs, mut whys) = (0, 0, 0, 0, std::collections::BTreeMap::new());
         for archive in ["locomotion/clip_female_generic.rpf", "interaction_ped/clip_interaction_ped.rpf"] {
             let (a, _) = ctx.open(&format!("{}/anim.rpf/anim/ingame/gameplay/{archive}", dir.display())).unwrap();
             for e in a.entries.iter().filter(|e| e.virt > 0 && ctx.name(e).ends_with(".zcd")) {
@@ -2053,6 +2083,7 @@ pub(crate) mod tests {
                 if can > 200 && can % 10 != 0 {
                     continue;
                 }
+                tried += 1;
                 for by in [0.5, 2.0] {
                     let mut anims = animations(&d[..virt]).unwrap();
                     anims.iter_mut().for_each(|a| stretch(a, s, by * s).unwrap());
@@ -2065,7 +2096,7 @@ pub(crate) mod tests {
                 }
             }
         }
-        println!("{clips} clips, {can} take a new length, {seqs} sequences written; the others: {whys:?}");
+        println!("{clips} clips, {can} can take a new length, {tried} got two, {seqs} sequences written; the others: {whys:?}");
         assert!(can > 100);
     }
 

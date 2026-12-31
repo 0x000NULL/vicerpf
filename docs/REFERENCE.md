@@ -936,13 +936,15 @@ UTF-8. A refusal names the file and says what to give instead.
   second). No sequence is over 96 KiB, the most the game's own have, so when a changed one gets larger, all
   sequences of that part of the clip are written again in smaller ones, also those you did not change. Bake cubic splines to linear keys first. A changed clip plays in the
   game (the twenty-ninth to thirty-third launches in [TEST-LOG.md](TEST-LOG.md)); a picture check of the pose is not done yet.
-  A new length works for a `.zcd` with one clip in it that plays its animations whole, from start to end: 602 of the 2,937 in
-  the two archives it was tried on. The last key of your animation is the clip's end, and `mod pack` says in a note how long
+  A new length can be given to a `.zcd` with one clip in it that plays its animations whole, from start to end: 602 of the 2,937 in
+  the two archives it was tried on, and 240 of those got one at half and at twice their length. The last key of your animation is the clip's end, and `mod pack` says in a note how long
   the clip was and is. Each part of the clip keeps its own frames a second. One of few frames a second can end a little after the clip.
   It keeps its own speed up to its last whole frame before the clip's end, as in the game's own clips. What is not in the glb
   (the ped's own movement, the step phase) and the clip's events are spread over the new time, so at half the length the ped goes the same
   way in half the time. A difference of up to a 24th of a second is no new length, as Blender saves whole
-  frames. If your last key lies after the clip's end, but not after the end of its slowest part, it's a new length only when a bone moves
+  frames, and an animation of a 24th of a second or less gives none: the clip keeps its length and holds the last pose, and `mod pack` says so.
+  In a `.glb` that vicerpf 0.18.0 or older made, the slow parts end late. Convert the clip again before you change its length, or
+  the late end becomes the clip's. If your last key lies after the clip's end, but not after the end of its slowest part, it's a new length only when a bone moves
   on there. If nothing does, the clip keeps its length and `mod pack` says so. If the glb has several animations for the clip and one ends
   before the others, its bones wait in their last pose, and `mod pack` tells you which one. A glb in which nothing moves is a pose, and the clip holds it for its own length. In all other clips and in dictionaries
   the length stays: keys after the end are left out, the last pose is held to the end, and `mod pack` says why in a warning. The
