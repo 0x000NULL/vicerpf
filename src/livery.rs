@@ -157,7 +157,14 @@ fn make(car: &yft::Body, more: Option<&yft::Body>, files: Files, left: &mut Left
     for p in std::iter::once(files.yft).chain(files.hi) {
         look(&mut found, p, of_yft(p));
     }
-    for p in ytds.iter().filter(|p| own(p).is_none()) {
+    // a tuned car often has only the first one in its own file, and the others in one for its tuning parts
+    let names: Vec<&str> = prefixes.iter().map(|p| p.trim_end_matches("sign_").trim_end_matches('_')).collect();
+    let related = |p: &Path| names.contains(&model.as_str()) || names.iter().chain([&model.as_str()]).any(|n| !n.is_empty() && stem(p).strip_prefix(n).is_some_and(|r| r.starts_with('_')));
+    let (near, far): (Vec<_>, Vec<_>) = ytds.iter().filter(|p| own(p).is_none()).partition(|p| related(p));
+    for p in near {
+        look(&mut found, p, of_ytd(p));
+    }
+    for p in far {
         if has(&found).is_none() {
             look(&mut found, p, of_ytd(p));
         }
@@ -403,6 +410,27 @@ mod tests {
         // red says how much of the picture shows
         for (l, x, red) in [(0, 60, 255), (0, 0, 128), (0, 100, 128), (1, 60, 192), (1, 0, 128)] {
             assert!(near(cell(&made[l].mask, MASK, x, x), [red, 0, 24]), "{l} {x} {:?}", cell(&made[l].mask, MASK, x, x));
+        }
+    }
+
+    /// A tuned car has its first livery in its own file and the others in another one. Only a file that has the car's name
+    /// counts, or any when the pictures have it.
+    #[test]
+    fn the_other_liveries_can_be_in_another_file() {
+        let block = |c: u8| picture(move |x, _| if x > 90 { [c, 0, 0, 255] } else { [0; 4] });
+        let numbers = |sign: &str, file: &str| {
+            let mut van = car(&[Some(&format!("{sign}1"))], vec![part(0, &WHOLE)]);
+            let (one, two) = (format!("{sign}1"), format!("{sign}2"));
+            let (made, left) = read_with(&mut van, &[(file, &[(&one, block(9)), (&two, block(200))]), ("van.ytd", &[(&one, block(100))])]);
+            assert!(left.is_empty(), "{left:?}");
+            assert!(near(cell(&made[0].picture, PICTURE, 100, 0), [100, 0, 0]), "the car's own come first");
+            made.iter().map(|l| l.number).collect::<Vec<_>>()
+        };
+        for (sign, file) in [("van_sign_", "van_tuning.ytd"), ("van_sign_", "all_parts.ytd"), ("big_sign_", "van_tuning.ytd"), ("big_sign_", "big_tuning.ytd")] {
+            assert_eq!(numbers(sign, file), [1, 2], "{sign} {file}");
+        }
+        for file in ["vantage.ytd", "bigger.ytd", "other.ytd"] {
+            assert_eq!(numbers("big_sign_", file), [1], "{file}");
         }
     }
 

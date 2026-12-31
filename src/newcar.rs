@@ -428,7 +428,7 @@ fn item_like(x: &str, item: Node, set: &[(&str, String)], lists: &[(&str, &[Stri
 
 /// Puts `new` at the end of a list with something in it.
 fn append(e: &mut Edits, list: Node, new: &[String]) -> Result<()> {
-    let last = list.children().filter(Node::is_element).last().context("a list with nothing in it")?;
+    let last = list.children().rfind(Node::is_element).context("a list with nothing in it")?;
     let n = list.attribute_node("n").with_context(|| format!("the list {} has no length", list.tag_name().name()))?;
     e.0.push((last.range().end..last.range().end, new.concat()));
     e.0.push((n.range_value(), (list.children().filter(Node::is_element).count() + new.len()).to_string()));

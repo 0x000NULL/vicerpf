@@ -2580,8 +2580,9 @@ These carry over:
   whole copy of the nearest parent's record with your value in it. The stock car and its parents stay as they are. If no
   parent has the record, the value is in the list of what is left out.
 
-- its liveries, the pictures `<name>_sign_1`, `<name>_sign_2` and so on in its `.ytd` or `.yft` files, up to 32. Each one
-  is a wrap in the shop, called "Livery 1", "Livery 2" and so on, and the car has the first one on. The command lists the
+- its liveries, the pictures `<name>_sign_1`, `<name>_sign_2` and so on in its `.ytd` or `.yft` files, up to 32. The
+  car's own files count first, then the other `.ytd` files that have its name or whose pictures have it, such as
+  `mycar_tuning.ytd`. Each one is a wrap in the shop, called "Livery 1", "Livery 2" and so on, and the car has the first one on. The command lists the
   names of their shop parts, like `mycar_wrappart_2`, for a script. They only show where the add-on has them on the body.
   We have not looked at them in the game yet.
 

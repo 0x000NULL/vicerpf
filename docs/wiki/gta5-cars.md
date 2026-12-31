@@ -160,7 +160,7 @@ The names of the game's own cars are in [the car list](https://vicehook.com/car-
 
 Since 0.20.0. When the mod's car has liveries, each one is a wrap in the shop of the new car, called "Livery 1", "Livery 2" and so on. It takes up to 32, and the car has the first one on. We haven't looked at them in the game yet.
 
-There is nothing to turn on. Leave the mod's `.ytd` files in the folder, the pictures are in them. The command then prints a line like this:
+There is nothing to turn on. Leave the mod's `.ytd` files in the folder, the pictures are in them. The first one is mostly in the car's own file, and the others can be in one like `mycar_tuning.ytd`. In a tuned car the first one is often blank, so pick another one in the shop. The command then prints a line like this:
 
 ```text
 liveries: 2, in the shop, with number 1 on it. As parts for a script: mycar_wrappart_1, mycar_wrappart_2

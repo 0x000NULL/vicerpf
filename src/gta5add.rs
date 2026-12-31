@@ -487,13 +487,14 @@ fn files<const N: usize>(dir: &Path, want: [&String; N]) -> Result<[Vec<u8>; N]>
 const MOST_TEXTURES: u64 = 512 << 20;
 
 /// The texture files in the folder of a car's body `yft`, which can have its liveries. Those named like the body come
-/// first and get the name `model`. The others come while there is room.
+/// first and get the name `model`. The others come while there is room, those in the folders below it last.
 fn textures(from: &Path, yft: &str, model: &str) -> Result<Vec<(String, Vec<u8>)>> {
     let split = |p: &str| p.rsplit_once('/').map_or((String::new(), p.to_ascii_lowercase()), |(f, n)| (f.to_string(), n.to_ascii_lowercase()));
     let (folder, body) = split(yft);
+    let within = |f: &str| folder.is_empty() || f.strip_prefix(&folder).is_some_and(|r| r.is_empty() || r.starts_with('/'));
     let own = |n: &str| ["+hi.ytd", ".ytd"].into_iter().find(|end| n.strip_suffix(end) == body.strip_suffix(".yft"));
-    let mut all: Vec<_> = gta5::ls(from)?.into_iter().filter(|i| split(&i.path).0 == folder && split(&i.path).1.ends_with(".ytd")).collect();
-    all.sort_by_key(|i| (own(&split(&i.path).1).is_none(), i.path.to_ascii_lowercase()));
+    let mut all: Vec<_> = gta5::ls(from)?.into_iter().filter(|i| within(&split(&i.path).0) && split(&i.path).1.ends_with(".ytd")).collect();
+    all.sort_by_key(|i| (split(&i.path).0 != folder, own(&split(&i.path).1).is_none(), i.path.to_ascii_lowercase()));
     let (mut names, mut want, mut size) = (Vec::new(), Vec::new(), 0);
     for i in all {
         size += match i.kind {
@@ -1137,13 +1138,14 @@ mod tests {
         app
     }
 
-    /// The liveries of a car are in the texture files beside its body, in a file of its own or in one it shares.
+    /// The liveries of a car are in the texture files beside its body, in a file of its own or in one it shares, or in a
+    /// folder below it.
     #[test]
     fn the_texture_files_beside_a_body_come_along() {
         let dir = std::env::temp_dir().join(format!("vicerpf-textures-{}", std::process::id()));
         let argb = 21u32.to_le_bytes();
         let ytd = |shade: u8| crate::ytd::tests::ytd(&[("van_sign_1", 4, 4, &argb, 1, vec![shade; 64])]);
-        for (p, b) in [("m/a_shared.ytd", ytd(1)), ("m/Van.ytd", ytd(2)), ("m/van+hi.ytd", ytd(3)), ("m/van.yft", part(162, "")), ("other/van.ytd", ytd(4)), ("m/deep/van.ytd", ytd(5))] {
+        for (p, b) in [("m/a_shared.ytd", ytd(1)), ("m/Van.ytd", ytd(2)), ("m/van+hi.ytd", ytd(3)), ("m/van.yft", part(162, "")), ("other/van.ytd", ytd(4)), ("m/deep/van.ytd", ytd(5)), ("m/deep/van_tuning.ytd", ytd(6)), ("mm/van_tuning.ytd", ytd(7))] {
             let p = dir.join(p);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, b).unwrap();
@@ -1152,10 +1154,10 @@ mod tests {
         let none = textures(&dir, "elsewhere/van.yft", "newvan").unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         let mut names: Vec<_> = got.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(names.pop(), Some("a_shared.ytd"), "the car's own come first");
+        assert_eq!((names.pop(), names.pop()), (Some("van_tuning.ytd"), Some("a_shared.ytd")), "the car's own come first");
         names.sort();
         assert_eq!(names, ["newvan+hi.ytd", "newvan.ytd"]);
-        for (name, shade) in [("a_shared.ytd", 1), ("newvan.ytd", 2), ("newvan+hi.ytd", 3)] {
+        for (name, shade) in [("a_shared.ytd", 1), ("newvan.ytd", 2), ("newvan+hi.ytd", 3), ("van_tuning.ytd", 6)] {
             assert!(got.iter().any(|(n, b)| n == name && *b == ytd(shade)), "{name}");
         }
         assert!(none.is_empty());
