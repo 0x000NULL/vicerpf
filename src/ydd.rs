@@ -36,7 +36,7 @@ const CUT_OUT: u8 = 3;
 /// The most peds `--all` takes.
 const MOST_PEDS: usize = 1000;
 /// The parts a ped is made of, by the names GTA V has for them.
-const COMPONENTS: [&str; 12] = ["head", "berd", "hair", "uppr", "lowr", "hand", "feet", "teef", "accs", "task", "decl", "jbib"];
+pub(crate) const COMPONENTS: [&str; 12] = ["head", "berd", "hair", "uppr", "lowr", "hand", "feet", "teef", "accs", "task", "decl", "jbib"];
 /// The end of the name of a texture that fits every skin, where others have `whi` or `lat`.
 const ANY_SKIN: &str = "uni";
 
@@ -59,7 +59,7 @@ pub(crate) struct Inside {
     file: usize,
     root: usize,
     /// The names of the ones its shaders use.
-    names: Vec<String>,
+    pub names: Vec<String>,
 }
 
 impl Inside {
@@ -167,7 +167,7 @@ const HATS: &str = "hats and glasses are not converted";
 
 /// The parts that make up one ped: of each component the one in `wear`, else the one in `instead`, else the lowest
 /// number, and what else was in the file. A ped that wears nothing of a component has a square inside its body there, which is left out too.
-fn pick<'a>(ped: &'a Ped, wear: &[String], instead: &[&'a Part]) -> Result<(Vec<&'a Part>, Vec<(String, String)>)> {
+pub(crate) fn pick<'a>(ped: &'a Ped, wear: &[String], instead: &[&'a Part]) -> Result<(Vec<&'a Part>, Vec<(String, String)>)> {
     let mut left = Vec::new();
     let mut best: [Option<&Part>; COMPONENTS.len()] = Default::default();
     let mut others = Vec::new();
@@ -333,20 +333,20 @@ fn join(to: &mut Mesh, mesh: Mesh) {
 }
 
 /// A finished part.
-struct Done {
-    file: Vec<u8>,
+pub(crate) struct Done {
+    pub file: Vec<u8>,
     /// Where the body is.
-    places: Vec<Place>,
-    blank: usize,
-    vertices: usize,
-    triangles: usize,
-    bones: usize,
-    low: [f64; 3],
-    high: [f64; 3],
+    pub places: Vec<Place>,
+    pub blank: usize,
+    pub vertices: usize,
+    pub triangles: usize,
+    pub bones: usize,
+    pub low: [f64; 3],
+    pub high: [f64; 3],
 }
 
 /// A GTA VI file that says how long its first block is, and its two blocks.
-fn blocks_of(file: &[u8]) -> Result<(usize, Vec<u8>)> {
+pub(crate) fn blocks_of(file: &[u8]) -> Result<(usize, Vec<u8>)> {
     let (virt, d) = modpack::resource_file(file.to_vec());
     Ok((virt.context("it does not say how long its blocks are: write it with `vicerpf cat --loose`, not with `extract`")? as usize, d))
 }
@@ -355,7 +355,7 @@ fn blocks_of(file: &[u8]) -> Result<(usize, Vec<u8>)> {
 const MANY: usize = 1_000_000;
 
 /// The body with as many triangles as a geometry can hold, and what to say when it had more.
-fn fitted(mesh: Mesh) -> (Mesh, Option<String>) {
+pub(crate) fn fitted(mesh: Mesh) -> (Mesh, Option<String>) {
     let had = mesh.shape.triangles.len();
     if had > MANY || pedwrite::fits(&mesh.shape) {
         return (mesh, None);
@@ -382,7 +382,7 @@ const FAR: usize = 4_000;
 
 /// The body for each of a ped's three files, in the order of `newped`'s levels: the middle one, close by and far away. Each
 /// has a mesh for each of its levels. A body that no part can hold stays as it is, and writing it says what is too much.
-fn by_distance(mesh: Mesh) -> [Vec<Mesh>; 3] {
+pub(crate) fn by_distance(mesh: Mesh) -> [Vec<Mesh>; 3] {
     if !pedwrite::fits(&mesh.shape) {
         return [vec![mesh.clone()], vec![mesh.clone()], vec![mesh]];
     }
@@ -395,7 +395,7 @@ fn by_distance(mesh: Mesh) -> [Vec<Mesh>; 3] {
 
 /// The donor's part with a mesh in one geometry of each level, and nothing in the others. The first of `meshes` goes in the
 /// first level, and the last one in all the levels that are left.
-fn fill(donor: &[u8], meshes: &[Mesh]) -> Result<Done> {
+pub(crate) fn fill(donor: &[u8], meshes: &[Mesh]) -> Result<Done> {
     let (virt, d) = blocks_of(donor)?;
     let mesh = meshes.first().context("no mesh to write")?;
     let d = &d[..];
@@ -435,7 +435,7 @@ fn empty(part: &[u8], bone: u32) -> Result<Vec<u8>> {
 }
 
 /// The bones of a GTA VI skeleton file (`.zft`).
-fn theirs(file: &[u8]) -> Result<Vec<Bone>> {
+pub(crate) fn theirs(file: &[u8]) -> Result<Vec<Bone>> {
     // the bones are all in the first block, so a file that does not say where that ends will do
     let (virt, d) = modpack::resource_file(file.to_vec());
     let bones = model::drawables(&d, virt.map_or(d.len(), |v| v as usize))?.into_iter().map(|d| d.bones).find(|b| !b.is_empty());
@@ -522,7 +522,7 @@ struct Joined {
 }
 
 /// `joined` without the bumps and the shine.
-fn one_picture(parts: &[&Part], ytds: &[Vec<u8>], ydds: &[(String, Vec<u8>)]) -> Result<(Vec<Vec<Geometry>>, Image, Vec<String>)> {
+pub(crate) fn one_picture(parts: &[&Part], ytds: &[Vec<u8>], ydds: &[(String, Vec<u8>)]) -> Result<(Vec<Vec<Geometry>>, Image, Vec<String>)> {
     joined(parts, ytds, ydds, false).map(|j| (j.geometries, j.picture, j.wrong))
 }
 
@@ -653,7 +653,7 @@ fn joined(parts: &[&Part], ytds: &[Vec<u8>], ydds: &[(String, Vec<u8>)], all: bo
 /// The body of the `parts` on the bones `to`, and the texture of each part. `geometries`: those of the parts with their
 /// textures in one picture.
 #[allow(clippy::type_complexity)]
-fn worn(ped: &Ped, parts: &[&Part], geometries: Option<&[Vec<Geometry>]>, to: &[Bone]) -> Result<(Mesh, Vec<(String, String)>)> {
+pub(crate) fn worn(ped: &Ped, parts: &[&Part], geometries: Option<&[Vec<Geometry>]>, to: &[Bone]) -> Result<(Mesh, Vec<(String, String)>)> {
     let mut mesh = Mesh::default();
     let mut textures = Vec::new();
     let mut fits: HashMap<usize, Fit> = HashMap::new();
@@ -701,7 +701,7 @@ struct InAll {
 const MOST_IN_ALL: InAll = InAll { vertices: 12 << 20, corners: 40 << 20, bones: 512 << 10, names: 64 << 20 };
 
 /// Reads the `.ydd` files of a ped, one or a file for each piece: a piece whose model has no name we know has its file's.
-fn pieces(files: &[(String, Vec<u8>)], yft: Option<&[u8]>) -> Result<Ped> {
+pub(crate) fn pieces(files: &[(String, Vec<u8>)], yft: Option<&[u8]>) -> Result<Ped> {
     pieces_up_to(files, yft, &MOST_IN_ALL)
 }
 
@@ -745,7 +745,7 @@ fn textures_in(ytd: &[u8]) -> Result<Vec<String>> {
 }
 
 /// Which of the texture files `ytds` the `parts` use. A ped of many pieces has a file for each texture, with its name.
-fn textures_of(parts: &[&Part], ytds: &[String]) -> Vec<String> {
+pub(crate) fn textures_of(parts: &[&Part], ytds: &[String]) -> Vec<String> {
     let used: BTreeSet<String> = parts.iter().flat_map(|p| p.geometries.iter().filter_map(|g| colours(&p.shaders[g.shader]))).map(str::to_ascii_lowercase).collect();
     let stems: Vec<String> = ytds.iter().map(|t| pedmod::stem(t, ".ytd").unwrap_or_default()).collect();
     let skin = skin_of(parts, stems.iter().map(String::as_str));
@@ -900,12 +900,12 @@ fn add_one(ctx: &crate::Ctx, a: &Addon, source: &pedmod::Source) -> Result<()> {
 }
 
 /// What to say of a ped without a `.yft`: its vertices count in the bones of that, and the `.ydd` can have them in another order.
-fn no_yft(yft: Option<&[u8]>) -> Option<String> {
+pub(crate) fn no_yft(yft: Option<&[u8]>) -> Option<String> {
     yft.is_none().then(|| "maybe all of it: no .yft was found, so it is on the bones in its .ydd, and those can be in another order. Give the ped's .yft with --yft".into())
 }
 
 /// The parts of a ped that are left out, a line for each reason.
-fn left_out(left: &[(String, String)]) -> Vec<String> {
+pub(crate) fn left_out(left: &[(String, String)]) -> Vec<String> {
     let whys: BTreeSet<&str> = left.iter().map(|l| l.1.as_str()).collect();
     whys.into_iter().map(|w| format!("left out, {w}: {}", left.iter().filter(|l| l.1 == w).map(|l| l.0.as_str()).collect::<Vec<_>>().join(", "))).collect()
 }
@@ -989,7 +989,7 @@ pub fn print(ydd: &Path, yft: Option<&Path>, donor: &Path, skeleton: &Path, empt
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::pedfit::tests::{bones, person};
     use crate::pedwrite::tests::{part, VIRT};
@@ -1024,7 +1024,7 @@ mod tests {
 
     /// A `.ydd` made here: a model of one triangle for each name, a quarter of it on the root and the rest on the head.
     /// The names with a `*` have the bones too.
-    fn made(names: &[&str]) -> Vec<u8> {
+    pub(crate) fn made(names: &[&str]) -> Vec<u8> {
         let mut v = vec![0u8; 0x60];
         let head = person(false, 1.0, 0.3, 0.0).iter().position(|b| b.0 == "SKEL_Head").unwrap() as u16;
         let drawables: Vec<usize> = names.iter().map(|name| {
@@ -1049,7 +1049,7 @@ mod tests {
         v
     }
 
-    fn file(names: &[&str]) -> Vec<u8> {
+    pub(crate) fn file(names: &[&str]) -> Vec<u8> {
         ytd::resource(YDD, made(names), Vec::new())
     }
 
