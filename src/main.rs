@@ -5,6 +5,7 @@
 //! list built from the user's own copy (`vicerpf names build`), and unnamed entries show as 16 hex digits.
 
 mod addon;
+mod appwindow;
 mod audiosettings;
 mod awc;
 mod bigcars;
@@ -1023,8 +1024,8 @@ enum Cmd {
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    /// A desktop browser for the package: preview (text, hex, tables, PSIN, textures, audio), extract
-    /// (drag entries out), replace (drop files on entries, textures and sounds) and build a mod
+    /// Open the window (vicerpf-app, beside vicerpf in the zip): preview, extract and replace entries, install mods, switch them on
+    /// and off, and build your own
     Gui {
         /// The game folder
         dir: PathBuf,
@@ -1034,7 +1035,7 @@ enum Cmd {
         /// The mods folder mods are installed into (default: the --layer's; without one, the launcher picked in the window, else VIctory's)
         #[arg(long, value_parser = mods::folder_arg())]
         mods: Option<PathBuf>,
-        /// Open in the web browser instead of a window
+        /// Open the older window, in the web browser
         #[arg(long)]
         browser: bool,
         /// Only serve it (print the address; open it in any browser)
@@ -1387,19 +1388,26 @@ pub(crate) fn game_folder(d: &Path) -> Option<PathBuf> {
     d.ancestors().find(|d| d.is_absolute() && vicerpf_core::platform::PLATFORMS.iter().any(|p| d.join(p.exe).is_file()) && std::fs::read_dir(d).is_ok_and(|mut r| r.any(|e| e.is_ok_and(rpf)))).map(Path::to_path_buf)
 }
 
-/// Started by a double click (no arguments, and a console of its own rather than a shell's): the game
-/// folder the desktop app opens, asked for once.
+/// Started by a double click: no arguments, and a console of its own rather than a shell's.
 #[cfg(windows)]
-fn desktop_folder() -> Option<PathBuf> {
+fn double_clicked() -> bool {
     use std::io::IsTerminal;
     #[link(name = "kernel32")]
     extern "system" {
         fn GetConsoleProcessList(list: *mut u32, count: u32) -> u32;
     }
     let mut ids = [0u32; 2];
-    if std::env::args_os().len() != 1 || !std::io::stdout().is_terminal() || unsafe { GetConsoleProcessList(ids.as_mut_ptr(), 2) } != 1 {
-        return None;
-    }
+    std::env::args_os().len() == 1 && std::io::stdout().is_terminal() && unsafe { GetConsoleProcessList(ids.as_mut_ptr(), 2) } == 1
+}
+
+#[cfg(not(windows))]
+fn double_clicked() -> bool {
+    false
+}
+
+/// The game folder the window opens after a double click, asked for once.
+#[cfg(windows)]
+fn desktop_folder() -> Option<PathBuf> {
     let here = std::env::current_exe().ok()?.parent()?.to_path_buf();
     let saved = Names::default_path()?.with_file_name("gui-folder.txt");
     if let Some(d) = known_game_folder(&here, &saved) {
@@ -1578,7 +1586,18 @@ pub(crate) fn failure(e: &anyhow::Error) -> (i32, String) {
 }
 
 fn main() {
-    let desktop = desktop_folder();
+    let desktop = if double_clicked() {
+        // the app finds the game folder itself, or asks for it
+        if let Some(app) = std::env::current_exe().ok().and_then(|me| appwindow::beside(&me)) {
+            match appwindow::start(&app, None, &[]) {
+                Ok(()) => return,
+                Err(e) => eprintln!("warning: {e:#}"),
+            }
+        }
+        desktop_folder()
+    } else {
+        None
+    };
     let cli = match &desktop {
         Some(d) => Cli::parse_from([std::ffi::OsString::from("vicerpf"), "gui".into(), d.clone().into_os_string()]),
         None => Cli::parse(),
@@ -1623,6 +1642,18 @@ fn run(cli: Cli) -> Result<()> {
     // a list asked for by name must exist (without one, names show as hashes): only `names build` makes it
     if let Some(p) = cli.names.as_ref().filter(|p| !p.is_file() && !matches!(cli.cmd, Cmd::Names { cmd: NamesCmd::Build { .. } })) {
         bail!("--names {}: no such file (`vicerpf names build <game> --names {}` makes one)", p.display(), p.display());
+    }
+    if let Cmd::Gui { dir, work, mods, browser: false, serve: false, .. } = &cli.cmd {
+        // without the app beside it (only this file was copied, or it came with cargo) the window is the WebView one, and so it is after a
+        // double click that could not start the app
+        if let Some(app) = std::env::args_os().nth(1).and_then(|_| std::env::current_exe().ok()).and_then(|me| appwindow::beside(&me)) {
+            if cli.exe.is_none() {
+                // a folder that is not the game's is said here, not in a window
+                Exe::find(dir)?;
+            }
+            let path = |p: &Option<PathBuf>| p.as_ref().map(|p| p.clone().into_os_string());
+            return appwindow::start(&app, Some(dir), &[("--work", path(work)), ("--mods", path(mods)), ("--exe", path(&cli.exe)), ("--names", path(&cli.names)), ("--layer", cli.layer.map(|l| l.id().into()))]);
+        }
     }
     // mod commands that need no game executable
     let mods_root = |m: &Option<PathBuf>| m.clone().map_or_else(mods::default_root, Ok);
