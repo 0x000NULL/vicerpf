@@ -1,0 +1,6 @@
+- The older window is gone, and so is the `--browser` option it had. The native window, `vicerpf-app`, does its work now. What's different:
+  - You can't drag a file out of the window. Use **Extract**.
+  - It doesn't open in a web browser, so it needs a PC that can draw it. The commands work without that.
+  - `cargo install` gives you only `vicerpf`, so it has no window. Use the zip.
+  - Nobody has looked at it on Linux or a Mac yet.
+- `vicerpf gui --serve` shows no page any more. It's only for programs: every request needs the token it prints, and one from a web page is refused.

@@ -1,5 +1,5 @@
 //! The window's player for animation clips: a ped dressed with the parts the game's own list gives it, for a clip (`.zcd`) or a
-//! cutscene's animations (`.zad`) to move, or its skeleton alone, as sticks. The page (gui.html) gets both in one glTF binary.
+//! cutscene's animations (`.zad`) to move, or its skeleton alone, as sticks. The window gets both in one glTF binary.
 
 use crate::clip;
 use crate::model::{self, Bone, Drawable, Geometry};
@@ -41,7 +41,7 @@ pub fn skeleton(ctx: &Ctx, archives: &[Archive], rig: &str) -> Result<Option<Vec
     Ok(of.into_iter().map(|d| d.bones).find(|b| b.iter().any(|b| b.parent.is_some())))
 }
 
-/// What a person's part of the category `kind` (`catalog::Outfit::kinds`) is, when it is not their body: the page can leave each out.
+/// What a person's part of the category `kind` (`catalog::Outfit::kinds`) is, when it is not their body: the window can leave each out.
 fn part(kind: u32) -> Option<&'static str> {
     const BODY: [&str; 8] = ["heads", "eyes", "eyecaps", "teeth", "bodyuppers", "bodylowers", "fingernails", "toenails"];
     // what is worn on the head, the face, the neck and the hands, on the skin and not on the clothes

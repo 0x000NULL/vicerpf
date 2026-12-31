@@ -6,7 +6,7 @@
 //!
 //! `vicerpf gui` and a double click on vicerpf.exe start it. The options are those of `vicerpf gui`, for the server.
 //! The game folder is the argument, else VICERPF_GAME_DIR, else the one the program is in or under, else the one chosen last time (app.json
-//! in the vicerpf data folder, or gui-folder.txt of the window before this one), else asked for in the window, with a folder picker. The window opens on the Player tab, or on Browse when another tab
+//! in the vicerpf data folder, or gui-folder.txt, where vicerpf's window before 0.20.0 kept it), else asked for in the window, with a folder picker. The window opens on the Player tab, or on Browse when another tab
 //! was picked last. For checks,
 //! VICERPF_APP_TAB (player, browse, animations, sound, map, changes, tools) picks the first tab, VICERPF_APP_SOUND opens a sound pack, VICERPF_APP_OPEN an
 //! entry in Browse, and VICERPF_APP_MODS gives the backend another mods folder (a scratch one). Its texts come in
@@ -476,7 +476,7 @@ fn main() -> eframe::Result {
 /// What to do when the app gets no window from the graphics driver.
 #[cfg_attr(target_os = "linux", allow(dead_code))]
 fn no_window(why: &str) -> String {
-    format!("The window could not be opened: {why}.\n\nThis app needs a working graphics driver. `vicerpf gui <game folder> --browser` in a terminal opens the older window in your web browser, and that one works without.")
+    format!("The window could not be opened: {why}.\n\nThis app needs a working graphics driver. The commands of vicerpf in a terminal work without one.")
 }
 
 #[cfg(test)]
@@ -538,7 +538,7 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// The game folder is the one the app lies in, else the one it kept, else the one the window before it kept, and only while it is there.
+    /// The game folder is the one the app lies in, else the one it kept, else the one vicerpf's window before 0.20.0 kept, and only while it is there.
     #[test]
     fn the_game_folder_is_found_again() {
         let dir = std::env::temp_dir().join(format!("vicerpf-app-folder-{}", std::process::id()));

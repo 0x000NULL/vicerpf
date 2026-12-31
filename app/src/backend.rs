@@ -1,5 +1,4 @@
-//! The app's backend: `vicerpf gui <game> --serve`, started as a child process, and its local API (the one the
-//! old WebView window calls). The child prints its address, then `token <t>`, which every /api/ call carries. It ends by
+//! The app's backend: `vicerpf gui <game> --serve`, started as a child process, and its local API. The child prints its address, then `token <t>`, which every /api/ call carries. It ends by
 //! itself when its stdin closes, after the change it is making to the mods.
 
 use std::ffi::OsString;

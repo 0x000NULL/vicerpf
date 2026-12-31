@@ -106,199 +106,62 @@ WebAssembly build of vicerpf-core decodes them; nothing is uploaded. See web/REA
 
 ## Desktop app
 
-`vicerpf gui <game folder>` starts `vicerpf-app`, the window that comes in the same zip (see **Native app** below), and the terminal is free
-again. It only takes the one in vicerpf's own folder. `--work <folder>` says where staged changes are kept, and `--mods`, `--layer`,
-`--exe` and `--names` go along to it too. When `vicerpf-app` is not there (only `vicerpf` was copied, or it came with cargo), or with
-`--browser`, the window before it opens, which this part is about (the system WebView: WebView2 on Windows, WKWebView on macOS;
-the web browser on Linux, or with `--browser`). It is for the whole package: archives as folders, the
-texture stores beside them (`data/ttdb/**/*.ttpf`) at their places in the game folder, search by name, by a
-texture's hash (8 or more of its hex digits, `0x` or not: the store it is in opens with that texture shown) or
-(**Text**, with the full-text index of `vicerpf search`) by the text inside entries, each hit with the line
-that matched, and a preview of each entry: texture dictionaries and stores as a grid of images (BC6H and the
-float formats at an exposure an **Exposure** slider sets, -8 to +8 stops, tone mapped x / (1 + x)), sounds with
-players, text tables as an editable list, PSIN data,
-PSO resources (map files among them) and RBF0 layouts as XML in an editor (**Stage edits** stages the
-`.xml`; values change, and items are added to an array or a map by copying an `<Item>` and raising
-`n`, as for `mod pack`), models (`.zdr`, `.zdd`, `.zft`, a vehicle with its wheels) in a 3D view (WebGL2:
-drag to turn, wheel to zoom; **Export glTF** gives the file `convert` writes), animation clips (`.zcd`, and `.zad`) playing in the
-same view on a ped (**Play** and **Pause**, a bar for the moment, the speed from 0.1 to 2, and
-which animation when the clip has several for the same bones; `/api/glb?p=<clip>&ped=woman`, src/player.rs: what `convert --join
---clip` writes, and the root's track with it, which is how the hips sway, sink and lean. A clip of more than 33,554,432 values is
-refused. Whose an animation is, its own name says (`pack:/mammal_q7@crm_dog_carolina_m_00@0@30_0.anim`; `biped`, `female`, `male_bb`,
-`female_bb`, `player`, `kid` and `infant` are people). A fragment of that name in `metaped_fragments.rpf` is its skeleton
-(`ambient_malebody` and the like for people), and the kit of that name has the parts it wears, as for `catalog glb`, their
-tints (src/tint.rs), the colours of its clothes (src/garment.rs) and a person's hair (src/strands.rs: strips between the strands of the `.zsm` files, evenly spread, as many and as thick as the game's up to 400,000 points a file, and none on skin the clothes hide. The view turns them to the eye, and draws one thinner than a pixel a pixel wide and as much fainter; of hair in more than
-three layers it draws fewer and wider ones instead). The meshes of a person say what they are in `extras.part`, by the category
-their kit gives them: `clothes`, `hair` or `body hair` (beard, brows and lashes too), and nothing for the body. The **⋯** menu leaves them out by that. The skin of the arms and legs that the clothes hide,
-and the hair on it, is there as meshes with `extras.bare`, which only a ped without clothes shows, and of the skin the clothes leave to
-see it shows the first `extras.limbs` indices of each primitive: the bones under the upper arms and the thighs. **Export glTF** has no `bare` meshes. `ped=woman` and
-`ped=man` are two passers-by of the game, `ped=crm_dog_carolina_m_00` is an animal that moves in the clip, and `ped=skeleton` and
-`ped=crm_dog_carolina_m_00 skeleton` are their bones alone, as sticks. Only the animations of the one that is picked are played
-(`&whole=1`, which **Export glTF** asks for, gives them all). `/api/info` lists the animals under `clip.animals`, and under
-`clip.unknown` the ones the game has no skeleton of. A clip where nobody else moves is refused.
-The Animations page lists the clips of `/api/clips` by the parts of their names), text, and hex. A store's texture is replaced as a dictionary's
-(Replace... or a dropped PNG or DDS); a store itself is not extracted or replaced whole (its row has no
-Extract, Replace... or drag). A resource (a model, a texture dictionary, ...) also gets **Extract with RSC8 header**: the
-entry as a loose streamed resource, as `cat --loose` writes it (`/api/raw?p=...&loose=1`; `/api/info` gives its blocks'
-exact sizes, the resource location's first two words and the 16-byte header under `resource`). Extract with the buttons or by dragging an entry out of the window (the page
-puts a download address into the drag; checked in headless Chrome only as the drag's data and that the
-address gives the entry's bytes, not that WebView2 or WKWebView hand it to the desktop, which may not take
-it); replace by dropping a file on a texture's picture (PNG or DDS), on a sound (Ogg Opus, or WAV for a PCM
-sound) or on an entry (the JSON of a text table, the edited XML of PSIN, PSO or RBF0 data, or the raw file). A PNG or a DDS dropped on a whole
-entry, a file of the wrong kind on a texture or a sound, an image of another size than its texture (a
-DDS also of another format), any file that `mod check` would refuse for a whole entry (a text file on a
-texture dictionary, say), an XML, JSON or sound file that does not go back into its entry (taken back as
-`mod pack` takes it: a stale `n`, an item it cannot copy, a value out of range, a line and its reason) and
-any file on a store are refused when given, in one sentence that says what the entry takes. A whole file is also refused
-while any edit of its entry is staged: an XML, a JSON, a sound, or a file for one part (a texture, one of several sounds).
-A text table's JSON and a file for one part are refused while a whole file for the entry is staged. Remove the staged one
-first. An XML, or the sound of an entry with one sound, is taken after a whole file: a build puts it into that file. That whole file can't be removed while an XML made after it is staged, because the XML holds
-all its values: remove the XML first. An entry shown by its hash and a file put into the work folder by the entry's name (or
-the other way round) are the same entry. The list of staged files and the open editor use the name that the window shows, for both.
-If both names are in the work folder, each keeps its own line, and a build puts in the raw file first and then the edits.
-The open editor loads again when you replace or remove its staged file; text you typed and did not stage stays, and a message
-says that staging it puts back the version it was made from. An edit is refused when the whole file staged for its entry
-changes while the edit is checked. A new label for a text table is refused when it is there already, also by its hash or in
-other letter case.
-Staged changes are listed in the Changes panel (the x removes one; they stay there
-after a build, so a second build repeats them) until **Build and install** makes them a mod (its name, version, author and
-description from the fields above it) and installs it with the mod manager (below); **Check** reads them
-as `mod check` does first, and the toast says which folder it went into and that the mod loader there
-is how the game gets it; a build that fails says why and installs nothing. Below the staged changes,
-**Install a mod...** installs a mod you downloaded, from its `.zip` (`mod install`, below). You can pick more than one.
-Dropping a `.zip` anywhere in the window does the same, also on an entry: a zip is a mod there, never a replacement.
-They install one after another, and the panel keeps what happened to each: the mod's name, the warnings `mod install`
-prints (`conflict: ...`, a file it left out), or why it was not installed. A failed install changes nothing. A mod for
-another game version is a question with **Install it anyway** and **Cancel**, as `--force` is in a terminal. Any other
-file dropped where nothing takes it is refused with a message, and the page stays open. Files dropped together with a
-zip are not installed, and the panel names them. If you close the window while the installed mods change, it says so,
-finishes the change and then closes. If the change hangs, the title says after 30 seconds that you can close the window
-again to stop it. The next `vicerpf mod` command that changes the mods puts right what was left.
-A zip it was still reading or had not started on is not installed. The panel then lists the
-installed mods (`mod list`), each with up and down buttons (`mod order`) and an **Uninstall**
-button (`mod uninstall`: the mod goes and the archives it went into are rebuilt from the others), and
-**Redeploy all** (`mod redeploy`); **Live** keeps the staged changes in step with the running game (`mod
-live` into the mods folder with the installed mods; turning it off gives them their own archives back).
-If the game has an archive open that no installed mod uses any more, the panel names the file and says to close the
-game and redeploy.
-The **Tools** panel runs Verify, Verify deeply, Compare with another build (`diff`, the other build chosen
-in the system's folder dialog on Windows, as the older one), Build name list, Build search index and Build
-reference index. These, Check, Redeploy and Live are jobs: the window starts `vicerpf` again with
-arguments it makes itself (this game folder, its work and mods folders, the executable and name list it
-was started with; nothing the page sends but which job, and for diff a folder that must be a game folder),
-shows each one's output as it comes and its end, and Stop ends one (Live by closing its input, so it
-cleans up as Ctrl+C makes it do). It is served on 127.0.0.1 only. The page is served with
-a token made at each start, every `/api/` request must carry it, and a request is refused (before its body
-is read) when its Host is not this server's own address, its Origin is another page, or its body is longer
-than the route takes (16 GB for a mod's zip, which goes to a temporary file as it arrives, not into memory); a path the page names (a staged file) must be relative and stay below the work
-folder (no trailing dot or space, no device name such as `CON`, as for a mod's name); every reply forbids
-framing the page (a page of another site cannot lay it under its own text and take the clicks). A program that fetches the page can read the token: this keeps out other web pages and blind
-requests, not other programs of the same user. `--serve` only serves it, for any browser.
-`--serve --stop-on-stdin-close` is for a program that starts the server: to end it, close its standard input. The server takes no
-new change then, finishes the one it is making to the installed mods (for up to 15 minutes, then it stops it), removes its
-temporary files and exits.
+`vicerpf gui <game folder>` opens the window, and the terminal is free again. A double click on `vicerpf.exe` opens it too, so a mod can be
+made without a terminal. The window is a program of its own, `vicerpf-app` (app/, on egui), and it comes in the same zip. You can also start it
+itself: `vicerpf-app [<game folder>]`. `--work <folder>` says where staged changes are kept, and `--mods`, `--layer`, `--exe` and `--names` go
+along to it too.
 
-At the top left you pick the page: **Player**, **Files** or **Animations**. The window opens on Player the first time, and after that on
-the page you were on last. **Files** has the tree, the search and the previews. **Player** has one list of the mods in your mods folder, each
-with a switch:
+Keep both files from one zip in one folder. `vicerpf` only opens the `vicerpf-app` in its own folder, and says so when it isn't there.
+`cargo install` gives you only `vicerpf`, so it has no window. The app starts only the `vicerpf` beside it, and only when it's the same
+version. If it isn't, the app says so and changes nothing.
 
-- Archive mods, which vicerpf installed. The switch does what `mod off` and `mod on` do (below), and **Uninstall** what
-  `mod uninstall` does. You press Uninstall twice.
-- `.asi` files. Off renames the file to `<name>.asi.off`, which ViceHook doesn't load. A file that ends in
-  `.asi.disabled` shows as off too. ViceMenu and Kerosene use the same keys, so turning one on turns the other off. Loaders
-  that only run other mods, such as ViceLua, are not in the list.
-- Lua mods of ViceLua, the folders in `scripts` with a `main.lua`. The switch writes to `ViceMenu.ini`, the same as the
-  switch under Mods in ViceMenu. Luau, JavaScript and .NET mods are not in the list.
+It draws on the graphics card. A PC without one, or without its driver, draws it on Windows' own renderer, which is slower. When that
+is not there either, it says so and closes. The commands work without a graphics card.
+It was tried on Windows x64 only. On Linux and Mac nobody has opened it yet: its automatic tests pass on Linux and on Macs with an
+Apple chip, and for Intel Macs and Windows on ARM it was only built. On Linux it plays sound through ALSA (`libasound.so.2`).
 
-Only archive mods have an Uninstall button. To remove an `.asi` mod, delete its file from the mods folder. To remove a Lua
-mod, delete its folder in `scripts`. The page names the mods folder under the list.
-
-Close the game first. While a launcher or the game is open on the PC, the switches, **Uninstall** and **Install a mod...** on this page change nothing and say
-which program is open. A mod that ViceHook left
-out after a crash shows as off, and you turn it on again in ViceMenu, under Mods. **Install a mod...** takes a mod's `.zip`, and so does dropping one on the page.
-
-The window asks once which launcher you play with: VIctory, larp, darner or VODKA. It asks on the Player page and in the Changes panel, and
-at the latest before Build and install, Live or the mod loader's buttons put anything into a mods folder. Those wait
-until you pick. Until then the list under Installed mods is of VIctory's folder. If there are mods in it already, the
-order buttons, Uninstall and Redeploy work on that folder. If there are none, and no archive is left from an earlier change, Redeploy does nothing. The pick is kept in `gui-launcher.txt` beside the name list, and Change under Installed mods
-changes it. For VODKA it asks for the folder with `vodka.exe` in it, and uses `mods` beside that file, or `LARP_MODS_DIR` when that is set. For darner, 0.19.0 and newer have
-**Another folder...**: pick the folder with `darner.exe` in it, and they use `mods` beside that file. **Usual folder** goes back. We haven't tried that folder in the game yet. On Windows it
-asks with the system's folder dialog. On Linux and macOS you type the path. When the launcher's folder is gone at the
-next start, the window asks again. It does not change while Redeploy or Live runs. If you change it in
-another tab, a page that still shows the old folder does nothing there and loads the list again. With `--mods` or `--layer` it does
-not ask and does not change. The other commands do not read the pick. With `--serve` nothing has to be picked first:
-mods go into VIctory's folder until someone picks. A program that asks for the launcher itself starts it with
-`--serve --ask-launcher`. The server then puts nothing into a mods folder before one is picked (`POST /api/launcher?id=larp`), and
-every change has to name the folder the program shows (`root=`), as the window's page does. For VODKA the program sends the
-folder with `vodka.exe` (`folder=`), because the server opens no dialog for it. It also starts on a PC with no launcher's folder.
-
-On Windows a double click on `vicerpf.exe` starts `vicerpf-app.exe` too, so a mod can be made without a
-terminal. Without that file beside it, it opens the window before it. That one opens the game folder the program is in (or under), else the one chosen last time, else it
-asks for it once with the Windows folder dialog and remembers the answer (`gui-folder.txt` beside the
-name list); a folder counts as the game folder when it holds `game_scarlett_master.exe` and at least one
-`.rpf`, and Cancel closes the program. When there is no name list yet (the first start), the window opens at once with
-hashes for names and builds the list behind it, as a job (`names build --quick-first`). A line at the top says how far it
-is. The first names (vicerpf's own list and ViceViewerVI's public one) are ready after a few seconds, and nearly all of them
-after about 5 minutes on a fast PC. **Show them** puts them in without a restart. Then the job reads the archives for the last
-names, and the button comes back once when they are there. That part runs on half the threads, in Windows'
-background mode, and the line at the top says that it runs. Closing the window stops that, and the next start goes on
-with it. Mods can be installed meanwhile. A list the build has not finished is marked
-in a file beside it (`names.txt.part`): when the window closes half way, the next start uses the names there are and builds
-again. Only one build writes the list at a time; a second one waits for it. When a build fails, the line says why
-and has **Try again**. The console shows `reading the archives ...` and is hidden when
-the window opens (under Windows Terminal, the default on Windows 11, it is minimized instead; closing
-it closes the app). In the window a texture is replaced only by a PNG or a DDS (a DDS only of the
-texture's own size and format; the message says what the texture is) and a sound only by an Ogg Opus
-file (a PCM sound by a WAV file), checked when the file is given; a PNG and a DDS given for one texture
-replace each other. A replaced texture shows its new picture (a DDS's level 0, where its format has a PNG
-form), and its PNG button still saves the game's own. The Changes panel says so whenever the mod loader is not in the mods folder,
-or is too old for an installed mod that adds a pack of its own (the game then stops at start), and
-**Build and install** says it again: without `vicerpf_mods.dll` the game doesn't use the rebuilt archives.
-When that file lies beside the running program (release zips up to 0.3.4), the warning's button **Copy the
-mod loader here** copies it into the mods folder (making the folder) and the warning goes away. Otherwise the
-warning has **Download the mod loader**, which downloads the loader release this vicerpf names from
-[vicerpf-modloader](https://github.com/0x000NULL/vicerpf-modloader) and writes it only when its SHA-256 is the one
-built into vicerpf, and **Choose vicerpf_mods.dll...**, which copies a file you choose (a file that is not the
-loader is refused). `vicerpf mod loader [--mods <folder>]` does the same from a terminal: it asks before it
-downloads (`--yes` doesn't ask), and `--from <file>` takes a loader you have, and refuses any other file. From 0.4.0 the release zips do not
-carry the loader; it is built and released, with its proof of origin, in its own repository.
-
-**Native app.** `vicerpf-app [<game folder>]` (app/, on egui) is the window that `vicerpf gui` and a double click on `vicerpf.exe` open. It
-is in the same zip and starts by itself too. It takes `--work`, `--mods`, `--layer`, `--exe` and `--names` as `vicerpf gui` does. In 0.18.0
-and 0.19.0 it was a preview, and `vicerpf gui` opened the window above. What it can't do:
+What it can't do:
 
 - dragging a file out of the window (use **Extract**)
 - on Linux and Mac, dropping a file on one texture or one sound: there it counts for the whole entry (use that one's **Replace…**)
 
-These are there since 0.19.0, 0.18.0 doesn't have them: the search box over the tree (search is under **Tools** there), the filter
-for the textures of one entry, finding a texture by its hash, saving or replacing one sound, and dropping a file on one texture or
-one sound.
-
-Keep both files from one zip in one folder. The app starts only the `vicerpf` beside it, and only when it's the same version. If it isn't,
-the app says so and changes nothing. It starts `vicerpf gui <game folder>
---serve --stop-on-stdin-close --ask-launcher` as its backend and calls the same local API, so vicerpf reads the package and the app only
-draws. If you close the app while the installed mods change, the window says so and goes when that is done. After 5 seconds you can
-close it again: then vicerpf finishes on its own (see `--stop-on-stdin-close` above).
-It draws on the graphics card. A PC without one, or without its driver, draws it on Windows' own renderer, which is slower. When that
-is not there either it says so, and `vicerpf gui <game folder> --browser` works without.
-It was tried on Windows x64 only. On Linux and Mac nobody has opened it yet: its automatic tests pass on Linux and on Macs with an
-Apple chip, and for Intel Macs and Windows on ARM it was only built. On Linux it plays sound through ALSA (`libasound.so.2`).
-
 **First run.** Started with no folder, it opens the game folder it is in (or under), else the one you opened last (`app.json` in the
-vicerpf data folder), else the one that the window before it kept (`gui-folder.txt` there). When there is none it asks for the game folder,
-and **Browse…** picks it. With no name list yet, it offers to build one in the background: from
-the game's files only, or with ViceViewerVI's public list added, which is a download from GitHub and only happens
-when that button is clicked. You can go on working meanwhile. When names are ready, **Show them** at the top reads them into the open window,
-and each tab starts from the new paths. On Windows neither the app nor its backend opens a console window.
+vicerpf data folder), else the one that vicerpf's window before 0.20.0 kept (`gui-folder.txt` there). When there is none it asks for the game folder:
+**Browse…** picks it, or you type it and click **Open**. A folder counts as the game folder when it holds `game_scarlett_master.exe` and at
+least one `.rpf`.
 
+With no name list yet, entries show as hashes, and a line at the top offers to build the list. **Build it from the game's files** downloads
+nothing. **Build it and add ViceViewerVI's list** also downloads that public list from GitHub. You can go on working meanwhile. With the second
+one the first names are ready after a few seconds, and nearly all of them after about 5 minutes on a fast PC. **Show them** reads them into the
+open window, and each tab starts from the new paths. The job is `names build --quick-first`: after that it reads the archives for the last names, on half the threads and in Windows'
+background mode, and the button comes back once when they are there. Closing the window stops it. A list the build has not finished is marked in a
+file beside it (`names.txt.part`), and the next build goes on with it. Only one build writes the list at a time; a second one waits for it. When a
+build fails, the line says why.
+
+**The tabs.** The window opens on Player the first time, and after that on the tab you were on last.
+
+- **Player**: one list of the mods in your mods folder, each with a switch.
+  - Archive mods, which vicerpf installed. The switch does what `mod off` and `mod on` do (below), and **Uninstall** what
+    `mod uninstall` does. You press Uninstall twice.
+  - `.asi` files. Off renames the file to `<name>.asi.off`, which ViceHook doesn't load. A file that ends in
+    `.asi.disabled` shows as off too. ViceMenu and Kerosene use the same keys, so turning one on turns the other off. Loaders
+    that only run other mods, such as ViceLua, are not in the list.
+  - Lua mods of ViceLua, the folders in `scripts` with a `main.lua`. The switch writes to `ViceMenu.ini`, the same as the
+    switch under Mods in ViceMenu. Luau, JavaScript and .NET mods are not in the list.
+
+  Only archive mods have an Uninstall button. To remove an `.asi` mod, delete its file from the mods folder. To remove a Lua
+  mod, delete its folder in `scripts`. The page names the mods folder under the list. A mod that ViceHook left
+  out after a crash shows as off, and you turn it on again in ViceMenu, under Mods. **Install a mod...** and **Add a GTA V mod...** are here too.
+  Close the game first. While a launcher or the game is open on the PC, this page changes nothing and says which program is open.
 - **Browse**: a search box over the package as a tree. It finds entries as you type: by name, by a texture's hash (8 or
   more of its hex digits, with or without `0x`), or by the text inside them, which needs the search index (**Build the search index** starts that job). A hit opens the entry, a texture's hit opens
-  its store with only that texture, and an empty box shows the tree again. Then each entry's preview, as in the window above: texture dictionaries and
-  stores as a grid (a filter by name, in a store by hash too, PNG, Replace…, an Exposure slider for HDR formats), text tables as an editable list (Add a
-  label…, Stage edits), PSIN, PSO and RBF0 entries as XML in an editor (Stage edits, Back to the game's; the XML is
+  its store with only that texture, and an empty box shows the tree again. The stores beside the archives (`data/ttdb/**/*.ttpf`) are at their places in
+  the game folder. Then each entry's preview: texture dictionaries and
+  stores as a grid (a filter by name, in a store by hash too, PNG, Replace…, an **Exposure** slider for BC6H and the float formats, -8 to +8 stops, tone mapped x / (1 + x)), text tables as an editable list (**Add a
+  label…** asks for its name and its text, and **Add** puts it in; **Stage edits**), PSIN, PSO and RBF0 entries as XML in an editor (Stage edits, Back to the game's; the XML is
   the staged whole file's when there is one, as a build puts the edit into that file), models in
   3D (drag to turn, wheel to zoom, Export glTF; the picador in about 0.9 s), Hex, Extract, Extract with RSC8 header (a resource), Extract as XML or JSON,
-  Replace…, Used by, and a plugin's output. A sound pack is a list of its sounds, each with a button that saves it (**WAV**, **XMA** or **Ogg Opus**, the
+  Replace…, Used by, and a plugin's output (**Save the output…** saves it). A sound pack is a list of its sounds, each with a button that saves it (**WAV**, **XMA** or **Ogg Opus**, the
   file `convert` writes) and, for PCM and Ogg Opus, Replace…. A file dropped on the window replaces the entry. On Windows, dropped on one
   texture or sound, it replaces that one, which has a frame while the file is over it. Tab puts two spaces into the XML editor. Text you typed and did not stage stays when you open
   another entry. The tree marks its entry with a `*` until you stage it.
@@ -306,7 +169,8 @@ and each tab starts from the new paths. On Windows neither the app nor its backe
   so does a clip in Browse: **Pause** and **Play**, a bar for the moment, the speed from 0.1 to 2, and which animation when the clip has several. A list
   says who it is shown on: a woman, a man, or an animal that moves in it. **What is shown** leaves out clothes, accessories, hair or beard and
   body hair, or shows the skeleton alone. Who was picked and what was left out stay for the next clip. **Export glTF** saves the clip with everybody's
-  animations, as `convert` takes it back. The first person takes about 10 seconds to put together, the next clip
+  animations, as `convert` takes it back. A clip of more than 33,554,432 values is refused, and so is one that
+  moves no part of a body (it can be for a face, a camera, a vehicle or a prop). The first person takes about 10 seconds to put together, the next clip
   on the same one is there at once. The link over the picture opens the clip in Browse, where you can extract or replace it.
 - **Changes**: the staged files, the mod's name, version, author and description, Check, Build and install, Live,
   the installed mods with their load order and Uninstall, Redeploy all, and the mod loader (Download or Choose).
@@ -314,20 +178,20 @@ and each tab starts from the new paths. On Windows neither the app nor its backe
   A zip dropped while the archives are read, or before a launcher is chosen, waits and is named until then. A mod made for another game
   version is asked about first. Close the game before you change your mods: while it is open the app refuses to build,
   install, uninstall, move or redeploy one. Only Live is for a game that is open. If you close the window before every zip is installed, it names the ones that are not.
-- **Tools**: search by name or by the text inside entries (a hit opens in Browse), and the jobs: verify, the name
+- **Tools**: **Search** by name or by the text inside entries (a hit opens in Browse), and the jobs: verify, the name
   list, the search, reference and map indexes, compare with another build, each with its log and Stop. A job that failed says so, with its exit code.
 - **Sound**: find a sound pack, see its name (a radio song's artist and title when `credits.tsv` in the vicerpf data
   folder lists it) or why it has none (594 of the 3,008 music packs are known only by their hash), each stream's
-  waveform over its spectrogram, play one, save or replace one (the same buttons as in Browse), or **Play the layers together**: a music pack's channels are its layers
+  waveform over its spectrogram (**Waveform** draws it), play one, save or replace one (the same buttons as in Browse), or **Play the layers together**: a music pack's channels are its layers
   (the pause music's 8 stems, for one), started on one clock, each with a box that mutes it. The backend decodes
   (`/api/pcm`).
 - **Map**: every entity of the game's map files, 2,628,003 in 157,050 map files of 1.0.2.1, each a point at its
   position, coloured by its file's layer (hd, lod, slod or other; each can be switched off). **2D** looks from above:
   drag to move, wheel to zoom, and a click on an entity shows its archetype, layer and position, highlights its point,
   and **Center on entity** recentres the active camera on it; **Open its map file** shows that file's XML. **Jump to map
-  file** accepts a full archive path or filename fragment; choose a match to enable its layer, isolate that file's entities
+  file** accepts a full archive path or filename fragment (**Find** looks for it); choose a match to enable its layer, isolate that file's entities
   and fit the view to its bounds. **Show all** returns to the whole map. **Jump to coordinates** accepts game-world
-  `X, Y` or `X, Y, Z`, separated by commas or spaces; omitted Z defaults to zero. It centres the 2D or 3D camera
+  `X, Y` or `X, Y, Z`, separated by commas or spaces, and **Go** goes there; omitted Z defaults to zero. It centres the 2D or 3D camera
   on that position, clears file isolation and enables all four layers. Pan or zoom to adjust the initial surrounding view.
   **3D**: drag to turn, right-drag to move, wheel to zoom. The points are drawn with
   wgpu from one buffer. Here (RTX 5060 Ti) the map opens 0.23 s after the backend is ready, and 100 frames of
@@ -353,13 +217,107 @@ and each tab starts from the new paths. On Windows neither the app nor its backe
   colour, range), water (the sea, where the ground is below 0 m; not rivers or canals) and height map, each in 3D
   with Export glTF. `convert` writes collision (.zbn) as glTF, navmeshes (.znv) as glTF and JSON and height maps (.zhdat and the three `*heightmap*.dat`) as PNG.
   The formats are in FORMAT.md, "World data on a tile".
-- **Languages**: the list at the top right: English, Turkish (read and corrected by a Turkish speaker),
+- **Languages**: the list at the top right: English, Turkish (read and corrected by a Turkish speaker, but not yet the texts of the Animations tab),
   and machine-made German, Spanish, French, Japanese, Korean, Polish, Portuguese (Brazil), Russian and Chinese
   (simplified and traditional), each marked "machine-made". The game's data (names, tables, XML) is never translated. A language is a JSON file:
   `{"name": "Deutsch", "machine": true, "texts": {"<English text>": "<translation>"}}`, where `{n}` and the like
   stay as they are. A file in `lang\` in the vicerpf data folder (`%LOCALAPPDATA%\vicerpf\lang\<code>.json`) adds
   a language, or takes the place of a built-in one of the same code, with no rebuild. The built-in files are in
   `src/lang`, and `gui::tests::every_language_translates_every_text` checks each has every text the app shows.
+
+**What can be staged.** Replace…, a dropped file and Stage edits put a file into the work folder, and Changes lists it. The x there removes
+one. They stay after a build, so a second build repeats them.
+
+- A texture takes a PNG or a DDS (a DDS only of the texture's own size and format), and a sound an Ogg Opus file, or a WAV for a PCM sound. The
+  file is checked when it is given, and a PNG and a DDS given for one texture replace each other. A replaced texture shows its new picture,
+  and its PNG button still saves the game's own.
+- An entry takes the JSON of a text table, the edited XML of PSIN, PSO or RBF0 data, or the raw file. In the XML values change, and items are
+  added to an array or a map by copying an `<Item>` and raising `n`, as for `mod pack`.
+- Refused, in one sentence that says what the entry takes: a PNG or a DDS for a whole entry, a file of the wrong kind for a texture or a sound,
+  an image of another size than its texture, any file that `mod check` would refuse for a whole entry (a text file for a texture dictionary, say),
+  an XML, JSON or sound file that does not go back into its entry (a stale `n`, an item it cannot copy, a value out of range, with a line and
+  its reason), and any file for a whole store. A store is not extracted whole either, only its textures.
+- A whole file is refused while any edit of its entry is staged: an XML, a JSON, a sound, or a file for one part (a texture, one of several
+  sounds). A text table's JSON and a file for one part are refused while a whole file for the entry is staged. Remove the staged one first. An
+  XML, or the sound of an entry with one sound, is taken after a whole file: a build puts it into that file. That whole file can't be removed
+  while an XML made after it is staged, because the XML holds all its values: remove the XML first.
+- An entry shown by its hash and a file put into the work folder by the entry's name (or the other way round) are the same entry. If both names
+  are in the work folder, each keeps its own line, and a build puts in the raw file first and then the edits.
+- When the staged file changes while you have typed text that is not staged, your text stays, and a message says that staging it puts back the
+  version it was made from. An edit is refused when the whole file staged for its entry changes while the edit is checked. A new label for a
+  text table is refused when it is there already, also by its hash or in other letter case.
+
+**Extract with RSC8 header** (a model, a texture dictionary and other resources) saves the entry as a loose streamed resource, as
+`cat --loose` writes it.
+
+**Building and installing.** **Build and install** makes the staged changes a mod, with the name, version, author and description from the
+fields above it, and installs it with the mod manager (below). **Check** reads them as `mod check` does, without building. A build that fails
+says why and installs nothing. **Install a mod...** installs mods you downloaded, from their `.zip` (`mod install`, below). You can pick more
+than one, or drop them anywhere in the window, also on an entry: a zip is a mod there, never a replacement. The panel keeps what happened to
+each: the mod's name, the warnings `mod install` prints (`conflict: ...`, a file it left out), or why it was not installed. A failed install changes
+nothing. A mod for another game version is a question with **Install it anyway** and **Cancel**, as `--force` is in a terminal. Files dropped
+together with a zip are not installed, and the panel names them.
+
+Under **Installed mods** each mod has up and down buttons (`mod order`) and **Uninstall** (`mod uninstall`: the mod goes and the archives it went
+into are rebuilt from the others). **Redeploy all** is `mod redeploy`. **Live** keeps the staged changes in step with the running game (`mod
+live` into the mods folder with the installed mods; turning it off gives them their own archives back). If the game has an archive open that no
+installed mod uses any more, the panel names the file and says to close the game and redeploy.
+
+If you close the window while the installed mods change, it says so, finishes the change and then closes. After 5 seconds you can close it
+again: then vicerpf finishes on its own. A zip it had not started on is not installed. The next `vicerpf mod` command that changes the mods puts
+right what was left.
+
+**The launcher.** The window asks once which launcher you play with: VIctory, larp, darner or VODKA. It asks on Player and in Changes,
+and at the latest before Build and install, Live or the mod loader's buttons put anything into a mods folder. Those wait until you pick. Until
+then the list under Installed mods is of VIctory's folder. The pick is kept in `gui-launcher.txt` beside the name list, and **Change** under Installed
+mods changes it. For VODKA it asks for the folder with `vodka.exe` in it, and uses `mods` beside that file, or `LARP_MODS_DIR` when that is
+set. For darner, 0.19.0 and newer have **Another folder...**: pick the folder with `darner.exe` in it, and they use `mods` beside that
+file. **Usual folder** goes back. We haven't tried that folder in the game yet. When the launcher's folder is gone at the next start, the window
+asks again. It does not change while Redeploy or Live runs. With `--mods` or `--layer` it does not ask and does not change. The other
+commands do not read the pick.
+
+**The mod loader.** Without `vicerpf_mods.dll` in the mods folder the game doesn't use the rebuilt archives. The window says so whenever it is not there,
+or is too old for an installed mod that adds a pack of its own (the game then stops at start). **Download the mod loader** downloads the loader
+release this vicerpf names from [vicerpf-modloader](https://github.com/0x000NULL/vicerpf-modloader) and writes it only when its SHA-256 is the one
+built into vicerpf. **Choose vicerpf_mods.dll...** copies a file you choose, and refuses one that is not the loader. When the file lies
+beside the running program (release zips up to 0.3.4), **Copy the mod loader here** copies it. `vicerpf mod loader [--mods <folder>]` does the
+same from a terminal: it asks before it downloads (`--yes` doesn't ask), and `--from <file>` takes a loader you have, and refuses any
+other file. From 0.4.0 the release zips do not carry the loader; it is built and released, with its proof of origin, in its own repository.
+
+**The local server.** The app starts `vicerpf gui <game folder> --serve --stop-on-stdin-close --ask-launcher` and calls it, so vicerpf reads the
+package and the app only draws. On Windows neither of them opens a console window. Your own program can do the same:
+
+- `--serve` opens no window. It prints the address, then `token <token>`. It listens on 127.0.0.1 only, and it shows no page of its own.
+- Every request must carry the token, which is made new at each start. A request is refused before its body is read when the token is missing,
+  when its Host is not this server's own address, when it comes from a web page (it has an Origin), or when its body is longer than
+  the route takes (16 GB for a mod's zip, which goes to a temporary file as it arrives, not into memory). This keeps out web pages and blind
+  requests, not other programs of the same user.
+- A staged file's path must be relative and stay below the work folder (no trailing dot or space, no device name such as `CON`, as for a
+  mod's name).
+- `--stop-on-stdin-close`: to end the server, close its standard input. It takes no new change then, finishes the one it is making to
+  the installed mods (for up to 15 minutes, then it stops it), removes its temporary files and exits.
+- With `--serve` nothing has to be picked first: mods go into VIctory's folder until someone picks. With `--ask-launcher` the server puts
+  nothing into a mods folder before a launcher is picked (`POST /api/launcher?id=larp`), and every change has to name the folder the program shows
+  (`root=`). For VODKA the program sends the folder with `vodka.exe` (`folder=`). It also starts on a PC with no launcher's folder.
+- Verify, Verify deeply, Compare with another build (`diff`), the index builds, Check, Redeploy and Live are jobs: the server starts `vicerpf`
+  again with arguments it makes itself. A caller only sends which job, and for diff a folder that must be a game folder. Stop ends one (Live by
+  closing its input, so it cleans up as Ctrl+C makes it do).
+
+**A clip on a ped.** `/api/glb?p=<clip>&ped=woman` (src/player.rs) gives what `convert --join --clip` writes, and the root's track with it, which is how
+the hips sway, sink and lean. Whose an animation is, its own name says (`pack:/mammal_q7@crm_dog_carolina_m_00@0@30_0.anim`; `biped`, `female`,
+`male_bb`, `female_bb`, `player`, `kid` and `infant` are people). A fragment of that name in `metaped_fragments.rpf` is its skeleton
+(`ambient_malebody` and the like for people), and the kit of that name has the parts it wears, as for `catalog glb`, their tints (src/tint.rs),
+the colours of its clothes (src/garment.rs) and a person's hair (src/strands.rs: strips between the strands of the `.zsm` files, evenly spread,
+as many and as thick as the game's up to 400,000 points a file, and none on skin the clothes hide. The view turns them to the eye, and draws
+one thinner than a pixel a pixel wide and as much fainter; of hair in more than three layers it draws fewer and wider ones instead). The meshes
+of a person say what they are in `extras.part`, by the category their kit gives them: `clothes`, `hair` or `body hair` (beard, brows and
+lashes too), and nothing for the body. **What is shown** leaves them out by that. The skin of the arms and legs that the clothes hide, and the
+hair on it, is there as meshes with `extras.bare`, which only a ped without clothes shows, and of the skin the clothes leave to see it shows
+the first `extras.limbs` indices of each primitive: the bones under the upper arms and the thighs. **Export glTF** has no `bare` meshes.
+`ped=woman` and `ped=man` are two passers-by of the game, `ped=crm_dog_carolina_m_00` is an animal that moves in the clip, and `ped=skeleton`
+and `ped=crm_dog_carolina_m_00 skeleton` are their bones alone, as sticks. Only the animations of the one that is picked are played
+(`&whole=1`, which Export glTF asks for, gives them all). `/api/info` lists the animals under `clip.animals`, and under `clip.unknown` the ones
+the game has no skeleton of.
 
 For checks, `VICERPF_APP_TAB` picks the first tab, `VICERPF_APP_OPEN` opens an entry, `VICERPF_APP_SOUND` a sound pack, and
 `VICERPF_APP_MODS` gives the backend a scratch mods folder.
