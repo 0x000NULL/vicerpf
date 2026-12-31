@@ -413,7 +413,7 @@ fn a_path_that_is_not_text_does_not_end_the_json_output() {
     let odd = <std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&[b'a' as u16, 0xD800, b'b' as u16]);
     #[cfg(unix)]
     let odd = <std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(b"a\xE9b".to_vec());
-    let d = scratch("odd-path");
+    let d = scratch("odd-path-json");
     let (meta, out) = (d.join("handling.meta"), d.join(odd));
     std::fs::write(&meta, r#"<a><Item type="CHandlingData"><handlingName>MYCAR</handlingName><fMass value="1200" /></Item></a>"#).unwrap();
     let r = Command::new(env!("CARGO_BIN_EXE_vicerpf")).args(["--json", "gta5", "handling"]).arg(&meta).args(["--to", "banshee", "--out"]).arg(&out).env_remove("VICERPF_NAMES").output().unwrap();
