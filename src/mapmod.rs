@@ -672,12 +672,12 @@ impl Pictures {
 }
 
 /// The smallest size of the game's own that holds `w` x `h`; both are at most 2048.
-fn fit(w: u32, h: u32) -> (u32, u32) {
+pub(crate) fn fit(w: u32, h: u32) -> (u32, u32) {
     SIZES.into_iter().filter(|s| s.0 >= w && s.1 >= h).min_by_key(|s| s.0 * s.1).unwrap_or((2048, 2048))
 }
 
 /// `img` as RGB of 8 bits each, at `w` x `h`, going over its edges as a repeated picture does.
-fn resized(img: &Image, w: u32, h: u32) -> Vec<u8> {
+pub(crate) fn resized(img: &Image, w: u32, h: u32) -> Vec<u8> {
     let (iw, ih) = (img.width as usize, img.height as usize);
     let at = |x: usize, y: usize| -> [f32; 3] {
         let i = y * iw + x;

@@ -833,30 +833,36 @@ impl Package {
 
     /// Writes the folder, all of it or nothing: it is made beside `out` and then gets its name.
     pub fn write(&self, out: &Path, build: &str) -> Result<()> {
-        check_out(out)?;
-        let mut name = out.file_name().with_context(|| format!("{}: not a folder's name", out.display()))?.to_os_string();
-        name.push(format!(".partial-{}", std::process::id()));
-        let tmp = out.with_file_name(name);
-        let fill = || -> Result<()> {
-            let manifest = (serde_json::to_string_pretty(&self.manifest(build))? + "\n").into_bytes();
-            for (rel, bytes) in self.files.iter().map(|(f, b)| (f.as_str(), b)).chain([(mods::MANIFEST, &manifest)]) {
-                let p = tmp.join(rel);
-                std::fs::create_dir_all(p.parent().unwrap())?;
-                std::fs::write(&p, bytes).with_context(|| format!("writing {}", p.display()))?;
-            }
-            if out.is_dir() {
-                std::fs::remove_dir(out)?;
-            }
-            mods::patiently(|| std::fs::rename(&tmp, out)).with_context(|| format!("writing {}", out.display()))
-        };
-        let made = std::fs::create_dir_all(out.parent().unwrap()).and_then(|_| std::fs::create_dir(&tmp)).with_context(|| format!("making {}", tmp.display()));
-        made?;
-        let r = fill();
-        if r.is_err() {
-            let _ = std::fs::remove_dir_all(&tmp);
-        }
-        r
+        write_mod(&self.files, &self.manifest(build), out)
     }
+}
+
+/// Writes the mod folder `out` with `files` and the manifest, all of it or nothing: it is made beside `out` and then
+/// gets its name.
+pub(crate) fn write_mod(files: &BTreeMap<String, Vec<u8>>, manifest: &Value, out: &Path) -> Result<()> {
+    check_out(out)?;
+    let mut name = out.file_name().with_context(|| format!("{}: not a folder's name", out.display()))?.to_os_string();
+    name.push(format!(".partial-{}", std::process::id()));
+    let tmp = out.with_file_name(name);
+    let fill = || -> Result<()> {
+        let manifest = (serde_json::to_string_pretty(manifest)? + "\n").into_bytes();
+        for (rel, bytes) in files.iter().map(|(f, b)| (f.as_str(), b)).chain([(mods::MANIFEST, &manifest)]) {
+            let p = tmp.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap())?;
+            std::fs::write(&p, bytes).with_context(|| format!("writing {}", p.display()))?;
+        }
+        if out.is_dir() {
+            std::fs::remove_dir(out)?;
+        }
+        mods::patiently(|| std::fs::rename(&tmp, out)).with_context(|| format!("writing {}", out.display()))
+    };
+    let made = std::fs::create_dir_all(out.parent().unwrap()).and_then(|_| std::fs::create_dir(&tmp)).with_context(|| format!("making {}", tmp.display()));
+    made?;
+    let r = fill();
+    if r.is_err() {
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+    r
 }
 
 /// The label the nested archive `label` has when no name list knows it.
