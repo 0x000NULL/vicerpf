@@ -326,9 +326,9 @@ and each tab starts from the new paths. On Windows neither the app nor its backe
   colour, range), water (the sea, where the ground is below 0 m; not rivers or canals) and height map, each in 3D
   with Export glTF. `convert` writes collision (.zbn) as glTF, navmeshes (.znv) as glTF and JSON and height maps (.zhdat and the three `*heightmap*.dat`) as PNG.
   The formats are in FORMAT.md, "World data on a tile".
-- **Languages**: the list at the top right: English, and machine-made German, Spanish, French, Japanese, Korean,
-  Polish, Portuguese (Brazil), Russian, Turkish and Chinese (simplified and traditional), each marked
-  "machine-made". The game's data (names, tables, XML) is never translated. A language is a JSON file:
+- **Languages**: the list at the top right: English, Turkish (read and corrected by a Turkish speaker),
+  and machine-made German, Spanish, French, Japanese, Korean, Polish, Portuguese (Brazil), Russian and Chinese
+  (simplified and traditional), each marked "machine-made". The game's data (names, tables, XML) is never translated. A language is a JSON file:
   `{"name": "Deutsch", "machine": true, "texts": {"<English text>": "<translation>"}}`, where `{n}` and the like
   stay as they are. A file in `lang\` in the vicerpf data folder (`%LOCALAPPDATA%\vicerpf\lang\<code>.json`) adds
   a language, or takes the place of a built-in one of the same code, with no rebuild. The built-in files are in
