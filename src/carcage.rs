@@ -7,6 +7,7 @@ use crate::carwheels::Cage;
 use crate::carwrite;
 use crate::model::{self, R};
 use anyhow::{Context, Result};
+use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap};
 
 /// The stream, its bytes a vertex and its DXGI format: four numbers of 16 bits.
@@ -117,13 +118,13 @@ impl Home {
     /// Gives every vertex of the finished files a place in the cells of its own part, or its own bone where the stock part can't
     /// bend or its cells end too far away. What is right already stays as it is.
     pub(crate) fn place(&self, files: &mut [(Vec<u8>, usize)]) -> Result<()> {
-        for (d, virt) in files {
+        let one = |(d, virt): &mut (Vec<u8>, usize)| -> Result<()> {
             let mut new = Vec::new();
             {
                 let r = R { d, virt: *virt };
                 let bones = bones(&r)?;
                 for p in placed(&r)? {
-                    for (v, (&bone, &place)) in p.on.iter().zip(&p.places).enumerate() {
+                    let to = |(v, (&bone, &place)): (usize, (&usize, &[f64; 3]))| -> Result<Option<(usize, [u16; 4])>> {
                         let at = p.at + 8 * v;
                         let was = numbers(&r, at)?;
                         let part = bones.get(bone).and_then(|b| self.parts.get(&b.hash));
@@ -133,17 +134,22 @@ impl Home {
                         };
                         let to = own.unwrap_or_else(|| rigid(bone, place));
                         // one step is what reading the place again can make
-                        if to[0] != was[0] || own.is_some() && to != was || (1..4).any(|k| to[k].abs_diff(was[k]) > 1) {
-                            new.push((at, to));
-                        }
+                        let other = to[0] != was[0] || own.is_some() && to != was || (1..4).any(|k| to[k].abs_diff(was[k]) > 1);
+                        Ok(other.then_some((at, to)))
+                    };
+                    let all: Vec<Result<_>> = p.on.par_iter().zip(&p.places).enumerate().map(to).collect();
+                    for n in all {
+                        new.extend(n?);
                     }
                 }
             }
             for (at, to) in new {
                 d.get_mut(at..at + 8).context("a vertex is past the end of the file")?.copy_from_slice(&to.map(u16::to_le_bytes).concat());
             }
-        }
-        Ok(())
+            Ok(())
+        };
+        // the first one that failed says why, whichever was done first
+        files.par_iter_mut().map(one).collect::<Vec<_>>().into_iter().collect()
     }
 
     /// The numbers of a vertex in the cells of a group, or None when these end more than `most` away.
