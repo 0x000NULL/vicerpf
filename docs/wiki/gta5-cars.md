@@ -182,7 +182,7 @@ When a step stops with `error:`, look for the text here. Your own names are in i
 | `coolcar.yft and ...\coolcar.yft have the same name: move one of them out of the folder` | The mod has the car twice. | Keep one version of the car in `my-car`. |
 | `my-car has 2 cars: name one with --car (coolcar, othercar)` | There is more than one car in the mod. | Add `--car coolcar` to the command, with a name from the list. |
 | `a resource of version 171: vicerpf reads ... not those of GTA V Enhanced or other kinds of file` | The files aren't for GTA V Legacy. The number can be another one. | Get the Legacy version of the mod. |
-| `it is a motorbike and banshee is not: give --to double` | It isn't a car. | Follow [the page for vans and motorbikes](gta5-bikes-vans.md). |
+| `banshee is a car and this is a motorbike: give --to double` | It isn't a car. | Follow [the page for vans and motorbikes](gta5-bikes-vans.md). |
 | `"My Car" can't be a car's name: use 1 to 15 of a-z, 0-9 and _` | The `--name` has a space, a capital or another sign in it, or it's too long. | Pick another `--name`. |
 | `the game has a car named banshee: use another name` | The name is taken. | Pick another `--name`. |
 | `the installed mod mycar already uses the name mycar: use another name, or uninstall that mod first` | You installed this car before. | Uninstall it, or pick another `--name`. |

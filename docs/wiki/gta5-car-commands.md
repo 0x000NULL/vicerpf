@@ -208,13 +208,13 @@ On a motorbike, these are different too:
 | Error | What to do |
 |---|---|
 | `no vehicles.meta in it. If the car is a dlc.rpf, take its files out with OpenIV first and give that folder` | Do that. If the mod has no `vehicles.meta` at all, move the `dlc.rpf` out of the folder. See [a mod that replaces a car](#a-mod-that-replaces-a-car). |
-| `... is no car with four wheels and no motorbike, and only these can be converted yet` | It's a truck with more than two axles, a trailer or a plane. Those don't work yet. Since 0.13.0. |
+| `... is something else than cars and motorbikes, and only these can be converted yet` | It's a truck with more than two axles, a trailer or a plane. Those don't work yet. Since 0.13.0. |
 | `The directory name is invalid. (os error 267)` | You gave a file. Give the folder. |
 | `no coolcar.yft in it, the car's model.` | Copy the `.yft` files to the folder too. |
 | `... have the same name: move one of them out of the folder` | The mod has the car twice. Keep one version in the folder. |
 | `... has 2 cars: name one with --car (coolcar, othercar)` | Add `--car` and a name from the list. |
 | `... have different handling for coolcar: give the folder of one of them` | Give the folder of one version. |
-| `it is a motorbike and banshee is not: give --to double` | Use `--to double`. |
+| `banshee is a car and this is a motorbike: give --to double` | Use `--to double`. |
 | `double is a motorbike and this is a car: give --to a car` | Use `--to banshee`, `feroci` for a car with four doors, or `boxville` for a van. |
 | `only cars (VEHICLE_TYPE_CAR) and motorbikes (VEHICLE_TYPE_BIKE) can be converted yet` | It's a boat, a plane or something else. It can't be converted. |
 | `zion2 can't be the donor of a new car. These can: banshee, feroci and boxville, and double for a motorbike` | Pick one of those. |
@@ -301,8 +301,8 @@ With `--name` the last line is `the files have a new name, so the game needs met
 | `not a .yft of GTA V Legacy (resource version 162)` | Give the car's `.yft`, from the Legacy version of the mod. |
 | `the car has no bone wheel_lf: only cars with four wheels and bikes with two can be fitted` | That is a part, like a bumper, or something without wheels. Give the car's main `.yft`. |
 | `mule can't be the donor. These can: banshee, zion2, feroci, boxville, double` | Pick one of those. |
-| `banshee can't be the donor: it is a car, and this is a bike with two wheels. double can take it` | Use `--donor double`. |
-| `double can't be the donor: it is a bike, and this is not` | Pick a car. |
+| `banshee can't be the donor: it is a car, and this is a motorbike. double can take it` | Use `--donor double`. |
+| `double can't be the donor: it is a motorbike, and this is a car. banshee, feroci and boxville can take it` | Pick a car. |
 | `My-Car can't be the name of a car: use small letters, digits and _` | Pick another `--name`. |
 | `...\banshee_hi.zft is there already: give another folder` | Delete the old files, or give another folder. |
 | `none of its triangles have a paint shader` | The model has no part with GTA V's car paint, so there is no body to convert. |
@@ -618,10 +618,10 @@ With `--body`, `--to` can be other cars too, because you bring your own models. 
 | The donor | Error |
 |---|---|
 | has a folding roof | `zion2 has a folding roof: give --to a car without one` |
-| is a car, and the add-on is a motorbike | `it is a motorbike and banshee is not: give --to double` |
+| is a car, and the add-on is a motorbike | `banshee is a car and this is a motorbike: give --to double` |
 | is a motorbike, and the add-on is a car | `double is a motorbike and this is a car: give --to a car` |
 | is a motorbike other than the double | `a motorbike can't go on ... yet, only on the double: give --to double` |
-| is a boat, a plane or something else | `... is not a car but another kind of vehicle: give --to a car` |
+| is a boat, a plane or something else | `... is another kind of vehicle and this is a car: give --to a car` |
 
 Some stock cars take part of their handling from a parent. `trailersmall` is one. The new car gets its own copy of those values, so you can pick such a donor too.
 

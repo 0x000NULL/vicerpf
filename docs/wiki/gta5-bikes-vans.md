@@ -161,7 +161,7 @@ When a step stops with `error:`, look for the text here. Your own names are in i
 
 | Message | What it means | What to do |
 |---|---|---|
-| `it is a motorbike and boxville is not: give --to double` | You used the van's donor for a bike. | Use `--to double`. |
+| `boxville is a car and this is a motorbike: give --to double` | You used the van's donor for a bike. | Use `--to double`. |
 | `double is a motorbike and this is a car: give --to a car` | You used the bike's donor for a van. | Use `--to boxville`. |
 | `'vicerpf' is not recognized as an internal or external command` | The black window is in the wrong folder. | Do steps 4 and 5 of [Get ready](#get-ready) again. |
 | `my-ride: The system cannot find the file specified. (os error 2)` or `my-ride: The system cannot find the path specified. (os error 3)` | There is no folder with that name next to `vicerpf.exe`. | Check the name and where the folder is. |

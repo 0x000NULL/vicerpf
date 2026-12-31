@@ -1860,9 +1860,12 @@ pub fn check_donor(name: &str) -> Result<()> {
 fn choose(car: &yft::Body, asked: Option<&str>) -> Result<(&'static Donor, String)> {
     let at = places(&car.bones);
     // one that is none of the kinds is still tried on what has as many wheels
-    let kind = kind_of(&at).unwrap_or(if is_bike(&at) { Kind::Bike } else { Kind::Car });
+    let known = kind_of(&at);
+    let kind = known.unwrap_or(if is_bike(&at) { Kind::Bike } else { Kind::Car });
     if let Some(asked) = asked {
         let d = named(asked)?;
+        // what it is can only be said of one that is a kind of its own: a quad is no car
+        ensure!(d.kind == kind || known.is_some(), "{} can't be the donor: it is {}, and this is not one", d.name, d.kind.row().one);
         ensure!(d.kind == kind, "{} can't be the donor: it is {}, and this is {}. {} can take it", d.name, d.kind.row().one, kind.row().one, names(kind));
         return Ok((d, "you asked for it".to_string()));
     }
@@ -2391,6 +2394,11 @@ mod tests {
         assert!(e.contains("banshee can't be the donor: it is a car") && e.ends_with("double can take it"), "{e}");
         let e = format!("{:#}", pick(chassis(1.4, -1.4, 0.8), Some("double")).unwrap_err());
         assert!(e.contains("double can't be the donor: it is a motorbike"), "{e}");
+        // a quad has four wheels and is no car
+        let mut quad = chassis(0.6, -0.6, 0.4);
+        quad.push(bone("handlebars", Some(0), [0.0; 3]));
+        let e = format!("{:#}", pick(quad, Some("double")).unwrap_err());
+        assert!(e.ends_with("double can't be the donor: it is a motorbike, and this is not one"), "{e}");
         // a new car takes no donor with a folding roof
         for name in ["cheetah", "zion2"] {
             let e = format!("{:#}", check_donor(name).unwrap_err());
