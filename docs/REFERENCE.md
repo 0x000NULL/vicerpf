@@ -2084,19 +2084,28 @@ one piece of clothing of a GTA V mod in the place of a stock garment: a top (`jb
   or Lucia (`_fr1_`), and one the players have a kit of. Without `--into` it is `jason`. A file that names
   its ped, like `mp_f_freemode_01^jbib_000_u.ydd`, gets a line when it is for the other body.
 - Everyone who wears that garment gets the new piece, people on the street too. Wear it in the game to see it.
-- The `.ytd` is the one beside the `.ydd` with the first colours of the piece, or the one of `--ytd`. The other colours
+- The picture: a `.ytd` with one texture, from `--ytd` or with the name of the `.ydd`, is used for the whole piece. Else
+  the texture with the number of the `.ydd` goes first (`jbib_005_u.ydd` gets `jbib_diff_005_a_uni`), then the one the
+  model asks for. When only one of another number is there it is used, and the command says so.
+- Without `--ytd` it is the `.ytd` with the first colours of the piece. The other colours
   each need a mod of their own. The `.yft` has the bones of the GTA V ped. It is found when it is beside the `.ydd` with
   the same name, else give it with `--yft`. A `.ydd` with no bones and no `.yft` is refused.
-- All three files of the garment get the new shape, and so do its models with less of it for under other clothes. A
-  garment for tucked in and one for hanging out are two garments, and the other one stays as it was.
+- All three files of the garment get the new shape, and so do all its other models, such as the ones for under a jacket,
+  in trousers or with a holster. The ones with armour over them (`_full_armorws00`) keep the stock shape. Models with an
+  unusual ending are found by the list of names, and the command says when that list misses some.
+- Tucked in or hanging out, hood up or down and zip open or closed are garments of their own, each with its own
+  `_full`. Only the one you name is replaced.
 - The piece has one picture, drawn as it is. The stock garment's colours, prints and bumps are gone from it.
   It goes in as `<garment>_c0_000_ab`, in the place of the garment's own first picture when it has one. Taking the mod
   out puts that back.
 - The kits that name the picture are in up to three files: `character_kits_streamed.zmt`, and Lucia's and Jason's own
   `player_story000_00.zkit` and `player_story000_01.zkit`. Each of them that has the garment gets a patch.
+  The people on the street have a kit file each, and those with the garment get one too. That can be hundreds of files,
+  and the command prints how many.
 - A top, trousers and shoes can go in together, each as a mod folder of its own.
 - The skin the stock garment hides stays hidden. So a piece that covers less than the garment shows a gap: pick a garment
   that covers about as much. An `uppr` has skin of its own, and that comes on top of the skin the ped has.
+  Shorts are the same: the skin of the legs is part of the mod's own picture, so it does not match the skin of the ped.
 - Hair, hats, glasses, masks, bags and other extras are refused, and so is the file of a whole ped without
   `--piece`.
 - `--piece jbib_003_u` takes one piece out of the file of a whole ped, by its name in the file. Without it the message

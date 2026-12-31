@@ -307,8 +307,13 @@ fn rules_of(ymt: Option<(&str, Result<Vec<u8>>)>) -> (HashMap<(usize, usize), Cl
 }
 
 /// The texture of a shader that has its colours.
-fn colours(s: &Shader) -> Option<&str> {
+pub(crate) fn colours(s: &Shader) -> Option<&str> {
     texture_for(s, "DiffuseSampler")
+}
+
+/// The same, to change it.
+pub(crate) fn colours_mut(s: &mut Shader) -> Option<&mut String> {
+    s.textures.iter_mut().rev().find(|t| t.0 == joaat("DiffuseSampler")).map(|t| &mut t.1)
 }
 
 /// The texture of a shader that has its bumps, such as the folds of cloth.
@@ -477,7 +482,7 @@ fn bc2(blocks: &[u8], w: u32, h: u32) -> Result<Image> {
 }
 
 /// What GTA V's name of a ped's texture says: `hand_diff_000_a_lat` is for `hand_000`, and for the skin `lat`.
-fn kind(name: &str) -> Option<(String, String)> {
+pub(crate) fn kind(name: &str) -> Option<(String, String)> {
     let n = name.to_ascii_lowercase();
     let parts: Vec<&str> = n.split('_').collect();
     let [c, "diff", number, letter, skin] = parts[..] else { return None };
@@ -488,7 +493,7 @@ fn kind(name: &str) -> Option<(String, String)> {
 /// last two parts of `hair_diff_000_a_uni`, its letter and who it is for, so a mod may have only `hair_diff_000_a_whi`.
 /// `skin` is that of the ped's head: a texture for another skin, or one that isn't there, gives way to the one for this
 /// skin, if there is one.
-fn texture_like<'a>(names: impl Iterator<Item = &'a str> + Clone, wanted: &str, skin: Option<&str>) -> Option<usize> {
+pub(crate) fn texture_like<'a>(names: impl Iterator<Item = &'a str> + Clone, wanted: &str, skin: Option<&str>) -> Option<usize> {
     let (of, own) = kind(wanted).unzip();
     let first = |skin: Option<&str>| {
         let like = names.clone().enumerate().filter(|(_, n)| kind(n).is_some_and(|k| Some(&k.0) == of.as_ref() && skin.is_none_or(|s| k.1 == s)));
@@ -739,7 +744,7 @@ fn textures(ytd: &[u8]) -> Result<(Vec<texture::Texture>, Vec<(String, String)>)
 }
 
 /// The names of the textures in a `.ytd`, those that can't be read too.
-fn textures_in(ytd: &[u8]) -> Result<Vec<String>> {
+pub(crate) fn textures_in(ytd: &[u8]) -> Result<Vec<String>> {
     let (there, bad) = textures(ytd)?;
     Ok(there.into_iter().map(|t| t.name).chain(bad.into_iter().map(|b| b.0)).collect())
 }

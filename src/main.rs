@@ -306,7 +306,7 @@ enum Gta5Cmd {
         /// The .yft with the bones of the GTA V ped it is for (mp_m_freemode_01.yft), when the .ydd has none
         #[arg(long)]
         yft: Option<PathBuf>,
-        /// The .ytd to use, when it isn't the first one of the piece beside the .ydd
+        /// The .ytd to use, when it isn't one beside the .ydd. With one texture in it, that is the whole picture
         #[arg(long)]
         ytd: Option<PathBuf>,
         /// The piece to take when the .ydd is a whole ped, with its name in the file (jbib_003_u). Without it such a file is
