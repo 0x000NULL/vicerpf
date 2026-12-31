@@ -1850,6 +1850,11 @@ pub fn build_as(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Pat
     build_from(ctx, game, files, out, stored, goes, small, None)
 }
 
+/// Waits for the archive that is on its way to the disk, if one is.
+fn settled(last: &mut Option<std::thread::ScopedJoinHandle<Result<()>>>) -> Result<()> {
+    last.take().map_or(Ok(()), |t| t.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+}
+
 /// `build_as`; `real` is the game folder when `game` stands in for it with nested archives taken out (`loose_from`): the
 /// audio bank table is in the archive around them, so it's read from there.
 #[allow(clippy::too_many_arguments)]
@@ -1860,11 +1865,13 @@ fn build_from(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path,
     print_warnings(&Report { warnings: left, ..Report::default() });
     let mut built: Vec<Built> = Vec::new();
     let mut made: Vec<PathBuf> = Vec::new();
-    let r = (|| -> Result<()> {
+    // what a disk takes to have an archive for good is time the next one is made in: each is read back on its own thread
+    let r = std::thread::scope(|s| -> Result<()> {
         // (`CHANGES` first, so a line that is not there is found before the long part)
         let parts = plan.len();
         let first = plan.remove_entry(CHANGES);
-        for (part, (key, (archive, rel, files))) in first.into_iter().chain(plan).enumerate() {
+        let mut last: Option<std::thread::ScopedJoinHandle<Result<()>>> = None;
+        let mut one = |part: usize, key: String, archive: PathBuf, rel: String, files: Vec<(Vec<String>, PathBuf)>| -> Result<Option<(std::fs::File, PathBuf)>> {
             let dest = out.join(&rel);
             make_folder(&dest, game, &rel, goes, &mut made)?;
             let mut r = Report { stored, folders: folders.clone(), copies: copies.clone(), ..Report::default() };
@@ -1876,7 +1883,7 @@ fn build_from(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path,
             built.push(Built { rel: rel.clone(), tmp: tmp.clone(), dest, files: n, signed: false });
             if is_store(&rel) {
                 store(&archive, &rel, files, Some(&tmp), &mut r)?;
-                continue;
+                return Ok(None);
             }
             let a = Archive::open(&ctx.exe, &archive)?;
             if let Some((real, k)) = real.zip(rel.to_ascii_lowercase().find(".rpf/")) {
@@ -1910,14 +1917,26 @@ fn build_from(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path,
             built.last_mut().unwrap().signed = r.in_place.contains(&a.label) && !r.rebuilt;
             #[cfg(test)]
             tests::archive_written();
-            f.into_inner().map_err(|e| e.into_error())?.to.sync_all()?;
-            // as it is on disk: a map of an earlier file of this path would be read otherwise
-            open_unmapped(ctx, &tmp).context("reading back the archive written")?;
+            Ok(Some((f.into_inner().map_err(|e| e.into_error())?.to, tmp)))
+        };
+        for (part, (key, (archive, rel, files))) in first.into_iter().chain(plan).enumerate() {
+            let new = one(part, key, archive, rel, files);
+            // the one before it is told of first, and at most one is on its way to the disk
+            settled(&mut last)?;
+            if let Some((f, tmp)) = new? {
+                last = Some(s.spawn(move || {
+                    f.sync_all()?;
+                    drop(f);
+                    // as it is on disk: a map of an earlier file of this path would be read otherwise
+                    open_unmapped(ctx, &tmp).context("reading back the archive written").map(drop)
+                }));
+            }
         }
+        settled(&mut last)?;
         // they are put in place by name
         built.sort_by_key(|b| b.rel.to_ascii_lowercase());
         Ok(())
-    })();
+    });
     if let Err(e) = r {
         drop_built(&built);
         for d in made.iter().rev() {
