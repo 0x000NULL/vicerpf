@@ -3831,17 +3831,26 @@ walk's thighs swing in opposite phase; static rotations are the ped's rest pose 
 z, -y, w); 39,413 linear float headers are used to their last bit. Not known: two lists of records each clip has (6 and 47 in the sprint landing) that the tracks
 don't need.
 
-The length of a clip is in these places (checked on 2,880 `.zcd` with 11,496 animations and 22,328 clips, 2026-12-30):
+The length of a clip is in these places. The numbers are from all 62,384 `.zcd` of the game (479,287 clips), counted on 2026-12-31. 52,923 of the
+files are in `anim.rpf`, 9,189 in `story000.rpf`, 170 in `levels.rpf` and 102 in the other `pack` archives.
 
+- There are two kinds of clip object, and the u32 at +0x20 says which: 2 has lists of entries, 1 plays one animation. Only 1,034 clips are of
+  kind 1, all in the 9,461 files outside `anim.rpf`. Kind 1 has at +0x68 a pointer to 16 bytes ahead of its animation, at +0x70 the joaat of the
+  animation's name, f32 start at +0x90, f32 end at +0x94 and the rate at +0x98. All 1,034 play the whole animation at rate 1. The rest is about
+  kind 2.
 - The clip object (the node's pointer at +0x08 of the table at +0x48, whose chains the u32 at +0x50 counts; the next node is at +0x10): f32
   seconds at +0x78, its lists at +0x68 (0x18 bytes each, u16 count at +0x70). A list has its entries at +0x00 (u16 count at
-  +0x08) and the seconds again at +0x10. The two differ only in clips with several lists.
+  +0x08) and that list's seconds at +0x10. In a clip with one list they are the clip's. 23,088 clips have several lists, up to 1,283, none of them in
+  `anim.rpf`. Their seconds add up to the clip's.
 - An entry (0x38 bytes) plays one animation: a pointer to 16 bytes ahead of it at +0x00, the joaat of its name at +0x08,
-  f32 start at +0x28, f32 end at +0x2C, and at +0x30 the rate, (end - start) over the clip's seconds. The pointer would be 0 for an animation in
-  another file. No `.zcd` has that: all 785,174 entries of the 52,923 files have both, checked on 2026-12-31.
-- Most clips play a piece of an animation that other clips play too: 271,511 of the 294,836. In 201,881 of them the parts (the body, the
-  fingers) start at other seconds of their animations, so an animation's own time says nothing about another's. Every start and end is on a frame.
-- An animation's rate is a whole number of frames a second (1, 10, 15, 30, 60, 120). Its frames are the seconds times the rate, rounded up,
+  f32 start at +0x28, f32 end at +0x2C, and at +0x30 the rate, (end - start) over the list's seconds (1 in the 11 entries that don't fit that).
+- The pointer is 0 when the animation is in another file, and only the hash says which one it is. 144,504 of the 1,146,067 entries are like that, in
+  37,047 clips, none of them in `anim.rpf`. `cin@csc_drt_final_int_p3_t04.zcd` in `story000.rpf` has some, and their 45 hashes are all in the
+  `.zad` files beside it (`cin@csc_drt_final_int_p3_t04-5.zad` and so on). So check the pointer before you follow it.
+- Most clips play a piece of an animation, and others play the rest: 399,798 of the 479,287. In `anim.rpf` it's 271,511 of 294,836, and in 202,911 of
+  those 294,836 the parts (the body, the fingers) start at other seconds of their animations. So an animation's own time says nothing about
+  another's. Every start and end is on a frame.
+- An animation's rate is a whole number of frames a second (1, 2, 10, 15, 30, 60, 120). Its frames are the seconds times the rate, rounded up,
   plus one, so a part at 10 frames a second can end up to a frame after the clip. The entry's rate makes up for it: at the clip's end each
   part is at its own end.
 - An entry whose piece, from its start on, ends after the clip also has a map of the time: a pointer at +0x10, u16 count at +0x18 and u16 capacity at +0x1A
@@ -3849,12 +3858,14 @@ The length of a clip is in these places (checked on 2,880 `.zcd` with 11,496 ani
   A point is 16 bytes: f32 clip seconds, f32 mapped seconds, 8 zero bytes. The seconds count from the clip's start, also when the piece starts later in its animation. The three are (0, 0), (T, T / rate) and
   (seconds, seconds), where T is the part's last whole frame inside the clip. So the part plays at its own speed up to T, and only its last
   frame is squeezed in to the clip's end. From 256 seconds on, T / rate can be the clip's very end as an f32, and vicerpf takes the frame before
-  it as T then. Each map is one entry's. The rule for who has one holds for all 785,174 entries, and the three points for the 63,432 maps of each
-  fourth `.zcd`.
+  it as T then. Each map is one entry's. The rule for who has one holds for all entries of `anim.rpf`, and so do the three points of its 257,286 maps.
+- Outside `anim.rpf` 638 maps have more than three points, and 343 of them are in entries whose piece ends with the clip. They hold a frame and then
+  go on at the next one, for example (6.2, 6.2), (6.267, 6.2), (6.333, 6.4), (6.4, 6.4) in `cine@leadin@css_skymr`. That looks like a camera cut,
+  where a pose between the two frames would be wrong. A new length from vicerpf writes the map by the rule above, without such points.
 - The frames a sequence are one less than a multiple of 16. An animation in one sequence has its frames rounded up to that. There are
   (frames - 1) over (frames a sequence) sequences, rounded up.
-- No sequence is over 0x18000 bytes, header and index counted, and one is exactly that. The longest animations have 57 of them.
-- A clip's events and properties (+0x40, +0x48) are placed from 0 to 1, so they go with the length.
+- No sequence is over 0x18000 bytes, header and index counted, and one is exactly that. The longest animations have 70 of them.
+- A clip's events and properties (+0x40, +0x48) are placed from 0 to 1, so they go with the length (checked on 2,880 `.zcd`).
 
 The u16 at +0x14 is 2 in all 9,336 sequences read for it (each 40th `.zad` and `.zcd`), with and without linear float
 channels, so it does not say which of types 9 and 10 a sequence has. No type 9 is in them.

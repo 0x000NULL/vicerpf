@@ -962,7 +962,7 @@ UTF-8. A refusal names the file and says what to give instead.
   end and is as long as it. What a glTF doesn't have, like the ped's own movement and the events, comes from the clip it is a copy of, over the new time.
   Most of the game's clips play only a piece of a long animation. `convert --clip` writes the whole animations of a file, one take for all its clips,
   and the fingers can be at another time than the body there. So cut out the piece you want and let it start at frame 0. If you
-  leave it as long as it was, the new clip plays all of it, and `mod pack` warns you. The file's own clips don't change. One folder can have several new clips, also beside an `<entry>.glb`.
+  leave it as long as it was, the new clip plays all of it. `mod pack` usually warns you then, but not always. The file's own clips don't change. One folder can have several new clips, also beside an `<entry>.glb`.
   When two mods add a clip of the same name to a file, the later one's is used, and a note says so.
   A name has letters, digits, `_`, `@`, `-` and `^`, up to 100 of them, and can't be one the dictionary has. Nothing plays the new
   clip by itself: a script or a mod has to ask for the dictionary and the clip's name, and the note has both. The dictionary is the file's name, but a file that

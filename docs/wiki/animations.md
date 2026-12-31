@@ -43,7 +43,7 @@ From the version after 0.18.0 on, you can add a clip under a new name and leave 
 The new clip plays your animation from the first frame to the last key. The bones, the events and the walking movement come from the clip it is a copy of, spread over your animation's time. To choose that clip yourself, give your animation its name in Blender.
 
 - In a file with more than one clip, the fingers can be at another place in the take than the body. Check the hands in Blender after you cut a piece out.
-- If you leave the whole take in, the new clip plays all of it. `mod pack` warns you then.
+- If you leave the whole take in, the new clip plays all of it. `mod pack` usually warns you then, but not always, so look at the length it prints.
 
 Nothing in the game plays the new clip by itself. A script has to ask for it by its dictionary and its name. The dictionary is the name of the clip's file. Files that start with `mega_` hold several dictionaries, so take the one that `mod pack` prints.
 

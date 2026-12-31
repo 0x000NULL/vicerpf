@@ -896,16 +896,29 @@ pub(crate) mod tests {
         assert!(e.contains("no clip of the file moves a bone"), "{e}");
     }
 
-    /// Lets the clip at `clip` play its animations from and to the seconds of `spans`, in `seconds`.
+    /// Lets the clip at `clip` play its animations from and to the seconds of `spans`, in `seconds`. A piece that ends after the
+    /// clip has a map of the time, as in the game.
     fn plays_from(d: &mut [u8], clip: usize, seconds: f32, spans: &[(f32, f32)]) {
         let w = plays(d, clip).unwrap().unwrap().0;
         for (&(e, _), &(from, to)) in w.entries.iter().zip(spans) {
-            put(d, e + 0x10, &[0; 0xC]);
+            match time_map(to - from, seconds) {
+                Some(points) => {
+                    let map = ptr(d, e + 0x10).unwrap();
+                    put(d, map, &points.map(f32::to_le_bytes).concat());
+                }
+                None => put(d, e + 0x10, &[0; 0xC]),
+            }
             put(d, e + 0x28, &[from, to, (to - from) / seconds].map(f32::to_le_bytes).concat());
         }
         for at in [clip + 0x78, w.list + 0x10] {
             put(d, at, &seconds.to_le_bytes());
         }
+    }
+
+    /// The map of a part at 10 frames a second that lasts `long` in a clip of `seconds`, if it has one.
+    fn time_map(long: f32, seconds: f32) -> Option<[f32; 12]> {
+        let own = (seconds * 10.0 + 1e-3).floor() / 10.0;
+        (long - seconds > 1e-3).then_some([0.0, 0.0, 0.0, 0.0, own, own * seconds / long, 0.0, 0.0, seconds, seconds, 0.0, 0.0])
     }
 
     /// Most clips of the game play a piece of an animation that others play too. The copy of one plays all of the glTF's, from its
@@ -920,6 +933,8 @@ pub(crate) mod tests {
         // the body from its frame 15 to 35, the fingers from their frame 3 to 10: each at a place of its own
         plays_from(&mut d, walk, 2.0 / 3.0, &[(0.5, 7.0 / 6.0), (0.3, 1.0)]);
         sound(&d);
+        let maps = |d: &[u8], c| plays(d, c).unwrap().unwrap().0.entries.iter().map(|&(e, _)| ptr(d, e + 0x10)).collect::<Vec<_>>();
+        assert!(matches!(maps(&d, walk)[..], [None, Some(_)]), "the piece of the fingers has a map, the body's none");
         let mut still = whole[..2].to_vec();
         for a in &mut still {
             let row = a.slots[30.min(a.frames - 1)].clone();
@@ -951,6 +966,15 @@ pub(crate) mod tests {
                 let a = animation(&out, x).unwrap();
                 assert_eq!((f32_at(&out, e + 0x28).unwrap(), f32_at(&out, e + 0x2C).unwrap()), (0.0, a.duration), "from the start to the end");
                 assert!(near(f32_at(&out, e + 0x30).unwrap(), a.duration / seconds) && a.duration > seconds - 1e-3);
+                // nothing of the piece's map is left: there is a new one or none
+                match time_map(a.duration, seconds) {
+                    Some(points) => {
+                        let map = ptr(&out, e + 0x10).unwrap();
+                        assert!(points.iter().enumerate().all(|(i, p)| near(f32_at(&out, map + 4 * i).unwrap(), *p)), "{points:?}");
+                        assert_eq!(out[e + 0x18..e + 0x1C], [3, 0, 3, 0]);
+                    }
+                    None => assert_eq!(out[e + 0x10..e + 0x1C], [0; 12], "a map in a clip of {seconds} seconds"),
+                }
                 a
             }).collect();
             assert_eq!([made[0].frames, made[1].frames], frames);
