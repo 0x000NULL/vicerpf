@@ -1084,7 +1084,7 @@ impl App<'_> {
                     } else {
                         player::ped(self.ctx(), &self.game, id, &crate::psin::Dict(&lookup))?
                     });
-                    // a few megabytes each
+                    // a person is about 90 MB and there are two of them, an animal is 5 MB at most
                     if peds.len() >= 16 {
                         peds.clear();
                     }
