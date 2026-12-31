@@ -1,5 +1,4 @@
-//! Browse: the package as a tree (archives are folders) and the chosen entry, as the old window's left list and
-//! entry view: its details, a preview of its kind (textures, a text table or XML to edit, a model, text, hex),
+//! Browse: the package as a tree (archives are folders) and the chosen entry: its details, a preview of its kind (textures, a text table or XML to edit, a model, text, hex),
 //! the output of a plugin that takes it, the entries that use it, and Extract, Replace… and Export glTF.
 //! Everything but the tree's folders is read on a worker thread, so the window never waits on the backend.
 
@@ -1096,7 +1095,7 @@ fn table_pane(ui: &mut egui::Ui, tb: &mut Table, t: &Texts, acts: &mut Vec<Act>)
             ui.strong(t.t("Label"));
             ui.strong(t.t("Text"));
             ui.end_row();
-            // as the old window: the first 400 that match the filter
+            // the first 400 that match the filter
             for row in tb.rows.iter_mut().filter(|r| f.is_empty() || r.0.to_lowercase().contains(&f) || r.1.to_lowercase().contains(&f)).take(400) {
                 let name = ui.monospace(&row.0);
                 let mut edit = egui::TextEdit::singleline(&mut row.1).desired_width(640.0);

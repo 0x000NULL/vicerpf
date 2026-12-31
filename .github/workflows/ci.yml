@@ -23,10 +23,6 @@ jobs:
           python-version: '3.12'
       - run: python tools/doccheck.py selftest
       - run: python tools/doccheck.py --need-exe
-      # the script of the window's page: an error in it stops the whole window, and no cargo test runs it
-      - shell: bash
-        run: node -e 'new (require("vm").Script)(require("fs").readFileSync("src/gui.html","utf8").match(/<script>([^]*?)<\/script>/)[1])'
-      - run: node tools/view_test.mjs
       - run: python tools/wiki.py selftest
       - run: python tools/wiki.py check --exe target/release/vicerpf
 

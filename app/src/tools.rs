@@ -1,5 +1,5 @@
 //! Search and Tools: finding entries by name or by the text inside them, and the background jobs (name list,
-//! indexes, verify, compare with another build) with their logs. As the old window's search box and Tools menu
+//! indexes, verify, compare with another build) with their logs
 //! (/api/find, /api/search, /api/job, /api/jobs, /api/job-log, /api/job-stop).
 
 use crate::backend::{enc, Api, Backend};

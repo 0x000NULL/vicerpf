@@ -42,8 +42,7 @@ already runs in your launcher. That's VIctory, larp, darner or VODKA.
    [releases](https://github.com/0x000NULL/vicerpf/releases). Right-click it, click Extract All. Open the
    folder you get, and the one inside it.
 2. Close the game. Double-click `vicerpf.exe`. When it asks, pick the game folder. That's the one with
-   `game_scarlett_master.exe` in it. vicerpf's own window opens. The first time, it also makes a list of file names, which
-   took about 5 minutes on a fast PC. You don't have to wait for it. Just leave the window open.
+   `game_scarlett_master.exe` in it. vicerpf's own window opens. You don't need the list of file names that it offers to make.
 3. Click Changes. When it asks "Which launcher do you play with?", click yours. For VODKA it asks for the folder with
    `vodka.exe` in it.
 4. If it warns that the mod loader is missing, click "Download the mod loader". The game needs it to open mods.
@@ -117,10 +116,10 @@ larp and their forks.
 1. Download `vicerpf-v<version>-windows-x64.zip` from the
    [releases](https://github.com/0x000NULL/vicerpf/releases) and unpack it anywhere.
 2. Double-click `vicerpf.exe`. When it asks, pick the game folder. That's the one with `game_scarlett_master.exe` in
-   it. It remembers it. The first start also builds the name list behind the window, so entries show by name. That only
-   happens once, and it took about 5 minutes on a fast PC. Until the first names are in, entries show as codes. A line at
-   the top says when, and **Show them** puts the names in. The steps below don't have to wait for it, except the search in
-   step 4.
+   it. It remembers it. Then click **Build it and add ViceViewerVI's list** at the top, so entries show by name. That's a
+   download from GitHub. You only do it once, and it took about 5 minutes on a fast PC. Until the first names are in, entries
+   show as codes. The line at the top says when, and **Show them** puts the names in. The steps below don't have to wait
+   for it, except the search in step 4.
 3. In the window, click Changes and pick the launcher you play with: VIctory, larp, darner or VODKA. For VODKA it asks for
    the folder with `vodka.exe` in it. It remembers your pick. If it then warns that the mod loader is missing, click "Download the mod loader". It downloads the loader and checks it.
    Without `vicerpf_mods.dll` in the mods folder, the game doesn't use your mods.

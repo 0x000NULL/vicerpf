@@ -1,12 +1,11 @@
-//! `vicerpf gui`: a desktop browser for the package, made of a page (gui.html) and a JSON API served
-//! on 127.0.0.1, shown in a native window (the system WebView, through wry) on Windows and macOS and
-//! in the web browser elsewhere.
+//! `vicerpf gui --serve`: the JSON API behind the window, served on 127.0.0.1. The window is the native app (app/), which starts this
+//! program itself (appwindow.rs starts the app).
 //!
 //! Browse archives (nested ones as folders) and the texture stores beside them (`data/ttdb/**/*.ttpf`,
 //! shown as their textures), search names or (with the full-text index) the text inside entries,
-//! preview (text, hex, text tables, PSIN, PSO and RBF0 data as XML, textures, audio, models in a WebGL
-//! view), edit (text tables, the XML of PSIN, PSO and RBF0 data), extract (buttons, drag an entry out of
-//! the window, a model as glTF), replace (drop a file on an entry, a texture or a sound: the converted
+//! preview (text, hex, text tables, PSIN, PSO and RBF0 data as XML, textures, audio, models as
+//! glTF), edit (text tables, the XML of PSIN, PSO and RBF0 data), extract (a model as glTF too),
+//! replace (drop a file on an entry, a texture or a sound: the converted
 //! forms of `mod pack`), build the changes into a mod installed for the mod loader (`mods.rs`), order,
 //! check, redeploy and keep a mod live, and run the long commands (verify, diff, the name list and the
 //! indexes) as jobs: this program again, with arguments the server makes (`job_args`). Without a whole name list the window
@@ -24,16 +23,16 @@
 //! 409 with {error, want, have} for a mod of another game version, which force=1 installs), /api/uninstall?name=, /api/order?name=&to=,
 //! (&closed=1 with install and uninstall from the Player page, and with every change of the mods from the native app but Live: refused
 //! while a game is open),
-//! /api/switch (the Player page: turns one mod of its list on or off), /api/page (keeps which page the window was on),
+//! /api/switch (the Player page: turns one mod of its list on or off),
 //! /api/names (GET: how far the name list is; POST /api/names/show: use the one on the disk now),
-//! /api/job?kind=[&other=], /api/job-stop?id=, /api/launcher?id=[&folder=][&ask=1][&usual=1] (the folder of VODKA or darner: this one, or asked for; or darner's usual one again).
+//! /api/job?kind=[&other=], /api/job-stop?id=, /api/launcher?id=[&folder=][&usual=1] (the folder of VODKA or darner; or darner's usual one again).
 //! A mod made for GTA V (gta5add.rs): POST /api/gta5/new, /api/gta5/file?set=&path= (body: a dropped file), /api/gta5/find?set=,
 //! /api/gta5/add?set=[&replace=1] (body: what to add, as JSON), /api/gta5/cancel?set=, /api/gta5/undo?set=; GET /api/gta5/state?set=.
 //! What changes the mods folder (/api/loader, build, install, uninstall, switch, order, gta5/add, the jobs redeploy and live) takes &root=, the
-//! mods folder the page showed, and is refused when the launcher was changed since (`App::same_mods_root`).
+//! mods folder the window showed, and is refused when the launcher was changed since (`App::same_mods_root`).
 //!
-//! Only this page may call the API: the page is served with a token made at start, every /api/ request carries it
-//! (`&t=`), the Host must be this server's own address and an Origin its own page. All of that is checked, and the
+//! Only the program that started this one may call the API: a token made at start is printed for it, every request carries it
+//! (`&t=`), the Host must be this server's own address, and a web page (a request with an Origin) is refused. All of that is checked, and the
 //! length a route takes is capped, before a body is read. A body is held in memory, but a mod's file (it can be many GB) is written
 //! to a temporary file as it arrives.
 
@@ -55,8 +54,6 @@ use std::time::{Duration, Instant};
 #[path = "gta5add.rs"]
 mod gta5add;
 pub(crate) use gta5add::{convert, Convert};
-
-const PAGE: &str = include_str!("gui.html");
 
 /// The tree's archive number of a texture store; its entry number is its place in `App::stores`.
 const STORE: usize = usize::MAX;
@@ -80,17 +77,15 @@ struct App<'a> {
     /// the executable and the name list this window was started with: its jobs get the same
     exe: PathBuf,
     names: Option<PathBuf>,
-    /// the commands run for the page (`job_args`), in the order they were started
+    /// the commands run for the window (`job_args`), in the order they were started
     jobs: Arc<Mutex<Vec<Arc<Job>>>>,
     tree: Tree,
     /// staged changes, laid out as a mod folder
     work: PathBuf,
     launcher: std::sync::RwLock<Launcher>,
-    /// A person is asked, so nothing goes into a mods folder before a launcher is picked (`--serve` keeps VIctory's, as its program
-    /// may have nothing to ask with, unless `--ask-launcher` says it does).
+    /// A person is asked, so nothing goes into a mods folder before a launcher is picked (`--ask-launcher`). Without it VIctory's is
+    /// taken, as the program that started this one may have nothing to ask with.
     asks: bool,
-    /// This process may open the system's folder dialog for VODKA's folder. Not with `--ask-launcher`: that program asks.
-    vodka_dialog: bool,
     dict: HashMap<u32, String>,
     /// what was shown since the window opened. Nothing in it is dropped: a request may still read it
     fresh: OnceLock<Box<Fresh>>,
@@ -101,10 +96,9 @@ struct App<'a> {
     store: Mutex<Option<(usize, Arc<ttpf::Store>)>>,
     /// every texture hash of the stores, with its store: read by the first search for one
     hashes: OnceLock<Vec<(u64, usize)>>,
-    /// the port served on, the token of this run, and the page with the token in it
+    /// the port served on, and the token of this run
     port: u16,
     token: String,
-    page: String,
     /// held while the installed mods change: two deploys at once would rebuild the same archives, and the window does not end during one
     install: Arc<Mutex<()>>,
     /// the mods folders `put_right` looked at, each with what it had to say. Said until the next change of the mods, which looks again
@@ -119,7 +113,7 @@ struct App<'a> {
     closing: Arc<AtomicBool>,
     /// songs by the snake_case forms of their titles, from credits.tsv in the data folder (`credits`)
     credits: HashMap<String, String>,
-    /// the mod made for GTA V that the page shows
+    /// the mod made for GTA V that the window shows
     gta5: gta5add::Sets,
     /// the peds clips were shown on
     peds: Mutex<HashMap<Ped, Arc<Vec<u8>>>>,
@@ -565,7 +559,7 @@ impl App<'_> {
             let header: String = vicerpf_core::write::loose_header(&rsc).iter().map(|b| format!("{b:02x}")).collect();
             v["resource"] = json!({ "virtual": w0 & 0x7FFF_FFF0, "physical": w1 & 0xFFFF_FFF0, "words": [w0, w1], "header": header });
         }
-        // a plugin that takes the entry: the page offers its output as a preview of its own (/api/plugin)
+        // a plugin that takes the entry: the window offers its output as a preview of its own (/api/plugin)
         if let Some(pl) = self.plugin(p, &d) {
             v["plugin"] = json!({ "name": pl.name(), "ext": pl.ext() });
         }
@@ -838,7 +832,7 @@ impl App<'_> {
     fn not_mixed(&self, p: &str, as_: &str) -> Result<()> {
         let (a, _) = self.file(p)?;
         // a build puts an edit into the whole file, so an edit made before it would undo it. An XML or a sound made now goes into
-        // that file, but the page's text edits hold every label of the game's table. The files for parts of an entry are in a
+        // that file, but the window's text edits hold every label of the game's table. The files for parts of an entry are in a
         // folder of its name, where the whole file goes
         if as_.is_empty() {
             let edited = [".xml", ".json", ".wav", ".opus", "/"].iter().map(|x| self.is_staged(p, x)).collect::<Result<Vec<_>>>()?;
@@ -926,7 +920,7 @@ impl App<'_> {
         let name = mods::init(&self.work, name, version.trim(), author.trim(), description.trim(), &build)?;
         // a failed install leaves the mods folder as it was (an earlier mod of that name stays): nothing to undo
         let done = mods::install(self.ctx(), &self.game, &root, &self.work, false)?;
-        // the page shows these as warnings: nobody reads the console of a window they double-clicked. Building their own mod
+        // the window shows these as warnings: nobody sees what this program prints. Building their own mod
         // again replaces it every time, so that is not one
         let notes: Vec<&String> = done.notes.iter().filter(|n| !done.same_author || Some(*n) != done.replaced.as_ref()).collect();
         Ok(json!({ "installed": name, "mods": crate::shown(&root), "warning": mods::loader_missing(&root), "old": old_loader(&root), "notes": notes, "leftovers": mods::leftover_paths(&root)? }))
@@ -1254,7 +1248,7 @@ impl App<'_> {
     }
 
     /// Starts a job of `kind` (`job_args`); `other` is the folder of the build to compare with, for diff; `shown` the
-    /// mods folder the page showed, for the two that change it.
+    /// mods folder the window showed, for the two that change it.
     fn start_job(&self, kind: &str, other: Option<&str>, shown: Option<&str>) -> Result<Value> {
         let other = match (kind, other) {
             ("diff", Some(o)) if !o.is_empty() => Some(PathBuf::from(o)),
@@ -1308,7 +1302,7 @@ impl App<'_> {
         self.launcher.read().unwrap_or_else(|e| e.into_inner()).root.clone().unwrap_or_else(|| self.work.join("no-launcher"))
     }
 
-    /// The mods folder, if it is still the one the page showed (`shown`, the request's `root`); refused when the launcher
+    /// The mods folder, if it is still the one the window showed (`shown`, the request's `root`); refused when the launcher
     /// was changed since, in another tab or while this waited. Call it with `install` or `jobs` held, and use the folder it
     /// gives. Only `--serve` without `--ask-launcher` may send none: its program shows no launcher.
     fn same_mods_root(&self, shown: Option<&str>) -> Result<PathBuf> {
@@ -1317,7 +1311,7 @@ impl App<'_> {
         Ok(now)
     }
 
-    /// Refuse to put anything into a mods folder nobody picked. The page asks first, so this is for a page that did not.
+    /// Refuse to put anything into a mods folder nobody picked. The app asks first, so this is for a program that did not.
     fn launcher_known(&self) -> Result<()> {
         let l = self.launcher.read().unwrap_or_else(|e| e.into_inner());
         ensure!(l.chosen() || (!self.asks && l.root.is_some()), Refused(NO_LAUNCHER.into()));
@@ -1329,9 +1323,9 @@ impl App<'_> {
         self.launcher.read().unwrap_or_else(|e| e.into_inner()).json(&|k| std::env::var_os(k))
     }
 
-    /// Pick the launcher. VODKA has no fixed place: its folder is `folder`, else the one known (not with `ask`), else asked for.
-    /// darner has one, so the folder beside it is only taken with `folder` or `ask`, and kept until `usual`.
-    fn set_launcher(&self, id: &str, folder: Option<&str>, ask: bool, usual: bool) -> Result<Value> {
+    /// Pick the launcher. VODKA has no fixed place: its folder is `folder`, else the one known.
+    /// darner has one, so the folder beside it is only taken with `folder`, and kept until `usual`.
+    fn set_launcher(&self, id: &str, folder: Option<&str>, usual: bool) -> Result<Value> {
         let refuse = |e: anyhow::Error| anyhow::Error::new(Refused(format!("{e:#}")));
         let env = |k: &str| std::env::var_os(k);
         let layer = mods::Layer::from_id(id).ok_or_else(|| Refused(format!("{id:?}: no such launcher (victory, larp, darner or vodka)")))?;
@@ -1348,15 +1342,7 @@ impl App<'_> {
             // LARP_MODS_DIR names VODKA's folder to VODKA too, so there is nothing to ask
             _ if now.fixed || usual || exe.is_empty() || (layer == mods::Layer::Vodka && mods::layer_root(layer, env).is_ok()) => None,
             Some(f) => Some(PathBuf::from(f)),
-            None if !ask && now.root_of(layer, &env).is_ok() => None,
-            None if !self.vodka_dialog => bail!(give()),
-            #[cfg(windows)]
-            None => match crate::browse_folder(&format!("vicerpf: choose the folder {} is in (the one with {exe})", layer.name())) {
-                Ok(Some(p)) => Some(p),
-                Ok(None) => return Ok(json!({ "cancelled": true })),
-                Err(e) => bail!(Refused(e.to_string())),
-            },
-            #[cfg(not(windows))]
+            None if now.root_of(layer, &env).is_ok() => None,
             None => bail!(give()),
         };
         let beside = beside.map(|v| crate::launcher::mods_beside(layer, &v)).transpose().map_err(refuse)?;
@@ -1405,7 +1391,7 @@ impl App<'_> {
         self.mods_after(notes)
     }
 
-    /// Why the loader is missing (or null), what to say when it is too old, whether the page may offer to copy it from beside the program, and the mods folder.
+    /// Why the loader is missing (or null), what to say when it is too old, whether the window may offer to copy it from beside the program, and the mods folder.
     fn loader(&self) -> Value {
         let root = self.mods_root();
         json!({ "warning": mods::loader_missing(&root), "old": old_loader(&root), "beside": mods::loader_beside().is_some(), "root": crate::shown(&root) })
@@ -1438,15 +1424,10 @@ impl App<'_> {
     fn route(&self, method: &str, target: &str, body: &[u8]) -> Result<Reply> {
         let q = query(target);
         let p = q.get("p").map(String::as_str).unwrap_or("/");
-        // the mods folder the page showed
+        // the mods folder the window showed
         let root = q.get("root").map(String::as_str);
         let i = || q.get("i").and_then(|i| i.parse().ok()).context("i: a number");
         match (method, target.split('?').next().unwrap_or("")) {
-            ("GET", "/") => Ok(Reply { status: "200 OK", kind: "text/html; charset=utf-8", body: self.page.replace("__PAGE__", self.launcher.read().unwrap_or_else(|e| e.into_inner()).page()).into_bytes(), name: None }),
-            ("POST", "/api/page") => {
-                self.launcher.read().unwrap_or_else(|e| e.into_inner()).keep_page(p)?;
-                ok_json(json!(p))
-            }
             ("GET", "/api/ls") => ok_json(self.ls(p)?),
             ("GET", "/api/clips") => ok_json(self.clips()),
             ("GET", "/api/find") => ok_json(self.find(q.get("q").map(String::as_str).unwrap_or(""))),
@@ -1476,7 +1457,7 @@ impl App<'_> {
             ("GET", "/api/loader") => ok_json(self.loader()),
             ("GET", "/api/mods") => ok_json(self.mods()?),
             ("GET", "/api/launcher") => ok_json(self.launcher()),
-            ("POST", "/api/launcher") => ok_json(self.set_launcher(q.get("id").map(String::as_str).unwrap_or(""), q.get("folder").map(String::as_str), q.contains_key("ask"), q.contains_key("usual"))?),
+            ("POST", "/api/launcher") => ok_json(self.set_launcher(q.get("id").map(String::as_str).unwrap_or(""), q.get("folder").map(String::as_str), q.contains_key("usual"))?),
             ("POST", "/api/loader") => ok_json(self.put_loader(root, body, mods::fetch_loader)?),
             ("GET", "/api/refs") => {
                 // entries that mention this one (refs index; empty when there is none)
@@ -1515,7 +1496,7 @@ impl App<'_> {
                 ok_json(self.start_job(q.get("kind").map(String::as_str).unwrap_or(""), q.get("other").map(String::as_str), root)?)
             }
             ("GET", "/api/jobs") => ok_json(self.jobs()),
-            // the world map's index (vicerpf map build), as it is: the page reads it
+            // the world map's index (vicerpf map build), as it is: the window reads it
             ("GET", "/api/map") => match crate::map::index_path().filter(|p| p.is_file()) {
                 Some(p) => Ok(Reply { status: "200 OK", kind: "application/octet-stream", body: std::fs::read(p)?, name: None }),
                 None => bail!("no map index yet: build it here, or with vicerpf map build <game>"),
@@ -1555,7 +1536,7 @@ impl App<'_> {
                     break;
                 }
                 ensure!(headers.len() < 100, "too many headers");
-                // a header sent twice is not one any browser sends: the pair fails every check that compares it (Host, Origin)
+                // a header sent twice is not one any program sends: the pair fails every check that compares it (Host)
                 if let Some((k, v)) = h.split_once(':') {
                     headers.entry(k.trim().to_ascii_lowercase()).and_modify(|e: &mut String| e.push_str(", again")).or_insert_with(|| v.trim().to_string());
                 }
@@ -1613,7 +1594,7 @@ impl Drop for Gone {
 }
 
 /// Writes the next `len` bytes of `r` to the file `to`. A disk that does not take them fails it only once all of them are read:
-/// the page gets the reason instead of a connection that closed on it.
+/// the window gets the reason instead of a connection that closed on it.
 fn spool(r: &mut impl Read, len: u64, to: Result<PathBuf>) -> Result<PathBuf> {
     let mut out = to.and_then(|to| Ok((std::fs::File::create(&to).with_context(|| format!("writing {}", to.display()))?, to)));
     let (mut buf, mut left) = (vec![0u8; 1 << 20], len);
@@ -1642,7 +1623,7 @@ fn receive(r: &mut impl Read, len: u64, name: &str, dir: std::io::Result<vicerpf
     Ok((gone, spool(r, len, zip)?))
 }
 
-/// The reply for a zip that was not installed: 409 with both versions for a mod of another game version, which the page asks
+/// The reply for a zip that was not installed: 409 with both versions for a mod of another game version, which the window asks
 /// about, else 400 with the reason.
 fn not_installed(e: &anyhow::Error) -> Reply {
     let Some(w) = e.downcast_ref::<mods::WrongBuild>() else {
@@ -1759,7 +1740,7 @@ fn job_head(kind: &str, exe: &Path, names: Option<&Path>) -> Vec<OsString> {
 }
 
 /// The arguments of a job of `kind` for the game `game`, the window's staged changes `work` and mods folder
-/// `mods`; `other` is the other build's game folder, for diff. Nothing the page sent but the kind (and that
+/// `mods`; `other` is the other build's game folder, for diff. Nothing the window sent but the kind (and that
 /// folder, checked as a game folder) goes into them.
 fn job_args(kind: &str, game: &Path, work: &Path, mods: &Path, other: Option<&Path>) -> Result<Vec<OsString>> {
     let (g, w, m) = (game.as_os_str().to_owned(), work.as_os_str().to_owned(), mods.as_os_str().to_owned());
@@ -1784,7 +1765,7 @@ fn job_args(kind: &str, game: &Path, work: &Path, mods: &Path, other: Option<&Pa
     })
 }
 
-/// A command run for the page: this program again (`job_args`), its output kept line by line.
+/// A command run for the window: this program again (`job_args`), its output kept line by line.
 struct Job {
     id: usize,
     kind: String,
@@ -1905,18 +1886,17 @@ fn status_of(e: &anyhow::Error) -> &'static str {
     if e.is::<Refused>() { "400 Bad Request" } else { "500 Internal Server Error" }
 }
 
-/// The status and reason of a request that is not taken, judged by its head alone: only this page may call. The Host must be
-/// this server's own address (a page that made its own name point here is refused: DNS rebinding), an Origin its own page, and
-/// every /api/ request must carry the token the page was served with.
+/// The status and reason of a request that is not taken, judged by its head alone. The Host must be this server's own
+/// address (a web page that made its own name point here is refused: DNS rebinding). An Origin is a web page, and none may call. Every
+/// request must carry the token that was printed at the start.
 fn refusal(target: &str, h: &HashMap<String, String>, port: u16, token: &str) -> Option<(&'static str, &'static str)> {
-    let own = |v: &str, scheme: &str| ["127.0.0.1", "localhost"].iter().any(|n| v.eq_ignore_ascii_case(&format!("{scheme}{n}:{port}")));
-    if !h.get("host").is_some_and(|v| own(v, "")) {
+    if !h.get("host").is_some_and(|v| ["127.0.0.1", "localhost"].iter().any(|n| v.eq_ignore_ascii_case(&format!("{n}:{port}")))) {
         return Some(("403 Forbidden", "wrong host"));
     }
-    if h.get("origin").is_some_and(|o| !own(o, "http://")) {
+    if h.contains_key("origin") {
         return Some(("403 Forbidden", "forbidden"));
     }
-    if target.starts_with("/api/") && query(target).get("t").map(String::as_str) != Some(token) {
+    if query(target).get("t").map(String::as_str) != Some(token) {
         return Some(("403 Forbidden", "no token"));
     }
     None
@@ -1934,7 +1914,7 @@ fn body_cap(method: &str, target: &str) -> usize {
     }
 }
 
-/// `rel` (a name a page or an agent gave, `/` or `\` between its parts) below the folder `base`, which is made if it is not
+/// `rel` (a name the window or an agent gave, `/` or `\` between its parts) below the folder `base`, which is made if it is not
 /// there: a relative path of plain parts (no root, drive, stream `:`, `.`, `..` or empty part), not out of `base` through a link.
 pub(crate) fn under(base: &Path, rel: &str) -> Result<PathBuf> {
     ensure!(!rel.is_empty() && rel.split(['/', '\\']).all(|c| !matches!(c, "" | "." | "..") && !c.contains(':') && !aliased(c)), "{rel:?}: only a relative path of plain names is taken (no root, drive, :, . or .., no trailing dot or space, no device name)");
@@ -1975,33 +1955,21 @@ fn converted_form(as_: &str, body: &[u8], entry_is_image: impl FnOnce() -> Resul
 #[cfg(test)]
 const GIVE_VODKA: &str = "give the folder VODKA is in (the one with vodka.exe)";
 
-/// How the page is shown.
-#[derive(Clone, Copy, PartialEq)]
-pub enum Open {
-    Window,
-    Browser,
-    /// Only served. `until_stdin_closes`: the program that started this one closes its standard input to end it.
-    /// `asks`: that program asks the person which launcher they play with.
-    No { until_stdin_closes: bool, asks: bool },
-}
-
 /// How long a server that is to end waits for a change of the mods. Then it stops the command that makes it.
 const SERVER_WAITS: Duration = Duration::from_secs(15 * 60);
 
-/// `first`: started by a double click, so a name list that is not there, or lacks the downloaded part, is made at once.
+/// Serves the API until this program is stopped, or with `ends` until the program that started it closes its standard input.
+/// `asks`: that program asks the person which launcher they play with.
 #[allow(clippy::too_many_arguments)]
-pub fn run(ctx: &Ctx, game: &Path, exe: &Path, names: Option<PathBuf>, first: bool, work: Option<PathBuf>, mods_root: Option<PathBuf>, open: Open) -> Result<()> {
+pub fn run(ctx: &Ctx, game: &Path, exe: &Path, names: Option<PathBuf>, work: Option<PathBuf>, mods_root: Option<PathBuf>, ends: bool, asks: bool) -> Result<()> {
     let saved = Names::default_path().map(|p| p.with_file_name("gui-launcher.txt"));
     let launcher = Launcher::open(mods_root, mods::layer(), saved, &|k| std::env::var_os(k))?;
-    let serves = matches!(open, Open::No { .. });
-    let asks = !matches!(open, Open::No { asks: false, .. });
     if !asks && launcher.root.is_none() {
-        // served for a program that does not ask, and no launcher's folder to name: said at start, as before there was a pick
+        // the program does not ask, and no launcher's folder to name: said at start, as before there was a pick
         mods::default_root()?;
     }
     // not looked at without the flag: a program may start the server with its input closed
     let changes: Arc<OnceLock<Changes>> = Default::default();
-    let ends = matches!(open, Open::No { until_stdin_closes: true, .. });
     if ends {
         let (input, changes) = (to_null(0)?, changes.clone());
         std::thread::spawn(move || {
@@ -2030,43 +1998,25 @@ pub fn run(ctx: &Ctx, game: &Path, exe: &Path, names: Option<PathBuf>, first: bo
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let port = listener.local_addr()?.port();
     let token = new_token();
-    let page = PAGE.replace("__TOKEN__", &token);
-    let app = App { ctx, game: game.to_path_buf(), exe: exe.to_path_buf(), names, jobs: Default::default(), tree, work, launcher: std::sync::RwLock::new(launcher), asks, vodka_dialog: !serves || !asks, dict, cache: Mutex::new(Vec::new()), stores, store: Mutex::new(None), hashes: OnceLock::new(), port, token, page, install: Default::default(), righted: Default::default(), showing: Default::default(), fresh: OnceLock::new(), staging: Default::default(), adding: Default::default(), closing: Default::default(), credits: credits(), gta5: Default::default(), peds: Default::default(), skeletons: Default::default() };
+    let app = App { ctx, game: game.to_path_buf(), exe: exe.to_path_buf(), names, jobs: Default::default(), tree, work, launcher: std::sync::RwLock::new(launcher), asks, dict, cache: Mutex::new(Vec::new()), stores, store: Mutex::new(None), hashes: OnceLock::new(), port, token, install: Default::default(), righted: Default::default(), showing: Default::default(), fresh: OnceLock::new(), staging: Default::default(), adding: Default::default(), closing: Default::default(), credits: credits(), gta5: Default::default(), peds: Default::default(), skeletons: Default::default() };
     let _ = changes.set(app.changes());
-    if first && (app.ctx.names.len() == 0 || app.list_path().is_some_and(|p| p.is_file() && Names::part(&p).is_some())) {
-        // the window works without it, and says why there are no names
-        if let Err(e) = app.start_job("names-build-quick", None, None) {
-            eprintln!("warning: the name list was not started ({e:#})");
-        }
+    // the native app reads both: where to call, and the token its calls carry
+    println!("vicerpf gui at http://127.0.0.1:{port}/ (staged changes in {})", app.work.display());
+    println!("token {}", app.token);
+    println!("Ctrl+C stops");
+    if ends {
+        // the program that read this may be gone before a change is through, and a print that fails would stop the change. Done
+        // before the first request is answered
+        std::io::stdout().flush()?;
+        std::mem::forget((to_null(1)?, to_null(2)?));
     }
-    let url = format!("http://127.0.0.1:{port}/");
-    println!("vicerpf gui at {url} (staged changes in {})", app.work.display());
-    if serves {
-        // for a program that runs this as its backend (the native app): the token its calls carry
-        println!("token {}", app.token);
-        println!("Ctrl+C stops");
-        if ends {
-            // the program that read this may be gone before a change is through, and a print that fails would stop the change. Done
-            // before the first request is answered
-            std::io::stdout().flush()?;
-            std::mem::forget((to_null(1)?, to_null(2)?));
-        }
-    }
-    std::thread::scope(|scope| -> Result<()> {
+    std::thread::scope(|scope| {
         let app = &app;
-        scope.spawn(move || {
-            for s in listener.incoming().flatten() {
-                scope.spawn(move || app.handle(s));
-            }
-        });
-        match open {
-            Open::Window => window(&url, app.changes()),
-            Open::Browser => open_browser(&url),
-            Open::No { .. } => loop {
-                std::thread::park();
-            },
+        for s in listener.incoming().flatten() {
+            scope.spawn(move || app.handle(s));
         }
-    })
+    });
+    Ok(())
 }
 
 /// Renames `part` over `to`. Windows does not rename over a read-only file, so `to` loses that mark first, and gets it back when it
@@ -2148,18 +2098,6 @@ fn when_closed(mut input: impl Read, changes: &OnceLock<Changes>, limit: Duratio
     end();
 }
 
-/// The window and taskbar icon, assets/icon-256.png (assets/src/icon.py makes it), as RGBA.
-#[cfg(any(windows, target_os = "macos"))]
-fn window_icon() -> Option<tao::window::Icon> {
-    let mut d = png::Decoder::new(std::io::Cursor::new(&include_bytes!("../assets/icon-256.png")[..]));
-    d.set_transformations(png::Transformations::normalize_to_color8() | png::Transformations::ALPHA);
-    let mut r = d.read_info().ok()?;
-    let mut buf = vec![0; r.output_buffer_size()?];
-    let info = r.next_frame(&mut buf).ok()?;
-    buf.truncate(info.buffer_size());
-    tao::window::Icon::from_rgba(buf, info.width, info.height).ok()
-}
-
 /// What tells whether the installed mods are being changed, and keeps a new change from starting (`App`).
 #[derive(Clone, Default)]
 struct Changes {
@@ -2218,7 +2156,7 @@ fn finish<'a>(c: &'a Changes, give_up: &dyn Fn() -> bool) -> (Option<std::sync::
     }
 }
 
-/// Removes what process `pid` left in the temporary folder `dir`: the zips the page sent, their unpacked copies and the window's
+/// Removes what process `pid` left in the temporary folder `dir`: the zips the window sent, their unpacked copies and the window's
 /// other files. The folders of another vicerpf that runs stay.
 fn remove_own_temp(dir: &Path, pid: u32) {
     let own = |name: &str| {
@@ -2236,136 +2174,6 @@ fn remove_own_temp(dir: &Path, pid: u32) {
         }
         // an upload that is still arriving, or a virus scanner, has a file open
         std::thread::sleep(std::time::Duration::from_millis(300));
-    }
-}
-
-/// The clicks on the window's X. The first one closes it when the change to the mods is through. That may hang, so one that comes
-/// `limit` or more after it closes the window anyway.
-#[cfg(any(windows, target_os = "macos", test))]
-struct Closing {
-    first: Option<Instant>,
-    limit: Duration,
-    told: bool,
-}
-
-#[cfg(any(windows, target_os = "macos", test))]
-#[derive(Debug, PartialEq)]
-enum Click {
-    Finish,
-    Wait,
-    Stop,
-}
-
-#[cfg(any(windows, target_os = "macos", test))]
-impl Closing {
-    fn click(&mut self, now: Instant) -> Click {
-        match self.first {
-            None => {
-                self.first = Some(now);
-                Click::Finish
-            }
-            Some(t) if now.duration_since(t) >= self.limit => Click::Stop,
-            Some(_) => Click::Wait,
-        }
-    }
-
-    /// When the title is to say that another click stops the change: none before the first click, and once it says so.
-    fn tells_at(&self) -> Option<Instant> {
-        self.first.filter(|_| !self.told).map(|t| t + self.limit)
-    }
-
-    /// Whether the title is to say it now. True once.
-    fn tells(&mut self, now: Instant) -> bool {
-        let due = self.tells_at().is_some_and(|t| now >= t);
-        self.told |= due;
-        due
-    }
-}
-
-#[cfg(any(windows, target_os = "macos"))]
-fn window(url: &str, changes: Changes) -> Result<()> {
-    use tao::event::{Event, WindowEvent};
-    use tao::event_loop::{ControlFlow, EventLoop};
-    let event_loop = EventLoop::new();
-    let builder = tao::window::WindowBuilder::new().with_title("vicerpf").with_window_icon(window_icon()).with_inner_size(tao::dpi::LogicalSize::new(1400.0, 900.0));
-    // on Windows the title bar's icon is the window icon, and the taskbar's is set apart
-    #[cfg(windows)]
-    let builder = tao::platform::windows::WindowBuilderExtWindows::with_taskbar_icon(builder, window_icon());
-    let window = builder.build(&event_loop)?;
-    // the page's links open in the person's own browser
-    let link = |to: String, _| {
-        if to.starts_with("https://") && to.bytes().all(|b| b.is_ascii_alphanumeric() || b"/:.-_#".contains(&b)) {
-            show_in_browser(&to);
-        }
-        wry::NewWindowResponse::Deny
-    };
-    let view = wry::WebViewBuilder::new().with_url(url).with_new_window_req_handler(link).build(&window)?;
-    // started with no arguments is the double click (main's desktop_folder): its console has shown the
-    // reading of the archives and goes out of the way now. It is hidden, not freed, so what the program
-    // prints still has somewhere to go. Windows Terminal (the default terminal of Windows 11) ignores
-    // SW_HIDE for its window and only minimizes it (checked with Terminal 1.25), so both are asked for.
-    #[cfg(windows)]
-    if std::env::args_os().len() == 1 {
-        #[link(name = "kernel32")]
-        extern "system" {
-            fn GetConsoleWindow() -> *mut std::ffi::c_void;
-        }
-        #[link(name = "user32")]
-        extern "system" {
-            fn ShowWindow(window: *mut std::ffi::c_void, show: i32) -> i32;
-        }
-        unsafe {
-            let console = GetConsoleWindow();
-            ShowWindow(console, 6); // SW_MINIMIZE
-            ShowWindow(console, 0); // SW_HIDE
-        }
-    }
-    let mut closing = Closing { first: None, limit: Duration::from_secs(30), told: false };
-    let stop = Arc::new(AtomicBool::new(false));
-    event_loop.run(move |event, _, flow| {
-        if closing.tells(Instant::now()) {
-            window.set_title("vicerpf: still finishing the change to your mods. Close the window again to stop it");
-        }
-        *flow = closing.tells_at().map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
-        let Event::WindowEvent { event: WindowEvent::CloseRequested, .. } = event else { return };
-        match closing.click(Instant::now()) {
-            Click::Finish => {}
-            Click::Wait => return,
-            Click::Stop => return stop.store(true, Ordering::SeqCst),
-        }
-        *flow = closing.tells_at().map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
-        // a change of the installed mods is finished first: stopped half way, it would leave them to the next command to put right.
-        // An upload that is still arriving has changed nothing, and is dropped
-        let free = !matches!(changes.install.try_lock(), Err(std::sync::TryLockError::WouldBlock));
-        if !free || changing(&changes.jobs.lock().unwrap_or_else(|e| e.into_inner())) {
-            window.set_title("vicerpf: finishing the change to your mods, then this window closes");
-            let _ = view.evaluate_script("closing()");
-        }
-        let (changes, stop) = (changes.clone(), stop.clone());
-        std::thread::spawn(move || {
-            // kept to the end, so that no other change starts
-            let _held = finish(&changes, &|| stop.load(Ordering::SeqCst));
-            remove_own_temp(&std::env::temp_dir(), std::process::id());
-            std::process::exit(0);
-        });
-    })
-}
-
-#[cfg(not(any(windows, target_os = "macos")))]
-fn window(url: &str, _: Changes) -> Result<()> {
-    open_browser(url)
-}
-
-fn show_in_browser(url: &str) {
-    let cmd = if cfg!(windows) { ("cmd", vec!["/C", "start", "", url]) } else if cfg!(target_os = "macos") { ("open", vec![url]) } else { ("xdg-open", vec![url]) };
-    let _ = std::process::Command::new(cmd.0).args(cmd.1).status();
-}
-
-fn open_browser(url: &str) -> Result<()> {
-    show_in_browser(url);
-    println!("Ctrl+C stops");
-    loop {
-        std::thread::park();
     }
 }
 
@@ -2419,11 +2227,11 @@ mod tests {
         let holes = |s: &str| -> std::collections::BTreeSet<String> { s.split('{').skip(1).filter_map(|x| x.split_once('}')).map(|x| x.0.to_string()).collect() };
         let langs = languages(None);
         let en = langs["en"]["texts"].as_object().unwrap();
-        // the native app (whose texts these are), the window's page, and the server for what it sends to be shown (why a pack has no name)
-        let page = concat!(include_str!("../app/src/main.rs"), include_str!("../app/src/browse.rs"), include_str!("../app/src/clip.rs"), include_str!("../app/src/clips.rs"), include_str!("../app/src/map.rs"), include_str!("../app/src/sound.rs"), include_str!("../app/src/changes.rs"), include_str!("../app/src/names.rs"), include_str!("../app/src/player.rs"), include_str!("../app/src/search.rs"), include_str!("../app/src/tools.rs"), include_str!("../app/src/model.rs"), include_str!("../app/src/world.rs"), include_str!("../app/src/gta5.rs"), include_str!("gta5texts.rs"), include_str!("gui.rs"), include_str!("gui.html"));
+        // the native app, whose texts these are, and the server for what it sends to be shown (why a pack has no name)
+        let page = concat!(include_str!("../app/src/main.rs"), include_str!("../app/src/browse.rs"), include_str!("../app/src/clip.rs"), include_str!("../app/src/clips.rs"), include_str!("../app/src/map.rs"), include_str!("../app/src/sound.rs"), include_str!("../app/src/changes.rs"), include_str!("../app/src/names.rs"), include_str!("../app/src/player.rs"), include_str!("../app/src/search.rs"), include_str!("../app/src/tools.rs"), include_str!("../app/src/model.rs"), include_str!("../app/src/world.rs"), include_str!("../app/src/gta5.rs"), include_str!("gta5texts.rs"), include_str!("gui.rs"));
         for k in en.keys().filter(|k| !k.contains('{') && *k != "machine-made") {
             let forms = [k.clone(), k.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"), k.replace('\'', "\\'"), k.replace('"', "\\\"")];
-            assert!(forms.iter().any(|f| page.contains(f.as_str())), "the page does not show {k:?}");
+            assert!(forms.iter().any(|f| page.contains(f.as_str())), "the app does not show {k:?}");
         }
         assert!(langs.len() >= 11, "{} languages", langs.len());
         for (code, v) in &langs {
@@ -2582,7 +2390,7 @@ mod tests {
         let zip = std::fs::read(&z).unwrap();
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
-        let app = App { ctx: &ctx, game, exe: PathBuf::new(), names: None, jobs: Default::default(), tree: Tree::from_archives(&ctx, Vec::new()), work: dir.0.join("work"), launcher: std::sync::RwLock::new(Launcher::open(Some(root.clone()), None, None, &|_| None).unwrap()), asks: true, vodka_dialog: true, dict: HashMap::new(), cache: Mutex::new(Vec::new()), stores: Vec::new(), store: Mutex::new(None), hashes: OnceLock::new(), port, token: "t0".into(), page: String::new(), install: Default::default(), righted: Default::default(), showing: Default::default(), fresh: OnceLock::new(), staging: Default::default(), adding: Default::default(), closing: Default::default(), credits: HashMap::new(), gta5: Default::default(), peds: Default::default(), skeletons: Default::default() };
+        let app = App { ctx: &ctx, game, exe: PathBuf::new(), names: None, jobs: Default::default(), tree: Tree::from_archives(&ctx, Vec::new()), work: dir.0.join("work"), launcher: std::sync::RwLock::new(Launcher::open(Some(root.clone()), None, None, &|_| None).unwrap()), asks: true, dict: HashMap::new(), cache: Mutex::new(Vec::new()), stores: Vec::new(), store: Mutex::new(None), hashes: OnceLock::new(), port, token: "t0".into(), install: Default::default(), righted: Default::default(), showing: Default::default(), fresh: OnceLock::new(), staging: Default::default(), adding: Default::default(), closing: Default::default(), credits: HashMap::new(), gta5: Default::default(), peds: Default::default(), skeletons: Default::default() };
         let hex = |p: &Path| p.to_str().unwrap().bytes().map(|b| format!("%{b:02X}")).collect::<String>();
         let (shown, other) = (format!("&root={}", hex(&root)), format!("&root={}", hex(&dir.0.join("other"))));
         // the answer to a request that declares the whole zip and sends `body`, and how `handle` ended. `ends`: nothing more is sent
@@ -2643,7 +2451,7 @@ mod tests {
         assert!(got.starts_with("HTTP/1.1 500 ") && got.ends_with("request cut short"), "{got}");
         assert_eq!(served, Ok(()));
         assert!(!root.join("vicerpf/packages").exists());
-        // the page showed another launcher's folder, or none
+        // the window showed another launcher's folder, or none
         for args in [format!("&force=1&t=t0{other}"), "&force=1&t=t0".into()] {
             let (got, _) = ask("old.zip", &args, &zip, true);
             assert!(got.starts_with("HTTP/1.1 400 ") && got.contains("The launcher was changed"), "{got}");
@@ -2698,7 +2506,7 @@ mod tests {
         assert_eq!((&r["running"], &r["ended"]), (&json!(false), &json!("failed (exit 3)")));
     }
 
-    /// The name list is made behind the window: one job of it at a time, the page gets its last line, an install does not wait for it,
+    /// The name list is made behind the window: one job of it at a time, the window gets its last line, an install does not wait for it,
     /// and the window that closes does not either. The list is not a change to the mods.
     #[test]
     fn a_window_that_closes_ends_its_name_list() {
@@ -2712,7 +2520,7 @@ mod tests {
         app.jobs.lock().unwrap().extend([list.clone(), other.clone()]);
         let s = get(&app, "/api/names");
         assert_eq!((&s["state"], &s["line"], &s["finishing"]), (&json!("building"), &json!("step 2 of 5"), &json!(false)));
-        // its quick part is through: the page waits for nothing more, and says that the job is at the last names
+        // its quick part is through: the window waits for nothing more, and says that the job is at the last names
         std::fs::write(dir.join("names.txt"), "m\n").unwrap();
         Names::set_part(&dir.join("names.txt"), Some(vicerpf_core::names::PART_QUICK)).unwrap();
         let s = get(&app, "/api/names");
@@ -2812,21 +2620,6 @@ mod tests {
         run(&c, Box::new(std::io::empty()), short).recv_timeout(Duration::from_secs(20)).expect("waits for ever on a hung command");
         assert_eq!(list.iter().map(|j| j.running()).collect::<Vec<_>>(), [false, false, true]);
         drop(hung);
-    }
-
-    /// The window's X: the first click waits for the change, the next ones do nothing until the limit, and then one stops it. The title
-    /// says so once, when the limit is over.
-    #[test]
-    fn a_later_click_on_the_x_stops_a_hung_change() {
-        let (t, limit) = (Instant::now(), Duration::from_secs(30));
-        let at = |s: u64| t + Duration::from_secs(s);
-        let mut c = Closing { first: None, limit, told: false };
-        assert!(c.tells_at().is_none() && !c.tells(at(100)));
-        assert_eq!(c.click(at(100)), Click::Finish);
-        assert_eq!(c.tells_at(), Some(at(130)));
-        assert_eq!((c.click(at(101)), c.click(at(129))), (Click::Wait, Click::Wait));
-        assert!(!c.tells(at(129)) && c.tells(at(130)) && !c.tells(at(131)) && c.tells_at().is_none());
-        assert_eq!((c.click(at(130)), c.click(at(200))), (Click::Stop, Click::Stop));
     }
 
     /// Once vicerpf is closing it takes no change, one that waited behind the last included. What only reads still answers.
@@ -3216,56 +3009,6 @@ mod tests {
         }
     }
 
-    /// Not a test: the window's page with a made-up ped and a made-up walk, to see the clip player without the game. It prints
-    /// the address and ends after VICERPF_SHOW seconds. With VICERPF_GAME_DIR it has the game's own clips (only anim.rpf
-    /// and packs.rpf are read), and with VICERPF_SHOW_PED that .glb is the ped.
-    #[test]
-    #[ignore = "to look at: VICERPF_SHOW=600 cargo test --release show_a_clip -- --ignored --nocapture"]
-    fn show_a_clip() {
-        let Some(secs) = std::env::var("VICERPF_SHOW").ok().and_then(|s| s.parse().ok()) else { return };
-        let (game, ctx) = match crate::tests::game() {
-            Some((g, ctx)) => (Some(g), Ctx { names: vicerpf_core::names::Names::load(vicerpf_core::names::Names::default_path()).unwrap(), ..ctx }),
-            None => (None, ctx_with_clips()),
-        };
-        let dir = vicerpf_core::temp::folder("show-a-clip").unwrap();
-        let mut app = match &game {
-            Some(g) => {
-                // the clips, and the skeletons of those who move in them
-                let archives = ["anim.rpf", "packs.rpf"].map(|name| {
-                    let mut a = vicerpf_core::rpf::Archive::open(&ctx.exe, &g.join(name)).unwrap();
-                    a.label = name.into();
-                    a
-                });
-                let mut app = window(&ctx, &dir, false, &|_| None);
-                app.tree = Tree::from_archives(&ctx, ctx.with_nested(archives.into()));
-                app.game = g.clone();
-                app
-            }
-            None => window_on_a_clip(&ctx, &dir, &player::tests::walk()),
-        };
-        let ped = Arc::new(std::env::var("VICERPF_SHOW_PED").map_or_else(|_| player::tests::mannequin(), |p| std::fs::read(p).unwrap()));
-        for (_, kit) in player::PEDS {
-            app.peds.lock().unwrap().insert((kit.into(), false, 0), ped.clone());
-        }
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        app.port = listener.local_addr().unwrap().port();
-        app.token = new_token();
-        app.page = PAGE.replace("__TOKEN__", &app.token);
-        println!("http://127.0.0.1:{}/{}", app.port, if game.is_some() { "" } else { "#/x.rpf/walk.zcd" });
-        std::thread::scope(|scope| {
-            let app = &app;
-            scope.spawn(move || {
-                for s in listener.incoming().flatten() {
-                    scope.spawn(move || app.handle(s));
-                }
-            });
-            std::thread::sleep(Duration::from_secs(secs));
-            // nothing else ends the listener
-            drop(dir);
-            std::process::exit(0);
-        });
-    }
-
     /// Not a test of its own: the server that the next one starts as a program, in the folder VICERPF_TEST_SERVE.
     #[test]
     #[ignore = "started by a_server_outlives_the_program_that_started_it"]
@@ -3275,7 +3018,7 @@ mod tests {
         // "asks" or "keeps": no mods folder is given, so the launcher's counts
         let launcher = std::env::var("VICERPF_TEST_LAUNCHER").ok();
         let mods = launcher.is_none().then(|| d.join("mods"));
-        run(&crate::modpack::tests::ctx(), &d.join("game"), &d.join("game.exe"), None, false, Some(d.join("work")), mods, Open::No { until_stdin_closes: ends, asks: launcher.as_deref() == Some("asks") }).unwrap();
+        run(&crate::modpack::tests::ctx(), &d.join("game"), &d.join("game.exe"), None, Some(d.join("work")), mods, ends, launcher.as_deref() == Some("asks")).unwrap();
     }
 
     /// A real server program. The program that started it is gone, its output pipes too: a change still goes through, though it
@@ -3454,37 +3197,19 @@ mod tests {
         pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
     }
 
-    /// Two top-level names that are the same stop the whole script of the page, so nothing in the window works. No cargo test
-    /// runs the script, so this one looks at the names (and CI has node parse it).
+    /// Who may call: a program with the token and this server's Host, and no web page; refused before any body is read.
     #[test]
-    fn no_name_of_the_pages_script_is_used_twice() {
-        let script = PAGE.split_once("<script>").unwrap().1.split_once("</script>").unwrap().0;
-        let mut seen = std::collections::BTreeSet::new();
-        for l in script.lines() {
-            // the top level is what starts at the first column
-            let Some(rest) = ["async function ", "function ", "const ", "let ", "class "].iter().find_map(|k| l.strip_prefix(k)) else { continue };
-            let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || "_$".contains(*c)).collect();
-            assert!(name.is_empty() || seen.insert(name.clone()), "{name} is there twice");
-        }
-        assert!(seen.len() > 50, "{}", seen.len());
-    }
-
-    /// Who may call: this page (its Host, its Origin or none, the token), nobody else; refused before any body is read.
-    #[test]
-    fn only_this_page_with_its_token_may_call() {
+    fn only_a_program_with_the_token_may_call() {
         let (port, token) = (5555, "0123abcd");
         let call = |target: &str, h: &[(&str, &str)]| refusal(target, &head(h), port, token);
         let own = ("host", "127.0.0.1:5555");
         assert!(call("/api/ls?p=/&t=0123abcd", &[own]).is_none());
-        assert!(call("/api/ls?p=/&i=1&t=0123abcd", &[own, ("origin", "http://127.0.0.1:5555")]).is_none());
-        assert!(call("/api/ls?t=0123abcd", &[("host", "LocalHost:5555"), ("origin", "http://localhost:5555")]).is_none());
-        // the page itself is served without a token (it is how the page gets one), to its own host only
-        assert!(call("/", &[own]).is_none());
-        assert!(call("/", &[("host", "attacker.example:5555")]).is_some());
-        // no token, a wrong one, another port's origin, another host
+        assert!(call("/api/ls?t=0123abcd", &[("host", "LocalHost:5555")]).is_none());
+        // no token, a wrong one, a web page, another host
+        assert_eq!(call("/", &[own]).unwrap().1, "no token");
         assert_eq!(call("/api/unstage?f=x", &[own]).unwrap().1, "no token");
         assert!(call("/api/ls?t=wrong", &[own]).is_some() && call("/api/ls?t=", &[own]).is_some() && call("/api/ls?token=0123abcd", &[own]).is_some());
-        assert!(call("/api/ls?t=0123abcd", &[own, ("origin", "http://127.0.0.1:9999")]).is_some());
+        assert!(call("/api/ls?t=0123abcd", &[own, ("origin", "http://127.0.0.1:5555")]).is_some());
         assert!(call("/api/ls?t=0123abcd", &[own, ("origin", "null")]).is_some());
         assert!(call("/api/ls?t=0123abcd", &[own, ("origin", "https://evil.example")]).is_some());
         assert!(call("/api/ls?t=0123abcd", &[("host", "attacker.example")]).is_some());
@@ -3584,7 +3309,6 @@ mod tests {
             work: d.join("work"),
             launcher: std::sync::RwLock::new(Launcher::open(None, None, Some(d.join("gui-launcher.txt")), env).unwrap()),
             asks,
-            vodka_dialog: true,
             dict: HashMap::new(),
             cache: Default::default(),
             stores: Vec::new(),
@@ -3592,7 +3316,6 @@ mod tests {
             hashes: OnceLock::new(),
             port: 0,
             token: String::new(),
-            page: String::new(),
             install: Default::default(), righted: Default::default(), showing: Default::default(), fresh: OnceLock::new(),
             staging: Default::default(),
             adding: Default::default(),
@@ -3604,7 +3327,7 @@ mod tests {
         }
     }
 
-    /// POST `what` with the mods folder the page showed: the status and the reason it was refused with.
+    /// POST `what` with the mods folder the window showed: the status and the reason it was refused with.
     pub(super) fn post(app: &App, what: &str, shown: Option<&Path>, body: &[u8]) -> (&'static str, String) {
         let root = shown.map(|r| "&root=".to_string() + &r.to_str().unwrap().bytes().map(|b| format!("%{b:02X}")).collect::<String>());
         match app.route("POST", &format!("{what}{}", root.unwrap_or_default()), body) {
@@ -3645,7 +3368,7 @@ mod tests {
         let no_download = app.put_loader(root.to_str(), b"", || panic!("downloaded for a folder nobody picked"));
         assert!(mods::loader_beside().is_some() || no_download.unwrap_err().to_string().contains(NOT_PICKED));
         assert!(!root.exists() && app.jobs.lock().unwrap().is_empty());
-        // picked, the same request goes through, and the page is told so
+        // picked, the same request goes through, and the window is told so
         app.launcher.write().unwrap().pick(mods::Layer::Victory, None, &env).unwrap();
         assert_eq!(post(&app, "/api/loader?", Some(&root), &fake_loader()).0, "200 OK");
         assert!(root.join("vicerpf_mods.dll").is_file());
@@ -4282,15 +4005,7 @@ mod tests {
         for what in ["kind=asi&id=..%2Fx.asi&on=0", "kind=x&id=m1&on=0", "kind=archive&id=m9&on=0", "kind=asi&id=None.asi&on=0"] {
             assert_ne!(post(&app, &format!("/api/switch?{what}"), Some(&root), b"").0, "200 OK", "{what}");
         }
-        // the page it opens on
-        app.page = PAGE.into();
-        let opens = || String::from_utf8(app.route("GET", "/", b"").unwrap().body).unwrap();
-        assert!(opens().contains("<body data-page=\"player\">"));
-        assert_eq!(post(&app, "/api/page?p=files", None, b"").0, "200 OK");
-        assert!(opens().contains("<body data-page=\"files\">"));
-        assert_eq!(post(&app, "/api/page?p=clips", None, b"").0, "200 OK");
-        assert!(opens().contains("<body data-page=\"clips\">"));
-        assert_ne!(post(&app, "/api/page?p=x", None, b"").0, "200 OK");
+
     }
 
     /// An archive of a removed mod that could not be deleted: the list names it, and the next change clears it.
@@ -4423,7 +4138,7 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
 
-    /// What an install gets from the page: the zip's bytes are read whatever goes wrong with its folder, and a name that can't
+    /// What an install gets from the window: the zip's bytes are read whatever goes wrong with its folder, and a name that can't
     /// be a file here gives the mod the name that `mod install` gives it.
     #[test]
     fn a_dropped_zip_is_read_whole_and_keeps_its_name() {
@@ -4451,13 +4166,13 @@ mod tests {
         let (victory, larp) = (d.join("victory").join("mods"), d.join("larp").join("mods"));
         let files = [put_mod(&victory), put_mod(&larp)];
         let before = files.each_ref().map(|f| std::fs::read(f).unwrap());
-        // the page lists VIctory's mods, then the launcher is changed in another tab
+        // the window lists VIctory's mods, then the launcher is changed in another one
         let list = get(&app, "/api/mods");
         assert_eq!((&list["root"], &list["mods"][0]["name"]), (&json!(victory), &json!("my-mod")));
         app.launcher.write().unwrap().pick(mods::Layer::Larp, None, &env).unwrap();
         let all = ["/api/uninstall?name=my-mod", "/api/switch?kind=archive&id=my-mod&on=0", "/api/order?name=my-mod&to=1", "/api/build?name=my-mod", "/api/loader?", "/api/job?kind=redeploy", "/api/job?kind=live"];
         for what in all {
-            // a page that names no folder is as good as one that names another
+            // one that names no folder is as good as one that names another
             for shown in [Some(victory.as_path()), None] {
                 let (status, why) = post(&app, what, shown, &fake_loader());
                 assert!(status.starts_with("400") && why.contains(CHANGED), "{what} {shown:?}: {status} {why}");
@@ -4490,14 +4205,13 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
 
-    /// The native app's server (`--serve --ask-launcher`) refuses what the page's does: no pick, no folder named, another folder
-    /// named. It never opens a dialog of its own for VODKA: the app sends the folder.
+    /// The native app's server (`--serve --ask-launcher`) refuses a change with no pick, no folder named or another folder
+    /// named, and a pick of VODKA without its folder.
     #[test]
     fn a_server_whose_program_asks_waits_for_the_pick() {
         let (d, env) = crate::launcher::tests::world("gui-ask");
         let ctx = no_game();
-        let mut app = window(&ctx, &d, true, &env);
-        app.vodka_dialog = false;
+        let app = window(&ctx, &d, true, &env);
         let (victory, larp) = (d.join("victory").join("mods"), d.join("larp").join("mods"));
         for what in ["/api/loader?", "/api/build?name=my-mod", "/api/job?kind=live"] {
             let (status, said) = post(&app, what, Some(&victory), &fake_loader());
@@ -4507,13 +4221,10 @@ mod tests {
             assert!(status.starts_with("400") && (said.contains(NOT_PICKED) || said.contains(CHANGED)), "{what}: {status} {said}");
         }
         if mods::layer_root(mods::Layer::Vodka, |k| std::env::var_os(k)).is_err() {
-            for what in ["/api/launcher?id=vodka", "/api/launcher?id=vodka&ask=1", "/api/launcher?id=vodka&folder="] {
+            for what in ["/api/launcher?id=vodka", "/api/launcher?id=vodka&folder="] {
                 assert_eq!(post(&app, what, None, b""), ("400 Bad Request", GIVE_VODKA.into()), "{what}");
             }
         }
-        // darner is not asked about unless it is for its other folder
-        let (status, said) = post(&app, "/api/launcher?id=darner&ask=1", None, b"");
-        assert!(status.starts_with("400") && said == "give the folder darner is in (the one with darner.exe)", "{said}");
         let (status, said) = post(&app, &format!("/api/launcher?id=darner&folder={}", d.join("larp").display().to_string().replace('\\', "%5C")), None, b"");
         assert!(status.starts_with("400") && said.contains("there is no darner.exe in"), "{said}");
         assert!(!app.launcher.read().unwrap().chosen());
