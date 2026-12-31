@@ -483,6 +483,35 @@ fn files<const N: usize>(dir: &Path, want: [&String; N]) -> Result<[Vec<u8>; N]>
     got.try_into().map_err(|_| anyhow::anyhow!("a file of the mod is gone"))
 }
 
+/// The most bytes of texture files read for one car.
+const MOST_TEXTURES: u64 = 512 << 20;
+
+/// The texture files in the folder of a car's body `yft`, which can have its liveries. Those named like the body come
+/// first and get the name `model`. The others come while there is room.
+fn textures(from: &Path, yft: &str, model: &str) -> Result<Vec<(String, Vec<u8>)>> {
+    let split = |p: &str| p.rsplit_once('/').map_or((String::new(), p.to_ascii_lowercase()), |(f, n)| (f.to_string(), n.to_ascii_lowercase()));
+    let (folder, body) = split(yft);
+    let own = |n: &str| ["+hi.ytd", ".ytd"].into_iter().find(|end| n.strip_suffix(end) == body.strip_suffix(".yft"));
+    let mut all: Vec<_> = gta5::ls(from)?.into_iter().filter(|i| split(&i.path).0 == folder && split(&i.path).1.ends_with(".ytd")).collect();
+    all.sort_by_key(|i| (own(&split(&i.path).1).is_none(), i.path.to_ascii_lowercase()));
+    let (mut names, mut want, mut size) = (Vec::new(), Vec::new(), 0);
+    for i in all {
+        size += match i.kind {
+            gta5::Kind::File(n) => n,
+            gta5::Kind::Resource { virt, phys, .. } => virt + phys,
+            gta5::Kind::Archive => continue,
+        };
+        let n = split(&i.path).1;
+        let name = own(&n).map_or(n, |end| format!("{model}{end}"));
+        if size <= MOST_TEXTURES && !names.iter().any(|o: &String| o.eq_ignore_ascii_case(&name)) {
+            names.push(name);
+            want.push(i.path);
+        }
+    }
+    let got = if want.is_empty() { Vec::new() } else { gta5::take_readable(from, &want)? };
+    Ok(names.into_iter().zip(got).filter_map(|(n, b)| Some((n, b?))).collect())
+}
+
 /// The folder a map's files are put into, beside the one that has the mod's name. A name has no dot, so no mod can have this one.
 const MAP_FILES: &str = "map.in";
 
@@ -558,6 +587,9 @@ fn one(ctx: &Ctx, game: &Path, dir: &Path, root: Option<&Path>, w: &Want, work: 
                     let [b] = files(dir, [path])?;
                     write(&name, &b)?;
                 }
+            }
+            for (name, b) in textures(&dir.join("in"), yft, model)? {
+                write(&name, &b)?;
             }
             let came = addon::run(ctx, game, &addon::Ask { dir: work, ours: true, to: &w.base, body: None, car: Some(model), name: Some(&w.name), shown: Some(&w.shown), colour: w.colour, installed: root, out })?;
             Ok((Made { came, ..plain() }, None))
@@ -1103,6 +1135,30 @@ mod tests {
         let mut app = window(&f.ctx, &f.dir, true, &|_| None);
         app.launcher = std::sync::RwLock::new(Launcher::open(Some(f.root.clone()), None, None, &|_| None).unwrap());
         app
+    }
+
+    /// The liveries of a car are in the texture files beside its body, in a file of its own or in one it shares.
+    #[test]
+    fn the_texture_files_beside_a_body_come_along() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-textures-{}", std::process::id()));
+        let argb = 21u32.to_le_bytes();
+        let ytd = |shade: u8| crate::ytd::tests::ytd(&[("van_sign_1", 4, 4, &argb, 1, vec![shade; 64])]);
+        for (p, b) in [("m/a_shared.ytd", ytd(1)), ("m/Van.ytd", ytd(2)), ("m/van+hi.ytd", ytd(3)), ("m/van.yft", part(162, "")), ("other/van.ytd", ytd(4)), ("m/deep/van.ytd", ytd(5))] {
+            let p = dir.join(p);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, b).unwrap();
+        }
+        let got = textures(&dir, "m/van.yft", "newvan").unwrap();
+        let none = textures(&dir, "elsewhere/van.yft", "newvan").unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let mut names: Vec<_> = got.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names.pop(), Some("a_shared.ytd"), "the car's own come first");
+        names.sort();
+        assert_eq!(names, ["newvan+hi.ytd", "newvan.ytd"]);
+        for (name, shade) in [("a_shared.ytd", 1), ("newvan.ytd", 2), ("newvan+hi.ytd", 3)] {
+            assert!(got.iter().any(|(n, b)| n == name && *b == ytd(shade)), "{name}");
+        }
+        assert!(none.is_empty());
     }
 
     fn cars(models: &[&'static str]) -> Files {

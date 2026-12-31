@@ -9,6 +9,7 @@ use crate::carkinds::{and, donors, At, Donor, Kind, Slot, BLUR, COVERS, DRY, NOS
 use crate::carplates::{self, joined, Triangle};
 use crate::carwrite::{self, Mesh, Nearest, Place, Vertex};
 use crate::farthin::Thinner;
+use crate::livery::{self, Livery};
 use crate::model::{self, Bone, Geometry, R};
 use crate::{bigcars, carcage, carkinds, carwheels, modpack, pedwrite, thin, ydr, yft};
 use anyhow::{bail, ensure, Context, Result};
@@ -625,12 +626,19 @@ fn lens(name: String, donor: &HashMap<&str, usize>) -> String {
     [Some(format!("{name}_glass")), side_last].into_iter().flatten().find(|n| donor.contains_key(n.as_str())).unwrap_or(name)
 }
 
+/// The place in a wrap where the donors' own plain paint is: a corner of the picture. It is clear in every livery, and
+/// everything on the car that shows no livery is on it.
+pub(crate) const SPOT: [f64; 2] = [0.0, 1.0];
+
 /// The triangles of one job, in the donor's place and on its bones.
 #[derive(Default)]
 pub(crate) struct Soup {
     pub(crate) positions: Vec<[f64; 3]>,
     pub(crate) normals: Vec<[f64; 3]>,
     pub(crate) uvs: Vec<[f64; 2]>,
+    /// The place of each vertex in the pictures of the liveries, `SPOT` for one that shows none. Only the paint of a car
+    /// with liveries has these.
+    pub(crate) signs: Vec<[f64; 2]>,
     /// A place in `names`.
     pub(crate) bones: Vec<u16>,
     pub(crate) names: Vec<String>,
@@ -766,11 +774,15 @@ fn sort(car: &yft::Body, level: &[yft::BodyPart], fit: &Fit, donor: &HashMap<&st
             let first = soup.positions.len() as u32;
             // the paint's first set of coordinates repeats, and its second one covers the whole car once
             let own = if j == PAINT { part.second.as_ref() } else { g.uvs.as_ref() };
+            let sign = part.second.as_ref().filter(|_| car.signs.get(g.shader).is_some_and(Option::is_some));
             for v in 0..g.positions.len() {
                 let at = fit.put(g.positions[v].map(f64::from));
                 soup.positions.push(at);
                 soup.normals.push(g.normals.get(v).and_then(|n| unit(n.map(f64::from))).unwrap_or([0.0, 0.0, 1.0]));
                 soup.uvs.push(own.and_then(|u| u.get(v)).map_or([0.0; 2], |u| u.map(number)));
+                if let (PAINT, Some(by)) = (j, car.shift) {
+                    soup.signs.push(sign.and_then(|u| u.get(v)).map_or(SPOT, |u| [number(u[0]) + by[0], number(u[1]) + by[1]]));
+                }
                 let lamp = part.lamps.as_ref().filter(|_| j == LAMPS).and_then(|l| l.get(v)).map_or(0, |&n| lamp(n, g.positions[v]));
                 if let Some(name) = blade(bones[v], at) {
                     let place = soup.names.iter().position(|n| n == name).unwrap_or_else(|| {
@@ -854,7 +866,7 @@ impl Cut {
 
 /// Up to `most` meshes to write for a job, each small enough for one geometry. Triangles whose bones all have a number that
 /// `small` says fits in a byte come last, because the last geometries of a job may only have room for those.
-/// Only the car's own coordinates are set, those the tangents belong to.
+/// Only the car's own coordinates are set, those the tangents belong to, and those of its liveries.
 fn cut(soup: &Soup, small: &dyn Fn(&str) -> bool, most: usize) -> Cut {
     let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
     for p in soup.triangles.iter().flatten().map(|&v| soup.positions[v as usize]) {
@@ -914,7 +926,7 @@ fn cut(soup: &Soup, small: &dyn Fn(&str) -> bool, most: usize) -> Cut {
                     position: soup.positions[v],
                     normal: soup.normals[v],
                     tangent: [0.0, 0.0, 0.0, -sign],
-                    uv: [None, Some(uv[c]), None, None],
+                    uv: [None, Some(uv[c]), soup.signs.get(v).copied(), None],
                     colours: [None; 2], like: None,
                     bone: Some(soup.names[soup.bones[v] as usize].clone()),
                 });
@@ -947,7 +959,7 @@ fn lighter(soup: &Soup, small: &dyn Fn(&str) -> bool, most: usize, room: [usize;
     if most == 0 || room.contains(&0) || soup.triangles.len() > MANY {
         return None;
     }
-    let vertex = |v: usize| Vertex { position: soup.positions[v], normal: soup.normals[v], tangent: [0.0; 4], uv: [Some(soup.uvs[v]), None, None, None], colours: [None; 2], like: None, bone: None };
+    let vertex = |v: usize| Vertex { position: soup.positions[v], normal: soup.normals[v], tangent: [0.0; 4], uv: [Some(soup.uvs[v]), None, soup.signs.get(v).copied(), None], colours: [None; 2], like: None, bone: None };
     let mut mesh = pedwrite::Mesh {
         shape: Mesh { vertices: (0..soup.positions.len()).map(vertex).collect(), triangles: soup.triangles.clone() },
         bones: soup.bones.iter().map(|&b| vec![(b as u32, 1.0)]).collect(),
@@ -968,6 +980,7 @@ fn lighter(soup: &Soup, small: &dyn Fn(&str) -> bool, most: usize, room: [usize;
             positions: corners.iter().map(|v| v.position).collect(),
             normals: corners.iter().map(|v| v.normal).collect(),
             uvs: corners.iter().map(|v| v.uv[0].unwrap_or_default()).collect(),
+            signs: corners.iter().filter_map(|v| v.uv[2]).collect(),
             bones: mesh.bones.iter().map(|b| b[0].0 as u16).collect(),
             names: soup.names.clone(),
             triangles: mesh.shape.triangles.clone(),
@@ -1196,7 +1209,7 @@ fn one_spot(r: &R, g: usize, job: usize, mesh: &Mesh) -> Option<Mesh> {
 /// Paint and trim always take one for all: on paint the donor's own coordinates are those of its stickers, and would lay
 /// pieces of them over the car. The one for paint is that of the donor's plain paint, where most of that agrees: a far
 /// file has its wheels and trim in the same geometry. In a set the donor's vertices don't agree on, each new vertex of
-/// the rest keeps that of the donor's nearest.
+/// the rest keeps that of the donor's nearest. Paint that has its place in the liveries keeps it.
 fn colour(r: &R, g: usize, job: usize, mesh: &Mesh) -> Mesh {
     if let Some(out) = [GLASS, LAMPS].contains(&job).then(|| one_spot(r, g, job, mesh)).flatten() {
         return out;
@@ -1208,7 +1221,7 @@ fn colour(r: &R, g: usize, job: usize, mesh: &Mesh) -> Mesh {
     };
     let (base, second, third) = (pick(28, job == PAINT || job == TRIM), pick(30, job == PAINT), pick(31, job == PAINT));
     let mut out = mesh.clone();
-    out.vertices.iter_mut().for_each(|v| (v.uv[0], v.uv[2], v.uv[3]) = (base, second, third));
+    out.vertices.iter_mut().for_each(|v| (v.uv[0], v.uv[2], v.uv[3]) = (base, v.uv[2].or(second), third));
     if job == PAINT {
         out.vertices.iter_mut().for_each(|v| (v.uv[1], v.colours) = (Some(PLAIN), PLAIN_COLOURS.map(Some)));
     }
@@ -1452,7 +1465,9 @@ fn fill(blocks: &mut Vec<u8>, virt: usize, slot: &Slot, tinted: &[u8], jobs: &[C
             let g = geometry(&r, slot.level, at)?;
             let mut body = [PAINT, TRIM].map(|j| jobs[j].meshes.clone());
             body[PAINT].iter_mut().for_each(|m| *m = colour(&r, g, PAINT, m));
-            body[TRIM].iter_mut().flat_map(|m| &mut m.vertices).for_each(|v| v.uv = [None; 4]);
+            // the donor's nearest paint can be in the middle of a wrap
+            let clear = jobs[PAINT].meshes.iter().flat_map(|m| &m.vertices).any(|v| v.uv[2].is_some()).then_some(SPOT);
+            body[TRIM].iter_mut().flat_map(|m| &mut m.vertices).for_each(|v| v.uv = [None, None, clear, None]);
             body[TRIM].iter_mut().for_each(|m| _ = one_panel(&r, g, tinted, &[], m));
             (wheels(&r, g, &bones(&r)?)?, body)
         };
@@ -2718,7 +2733,7 @@ fn left(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, done: &Done) -> 
 /// The largest `.yft` that is read. A car's is far smaller.
 const LARGEST: u64 = 256 << 20;
 
-fn file(p: &Path) -> Result<Vec<u8>> {
+pub(crate) fn file(p: &Path) -> Result<Vec<u8>> {
     ensure!(std::fs::metadata(p)?.len() <= LARGEST, "it is over {} MB, too large for a car", LARGEST >> 20);
     Ok(std::fs::read(p)?)
 }
@@ -2736,6 +2751,7 @@ pub struct Made {
     /// the donor's parts that don't draw and keep their vertices, and how many those have
     pub folded: (usize, usize),
     pub came: Came,
+    pub liveries: Vec<Livery>,
 }
 
 /// How a body came over.
@@ -2763,14 +2779,17 @@ fn lost(levels: &[Level]) -> f64 {
     levels.iter().find(|l| l.from.is_some()).map_or(0.0, |l| l.lost as f64 / (l.lost + l.written.iter().sum::<usize>()).max(1) as f64)
 }
 
-/// What `vicerpf gta5 body` makes of `yft` and its `_hi.yft`, for a car that never has the donor's own roof on.
-pub fn make(exe: &Exe, yft: &Path, hi: Option<&Path>, donor: &str, game: &Path) -> Result<Made> {
-    let (car, more) = (load(yft)?, hi.map(load).transpose()?);
+/// What `vicerpf gta5 body` makes of `yft` and its `_hi.yft`, for a car that never has the donor's own roof on, with
+/// the liveries that are in the mod's `.ytd` files `ytds`, or why it can't have any.
+pub fn make(exe: &Exe, yft: &Path, hi: Option<&Path>, ytds: Result<&[PathBuf]>, donor: &str, game: &Path) -> Result<Made> {
+    let (mut car, mut more) = (load(yft)?, hi.map(load).transpose()?);
+    let (liveries, unused) = livery::read(&mut car, more.as_mut(), livery::Files { yft, hi, ytds });
     let (donor, _) = choose(&car, Some(donor))?;
     let done = convert(&car, more.as_ref(), donor, stock(exe, game, donor)?).with_context(|| yft.display().to_string())?;
-    let (looks, left) = (looks(donor, &done, false), left(&car, more.as_ref(), donor, &done));
+    let (looks, mut left) = (looks(donor, &done, false), left(&car, more.as_ref(), donor, &done));
+    left.extend(unused);
     let came = Came { size: done.fit.scale, lost: lost(&done.levels) };
-    Ok(Made { came, folded: folded(&done.levels), files: ENDS.into_iter().zip(done.files).collect(), looks, left })
+    Ok(Made { came, liveries, folded: folded(&done.levels), files: ENDS.into_iter().zip(done.files).collect(), looks, left })
 }
 
 /// `vicerpf gta5 body`: writes the three files, and says how well the car fits and what was left out.
@@ -2988,7 +3007,7 @@ mod tests {
 
     #[test]
     fn the_donor_is_picked_by_doors_and_wheelbase() {
-        let car = |bones| yft::Body { bones, shaders: Vec::new(), painted: Vec::new(), levels: Default::default(), wheels: Vec::new() };
+        let car = |bones| yft::Body { bones, shaders: Vec::new(), painted: Vec::new(), signs: Vec::new(), shift: None, levels: Default::default(), wheels: Vec::new() };
         let pick = |bones, asked| choose(&car(bones), asked).map(|d| d.0.name);
         assert_eq!(pick(chassis(1.3, -1.3, 0.8), None).unwrap(), "banshee");
         assert_eq!(pick(chassis(1.4, -1.4, 0.8), None).unwrap(), "zion2");
@@ -3149,7 +3168,7 @@ mod tests {
             level.extend(blades.iter().map(|&[x, y]| blade(joint, [x, y, 0.0], [-y * 0.02, x * 0.02, 0.0], [0.0, 0.0, 2.0])));
         }
         level.extend([5, 6].into_iter().flat_map(|j| [1.0, -1.0].map(|z| blade(j, [0.0, 0.0, z], [0.0, 0.05, 0.0], [0.0, -5.0, 1.0]))));
-        let mut car = yft::Body { bones, shaders: vec!["vehicle_paint1".to_string()], painted: Vec::new(), levels: Default::default(), wheels: Vec::new() };
+        let mut car = yft::Body { bones, shaders: vec!["vehicle_paint1".to_string()], painted: Vec::new(), signs: Vec::new(), shift: None, levels: Default::default(), wheels: Vec::new() };
         car.levels[0] = level;
         car
     }
@@ -3274,7 +3293,7 @@ mod tests {
         for joint in [5, 6] {
             level.extend([[1.0f32, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]].map(|[x, z]| part(0, joint, [[0.1, 0.05], [1.0, 0.0], [0.1, -0.05]].map(|[k, s]| [k * x + s * z, 3.0, k * z - s * x]).to_vec(), vec![0, 1, 2], None)));
         }
-        let mut car = yft::Body { bones, shaders: vec!["vehicle_paint1".to_string()], painted: Vec::new(), levels: Default::default(), wheels: Vec::new() };
+        let mut car = yft::Body { bones, shaders: vec!["vehicle_paint1".to_string()], painted: Vec::new(), signs: Vec::new(), shift: None, levels: Default::default(), wheels: Vec::new() };
         car.levels[0] = level;
         car
     }
@@ -3351,7 +3370,7 @@ mod tests {
     /// A boat of GTA V: its keel is at -0.5, and its screw is lower.
     fn boat() -> yft::Body {
         let bones = vec![bone("chassis", None, [0.0; 3]), bone("static_prop", Some(0), [0.0, -3.0, -1.0]), bone("blade", Some(1), [0.0; 3]), bone("seat_dside_f", Some(0), [0.0, 1.0, 0.0])];
-        let mut car = yft::Body { bones, shaders: ["vehicle_paint1", "vehicle_mesh"].map(str::to_string).to_vec(), painted: Vec::new(), levels: Default::default(), wheels: Vec::new() };
+        let mut car = yft::Body { bones, shaders: ["vehicle_paint1", "vehicle_mesh"].map(str::to_string).to_vec(), painted: Vec::new(), signs: Vec::new(), shift: None, levels: Default::default(), wheels: Vec::new() };
         car.levels[0] = vec![
             part(0, 0, vec![[-1.0, -3.0, 0.5], [1.0, -3.0, 0.5], [0.0, 5.0, -0.5]], vec![0, 1, 2], None),
             part(1, 0, vec![[-1.0, 0.0, 2.0], [1.0, 0.0, 2.0], [0.0, 1.0, 2.0]], vec![0, 1, 2], None),
@@ -3526,7 +3545,7 @@ mod tests {
             part(2, 0, square(), vec![0, 1, 2, 0, 2, 3], None),
             part(9, 0, square(), vec![0, 1, 2], None),
         ];
-        let car = yft::Body { bones, shaders, painted: Vec::new(), levels: Default::default(), wheels: Vec::new() };
+        let car = yft::Body { bones, shaders, painted: Vec::new(), signs: Vec::new(), shift: None, levels: Default::default(), wheels: Vec::new() };
         let donor: HashMap<&str, usize> = [("bodyshell", 0), ("door_dside_f", 1)].into();
         let still = Fit { scale: 2.0, shift: [1.0, 0.0, 0.0], wheels: Vec::new(), rotors: Vec::new() };
         let s = sort(&car, &level, &still, &donor, &BTreeSet::new(), false, true);
@@ -3543,7 +3562,7 @@ mod tests {
     fn a_trailers_body_goes_to_the_paint_and_on_the_chassis() {
         let shaders = ["vehicle_mesh", "vehicle_mesh"].map(str::to_string).to_vec();
         let level = || vec![part(0, 0, SQUARE.to_vec(), vec![0, 1, 2], None), part(1, 0, SQUARE.to_vec(), vec![0, 1, 2, 0, 2, 3], None)];
-        let mut car = yft::Body { bones: chassis(1.3, -1.3, 0.8), shaders, painted: Vec::new(), levels: [level(), Vec::new(), Vec::new(), Vec::new()], wheels: Vec::new() };
+        let mut car = yft::Body { bones: chassis(1.3, -1.3, 0.8), shaders, painted: Vec::new(), signs: Vec::new(), shift: None, levels: [level(), Vec::new(), Vec::new(), Vec::new()], wheels: Vec::new() };
         let donor: HashMap<&str, usize> = [("chassis", 0), ("winch_stand", 1)].into();
         let count = |car: &yft::Body| {
             let s = sort(car, &level(), &Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new(), rotors: Vec::new() }, &donor, &BTreeSet::new(), false, true);
@@ -3555,6 +3574,39 @@ mod tests {
         assert_eq!(count(&car), [2, 1]);
     }
 
+    /// The paint with a livery has its place in the picture, moved as the picture was. All other paint is on the clear corner.
+    #[test]
+    fn paint_without_a_livery_is_on_the_clear_corner() {
+        let places = [[0.25, 0.25], [0.5, 0.25], [0.5, 0.5], [0.25, 0.5]];
+        let square = |shader| part(shader, 0, SQUARE.to_vec(), vec![0, 1, 2, 0, 2, 3], Some(places.to_vec()));
+        // a paint with a livery, one without, the edge of a door, one with a livery that has no places, and trim
+        let mut level: Vec<_> = (0..5).map(square).collect();
+        level[3].second = None;
+        let shaders = ["vehicle_paint3", "vehicle_paint1", "vehicle_shuts", "vehicle_paint3", "vehicle_mesh"].map(str::to_string).to_vec();
+        let sign = || Some("van_sign_1".to_string());
+        let mut car = yft::Body { bones: chassis(1.3, -1.3, 0.8), shaders, painted: vec![false, false, true, false, false], signs: vec![sign(), None, None, sign(), None], shift: Some([-0.5, 0.25]), levels: Default::default(), wheels: Vec::new() };
+        let donor: HashMap<&str, usize> = [("bodyshell", 0)].into();
+        let still = Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new(), rotors: Vec::new() };
+        let sorted = |car: &yft::Body| sort(car, &level, &still, &donor, &BTreeSet::new(), true, true);
+        let s = sorted(&car);
+        let paint = &s.jobs[PAINT];
+        assert_eq!(paint.signs.len(), paint.positions.len());
+        assert_eq!(paint.signs[..4], [[-0.25, 0.5], [0.0, 0.5], [0.0, 0.75], [-0.25, 0.75]]);
+        assert!(paint.signs.len() == 16 && paint.signs[4..].iter().all(|s| *s == SPOT), "{:?}", paint.signs);
+        assert!(s.jobs[1..].iter().all(|j| j.signs.is_empty()));
+        // the written ones have it as their third set, and so has a lighter part
+        let small = |_: &str| true;
+        for cut in [cut(paint, &small, 1), lighter(paint, &small, 1, [6, 100]).unwrap()] {
+            let vertices: Vec<_> = cut.meshes.iter().flat_map(|m| &m.vertices).collect();
+            assert!(vertices.iter().all(|v| v.uv[2].is_some()) && vertices.iter().any(|v| v.uv[2] == Some(SPOT)));
+        }
+        // a car without liveries has none, whatever its second coordinates are
+        car.shift = None;
+        let s = sorted(&car);
+        assert!(s.jobs.iter().all(|j| j.signs.is_empty()));
+        assert!(cut(&s.jobs[PAINT], &small, 1).meshes.iter().flat_map(|m| &m.vertices).all(|v| v.uv[2].is_none()));
+    }
+
     /// Without the solid middle of a rear lamp, one looks through the lamp into the car.
     #[test]
     fn solid_lamp_parts_go_to_the_trim_and_dials_dont() {
@@ -3564,7 +3616,7 @@ mod tests {
             part(1, 0, SQUARE.to_vec(), vec![0, 1, 2], None),
             part(2, 0, SQUARE.to_vec(), vec![0, 1, 2], None),
         ];
-        let car = yft::Body { bones: chassis(1.3, -1.3, 0.8), shaders, painted: Vec::new(), levels: Default::default(), wheels: Vec::new() };
+        let car = yft::Body { bones: chassis(1.3, -1.3, 0.8), shaders, painted: Vec::new(), signs: Vec::new(), shift: None, levels: Default::default(), wheels: Vec::new() };
         let donor: HashMap<&str, usize> = [("bodyshell", 0)].into();
         let s = sort(&car, &level, &Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new(), rotors: Vec::new() }, &donor, &BTreeSet::new(), false, true);
         assert_eq!(s.jobs.iter().map(|j| j.triangles.len()).collect::<Vec<_>>(), [0, 2, 0, 1]);
@@ -3582,7 +3634,7 @@ mod tests {
         let mut mixed = part(1, at, [SQUARE, SQUARE].concat(), vec![0, 1, 2, 0, 2, 3, 4, 5, 6], None);
         mixed.geometry.joints[4..].fill([0; 8]);
         let level = vec![mixed, part(0, at, SQUARE.to_vec(), vec![0, 1, 2], None)];
-        let car = yft::Body { bones, shaders, painted: Vec::new(), levels: Default::default(), wheels: Vec::new() };
+        let car = yft::Body { bones, shaders, painted: Vec::new(), signs: Vec::new(), shift: None, levels: Default::default(), wheels: Vec::new() };
         let donor: HashMap<&str, usize> = [("bodyshell", 0), ("windscreen", 1)].into();
         let s = sort(&car, &level, &Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new(), rotors: Vec::new() }, &donor, &BTreeSet::new(), false, true);
         assert_eq!(s.jobs.iter().map(|j| j.triangles.len()).collect::<Vec<_>>(), [1, 1, 2, 0]);
@@ -3606,7 +3658,7 @@ mod tests {
             part(4, 0, SQUARE.to_vec(), vec![0, 1, 2], None),
         ];
         // the last shader is not in the list, and glass stays glass whatever its colour is
-        let mut car = yft::Body { bones, shaders, painted: vec![false, true, false, true], levels: Default::default(), wheels: Vec::new() };
+        let mut car = yft::Body { bones, shaders, painted: vec![false, true, false, true], signs: Vec::new(), shift: None, levels: Default::default(), wheels: Vec::new() };
         let donor: HashMap<&str, usize> = [("bodyshell", 0), ("windscreen", 1)].into();
         let jobs = |car: &yft::Body| {
             let s = sort(car, &level, &Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new(), rotors: Vec::new() }, &donor, &BTreeSet::new(), false, true);
@@ -3625,7 +3677,7 @@ mod tests {
         let shaders = ["vehicle_paint1", "vehicle_mesh"].map(str::to_string).to_vec();
         let one = |shader, joint| part(shader, joint, SQUARE.to_vec(), vec![0, 1, 2], None);
         let level = [one(0, 5), one(0, 6), one(0, 0), one(0, 8), one(1, 9), one(1, 10)];
-        let car = yft::Body { bones, shaders, painted: Vec::new(), levels: Default::default(), wheels: Vec::new() };
+        let car = yft::Body { bones, shaders, painted: Vec::new(), signs: Vec::new(), shift: None, levels: Default::default(), wheels: Vec::new() };
         let donor: HashMap<&str, usize> = [("bodyshell", 0), ("wheel_lf", 1)].into();
         let s = sort(&car, &level, &Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new(), rotors: Vec::new() }, &donor, &BTreeSet::new(), false, true);
         assert_eq!((s.wheels, s.jobs[PAINT].triangles.len(), s.jobs[TRIM].triangles.len()), (2, 2, 2));
@@ -3682,7 +3734,7 @@ mod tests {
 
     #[test]
     fn wheels_get_the_cars_sizes() {
-        let mut car = yft::Body { bones: Vec::new(), shaders: Vec::new(), painted: Vec::new(), levels: Default::default(), wheels: Vec::new() };
+        let mut car = yft::Body { bones: Vec::new(), shaders: Vec::new(), painted: Vec::new(), signs: Vec::new(), shift: None, levels: Default::default(), wheels: Vec::new() };
         let of = |names: &[&'static str]| Fit { scale: 2.0, shift: [0.0; 3], wheels: names.iter().map(|w| (*w, [0.0; 3])).collect(), rotors: Vec::new() };
         let twice = of(&WHEELS);
         assert_eq!(sizes(&car, &twice), [None; 4]);
@@ -3699,7 +3751,7 @@ mod tests {
     /// When one file does not take the new places, the others don't get them either.
     #[test]
     fn wheels_move_in_every_file_or_in_none() {
-        let car = yft::Body { bones: Vec::new(), shaders: Vec::new(), painted: Vec::new(), levels: Default::default(), wheels: vec![("wheel_lf".to_string(), [0.3, 0.1])] };
+        let car = yft::Body { bones: Vec::new(), shaders: Vec::new(), painted: Vec::new(), signs: Vec::new(), shift: None, levels: Default::default(), wheels: vec![("wheel_lf".to_string(), [0.3, 0.1])] };
         let fit = Fit { scale: 1.0, shift: [0.0; 3], wheels: WHEELS.map(|w| (w, [0.05, 0.0, 0.0])).to_vec(), rotors: Vec::new() };
         let stock = || vec![carwheels::tests::car(); 2];
         let (new, got, cage) = place_wheels(&car, &fit, stock());
@@ -3732,7 +3784,7 @@ mod tests {
     /// A bike has two wheels, and they stay the donor's.
     #[test]
     fn a_bikes_wheels_stay() {
-        let bike = yft::Body { bones: Vec::new(), shaders: Vec::new(), painted: Vec::new(), levels: Default::default(), wheels: vec![("wheel_lf".to_string(), [0.3, 0.1])] };
+        let bike = yft::Body { bones: Vec::new(), shaders: Vec::new(), painted: Vec::new(), signs: Vec::new(), shift: None, levels: Default::default(), wheels: vec![("wheel_lf".to_string(), [0.3, 0.1])] };
         let two = || Fit { scale: 1.0, shift: [0.0; 3], wheels: TWO_WHEELS.map(|w| (w, [0.0, 0.0, 0.02])).to_vec(), rotors: Vec::new() };
         let stock = vec![carwheels::tests::car()];
         let (files, wheels, cage) = place_wheels(&bike, &two(), stock.clone());
@@ -3756,7 +3808,7 @@ mod tests {
             [[-0.15, -0.07], [0.15, -0.07], [0.15, 0.07], [-0.15, 0.07]].map(|[a, b]| [(x + a) as f32, y as f32, (z + b) as f32])
         };
         let shaders = ["vehicle_paint1", "vehicle_licenseplate"].map(str::to_string).to_vec();
-        let car = yft::Body { bones: chassis(1.3, -1.3, 0.8), shaders, painted: Vec::new(), levels: Default::default(), wheels: Vec::new() };
+        let car = yft::Body { bones: chassis(1.3, -1.3, 0.8), shaders, painted: Vec::new(), signs: Vec::new(), shift: None, levels: Default::default(), wheels: Vec::new() };
         let still = Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new(), rotors: Vec::new() };
         let mut level: Vec<_> = hooks.iter().map(|h| part(1, 0, sheet(h).to_vec(), vec![0, 1, 2, 0, 2, 3], None)).collect();
         level.push(part(0, 0, SQUARE.to_vec(), vec![0, 1, 2], None));
@@ -3802,7 +3854,7 @@ mod tests {
         let first = bones.len() as u16;
         bones.extend(["extra_1", "extra_2", "extra_3", "extra_10"].map(|n| bone(n, Some(0), [0.0; 3])));
         let shaders = ["vehicle_paint1", "vehicle_mesh", "vehicle_licenseplate"].map(str::to_string).to_vec();
-        let car = yft::Body { bones, shaders, painted: Vec::new(), levels: Default::default(), wheels: Vec::new() };
+        let car = yft::Body { bones, shaders, painted: Vec::new(), signs: Vec::new(), shift: None, levels: Default::default(), wheels: Vec::new() };
         let still = Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new(), rotors: Vec::new() };
         // two plates at the front, each with its holder, a holder without a plate and a part of the roof
         let sheet = |shader, on: u16, out: f64, up: f64, half: f64| {
@@ -3875,7 +3927,7 @@ mod tests {
     }
 
     fn soup(uvs: Vec<[f64; 2]>) -> Soup {
-        Soup { positions: SQUARE.map(|p| p.map(f64::from)).to_vec(), normals: vec![[0.0, 0.0, 1.0]; 4], uvs, bones: vec![0; 4], names: vec!["bodyshell".to_string()], triangles: vec![[0, 1, 2], [0, 2, 3]] }
+        Soup { positions: SQUARE.map(|p| p.map(f64::from)).to_vec(), normals: vec![[0.0, 0.0, 1.0]; 4], uvs, signs: Vec::new(), bones: vec![0; 4], names: vec!["bodyshell".to_string()], triangles: vec![[0, 1, 2], [0, 2, 3]] }
     }
 
     #[test]
@@ -3938,6 +3990,7 @@ mod tests {
                 positions: s.vertices.iter().map(|v| v.position).collect(),
                 normals: s.vertices.iter().map(|v| v.normal).collect(),
                 uvs: s.vertices.iter().map(|v| v.uv[0].unwrap()).collect(),
+                signs: Vec::new(),
                 bones: vec![0; s.vertices.len()],
                 names: vec!["bodyshell".to_string()],
                 triangles: s.triangles,
@@ -4093,6 +4146,7 @@ mod tests {
             positions: sheet.vertices.iter().map(|v| v.position).collect(),
             normals: sheet.vertices.iter().map(|v| v.normal).collect(),
             uvs: sheet.vertices.iter().map(|v| v.uv[0].unwrap()).collect(),
+            signs: Vec::new(),
             bones: (0..sheet.vertices.len()).map(|v| (v >= half) as u16).collect(),
             names: ["bodyshell", "door_dside_f"].map(str::to_string).to_vec(),
             triangles: sheet.triangles,
@@ -4136,6 +4190,7 @@ mod tests {
             normals: all().map(|v| whole.normals[v]).collect(),
             // no two triangles share a corner of the picture
             uvs: all().enumerate().map(|(i, v)| whole.uvs[v].map(|c| c + (i / 3) as f64)).collect(),
+            signs: Vec::new(),
             bones: all().map(|v| (v % 61 >= 30) as u16).collect(),
             names: ["bodyshell", "door_dside_f"].map(str::to_string).to_vec(),
             triangles: (0..whole.triangles.len() as u32).map(|i| [3 * i, 3 * i + 1, 3 * i + 2]).collect(),
@@ -4157,6 +4212,7 @@ mod tests {
             positions: (0..7).flat_map(|i| [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]].map(|p| [p[0] + 3.0 * i as f64, p[1], 0.0])).collect(),
             normals: vec![[0.0, 0.0, 1.0]; 21],
             uvs: vec![[0.0; 2]; 21],
+            signs: Vec::new(),
             bones: vec![0; 21],
             names: vec!["bodyshell".to_string()],
             triangles: (0..7).map(|i| [3 * i, 3 * i + 1, 3 * i + 2]).collect(),
@@ -4344,32 +4400,38 @@ mod tests {
     #[test]
     fn the_paint_of_the_far_file_is_plain_too() {
         let far = Slot { file: 2, ..ONE };
-        let mesh = on(cuboid([-0.5; 3], [0.5; 3]), "door_b");
-        let one = || Cut { meshes: vec![mesh.clone()], rest: 0 };
-        let mut stock = donor();
-        // the second bone is a wheel, and the first triangle is on it
-        stock[0xB90..][..9].copy_from_slice(b"wheel_lf\0");
-        let numbered = panels([3, 9, 0, 0]);
-        stock[JOINTED..].copy_from_slice(&numbered[JOINTED..]);
-        let (mut blocks, mut level) = (stock, Level { from: Some(0), ..Level::default() });
-        fill(&mut blocks, JOINTED, &far, &[3], &[one(), one(), Cut::default(), Cut::default()], &mut level).unwrap();
-        assert!(level.left.is_empty() && level.puts.len() == 1, "{:?}", level.left);
-        let (all, n) = (&level.puts[0].mesh.vertices, mesh.vertices.len());
-        let (wheel, rest) = all.split_at(all.len() - 2 * n);
-        let (paint, trim) = rest.split_at(n);
-        assert!(wheel.len() == 3 && wheel.iter().all(|v| v.bone.as_deref() == Some("wheel_lf")));
-        assert!(paint.iter().all(|v| v.uv[1] == Some(PLAIN) && v.colours == PLAIN_COLOURS.map(Some)));
-        assert!(wheel.iter().chain(trim).all(|v| v.uv == [None; 4] && v.colours[1].is_none()));
-        assert!(wheel.iter().all(|v| v.colours[0].is_none()) && trim.iter().all(|v| v.colours[0] == Some([11, 20, 30, 9])));
-        // and that is what the file has
-        let r = R { d: &blocks, virt: JOINTED };
-        let g = geometry(&r, 0, (0, 1)).unwrap();
-        let (vb, decl) = (r.v(g + 8).unwrap(), 0x900);
-        for (k, plain) in PLAIN_COLOURS.into_iter().enumerate() {
-            let at = r.p(vb + 0x18).unwrap() + r.u32(decl + 4 * (24 + k)).unwrap() as usize;
-            for (i, v) in all.iter().enumerate() {
-                let has = &blocks[at + 4 * i..][..4];
-                assert!(v.colours[k].map_or(has != plain, |c| has == c), "{k} {i} {has:?}");
+        // a car with liveries has a place in them for every corner of its paint, and another car has none
+        for sign in [None, Some([0.25, 0.75])] {
+            let mut mesh = on(cuboid([-0.5; 3], [0.5; 3]), "door_b");
+            mesh.vertices.iter_mut().for_each(|v| v.uv[2] = sign);
+            let one = || Cut { meshes: vec![mesh.clone()], rest: 0 };
+            let mut stock = donor();
+            // the second bone is a wheel, and the first triangle is on it
+            stock[0xB90..][..9].copy_from_slice(b"wheel_lf\0");
+            let numbered = panels([3, 9, 0, 0]);
+            stock[JOINTED..].copy_from_slice(&numbered[JOINTED..]);
+            let (mut blocks, mut level) = (stock, Level { from: Some(0), ..Level::default() });
+            fill(&mut blocks, JOINTED, &far, &[3], &[one(), one(), Cut::default(), Cut::default()], &mut level).unwrap();
+            assert!(level.left.is_empty() && level.puts.len() == 1, "{:?}", level.left);
+            let (all, n) = (&level.puts[0].mesh.vertices, mesh.vertices.len());
+            let (wheel, rest) = all.split_at(all.len() - 2 * n);
+            let (paint, trim) = rest.split_at(n);
+            assert!(wheel.len() == 3 && wheel.iter().all(|v| v.bone.as_deref() == Some("wheel_lf")));
+            assert!(paint.iter().all(|v| v.uv[1] == Some(PLAIN) && (sign.is_none() || v.uv[2] == sign) && v.colours == PLAIN_COLOURS.map(Some)));
+            assert!(wheel.iter().chain(trim).all(|v| v.colours[1].is_none()) && wheel.iter().all(|v| v.uv == [None; 4]));
+            // the donor's paint next to the trim can be in the middle of a wrap, so the trim goes to the clear corner
+            assert!(trim.iter().all(|v| v.uv == [None, None, sign.map(|_| SPOT), None]));
+            assert!(wheel.iter().all(|v| v.colours[0].is_none()) && trim.iter().all(|v| v.colours[0] == Some([11, 20, 30, 9])));
+            // and that is what the file has
+            let r = R { d: &blocks, virt: JOINTED };
+            let g = geometry(&r, 0, (0, 1)).unwrap();
+            let (vb, decl) = (r.v(g + 8).unwrap(), 0x900);
+            for (k, plain) in PLAIN_COLOURS.into_iter().enumerate() {
+                let at = r.p(vb + 0x18).unwrap() + r.u32(decl + 4 * (24 + k)).unwrap() as usize;
+                for (i, v) in all.iter().enumerate() {
+                    let has = &blocks[at + 4 * i..][..4];
+                    assert!(v.colours[k].map_or(has != plain, |c| has == c), "{k} {i} {has:?}");
+                }
             }
         }
     }
@@ -4401,7 +4463,7 @@ mod tests {
     fn the_edges_make_no_body_coarser() {
         let (stock, bike) = made_up();
         for (n, near) in [(50, 50_000), (152, 45_000)] {
-            let mut car = yft::Body { bones: frame(1.0, -1.0), shaders: ["vehicle_paint1", "vehicle_shuts"].map(str::to_string).to_vec(), painted: vec![false, true], levels: Default::default(), wheels: Vec::new() };
+            let mut car = yft::Body { bones: frame(1.0, -1.0), shaders: ["vehicle_paint1", "vehicle_shuts"].map(str::to_string).to_vec(), painted: vec![false, true], signs: Vec::new(), shift: None, levels: Default::default(), wheels: Vec::new() };
             car.levels[0] = vec![sheet(0, 150), sheet(1, n)];
             let done = convert(&car, None, &bike, vec![(stock.clone(), JOINTED); 3]).unwrap();
             for level in &done.levels[..3] {
@@ -4410,7 +4472,7 @@ mod tests {
             // the far file has less room
             assert_eq!((done.levels[3].lighter[0].0, done.levels[3].lighter[0].2), (PAINT, 45_000));
         }
-        let mut car = yft::Body { bones: frame(1.0, -1.0), shaders: ["vehicle_paint1", "vehicle_shuts"].map(str::to_string).to_vec(), painted: vec![false, true], levels: Default::default(), wheels: Vec::new() };
+        let mut car = yft::Body { bones: frame(1.0, -1.0), shaders: ["vehicle_paint1", "vehicle_shuts"].map(str::to_string).to_vec(), painted: vec![false, true], signs: Vec::new(), shift: None, levels: Default::default(), wheels: Vec::new() };
         car.levels[0] = vec![sheet(0, 20), sheet(1, 10)];
         let done = convert(&car, None, &bike, vec![(stock, JOINTED); 3]).unwrap();
         assert!(done.levels.iter().all(|l| l.written[PAINT] == 1000 && l.lighter.is_empty()));
@@ -4420,7 +4482,7 @@ mod tests {
     #[test]
     fn a_body_with_too_many_triangles_is_made_lighter() {
         let (stock, bike) = made_up();
-        let mut car = yft::Body { bones: frame(1.0, -1.0), shaders: ["vehicle_paint1", "vehicle_mesh"].map(str::to_string).to_vec(), painted: Vec::new(), levels: Default::default(), wheels: Vec::new() };
+        let mut car = yft::Body { bones: frame(1.0, -1.0), shaders: ["vehicle_paint1", "vehicle_mesh"].map(str::to_string).to_vec(), painted: Vec::new(), signs: Vec::new(), shift: None, levels: Default::default(), wheels: Vec::new() };
         car.levels[0] = vec![sheet(0, 182), sheet(1, 152)];
         let done = convert(&car, None, &bike, vec![(stock, JOINTED); 3]).unwrap();
         assert_eq!(done.levels.len(), 4);
@@ -4604,7 +4666,7 @@ mod tests {
         let mut bones = chassis(1.3, -1.3, 0.8);
         let at = bones.len() as u16;
         bones.push(bone("headlight_l", Some(0), [0.0; 3]));
-        let car = yft::Body { bones, shaders: vec!["vehicle_lightsemissive".to_string()], painted: Vec::new(), levels: Default::default(), wheels: Vec::new() };
+        let car = yft::Body { bones, shaders: vec!["vehicle_lightsemissive".to_string()], painted: Vec::new(), signs: Vec::new(), shift: None, levels: Default::default(), wheels: Vec::new() };
         let level = [part(0, at, SQUARE.to_vec(), vec![0, 1, 2], None)];
         let donor: HashMap<&str, usize> = [("bodyshell", 0), ("headlight_l", 1), ("headlight_l_glass", 2)].into();
         for (covers, name) in [(false, "headlight_l"), (true, "headlight_l_glass")] {
@@ -4629,6 +4691,7 @@ mod tests {
             positions: (0..bones.len()).map(|v| [v as f64, 0.0, 0.0]).collect(),
             normals: vec![[0.0, 0.0, 1.0]; bones.len()],
             uvs: vec![[0.0; 2]; bones.len()],
+            signs: Vec::new(),
             bones,
             names: names.map(str::to_string).to_vec(),
             triangles,
@@ -4722,7 +4785,7 @@ mod tests {
         let mut bones = chassis(1.3, -1.3, 0.8);
         let at = bones.len() as u16;
         bones.push(bone("boot", Some(0), [0.0; 3]));
-        let car = yft::Body { bones, shaders: vec![yft::LAMPS.to_string()], painted: Vec::new(), levels: Default::default(), wheels: Vec::new() };
+        let car = yft::Body { bones, shaders: vec![yft::LAMPS.to_string()], painted: Vec::new(), signs: Vec::new(), shift: None, levels: Default::default(), wheels: Vec::new() };
         let donor: HashMap<&str, usize> = ["bodyshell", "boot_mesh", "taillight_l", "taillight_r", "brakelight_m1", "indicator_lr", "headlight_l", "headlight_r", "headlight_hi_r", "taillight_glass_l"].into_iter().zip(0..).collect();
         let fit = Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new(), rotors: Vec::new() };
         let names = |numbers: Option<[u8; 4]>, y: f32, covers: bool| {
@@ -4832,7 +4895,7 @@ mod tests {
                 "stanier" => ["sus_dw_classic_compact_lf", "sus_dw_classic_compact_rf", "spacer_sus_lr", "spacer_sus_rr"],
                 "boxville" => ["wheel_turn_lf", "wheel_turn_rf", "camber_lr", "camber_rr"],
                 bike => {
-                    let car = yft::Body { bones: Vec::new(), shaders: Vec::new(), painted: Vec::new(), levels: Default::default(), wheels: Vec::new() };
+                    let car = yft::Body { bones: Vec::new(), shaders: Vec::new(), painted: Vec::new(), signs: Vec::new(), shift: None, levels: Default::default(), wheels: Vec::new() };
                     let fit = Fit { scale: 1.0, shift: [0.0; 3], wheels: vec![(WHEELS[0], [0.05; 3]), (WHEELS[2], [0.05; 3])], rotors: Vec::new() };
                     let (new, why, _) = place_wheels(&car, &fit, files.clone());
                     assert!(new == files && why.unwrap_err().contains("only a car with four wheels"), "{bike}");

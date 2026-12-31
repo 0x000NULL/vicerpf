@@ -2580,10 +2580,17 @@ These carry over:
   whole copy of the nearest parent's record with your value in it. The stock car and its parents stay as they are. If no
   parent has the record, the value is in the list of what is left out.
 
+- its liveries, the pictures `<name>_sign_1`, `<name>_sign_2` and so on in its `.ytd` or `.yft` files, up to 32. Each one
+  is a wrap in the shop, called "Livery 1", "Livery 2" and so on, and the car has the first one on. The command lists the
+  names of their shop parts, like `mycar_wrappart_2`, for a script. They only show where the add-on has them on the body.
+  We have not looked at them in the game yet.
+
 These don't:
 
-- its own collision, tuning parts, sound and textures. The new car has the stock car's.
-- its liveries. The new car has none, and none of the stock car's wraps either.
+- its own collision, tuning parts, sound and other textures. The new car has the stock car's.
+- the stock car's wraps. The new car has none of them.
+- its liveries, when the car that `--to` names has no wrap in the shop, when the pictures are not in the folder, or when
+  no corner of them is clear in all of them. The command says which. The car is made without them then.
 - on a motorbike, the `double`'s shop parts that have a model, such as mudguards and exhausts. They are made for its own
   body, so the shop doesn't offer them for the new bike.
 - on a motorbike, how it leans, wheelies and stoppies (`SubHandlingData`). Those stay the `double`'s.

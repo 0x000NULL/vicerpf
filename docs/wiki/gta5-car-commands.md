@@ -175,7 +175,8 @@ Our test car, van and bike came to 45, 23 and 30 MB.
 | the places of the number plates | textures |
 | class, plate type, wheel type and most flags | collision, the shape the game uses when something hits the car |
 | 13 handling values, the same as [`gta5 handling`](#gta5-handling) | sound and tuning parts |
-| the color, if you give `--colour` | liveries and wraps (missing) |
+| the color, if you give `--colour` | the wraps of the GTA VI car (missing) |
+| [liveries](gta5-cars.md#liveries), since 0.20.0 | |
 
 ### Limits
 
