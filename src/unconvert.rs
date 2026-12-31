@@ -9,6 +9,7 @@
 //! - `<entry>.json` (particle effects, `.zpt`): numbers and hashes, written in place, and the curves baked again from
 //!   them, `particles::apply`.
 //! - `<entry>.json` (motion matchers, `.zmmd`): weights and flags, written in place, `matcher::apply`.
+//! - `<entry>.json` (motions, `.zpm`): clips, lengths, shares and places, written in place, `motion::apply`.
 //! - `<entry>.json` (face shapes, `.zfid`): the offsets, written in place, `faceshape::apply`.
 //! - `<entry>.json` (audio settings, `.dat<number>.rel`): values, bytes, names and groups, `audiosettings::apply`.
 //! - `<entry>.json` (data tables, `.zdatb`): texts, places, scripts and bytes, written in place, `tables::datb_apply`.
@@ -200,6 +201,16 @@ fn converted(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
                 edits.extend(crate::matcher::edits(block, &utf8(&read(p)?, p)?).with_context(|| format!("{name}: {}", p.display()))?);
             }
             let mut out = crate::matcher::apply(block, &edits).with_context(|| name.to_string())?;
+            out.extend_from_slice(rest);
+            Ok(out)
+        }
+        _ if virt > 0 && name.ends_with(&platform.ext("pm")) && !files.is_empty() && files.iter().all(|f| f.0 == ".json") => {
+            let (block, rest) = data.split_at_checked(virt as usize).with_context(|| format!("{name}: shorter than its virtual block"))?;
+            let mut edits = Vec::new();
+            for (_, p) in &files {
+                edits.extend(crate::motion::edits(block, &utf8(&read(p)?, p)?).with_context(|| format!("{name}: {}", p.display()))?);
+            }
+            let mut out = crate::motion::apply(block, &edits).with_context(|| name.to_string())?;
             out.extend_from_slice(rest);
             Ok(out)
         }
@@ -430,6 +441,33 @@ mod tests {
         assert!(new.len() == d.len() && (o[0][0] - 0.0123).abs() < 1e-8 && o[1..] == crate::faceshape::read(&d, 0xF0).unwrap()[1..]);
         let err = format!("{:#}", made(text.replacen("-0.1000000", "7", 1)).unwrap_err());
         assert!(err.starts_with("x/face.zfid: ") && err.ends_with("row 1 of `offsets` has 7: an offset is in metres and can be 0.5 at most"), "{err}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The JSON of a `.zpm` goes back into the entry with the bytes after its virtual block, two mods each change a part of it, and
+    /// what is wrong with one comes with the entry and the file.
+    #[test]
+    fn a_motion_goes_back() {
+        let (block, pf) = (crate::motion::tests::made_up(3, false), &vicerpf_core::platform::XBOX_SERIES);
+        let mut d = block.clone();
+        d.extend(b"more");
+        let dir = std::env::temp_dir().join(format!("vicerpf-motion-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old: serde_json::Value = serde_json::from_str(&crate::motion::to_json(&block, &crate::psin::Dict(&|_| None)).unwrap()).unwrap();
+        let file = |n: &str, f: &dyn Fn(&mut serde_json::Value)| {
+            let (mut v, p) = (old.clone(), dir.join(n));
+            f(&mut v["motions"][0]["parts"][0]["weights"]["places"]);
+            std::fs::write(&p, v.to_string()).unwrap();
+            (".json".to_string(), p)
+        };
+        let made = |files: &[(String, std::path::PathBuf)]| entry(&[], pf, &d, "x/walk.zpm", block.len() as u64, files);
+        assert!(made(&[file("same.json", &|_| ())]).unwrap() == d);
+        let new = made(&[file("a.json", &|p| p[0][1] = (-9).into()), file("b.json", &|p| p[1][1] = 9.into())]).unwrap();
+        assert!(new.len() == d.len() && new.ends_with(b"more"));
+        let new: serde_json::Value = serde_json::from_str(&crate::motion::to_json(&new[..block.len()], &crate::psin::Dict(&|_| None)).unwrap()).unwrap();
+        assert_eq!(new["motions"][0]["parts"][0]["weights"]["ranges"], serde_json::json!([[-9.0, 9.0]]));
+        let err = format!("{:#}", made(&[file("a.json", &|p| p[0][1] = "far".into())]).unwrap_err());
+        assert!(err.starts_with("x/walk.zpm: ") && err.contains("a.json: ") && err.ends_with("\"far\" is not a number"), "{err}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

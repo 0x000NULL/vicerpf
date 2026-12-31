@@ -4117,6 +4117,18 @@ Checked on all 8,440 entries of anim.rpf: a corner's weights sum to 126, 127 or 
 sides give, the dictionaries at +0x70 are the ones the clips name, and the parameters are as many as the kind needs.
 Read from the code and the files, not tried in the game.
 
+Writing: numbers and hashes in place, so the file keeps its size. What goes together in these entries:
+
+- A clip's seconds are the clip's own length, the float at +0x78 of the clip in its dictionary. They are the same bits in all 15,078 clips
+  looked up. With a time object of kind 1 the item there has them once more. The curve is `(0, 0), (seconds, seconds)` in
+  37,232 of the 37,259 clips with such a time. vicerpf changes the length of these only, in all four places.
+- The range at +0x30 of weights of kind 3 is the first and the last place, in all 28,267. Places never go down.
+- The shares of a point add up to 1. 197,486 points have one clip, and 288 have two.
+- In 4 files the graph has the joaat of one of the file's clips, in 512 places together. It is the same name in all four, and
+  8 clips have it. vicerpf doesn't change the names of these clips.
+- No two motions share a list, a time object or a weights object. The root has a second table of the dictionaries at +0x80, u32 +0x88 of them,
+  so vicerpf doesn't add one.
+
 ### Motion matchers and pose sets (`.zmmd`, type 102, and `.zpmd`, type 69; src/matcher.rs)
 
 A motion matcher picks the clip a movement goes on with. It has one row of numbers for each moment of its clips: where

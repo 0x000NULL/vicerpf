@@ -526,8 +526,8 @@ What it writes depends on what the entry holds:
   Each of its `parts` has the `weights`: the `parameters` that steer the blend, and for each place the points that play
   there. With one parameter that is `places`, `[point, value of the parameter]`. With more it is a `grid`: every cell
   has a list for each corner, with `[point, weight of 127]`. Clips and points are counted from 0, and the ones in a
-  part's weights from its `first_point`. A name that is not known is shown as its hash. For reading only: `patch` and
-  `mod pack` do not take it back.
+  part's weights from its `first_point`. A name that is not known is shown as its hash. After 0.19.0
+  a changed one goes back in, see `patch` below.
 - Frame filters (`.zfd`) go to `<entry>.json`. A filter says how much each bone counts when the game blends one animation into
   another. Each of the `filters` has a line for each entry: the `bone`, the `kind` of track and the `weight`. An entry with no
   `bone` is for any bone, and one with no `kind` for any kind. `below` means the bones below it count too. `bones` picks
@@ -999,7 +999,7 @@ UTF-8. A refusal names the file and says what to give instead.
   on there. If nothing does, the clip keeps its length and `mod pack` says so. If the glb has several animations for the clip and one ends
   before the others, its bones wait in their last pose, and `mod pack` tells you which one. A glb in which nothing moves is a pose, and the clip holds it for its own length. In all other clips and in dictionaries
   the length stays: keys after the end are left out, the last pose is held to the end, and `mod pack` says why in a warning. The
-  motions (`.zpm`) and matchers (`.zmmd`) that use a walk have its length too, and those are not changed. A clip of a new length was
+  motions (`.zpm`) and matchers (`.zmmd`) that use a walk have its length too, and those are not changed. In a motion you can write the new length yourself, as `seconds`. A clip of a new length was
   not tried in the game yet.
   Up to 0.18.0 an edited clip could have the ped's own movement (its root motion) read from the wrong place. To repair one,
   put your `.glb` on the game's own clip again and take the old edited clip out of the mod. With the old one as the base
@@ -1052,6 +1052,15 @@ UTF-8. A refusal names the file and says what to give instead.
   above 0. A range with `flags` 0 is never picked. Any other change is an error: the clips, the ranges, the bones and `measured_from`
   stay as they are. Two mods can each change numbers of one file. An unedited one gives back the entry's own bytes. Not tried in the
   game yet.
+- `<entry>.json`, motions (`.zpm`): numbers and names written in place. You can change which clip a motion plays (`clip` and
+  `dictionary`), a clip's `seconds`, how a point with more than one clip is shared, and the `places` of a part with one parameter. The clip
+  has to be in the dictionary you name, and that one has to be in the file's `dictionaries`. vicerpf does not look into the dictionary.
+  `seconds` has to be the length of the clip, so change it when the new clip is longer or shorter. The clip's
+  `times` and the part's `ranges` go with it by themselves. The shares of a point add up to 1, and places never go down. Two things
+  stay as they are in some clips, and `mod pack` says so: the name of a clip that the undecoded graph of the file has too, and the
+  length of a clip whose time is not one straight line. Any other change is an error: nothing can be added or
+  taken out, and the grids, the parameters and the layers stay. Two mods can each change a part of one file. An unedited one gives
+  back the entry's own bytes. Not tried in the game yet.
 - `<entry>.json`, face shapes (`.zfid`): the offsets written in place, in metres. The number of rows stays as it is, and an offset goes from
   -0.5 to 0.5. The game's furthest is 0.181. An offset that goes further than the others of its axis makes the steps of that axis
   larger, and vicerpf says so and by how much the other rows moved. The offsets go with the vertices of the head's model: move a

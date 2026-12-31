@@ -444,7 +444,7 @@ pub fn to_json<'a>(d: &[u8], names: &Dict, all: impl Iterator<Item = &'a str>) -
 
 /// A step into JSON: the name of a member or the place in a list.
 #[derive(Clone, Debug, PartialEq)]
-enum Step {
+pub(crate) enum Step {
     Key(String),
     At(usize),
 }
@@ -466,7 +466,7 @@ fn says(old: &str, new: &str) -> bool {
 
 /// The numbers and texts of `new` that are not those of `old`, each with the way to it. The weights of a part are one of them,
 /// whether they are a number or a list.
-fn changed<'a>(path: &mut Vec<Step>, old: &Value, new: &'a Value, out: &mut Vec<(Vec<Step>, &'a Value)>) -> Result<()> {
+pub(crate) fn changed<'a>(path: &mut Vec<Step>, old: &Value, new: &'a Value, out: &mut Vec<(Vec<Step>, &'a Value)>) -> Result<()> {
     let part = path.len() == 5 && path[2] == Step::Key("features".into());
     match (old, new) {
         (Value::Object(a), Value::Object(b)) => {
@@ -496,7 +496,7 @@ fn changed<'a>(path: &mut Vec<Step>, old: &Value, new: &'a Value, out: &mut Vec<
 }
 
 /// The way to a place of the JSON, for a message.
-fn way(path: &[Step]) -> String {
+pub(crate) fn way(path: &[Step]) -> String {
     let steps: Vec<String> = path.iter().map(|s| match s { Step::Key(k) => k.clone(), Step::At(i) => i.to_string() }).collect();
     if steps.is_empty() { String::new() } else { format!("{}: ", steps.join("/")) }
 }
