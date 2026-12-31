@@ -23,6 +23,17 @@ This writes 46 PNG files. Paint the one you want, delete the others and [install
 - Keep the file name, with the same capital letters.
 - vicerpf makes the smaller versions of the picture for you.
 
+## Add one to a dictionary
+
+Put a PNG with a new name in the same folder, for example `mymod\pausemenu_textures.ztd\my_icon.png`. vicerpf adds it and leaves the other pictures alone. You get a warning with its name, size and format, in case the name was a typo.
+
+- The game doesn't use a new picture by itself. A model or a menu has to name it.
+- Use letters, digits, `_`, `-` and spaces in the name.
+- The biggest size is 4096 x 4096. Make both sides a multiple of 4.
+- A PNG gets the format most pictures in that dictionary have. To choose the format yourself, give a DDS.
+
+This was checked on the game's files. It wasn't tried in the game yet.
+
 ## Change one in a store
 
 ```bat
