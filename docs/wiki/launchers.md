@@ -19,7 +19,9 @@ You don't have to put mods there yourself. vicerpf does it.
 
 You can move darner's folder on its F1 page, or with `DARNER_HOME` in Windows. darner still loads mods from `%LOCALAPPDATA%\darner\mods`, not from the folder you picked.
 
-vicerpf 0.18.0 and older use `%DARNER_HOME%\mods` when `DARNER_HOME` is set, and then the game doesn't use your mods. Start the window like this instead.
+vicerpf 0.18.0 and older use `%DARNER_HOME%\mods` when `DARNER_HOME` is set, and then the game doesn't use your mods. Later versions use the right folder. They also tell you which mods are still in the old one. Install those again. vicerpf doesn't move or delete the old ones.
+
+With 0.18.0 or older, start the window like this instead.
 
 In Command Prompt (`cmd`):
 
@@ -37,7 +39,7 @@ Don't mix them up. PowerShell doesn't fill in `%LOCALAPPDATA%`, so vicerpf makes
 
 The other commands take `--mods` too.
 
-**If C: is too small for your mods:** darner's code also looks for a `mods` folder next to `darner.exe`, before the one above. We haven't tried that in the game. To try it, make that folder and give it with `--mods`, first for [the mod loader](mod-loader.md) and then for your mods. Leave the old folder as it is until the new one has a `vicerpf_mods.log` in it.
+**If C: is too small for your mods:** darner's code also looks for a `mods` folder next to `darner.exe`, before the one above. We haven't tried that in the game. To try it, make that folder. After 0.18.0, click **Another folder...** in the window and pick the folder with `darner.exe` in it. **Usual folder** goes back. In a command, give the `mods` folder with `--mods`. Do it first for [the mod loader](mod-loader.md) and then for your mods. Leave the old folder as it is until the new one has a `vicerpf_mods.log` in it.
 
 ## In the window
 

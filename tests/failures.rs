@@ -358,6 +358,38 @@ fn a_finished_change_is_words_or_one_json_line() {
     std::fs::remove_dir_all(&d).unwrap();
 }
 
+/// `--layer darner` is the folder darner loads mods from, also with DARNER_HOME set. `--mods` goes first. Mods that 0.18.0 put in
+/// DARNER_HOME are told of once, and stay there.
+#[test]
+fn darners_mods_folder_is_not_in_darner_home() {
+    let d = scratch("darner");
+    a_loader(&d.join("x.dll"));
+    let (home, given, usual) = (d.join("home"), d.join("given"), d.join("darner").join("mods"));
+    std::fs::create_dir_all(home.join("mods/vicerpf")).unwrap();
+    std::fs::write(home.join("mods/vicerpf/mods.json"), r#"{ "mods": [{ "name": "old one", "build": "1", "files": ["a.rpf/x"] }] }"#).unwrap();
+    let run = |args: &[&str], mods: Option<&Path>| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_vicerpf"));
+        c.current_dir(&d).args(args).args(["--layer", "darner"]).env("LOCALAPPDATA", &d).env("DARNER_HOME", &home).env_remove("VICERPF_NAMES");
+        let out = c.args(mods.map(|m| [Path::new("--mods"), m]).into_iter().flatten()).output().unwrap();
+        (out.status.code(), [out.stdout, out.stderr].map(|b| String::from_utf8(b).unwrap()).concat())
+    };
+    let file = d.join("x.dll");
+    let put = ["mod", "loader", "--from", file.to_str().unwrap()];
+    for (mods, at) in [(Some(&*given), &given), (None, &usual)] {
+        let (code, said) = run(&put, mods);
+        assert!(code == Some(0) && at.join("vicerpf_mods.dll").is_file(), "{said}");
+        assert_eq!(said.matches("warning: DARNER_HOME is set").count(), usize::from(mods.is_none()), "{said}");
+    }
+    let (code, said) = run(&["mod", "list"], None);
+    assert!(code == Some(0) && said.matches(": old one. darner doesn't load mods from there.").count() == 1, "{said}");
+    let (_, said) = run(&["mod", "check", d.to_str().unwrap(), d.to_str().unwrap()], None);
+    assert_eq!(said.matches(": old one. darner").count(), 1, "{said}");
+    let (code, said) = run(&["mod", "list"], Some(&home.join("mods")));
+    assert!(code == Some(0) && said.contains("old one") && !said.contains("DARNER_HOME is set"), "{said}");
+    assert_eq!(std::fs::read_dir(home.join("mods")).unwrap().count(), 1, "nothing was put there");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
 /// A program that closes our stdout early does not stop a change half way.
 #[test]
 fn a_closed_stdout_is_no_error_of_a_change() {

@@ -76,6 +76,7 @@
   #changes h4 { margin: 14px 0 0; }
   #modsroot, #launcher { word-break: break-all; }
   #launcher { margin: 8px 0; }
+  #launcher-warning { color: #e6b446; margin-top: 6px; }
   #launcher.ask { border: 1px solid var(--accent2); border-radius: 8px; padding: 10px; }
   #changes li .go { margin-left: auto; flex: none; }
   #toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: #252a35; border: 1px solid var(--line);
@@ -429,7 +430,7 @@ const loader = () => api('/api/loader').then(r => r.json()).then(l => {
   if (l.old) el.append(' Warning: ' + l.old);
 });
 // asked before anything is put into the mods folder: whether the launcher it belongs to is known
-let launcher = null, launcherPick = false, launcherWait = null, launcherPicking = false, launcherPath = null;
+let launcher = null, launcherPick = false, launcherWait = null, launcherPicking = false, launcherPath = null, launcherPathFor = 'vodka';
 // the mods folder this page shows: sent with a change, so it is refused when the launcher was changed somewhere else
 let modsShown = null;
 const refused = e => { if (e.message.includes('launcher was changed')) { loadLauncher().catch(() => {}).then(loader); installed(); } };
@@ -460,6 +461,13 @@ function showLauncher() {
   if (!asking) {
     el.append(l.fixed ? `Launcher: ${l.name || 'the folder given with --mods'}. Set when vicerpf was started.` : `Launcher: ${l.name} `);
     if (!l.fixed) { const b = button('Change', 'Pick another launcher', () => { launcherPick = true; showLauncher(); }); b.id = 'launcher-change'; el.append(b); }
+    if (!l.fixed && l.id === 'darner') {
+      const c = l.choices.find(c => c.id === 'darner');
+      const b = l.own ? button('Usual folder', "Use darner's usual mods folder again", () => pickLauncher(c, '', 'usual'))
+        : button('Another folder...', "Use the mods folder next to darner.exe. We haven't tried it in the game yet.", () => pickLauncher(c, '', 'ask'));
+      b.id = 'launcher-folder'; b.disabled = launcherPicking; el.append(' ', b);
+    }
+    if (l.warning) { const w = document.createElement('div'); w.id = 'launcher-warning'; w.append('Warning: ' + l.warning); el.append(w); }
     return;
   }
   const say = (tag, text, cls) => { const e = document.createElement(tag); e.textContent = text; e.className = cls || ''; el.append(e); };
@@ -476,8 +484,8 @@ function showLauncher() {
   if (launcherPath !== null) {
     const row = document.createElement('div'); row.className = 'bar';
     const box = document.createElement('input'); box.id = 'vodka-folder'; box.value = launcherPath; box.style.flex = '1';
-    box.placeholder = box.title = 'The folder VODKA is in (the one with vodka.exe)';
-    const use = button('Use this folder', '', () => { if (box.value.trim()) pickLauncher(l.choices.find(c => c.id === 'vodka'), box.value.trim()); }); use.id = 'vodka-use';
+    box.placeholder = box.title = launcherPathFor === 'darner' ? 'The folder darner is in (the one with darner.exe)' : 'The folder VODKA is in (the one with vodka.exe)';
+    const use = button('Use this folder', '', () => { if (box.value.trim()) pickLauncher(l.choices.find(c => c.id === launcherPathFor), box.value.trim()); }); use.id = 'vodka-use';
     box.oninput = () => launcherPath = box.value;
     box.onkeydown = e => { if (e.key === 'Enter') use.onclick(); };
     row.append(box, use); el.append(row); if (!launcherPicking) box.focus();
@@ -485,15 +493,16 @@ function showLauncher() {
   // one pick at a time: the folder dialog can be open for a while
   if (launcherPicking) el.querySelectorAll('button, input').forEach(b => b.disabled = true);
 }
-async function pickLauncher(c, typed = '') {
+async function pickLauncher(c, typed = '', folder = '') {
   if (launcherPicking) return;
   // VODKA is wherever it was unpacked: the system's folder dialog (on Windows, from the server), or a path typed into the page. Picked again, it asks again
-  const ask = c.id === 'vodka' && (!c.root || launcher.id === 'vodka');
+  // darner has a usual place, so it only asks with its own button (`folder`)
+  const ask = folder === 'ask' || (c.id === 'vodka' && (!c.root || launcher.id === 'vodka'));
   const types = !navigator.platform.startsWith('Win');
-  if (ask && types && !typed) { launcherPath ??= ''; return showLauncher(); }
+  if (ask && types && !typed) { launcherPath ??= ''; launcherPathFor = c.id; launcherPick = true; return showLauncher(); }
   launcherPicking = true; showLauncher();
   try {
-    const l = await (await api(`/api/launcher?id=${c.id}` + (ask ? '&ask=1' : '') + (typed ? '&folder=' + enc(typed) : ''), { method: 'POST' })).json();
+    const l = await (await api(`/api/launcher?id=${c.id}` + (ask ? '&ask=1' : folder === 'usual' ? '&usual=1' : '') + (typed ? '&folder=' + enc(typed) : ''), { method: 'POST' })).json();
     launcherPicking = false;
     if (l.cancelled) return showLauncher();
     launcher = l; modsShown = l.root;
@@ -505,7 +514,7 @@ async function pickLauncher(c, typed = '') {
     toast('Not changed: ' + e.message, 9000);
     await loadLauncher().catch(showLauncher);
     // the folder picked before is gone, so the path is asked for
-    if (c.id === 'vodka' && types && !launcher.choices.find(x => x.id === 'vodka').root) { launcherPath ??= ''; showLauncher(); }
+    if (c.id === 'vodka' && types && !launcher.choices.find(x => x.id === 'vodka').root) { launcherPath ??= ''; launcherPathFor = 'vodka'; showLauncher(); }
   }
 }
 // the installed mods, each with an Uninstall (the manager's `mod list` and `mod uninstall`)

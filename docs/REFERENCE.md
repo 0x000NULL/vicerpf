@@ -202,7 +202,8 @@ The window asks once which launcher you play with: VIctory, larp, darner or VODK
 at the latest before Build and install, Live or the mod loader's buttons put anything into a mods folder. Those wait
 until you pick. Until then the list under Installed mods is of VIctory's folder. If there are mods in it already, the
 order buttons, Uninstall and Redeploy work on that folder. If there are none, and no archive is left from an earlier change, Redeploy does nothing. The pick is kept in `gui-launcher.txt` beside the name list, and Change under Installed mods
-changes it. For VODKA it asks for the folder with `vodka.exe` in it, and uses `mods` beside that file, or `LARP_MODS_DIR` when that is set. On Windows it
+changes it. For VODKA it asks for the folder with `vodka.exe` in it, and uses `mods` beside that file, or `LARP_MODS_DIR` when that is set. For darner, versions after 0.18.0 have
+**Another folder...**: pick the folder with `darner.exe` in it, and they use `mods` beside that file. **Usual folder** goes back. We haven't tried that folder in the game yet. On Windows it
 asks with the system's folder dialog. On Linux and macOS you type the path. When the launcher's folder is gone at the
 next start, the window asks again. It does not change while Redeploy or Live runs. If you change it in
 another tab, a page that still shows the old folder does nothing there and loads the list again. With `--mods` or `--layer` it does
@@ -2718,9 +2719,9 @@ VIctory's mods folder is `mods` in the folder `VICTORY_HOME` names when that is 
 rule, for its data on another drive), else `%LOCALAPPDATA%\victory\mods`. Every `mod` command takes it.
 The window uses the launcher picked in it instead (see [Desktop app](#desktop-app)). `--mods` goes first, then `--layer`.
  `--layer` takes another layer's, by the rules ViceHook's installer uses: `larp`
-`%LOCALAPPDATA%\larp\mods`, `darner` `DARNER_HOME\mods` else `%LOCALAPPDATA%\darner\mods` (darner itself doesn't load mods from `DARNER_HOME`, so
-when that is set, give `--mods "%LOCALAPPDATA%\darner\mods"` in Command Prompt or
-`--mods "$env:LOCALAPPDATA\darner\mods"` in PowerShell, which doesn't fill in `%LOCALAPPDATA%`), `vodka`
+`%LOCALAPPDATA%\larp\mods`, `darner` `%LOCALAPPDATA%\darner\mods`, also when `DARNER_HOME` is set (0.18.0 and older use `DARNER_HOME\mods` then, which
+darner doesn't load mods from: give them `--mods "%LOCALAPPDATA%\darner\mods"`. Later versions print a warning that names the mods still
+in the old folder. They don't move or delete them, and `--mods` with the old folder lists them or takes them out), `vodka`
 `LARP_MODS_DIR` (VODKA's other folder is beside `vodka.exe`: give it with `--mods`. `vicerpf gui --layer vodka` also uses the VODKA folder you picked in the window earlier). `--mods` names any folder. The load order is kept there, in `vicerpf\mods.json`: a new
 mod goes to the place its manifest asks for, else last; an upgrade keeps its place; `mod order` moves it.
 The files of a mod are the ones its manifest lists (a file in the folder it does not list is left out, and

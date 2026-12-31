@@ -26,7 +26,7 @@
 //! while a game is open),
 //! /api/switch (the Player page: turns one mod of its list on or off), /api/page (keeps which page the window was on),
 //! /api/names (GET: how far the name list is; POST /api/names/show: use the one on the disk now),
-//! /api/job?kind=[&other=], /api/job-stop?id=, /api/launcher?id=[&folder=][&ask=1] (VODKA's folder: this one, or asked for).
+//! /api/job?kind=[&other=], /api/job-stop?id=, /api/launcher?id=[&folder=][&ask=1][&usual=1] (the folder of VODKA or darner: this one, or asked for; or darner's usual one again).
 //! A mod made for GTA V (gta5add.rs): POST /api/gta5/new, /api/gta5/file?set=&path= (body: a dropped file), /api/gta5/find?set=,
 //! /api/gta5/add?set=[&replace=1] (body: what to add, as JSON), /api/gta5/cancel?set=, /api/gta5/undo?set=; GET /api/gta5/state?set=.
 //! What changes the mods folder (/api/loader, build, install, uninstall, switch, order, gta5/add, the jobs redeploy and live) takes &root=, the
@@ -1206,7 +1206,8 @@ impl App<'_> {
     }
 
     /// Pick the launcher. VODKA has no fixed place: its folder is `folder`, else the one known (not with `ask`), else asked for.
-    fn set_launcher(&self, id: &str, folder: Option<&str>, ask: bool) -> Result<Value> {
+    /// darner has one, so the folder beside it is only taken with `folder` or `ask`, and kept until `usual`.
+    fn set_launcher(&self, id: &str, folder: Option<&str>, ask: bool, usual: bool) -> Result<Value> {
         let refuse = |e: anyhow::Error| anyhow::Error::new(Refused(format!("{e:#}")));
         let env = |k: &str| std::env::var_os(k);
         let layer = mods::Layer::from_id(id).ok_or_else(|| Refused(format!("{id:?}: no such launcher (victory, larp, darner or vodka)")))?;
@@ -1217,28 +1218,35 @@ impl App<'_> {
         };
         busy(&self.jobs.lock().unwrap())?;
         let now = self.launcher.read().unwrap_or_else(|e| e.into_inner()).clone();
-        let vodka = match folder.filter(|f| !f.trim().is_empty()) {
+        let exe = crate::launcher::program(layer).unwrap_or_default();
+        let give = || Refused(format!("give the folder {} is in (the one with {exe})", layer.name()));
+        let beside = match folder.filter(|f| !f.trim().is_empty()) {
             // LARP_MODS_DIR names VODKA's folder to VODKA too, so there is nothing to ask
-            _ if now.fixed || layer != mods::Layer::Vodka || mods::layer_root(layer, env).is_ok() => None,
+            _ if now.fixed || usual || exe.is_empty() || (layer == mods::Layer::Vodka && mods::layer_root(layer, env).is_ok()) => None,
             Some(f) => Some(PathBuf::from(f)),
             None if !ask && now.root_of(layer, &env).is_ok() => None,
-            None if !self.vodka_dialog => bail!(Refused(GIVE_VODKA.into())),
+            None if !self.vodka_dialog => bail!(give()),
             #[cfg(windows)]
-            None => match crate::browse_folder("vicerpf: choose the folder VODKA is in (the one with vodka.exe)") {
+            None => match crate::browse_folder(&format!("vicerpf: choose the folder {} is in (the one with {exe})", layer.name())) {
                 Ok(Some(p)) => Some(p),
                 Ok(None) => return Ok(json!({ "cancelled": true })),
                 Err(e) => bail!(Refused(e.to_string())),
             },
             #[cfg(not(windows))]
-            None => bail!(Refused(GIVE_VODKA.into())),
+            None => bail!(give()),
         };
-        let vodka = vodka.map(|v| crate::launcher::vodka_mods(&v)).transpose().map_err(refuse)?;
+        let beside = beside.map(|v| crate::launcher::mods_beside(layer, &v)).transpose().map_err(refuse)?;
         // not while mods are being installed, nor while a job starts
         let _held = self.install.lock().unwrap_or_else(|e| e.into_inner());
         self.not_closing()?;
         let jobs = self.jobs.lock().unwrap();
         busy(&jobs)?;
-        let unsaved = self.launcher.write().unwrap_or_else(|e| e.into_inner()).pick(layer, vodka, &env).map_err(refuse)?;
+        let mut l = self.launcher.write().unwrap_or_else(|e| e.into_inner());
+        if usual && !l.fixed {
+            l.usual();
+        }
+        let unsaved = l.pick(layer, beside, &env).map_err(refuse)?;
+        drop(l);
         let mut v = self.launcher();
         v["unsaved"] = json!(unsaved);
         Ok(v)
@@ -1340,7 +1348,7 @@ impl App<'_> {
             ("GET", "/api/loader") => ok_json(self.loader()),
             ("GET", "/api/mods") => ok_json(self.mods()?),
             ("GET", "/api/launcher") => ok_json(self.launcher()),
-            ("POST", "/api/launcher") => ok_json(self.set_launcher(q.get("id").map(String::as_str).unwrap_or(""), q.get("folder").map(String::as_str), q.contains_key("ask"))?),
+            ("POST", "/api/launcher") => ok_json(self.set_launcher(q.get("id").map(String::as_str).unwrap_or(""), q.get("folder").map(String::as_str), q.contains_key("ask"), q.contains_key("usual"))?),
             ("POST", "/api/loader") => ok_json(self.put_loader(root, body, mods::fetch_loader)?),
             ("GET", "/api/refs") => {
                 // entries that mention this one (refs index; empty when there is none)
@@ -1835,6 +1843,7 @@ fn converted_form(as_: &str, body: &[u8], entry_is_image: impl FnOnce() -> Resul
 }
 
 /// What a pick of VODKA is refused with when nothing here can ask for its folder.
+#[cfg(test)]
 const GIVE_VODKA: &str = "give the folder VODKA is in (the one with vodka.exe)";
 
 /// How the page is shown.
@@ -4163,6 +4172,11 @@ mod tests {
                 assert_eq!(post(&app, what, None, b""), ("400 Bad Request", GIVE_VODKA.into()), "{what}");
             }
         }
+        // darner is not asked about unless it is for its other folder
+        let (status, said) = post(&app, "/api/launcher?id=darner&ask=1", None, b"");
+        assert!(status.starts_with("400") && said == "give the folder darner is in (the one with darner.exe)", "{said}");
+        let (status, said) = post(&app, &format!("/api/launcher?id=darner&folder={}", d.join("larp").display().to_string().replace('\\', "%5C")), None, b"");
+        assert!(status.starts_with("400") && said.contains("there is no darner.exe in"), "{said}");
         assert!(!app.launcher.read().unwrap().chosen());
         app.launcher.write().unwrap().pick(mods::Layer::Larp, None, &env).unwrap();
         for shown in [None, Some(&victory)] {

@@ -85,10 +85,40 @@ pub fn layer() -> Option<Layer> {
 /// The mods folder the loader reads, by each layer's own rule (as ViceHook's install.ps1 finds them).
 /// VIctory (the default): `mods` in the folder `VICTORY_HOME` names when it is set (VIctory's home moved, as
 /// its README tells people with a full C: drive), else %LOCALAPPDATA%\victory\mods. larp:
-/// %LOCALAPPDATA%\larp\mods. darner: DARNER_HOME\mods, else %LOCALAPPDATA%\darner\mods. VODKA: LARP_MODS_DIR
-/// (its other folder is beside vodka.exe: give --mods).
+/// %LOCALAPPDATA%\larp\mods. darner: %LOCALAPPDATA%\darner\mods, also with DARNER_HOME set: that moves its data, and it loads no
+/// mods from there. VODKA: LARP_MODS_DIR (its other folder is beside vodka.exe: give --mods).
+/// For darner it prints, once, which mods are still where 0.18.0 put them (`left_behind`).
 pub fn default_root() -> Result<PathBuf> {
-    layer_root(*LAYER.get().unwrap_or(&Layer::Victory), |k| std::env::var_os(k))
+    let (layer, env) = (*LAYER.get().unwrap_or(&Layer::Victory), |k: &str| std::env::var_os(k));
+    let root = layer_root(layer, env)?;
+    static SAID: std::sync::Once = std::sync::Once::new();
+    if layer == Layer::Darner {
+        SAID.call_once(|| {
+            if let Some(w) = left_behind(&root, env) {
+                eprintln!("warning: {w}");
+            }
+        });
+    }
+    Ok(root)
+}
+
+/// vicerpf 0.18.0 and older took DARNER_HOME\mods for darner's mods folder. What to say when it holds mods that are not in `root`,
+/// the one in use: nothing is moved or deleted, so it is said until each one is installed again or gone from there.
+pub(crate) fn left_behind(root: &Path, env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<String> {
+    let old = PathBuf::from(env("DARNER_HOME").filter(|v| !v.is_empty())?).join("mods");
+    let same = |a: &Path, b: &Path| a == b || a.canonicalize().is_ok_and(|a| b.canonicalize().is_ok_and(|b| a == b));
+    if same(&old, root) {
+        return None;
+    }
+    // a list that can't be read has nothing to name
+    let names = |d: &Path| -> Vec<String> { State::load(d).map(|s| s.every().iter().map(|(m, _)| State::name(m).to_string()).collect()).unwrap_or_default() };
+    let now = names(root);
+    let left: Vec<String> = names(&old).into_iter().filter(|n| !now.iter().any(|m| m.eq_ignore_ascii_case(n))).collect();
+    let more = left.len().saturating_sub(10);
+    let list = left[..left.len() - more].join(", ") + &if more > 0 { format!(" and {more} more") } else { String::new() };
+    (!left.is_empty()).then(|| {
+        format!("DARNER_HOME is set, so vicerpf 0.18.0 and older put these mods in {}: {list}. darner doesn't load mods from there. Install them again, and they go into {}. To list the old ones or take them out, add --mods \"{}\".", old.display(), root.display(), old.display())
+    })
 }
 
 pub(crate) fn layer_root(layer: Layer, env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<PathBuf> {
@@ -97,7 +127,7 @@ pub(crate) fn layer_root(layer: Layer, env: impl Fn(&str) -> Option<std::ffi::Os
     match layer {
         Layer::Victory => root_from(env("VICTORY_HOME"), env("LOCALAPPDATA")),
         Layer::Larp => local("larp"),
-        Layer::Darner => set("DARNER_HOME").map_or_else(|| local("darner"), |h| Ok(h.join("mods"))),
+        Layer::Darner => local("darner"),
         Layer::Vodka => set("LARP_MODS_DIR").context("VODKA's mods folder is beside vodka.exe: give --mods (or set LARP_MODS_DIR)"),
     }
 }
@@ -4292,11 +4322,51 @@ pub(crate) mod tests {
         assert_eq!(layer_root(Layer::Darner, &l).unwrap(), Path::new("C:/l").join("darner").join("mods"));
         assert!(layer_root(Layer::Vodka, &l).is_err(), "VODKA's folder is beside vodka.exe: --mods");
         let set = env(&[("LOCALAPPDATA", "C:/l"), ("DARNER_HOME", "D:/d"), ("LARP_MODS_DIR", "E:/v/mods"), ("VICTORY_HOME", "F:/vh")]);
-        assert_eq!(layer_root(Layer::Darner, &set).unwrap(), Path::new("D:/d").join("mods"));
+        assert_eq!(layer_root(Layer::Darner, &set).unwrap(), Path::new("C:/l").join("darner").join("mods"), "darner loads no mods from DARNER_HOME");
         assert_eq!(layer_root(Layer::Vodka, &set).unwrap(), Path::new("E:/v/mods"));
         assert_eq!(layer_root(Layer::Victory, &set).unwrap(), Path::new("F:/vh").join("mods"));
         assert_eq!(layer_root(Layer::Larp, &set).unwrap(), Path::new("C:/l").join("larp").join("mods"));
         assert!(layer_root(Layer::Larp, env(&[])).is_err());
+    }
+
+    /// Mods that vicerpf 0.18.0 put in DARNER_HOME\mods are told of by name until they are in the folder darner loads from, or gone.
+    /// They stay as they are.
+    #[test]
+    fn mods_in_darners_old_folder_are_told_of() {
+        let _one = one_temp();
+        let ctx = crate::modpack::tests::ctx();
+        let d = std::env::temp_dir().join(format!("vicerpf-darner-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let g = game(&ctx, &d);
+        let env = |k: &str| match k {
+            "LOCALAPPDATA" => Some(d.clone().into_os_string()),
+            "DARNER_HOME" => Some(d.join("home").into_os_string()),
+            _ => None,
+        };
+        let (old, root) = (d.join("home").join("mods"), layer_root(Layer::Darner, env).unwrap());
+        assert_eq!(root, d.join("darner").join("mods"));
+        assert_eq!(left_behind(&root, env), None, "nothing was ever installed");
+        let mods = ["one", "two"].map(|n| a_mod(&d, n, &[("a.rpf/hello.txt", n.as_bytes())]));
+        for m in &mods {
+            install(&ctx, &g, &old, m, false).unwrap();
+        }
+        let before = std::fs::read(old.join("vicerpf/mods.json")).unwrap();
+        let said = left_behind(&root, env).unwrap();
+        for what in ["one, two.", &*old.to_string_lossy(), &format!("they go into {}.", root.display()), &format!("--mods \"{}\"", old.display())] {
+            assert!(said.contains(what), "{what}: {said}");
+        }
+        assert_eq!(left_behind(&old, env), None, "the old folder is the one in use");
+        assert_eq!(left_behind(&d.join("home/../home/mods"), env), None, "written in another way");
+        assert_eq!(left_behind(&root, |k| env(k).filter(|_| k != "DARNER_HOME")), None);
+        // one is installed again and the other is taken out of the old folder
+        install(&ctx, &g, &root, &mods[0], false).unwrap();
+        let said = left_behind(&root, env).unwrap();
+        assert!(said.contains(": two. "), "{said}");
+        assert_eq!(std::fs::read(old.join("vicerpf/mods.json")).unwrap(), before);
+        uninstall(&ctx, &g, &old, "two").unwrap();
+        assert_eq!(left_behind(&root, env), None);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// Manifest paths and mod names that would leave the mods folder, or be another folder's alias, are refused.

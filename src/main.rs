@@ -1579,6 +1579,10 @@ fn main() {
 fn run(cli: Cli) -> Result<()> {
     if let Some(l) = cli.layer {
         mods::set_layer(l);
+        if l == mods::Layer::Darner && matches!(cli.cmd, Cmd::Mod { cmd: ModCmd::Check { mods: None, .. } }) {
+            // it uses no mods folder, but says too which mods are still in the one of 0.18.0
+            let _ = mods::default_root();
+        }
     }
     // a list asked for by name must exist (without one, names show as hashes): only `names build` makes it
     if let Some(p) = cli.names.as_ref().filter(|p| !p.is_file() && !matches!(cli.cmd, Cmd::Names { cmd: NamesCmd::Build { .. } })) {
