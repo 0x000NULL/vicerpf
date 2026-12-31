@@ -22,13 +22,23 @@ You get one `.glb` with the model, its skeleton and the walk.
 4. Name the file after the clip, with `.glb` at the end, and put it in the clip's folders in your mod: `mymod\anim.rpf\...\<clip>.zcd.glb`.
 5. [Install the folder](how-a-mod-is-laid-out.md#build-and-install-it).
 
+## A new length
+
+From the version after 0.18.0 on, the clip gets the length of your animation. The last key is the end. `mod pack` tells you the old and the new length. This hasn't been tried in the game yet.
+
+- It only works when the `.zcd` holds one clip. Most hold more, and those keep their length. `mod pack` warns you then.
+- The way the ped walks isn't in the `.glb`. It's spread over the new time, so a walk half as long goes the same distance in half the time.
+- If the end of your animation is only the same pose held, `mod pack` can keep the clip's length. It tells you when it does. Let a bone move up to the last key.
+- An animation where nothing moves is a pose. The clip holds it and keeps its length.
+
 ## Cutscenes
 
 Since 0.15.0 this also works with the animations of a cutscene, which end in `.zad`. Give the `.zad` to `--clip` and name your file `<name>.zad.glb`. It hasn't been tried in the game yet.
 
 ## Limits
 
-- The clip keeps its bones, its number of frames and its length.
+- The clip keeps its bones.
+- In 0.18.0 and older the clip also keeps its length. [A new length](#a-new-length) needs a newer version.
 - You change a clip the game has. A new clip from nothing isn't possible.
 - A changed clip gets bigger. A walk with one arm turned went from 128 KB to 320 KB.
 - A changed clip has played in the game under larp. How exactly the pose matches Blender hasn't been compared yet.

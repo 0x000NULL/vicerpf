@@ -3831,6 +3831,26 @@ walk's thighs swing in opposite phase; static rotations are the ped's rest pose 
 z, -y, w); 39,413 linear float headers are used to their last bit. Not known: two lists of records each clip has (6 and 47 in the sprint landing) that the tracks
 don't need.
 
+The length of a clip is in these places (checked on 2,880 `.zcd` with 11,496 animations and 22,328 clips, 2026-12-30):
+
+- The clip object (the node's pointer at +0x08 of the table at +0x48, whose chains the u32 at +0x50 counts; the next node is at +0x10): f32
+  seconds at +0x78, its lists at +0x68 (0x18 bytes each, u16 count at +0x70). A list has its entries at +0x00 (u16 count at
+  +0x08) and the seconds again at +0x10. The two differ only in clips with several lists.
+- An entry (0x38 bytes) plays one animation: a pointer to 16 bytes ahead of it at +0x00 (0 when it is in another file, its hash is at +0x08),
+  f32 start at +0x28, f32 end at +0x2C, and at +0x30 the rate, (end - start) over the clip's seconds.
+- An animation's rate is a whole number of frames a second (1, 10, 15, 30, 60, 120). Its frames are the seconds times the rate, rounded up,
+  plus one, so a part at 10 frames a second can end up to a frame after the clip. The entry's rate makes up for it: at the clip's end each
+  part is at its own end.
+- An entry that starts at 0 and whose part ends after the clip also has a map of the time: a pointer at +0x10, u16 count at +0x18 and u16 capacity at +0x1A
+  (3 and 3), 0 at +0x1C. All of it is 0 when the part ends with the clip, or when no whole frame of the part but its first lies in the clip.
+  A point is 16 bytes: f32 clip seconds, f32 mapped seconds, 8 zero bytes. The three are (0, 0), (T, T / rate) and
+  (seconds, seconds), where T is the part's last whole frame inside the clip. So the part plays at its own speed up to T, and only its last
+  frame is squeezed in to the clip's end. 27,690 entries of each ninth `.zcd` have a map and 57,972 have none, and each map is one entry's.
+- The frames a sequence are one less than a multiple of 16. An animation in one sequence has its frames rounded up to that. There are
+  (frames - 1) over (frames a sequence) sequences, rounded up.
+- No sequence is over 0x18000 bytes, header and index counted, and one is exactly that. The longest animations have 57 of them.
+- A clip's events and properties (+0x40, +0x48) are placed from 0 to 1, so they go with the length.
+
 The u16 at +0x14 is 2 in all 9,336 sequences read for it (each 40th `.zad` and `.zcd`), with and without linear float
 channels, so it does not say which of types 9 and 10 a sequence has. No type 9 is in them.
 
@@ -3870,7 +3890,8 @@ sequence has root motion, whose index comes after the lists (+0x04 covers it, +0
 u32 at +0x38 is its longest sequence's +0x04 plus 0x20, and the u32 at +0x34 is 0 (all 2,881 animations of 720 `.zcd` and all 547 of
 394 `.zad` read for it). vicerpf up to 0.18.0 took +0x34 for the size and wrote it there. The byte at +0x1E is 11, the number of channel types.
 The u32 at +0x00 is not known: it is not crc32, adler32, joaat or FNV-1a of the sequence's bytes, and vicerpf
-keeps it. Sequences sit 16-byte aligned. A clip that grows past its memory block, or whose new sequence would lie across two, is padded to a whole 64 KiB: one
+keeps it. An animation that would get a sequence of over 0x18000 bytes is written again in more of them, all of its sequences and not
+only that one, and so is one of a new length. vicerpf up to 0.18.0 wrote one sequence whatever its size. Whether the game minds was not looked up. Sequences sit 16-byte aligned. A clip that grows past its memory block, or whose new sequence would lie across two, is padded to a whole 64 KiB: one
 block more than its page map has slots for stops the game at an assert when it loads the clip.
 
 ### Motions (`.zpm`, type 70; src/motion.rs)

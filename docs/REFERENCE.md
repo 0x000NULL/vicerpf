@@ -727,7 +727,7 @@ What it writes depends on what the entry holds:
   the clip's facing and root motion and would turn the skeleton away from its parts), so the ped animates in
   place. A clip can hold two animations that move the same bone (about a third of the `.zcd` do). The second one
   becomes a glTF animation of its own, `2#<clip>`. The format is in FORMAT.md, "Clips". The clip goes into the
-  models that this run writes. To add one to a model you converted before, run it again with `--overwrite`.
+  models that this run writes. In a `.zcd` with one clip all channels end with the clip. To add one to a model you converted before, run it again with `--overwrite`.
 
   ```
   vicerpf convert ... --skeleton $m/metaped_fragments.rpf/ambient_femalebody.zft \
@@ -925,15 +925,28 @@ UTF-8. A refusal names the file and says what to give instead.
 - `<entry>.glb`, an animation clip (`.zcd`) or dictionary (`.zad`, not tried in the game yet): the glTF
   animation named after the clip (as `convert --clip` adds it to a ped's glb), and `2#<clip>` and so on if it
   has them, edited. Each bone's rotation and translation channel sets that bone's track, sampled at the
-  track's frames, and tracks with no channel keep their values. The clip keeps its bones,
-  frames and length; a sequence whose values did not change keeps its bytes, so a glb you did not edit gives
+  track's frames, and tracks with no channel keep their values. The clip keeps its bones. If your animation is shorter or
+  longer than the clip, the clip gets its length when it can (next paragraph). A sequence whose values did not change keeps its bytes, so a glb you did not edit gives
   the clip's own bytes. A changed sequence is written again whole with static and 16-bit channels, also the
   tracks in it you did not touch (a camera's too): those keep their values to about 0.0001 (less exact
   when a track moves more than 13 units: to a 130,000th of how far it moves), and a rotation to less than a tenth of
   a degree. It goes at the end of the clip, so the clip grows (a female
   walk with one arm turned: 128 KiB to 320 KiB, a whole 64 KiB block, as the page map has no slot for a
-  second). Bake cubic splines to linear keys first. A changed clip plays in the
+  second). No sequence is over 96 KiB, the most the game's own have, so when a changed one gets larger, all
+  sequences of that part of the clip are written again in smaller ones, also those you did not change. Bake cubic splines to linear keys first. A changed clip plays in the
   game (the twenty-ninth to thirty-third launches in [TEST-LOG.md](TEST-LOG.md)); a picture check of the pose is not done yet.
+  A new length works for a `.zcd` with one clip in it that plays its animations whole, from start to end: 602 of the 2,937 in
+  the two archives it was tried on. The last key of your animation is the clip's end, and `mod pack` says in a note how long
+  the clip was and is. Each part of the clip keeps its own frames a second. One of few frames a second can end a little after the clip.
+  It keeps its own speed up to its last whole frame before the clip's end, as in the game's own clips. What is not in the glb
+  (the ped's own movement, the step phase) and the clip's events are spread over the new time, so at half the length the ped goes the same
+  way in half the time. A difference of up to a 24th of a second is no new length, as Blender saves whole
+  frames. If your last key lies after the clip's end, but not after the end of its slowest part, it's a new length only when a bone moves
+  on there. If nothing does, the clip keeps its length and `mod pack` says so. If the glb has several animations for the clip and one ends
+  before the others, its bones wait in their last pose, and `mod pack` tells you which one. A glb in which nothing moves is a pose, and the clip holds it for its own length. In all other clips and in dictionaries
+  the length stays: keys after the end are left out, the last pose is held to the end, and `mod pack` says why in a warning. The
+  motions (`.zpm`) and matchers (`.zmmd`) that use a walk have its length too, and those are not changed. A clip of a new length was
+  not tried in the game yet.
   Up to 0.18.0 an edited clip could have the ped's own movement (its root motion) read from the wrong place. To repair one,
   put your `.glb` on the game's own clip again and take the old edited clip out of the mod. With the old one as the base
   the fault stays, and nothing tells you. The fix was not tried in the game yet.

@@ -286,7 +286,7 @@ pub(crate) mod tests {
                 serde_json::from_str::<serde_json::Value>(&json)?;
                 bump(format!("{ext}: bytes in"), data.len());
                 bump(format!("{ext}: bytes of JSON"), json.len());
-                ensure!(crate::clip::replace(&data, e.virt as usize, &found)? == data, "put back unchanged, the bytes differ");
+                ensure!(crate::clip::replace(&data, e.virt as usize, &found, None)? == data, "put back unchanged, the bytes differ");
                 Ok(())
             };
             match check() {

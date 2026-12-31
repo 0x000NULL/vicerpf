@@ -187,11 +187,22 @@ pub fn entry_sized(plugins: &[Box<dyn Converter>], platform: &'static Platform, 
             // the glTF animation `convert --clip` named after the clip, edited, back into the clip's values
             let stem = name.rsplit(['/', '\\']).next().unwrap_or(name).trim_end_matches(&platform.ext("cd")).trim_end_matches(&platform.ext("ad"));
             let mut anims = crate::clip::animations(&data[..virt as usize]).with_context(|| name.to_string())?;
-            let (_, missing) = crate::clip::from_glb(&read(p)?, &mut anims, stem).with_context(|| format!("{name}: {}", p.display()))?;
+            // a dictionary's animations are played by clips in other files, which have the length too
+            let own = match name.ends_with(&platform.ext("ad")) {
+                true => Err("the clips that play it are in other files"),
+                false => crate::clip::length(&data[..virt as usize]).unwrap_or(Err("its table of clips does not read")),
+            };
+            let (_, missing, seconds, notes) = crate::clip::from_glb(&read(p)?, &mut anims, stem, own.ok()).with_context(|| format!("{name}: {}", p.display()))?;
+            if let Some(s) = seconds {
+                eprintln!("{}", new_length(name, p, s, own));
+            }
+            for n in notes {
+                eprintln!("warning: {name}: {}: {n}", p.display());
+            }
             for m in missing {
                 eprintln!("warning: {name}: {} has no animation named {m}, so that part of the clip stays as it was", p.display());
             }
-            crate::clip::replace(data, virt as usize, &anims).with_context(|| name.to_string())
+            crate::clip::replace(data, virt as usize, &anims, seconds.filter(|_| own.is_ok())).with_context(|| name.to_string())
         }
         _ if name.ends_with(&platform.ext("td")) && virt > 0 => {
             // a PNG and a DDS of one texture in one folder: neither would be seen to win (in two mods' folders the later does)
@@ -294,9 +305,46 @@ fn model(name: &str, data: &[u8], virt: u64, p: &Path) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// What `mod pack` says about a glTF animation of `s` seconds, another length than the clip's: `own` is what the clip had, or
+/// why it keeps it.
+fn new_length(name: &str, p: &Path, s: f32, own: std::result::Result<f32, &str>) -> String {
+    match own {
+        Ok(old) => format!("note: {name}: the clip is now {s:.2} seconds long, and was {old:.2}"),
+        Err(why) => format!("warning: {name}: {} is {s:.2} seconds long, but the clip keeps its length: {why}", p.display()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A `.zcd.glb` twice as long as the clip gives the clip its length. A dictionary and a clip that shares its animations
+    /// keep theirs, and the warning says why.
+    #[test]
+    fn a_glb_of_another_length_gives_the_clip_its_length() {
+        use crate::clip::tests::{body_and_fingers, one_clip, slower, three_bones};
+        let (s, parts) = body_and_fingers();
+        let d = one_clip(s, &parts);
+        let glb = crate::clip::add_to_glb(&three_bones(), &crate::clip::animations(&d).unwrap(), "walk", Some(s)).unwrap().0;
+        let p = std::env::temp_dir().join(format!("vicerpf-length-{}.glb", std::process::id()));
+        std::fs::write(&p, slower(&glb, 2.0)).unwrap();
+        let made = |d: &[u8], name: &str| {
+            let out = entry(&[], &vicerpf_core::platform::XBOX_SERIES, d, name, d.len() as u64, &[(".glb".to_string(), p.clone())]).unwrap();
+            (crate::clip::length(&out).unwrap(), crate::clip::animations(&out).unwrap().iter().map(|a| a.frames).collect::<Vec<_>>())
+        };
+        let (new, frames) = made(&d, "x/walk.zcd");
+        assert!((new.unwrap() - 2.0 * s).abs() < 1e-3, "{new:?}");
+        assert_eq!(frames, [81, 28]);
+        assert_eq!(made(&d, "x/walk.zad"), (Ok(s), vec![41, 15]));
+        let mut two = d.clone();
+        two[0x1B0..0x1B4].copy_from_slice(&[2, 0, 2, 0]);
+        let (why, frames) = made(&two, "x/walk.zcd");
+        assert_eq!(frames, [41, 15]);
+        let _ = std::fs::remove_file(&p);
+        let say = |own| new_length("x/walk.zcd", Path::new("m.glb"), 2.0 * s, own);
+        assert_eq!(say(Ok(s)), "note: x/walk.zcd: the clip is now 2.67 seconds long, and was 1.33");
+        assert_eq!(say(why), "warning: x/walk.zcd: m.glb is 2.67 seconds long, but the clip keeps its length: it is put together from more than one list of animations");
+    }
 
     #[test]
     fn an_rbf_entry_is_written_again_from_its_xml() {
