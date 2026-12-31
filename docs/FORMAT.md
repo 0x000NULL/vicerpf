@@ -3321,6 +3321,24 @@ dictionary's or a fragment's drawables without their own roots.
     numbers b, 0, 0, 0. `carwrite` writes that for each new vertex. It is checked against the files only and not
     seen in the game yet. The windscreen and the shocks have weights and no bone table (0x8000), `carwrite` refuses
     them.
+  - Weapon models (4,033 geometries of the 2,895 in weapons.rpf) have the flags 0x8000 too, and 4,026 have weights with
+    four u8 as bone numbers. Their models have no bone rows: the pointer at +0x28 is 0 in all of them. In five vehicle
+    archives all 763 geometries with weights and no bone table have the rows, and that is how `carwrite` tells them
+    apart: it writes the weapon models and leaves the row out. It is not seen in the game yet.
+  - 248 of the weapon geometries have the shader 0xBCF03FC1: solid, with a DiffuseTex, a BumpTex and a SpecularTex of its
+    own and one set of texture coordinates (slots 0, 4, 16, 20, 24 and 28). The root of the pistol `w_pi_duke_01` is one.
+    3,624 have 0xE68A4A98, which has no DiffuseTex, four sets of coordinates and a second tangent (slot 11).
+  - A gun is a root file (`w_pi_duke_01`) and a file for each part (`_frame_NN` or `_receiver_NN`, `_mag_NN`, `_slide_NN`). The
+    root has the places of the parts as bones named `WAP_x`. The first bone of a part is the `AAP_x` that goes there. A frame
+    or a receiver has places of its own, such as `WAP_Mag`. The root's own model seems to be a stand-in that is not
+    drawn. That is read from the files, not seen in the game.
+  - `gta5 weapon` gives a part the root's shader group and models and leaves its skeleton as it is. So the part has a
+    DiffuseTex. The part's own numbers for how a model goes with the bones stay: 4 bytes at +0x14 and 6 at +0x30 of the model,
+    and 2 at +0x2C of the geometry. It also sets two values of the shader to what the binoculars have, which are drawn with it:
+    0xBCDFE0E9 to 0.0 (0.2 in the root of `w_pi_duke_01`) and 0x48A892C5 to 1.0 (0.05 there). What they do is not known.
+  - The SpecularTex of a gun has its roughness in green, about 128 in the middle. Blue is 127 and alpha 255 in 35 of the 40
+    looked at, and red is mostly under 60. What the blue does is not known. A ped's mask has 0 there. `gta5 weapon` writes red 0
+    and blue 127.
   - The model's bone rows (+0x28) are 144 bytes a geometry, a bit a bone: every bone the geometry's vertices
     use, and always bone 0.
   - An entry of the bone table is the bone all the meshlet's vertices are on, or 0xFFFF when they are on

@@ -257,8 +257,9 @@ type Layers = [Option<usize>; 4];
 fn shaders(r: &R, drawable: usize, names: &mut usize) -> Result<(Vec<(Option<String>, Option<String>)>, Vec<Option<Layers>>, Vec<Shader>)> {
     let one = ["DiffuseSampler", "BumpSampler"].map(joaat);
     let layer: [[u32; 2]; 4] = std::array::from_fn(|i| ["TextureSampler", "BumpSampler"].map(|n| joaat(&format!("{n}_layer{i}"))));
+    let more = ["SpecSampler", "TextureSamplerDiffPal"].map(joaat);
     let named = |s: &Shader, map: u32| s.textures.iter().rev().find(|t| t.0 == map).map(|t| t.1.clone());
-    let all = shaders_of(r, drawable, |map| one.contains(&map) || layer.as_flattened().contains(&map), names)?;
+    let all = shaders_of(r, drawable, |map| one.contains(&map) || more.contains(&map) || layer.as_flattened().contains(&map), names)?;
     let mut maps: Vec<_> = all.iter().map(|s| (named(s, one[0]), named(s, one[1]))).collect();
     let mut layers = vec![None; all.len()];
     for (i, s) in all.iter().enumerate().filter(|&(_, s)| named(s, one[0]).is_none()) {
@@ -856,6 +857,21 @@ pub(crate) mod tests {
         assert_eq!(c.positions, [[101.0, 2.0, 3.0], [103.0, 2.0, 3.0], [101.0, -1.0, 3.0]]);
         assert_eq!(c.triangles, [([0, 1, 2], 0x38)]);
         assert_eq!(c.left, BTreeMap::from([("box", 1), ("sphere", 1)]));
+    }
+
+    /// The pictures of the shine and of a gun's palette aren't among the model's maps, and its shader names them.
+    #[test]
+    fn a_shader_names_its_shine_and_its_palette() {
+        for name in ["SpecSampler", "TextureSamplerDiffPal"].map(joaat) {
+            let (mut v, p) = made();
+            let bumps = joaat("BumpSampler").to_le_bytes();
+            for at in (0..v.len() - 3).filter(|&at| v[at..].starts_with(&bumps)).collect::<Vec<_>>() {
+                put(&mut v, at, &name.to_le_bytes());
+            }
+            let m = read(&ytd::resource(YDR, v, p), "bridge").unwrap();
+            assert_eq!(m.maps[0], (Some("Planks".to_string()), None));
+            assert_eq!(m.shaders[0].as_ref().unwrap().textures.iter().find(|t| t.0 == name).unwrap().1, "odd");
+        }
     }
 
     /// A model that moves with bones comes out as it stands: one with weights is where the file has it, one that follows a

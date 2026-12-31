@@ -989,6 +989,34 @@
     }
    ]
   },
+  "gta5 weapon": {
+   "since": "next",
+   "about": "Puts a GTA V gun (.ydr) in the place of one of the game's own, with its pictures and its magazine, as a mod folder for `mod install`. Its other files (_hi.ydr, .ytd, +hi.ytd, _mag1.ydr, _mag1.ytd) are read from the same folder",
+   "usage": "vicerpf gta5 weapon [OPTIONS] --game <GAME> --to <TO> --out <OUT> <YDR>",
+   "arguments": [
+    {
+     "name": "<YDR>",
+     "text": "The gun's .ydr"
+    }
+   ],
+   "options": [
+    {
+     "name": "--game <GAME>",
+     "text": "The game folder",
+     "since": "next"
+    },
+    {
+     "name": "--to <TO>",
+     "text": "The gun that gets the looks, by its model's name, such as w_pi_duke_01",
+     "since": "next"
+    },
+    {
+     "name": "-o, --out <OUT>",
+     "text": "The mod folder to write",
+     "since": "next"
+    }
+   ]
+  },
   "gta5 ped": {
    "since": "0.11.0",
    "about": "A GTA V ped's body in a part of a GTA VI ped, moved onto that ped's bones and weighted to them, so that it walks with the game's animations. All of it goes in one place of the donor's part, and the rest of the part is emptied",

@@ -12,7 +12,7 @@
 use crate::tint::Tint;
 use crate::Ctx;
 use anyhow::{Context, Result};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use vicerpf_core::hash::joaat;
 
@@ -588,6 +588,62 @@ const WEAPON_PROPS: [&str; 7] = ["tools/am_tools", "furniture/am_kitchen_utensil
 /// The weapons' model names, so their parts are found with no name list (src/catalog_weapon_models.txt).
 const WEAPON_MODELS: &str = include_str!("catalog_weapon_models.txt");
 
+pub(crate) fn weapon_models<'a>() -> impl Iterator<Item = &'a str> {
+    WEAPON_MODELS.lines().filter(|l| !l.starts_with('#') && !l.is_empty())
+}
+
+/// The weapons' folders in weapon_metadata.rpf, so they are found with no name list (src/catalog_weapons.txt).
+const WEAPONS: &str = include_str!("catalog_weapons.txt");
+
+/// The names of WEAPONS.
+fn weapon_folders() -> impl Iterator<Item = &'static str> {
+    WEAPONS.lines().filter(|l| !l.starts_with('#') && !l.is_empty())
+}
+
+/// Which weapons of the game have each of `models` as a part, by the weapons' folders (weapon_smg_heavy). A weaponinfo
+/// has a part in a record of its own, or names the id of one in `_common/weaponmodinfo` that several can use.
+pub(crate) fn weapon_users(ctx: &Ctx, game: &Path, models: &[&str]) -> Result<BTreeMap<String, BTreeSet<String>>> {
+    let (meta, _) = open_top(ctx, game, "packs", "packs/base/data/weapons/weapon_metadata.rpf")?;
+    let end = ctx.exe.platform.ext("mt");
+    let hash = vicerpf_core::hash::name64;
+    let known: HashMap<u64, String> = weapon_folders().map(|w| format!("{w}/weaponinfo")).chain(["_common/weaponmodinfo".to_string()]).map(|n| (hash(&n), n)).collect();
+    let (mut infos, mut common) = (Vec::new(), String::new());
+    for e in &meta.entries {
+        let name = ctx.name(e);
+        let Some(path) = name.strip_suffix(end.as_str()) else { continue };
+        // a weapon of a later build has its name from the name list only
+        let path = known.get(&e.name).map_or(path, String::as_str);
+        let xml = || crate::convert::psin_xml(&meta.read(&ctx.exe, e)?, &crate::psin::Dict(&|_| None)).with_context(|| name.to_string());
+        if let Some(id) = path.strip_suffix("/weaponinfo") {
+            infos.push((id.to_string(), xml()?));
+        } else if path == "_common/weaponmodinfo" {
+            common = xml()?;
+        }
+    }
+    anyhow::ensure!(!infos.is_empty() && !common.is_empty(), "the weapons' data is not where it is in the builds this knows");
+    Ok(users(&infos, &common, models))
+}
+
+/// `weapon_users` on the XML of the weaponinfos, by folder, and of weaponmodinfo.
+fn users(infos: &[(String, String)], common: &str, models: &[&str]) -> BTreeMap<String, BTreeSet<String>> {
+    let names: HashMap<u32, &str> = models.iter().map(|m| (joaat(m), *m)).collect();
+    // the ids of the shared records that have one of the models
+    let shared: Vec<(u32, &str)> = common
+        .split("<Item type=\"_0x85492DC3\">")
+        .skip(1)
+        .filter_map(|c| Some((*values(c, "_0xACEC22BE").first()?, *names.get(values(c, MODEL).first()?)?)))
+        .collect();
+    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (id, xml) in infos {
+        let there: HashSet<u32> = hex_values(xml).collect();
+        let own = names.iter().filter(|(h, _)| there.contains(*h)).map(|(_, m)| *m);
+        for m in own.chain(shared.iter().filter(|s| there.contains(&s.0)).map(|s| s.1)) {
+            out.entry(m.to_string()).or_default().insert(id.clone());
+        }
+    }
+    out
+}
+
 /// The vehicles' wheel models, so their `_hi` models are taken with no name list (src/catalog_wheels.txt).
 const WHEEL_MODELS: &str = include_str!("catalog_wheels.txt");
 
@@ -1047,7 +1103,7 @@ fn default_parts(xml: &str, key: u32) -> Result<Vec<u32>> {
 /// device) is left empty. Each model is the `_hi` one where there is one, in data.rpf's models/weapons.rpf.
 fn weapon_parts(ctx: &Ctx, exe: &Path, game: &Path, key: u32) -> Result<Vec<String>> {
     let names = xml_names(exe)?;
-    let known: HashMap<u32, String> = ctx.names.all().chain(WEAPON_MODELS.lines().filter(|l| !l.starts_with('#') && !l.is_empty())).map(|n| (joaat(n), n.to_string())).collect();
+    let known: HashMap<u32, String> = ctx.names.all().chain(weapon_models()).map(|n| (joaat(n), n.to_string())).collect();
     let lookup = |h: u32| names.get(&h).cloned();
     let dict = crate::psin::Dict(&lookup);
     let hash = |t: &str| t.strip_prefix("0x").map_or(Some(joaat(t)), |h| u32::from_str_radix(h, 16).ok());
@@ -1674,6 +1730,17 @@ mod tests {
               <elements n="1"><Item>0x1E1E7A56</Item></elements></Item>
             <Item type="_0x0CAEF606"><name>0xB8F23806</name><slot>windows</slot><elements n="0" /></Item>"#;
         assert_eq!(super::part_records(xml), [(0x0002_2AE1, 0x4508_0836, 0x17B2_EB72), (0xB8F2_3806, super::joaat("windows"), 0)]);
+    }
+
+    #[test]
+    fn a_part_is_used_by_the_weapons_that_name_it_or_its_record() {
+        let part = |id: u32, model: &str| format!(r#"<Item type="_0x85492DC3"><_0xACEC22BE>0x{id:08X}</_0xACEC22BE><_0x873EF899>0x{:08X}</_0x873EF899></Item>"#, super::joaat(model));
+        let common = part(0xA1, "w_a_mag_01") + &part(0xA2, "w_a_mag_01") + &part(0xB1, "w_b_mag_01");
+        let infos = [("weapon_a", part(1, "w_a") + "<x>0x000000A1</x>"), ("weapon_b", part(2, "w_b") + "<x>0x000000A2</x>"), ("weapon_c", part(3, "w_a_grip_01")), ("weapon_d", "<_0x000000A1>0x00000007</_0x000000A1>".into())];
+        let infos = infos.map(|(id, xml)| (id.to_string(), xml));
+        let found = super::users(&infos, &common, &["w_a", "w_a_mag_01", "w_a_grip_01", "w_a_slide_01"]);
+        let found: Vec<(&str, Vec<&str>)> = found.iter().map(|(m, w)| (m.as_str(), w.iter().map(String::as_str).collect())).collect();
+        assert_eq!(found, [("w_a", vec!["weapon_a"]), ("w_a_grip_01", vec!["weapon_c"]), ("w_a_mag_01", vec!["weapon_a", "weapon_b"])]);
     }
 
     /// A weapon's default parts: each slot's first option that holds, with the tags of the default parts; a shared
