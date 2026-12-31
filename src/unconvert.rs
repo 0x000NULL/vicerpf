@@ -377,13 +377,13 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("new_Strut.glb");
         let own = dir.join("own.glb");
-        std::fs::write(&p, slower(&crate::clip::add_to_glb(&three_bones(), &anims[..2], "strut", Some(s)).unwrap().0, 2.0)).unwrap();
+        std::fs::write(&p, slower(&crate::clip::add_to_glb(&three_bones(), &anims[..2], "strut", Some(s), false).unwrap().0, 2.0)).unwrap();
         // the file's own, with the animation that `convert --clip` names after it turned
         let mut turned = anims.clone();
         for row in &mut turned[0].slots {
             row[..4].copy_from_slice(&[0.6, 0.0, 0.0, 0.8]);
         }
-        std::fs::write(&own, crate::clip::add_to_glb(&three_bones(), &turned, "walks", None).unwrap().0).unwrap();
+        std::fs::write(&own, crate::clip::add_to_glb(&three_bones(), &turned, "walks", None, false).unwrap().0).unwrap();
         let new = ("new_Strut.glb".to_string(), p.clone());
         let made = |name: &str, files: &[(String, PathBuf)]| entry(&[], pf, &d, name, d.len() as u64, files);
         let alone = made("walks.zcd", &[new.clone()]).unwrap();
@@ -402,8 +402,8 @@ mod tests {
         let other = dir.join("other");
         std::fs::create_dir_all(&other).unwrap();
         let q = other.join("new_strut.glb");
-        let strut = crate::clip::add_to_glb(&three_bones(), &anims[..1], "Strut", Some(s)).unwrap().0;
-        std::fs::write(&q, crate::clip::add_to_glb(&strut, &turned[..1], "more", None).unwrap().0).unwrap();
+        let strut = crate::clip::add_to_glb(&three_bones(), &anims[..1], "Strut", Some(s), false).unwrap().0;
+        std::fs::write(&q, crate::clip::add_to_glb(&strut, &turned[..1], "more", None, false).unwrap().0).unwrap();
         let later = ("new_strut.glb".to_string(), q);
         assert_eq!(made("walks.zcd", &[new.clone(), later.clone()]).unwrap(), made("walks.zcd", &[later.clone()]).unwrap());
         assert_eq!(made("walks.zcd", &[later, new.clone()]).unwrap(), alone);
@@ -411,7 +411,7 @@ mod tests {
         assert!(e.contains("two files for the clip strut"), "{e}");
         // one clip by itself is for a new clip, not for the whole file
         let one = dir.join("one.glb");
-        std::fs::write(&one, crate::clip::add_to_glb(&three_bones(), &anims[..2], "wave", Some(s)).unwrap().0).unwrap();
+        std::fs::write(&one, crate::clip::add_to_glb(&three_bones(), &anims[..2], "wave", Some(s), false).unwrap().0).unwrap();
         let e = format!("{:#}", made("walks.zcd", &[(".glb".to_string(), one)]).unwrap_err());
         assert!(e.contains("has the clip wave by itself") && e.contains("walks.zcd/new_<name>.glb"), "{e}");
         let e = format!("{:#}", made("walks.zad", &[new]).unwrap_err());

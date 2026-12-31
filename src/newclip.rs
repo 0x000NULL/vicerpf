@@ -828,7 +828,7 @@ pub(crate) mod tests {
     fn glb_of(d: &[u8], clip: usize, name: &str, seconds: Option<f32>) -> Vec<u8> {
         let w = plays(d, clip).unwrap().unwrap().0;
         let anims: Vec<_> = w.entries.iter().map(|e| animation(d, e.1).unwrap()).collect();
-        add_to_glb(&three_bones(), &anims, name, seconds).unwrap().0
+        add_to_glb(&three_bones(), &anims, name, seconds, false).unwrap().0
     }
 
     /// A clip added to a file is a copy of the one that its glTF animation is most like: what it plays, its events and its
@@ -984,7 +984,7 @@ pub(crate) mod tests {
         let walk = find(&clips(&d).unwrap(), "walk").at;
         let (s, whole) = (4.0f32 / 3.0, animations(&d).unwrap());
         let glb = glb_of(&d, walk, "walk", Some(s));
-        let as_convert = add_to_glb(&three_bones(), &whole[..2], "walk", None).unwrap().0;
+        let as_convert = add_to_glb(&three_bones(), &whole[..2], "walk", None, false).unwrap().0;
         // the body from its frame 15 to 35, the fingers from their frame 3 to 10: each at a place of its own
         plays_from(&mut d, walk, 2.0 / 3.0, &[(0.5, 7.0 / 6.0), (0.3, 1.0)]);
         sound(&d);
@@ -995,7 +995,7 @@ pub(crate) mod tests {
             let row = a.slots[30.min(a.frames - 1)].clone();
             a.slots.fill(row);
         }
-        let still = add_to_glb(&three_bones(), &still, "walk", None).unwrap().0;
+        let still = add_to_glb(&three_bones(), &still, "walk", None, false).unwrap().0;
         // (the glTF, its length when it is another, the clip's, frames, all of the animation, the body's frames of the root motion
         // at the start and the end, the frame of the glTF's last pose)
         for (glb, other, seconds, frames, all, mover, pose) in [
@@ -1068,10 +1068,10 @@ pub(crate) mod tests {
         assert!(e.contains("it has no clip strut: it has walk, wave"), "{e}");
         // its glTF makes a new clip, and is not one for the whole file
         let (anims, name, seconds) = shown(&d, "wave").unwrap();
-        let glb = add_to_glb(&three_bones(), &anims, &name, Some(seconds)).unwrap().0;
+        let glb = add_to_glb(&three_bones(), &anims, &name, Some(seconds), false).unwrap().0;
         assert_eq!(alone(&d, "walks", &glb).unwrap().as_deref(), Some("wave"));
         assert_eq!(alone(&d, "wave", &glb).unwrap(), None, "the file's own name");
-        let more = add_to_glb(&glb, &whole[..2], "more", None).unwrap().0;
+        let more = add_to_glb(&glb, &whole[..2], "more", None, false).unwrap().0;
         assert_eq!(alone(&d, "walks", &more).unwrap(), None, "another animation beside it");
         // a file with that clip only
         let mut only = d.clone();
@@ -1116,7 +1116,7 @@ pub(crate) mod tests {
         let (s, _) = body_and_fingers();
         let glb = glb_of(&d, clips(&d).unwrap().iter().find(|c| c.name() == "walk").unwrap().at, "walk", Some(s));
         let bare = three_bones();
-        let two_anims = add_to_glb(&glb, &animations(&d).unwrap()[..1], "other", None).unwrap().0;
+        let two_anims = add_to_glb(&glb, &animations(&d).unwrap()[..1], "other", None, false).unwrap().0;
         for (names, glb, why) in [
             (vec!["walk"], &glb, "already has a clip walk"),
             (vec!["again", "again"], &glb, "already has a clip again"),
@@ -1212,7 +1212,7 @@ pub(crate) mod tests {
                 let seconds = f32_at(v, c.at + 0x78).unwrap();
                 let shows = |c: &Clip| plays(v, c.at).unwrap().unwrap().0.entries.iter().map(|&(e, x)| piece(&animation(v, x).unwrap(), f32_at(v, e + 0x28).unwrap(), f32_at(v, e + 0x2C).unwrap()).unwrap()).collect::<Vec<_>>();
                 let shown = shows(c);
-                let Ok((glb, _)) = add_to_glb(&model, &shown, c.name(), Some(seconds)) else {
+                let Ok((glb, _)) = add_to_glb(&model, &shown, c.name(), Some(seconds), false) else {
                     *whys.entry("none of the model's bones").or_insert(0) += 1;
                     continue;
                 };
