@@ -1,5 +1,5 @@
-//! A GTA V add-on car or motorbike as a mod that adds a car to GTA VI (`vicerpf gta5 addon`): the values of its vehicles.meta and
-//! handling.meta and a converted body, on a copy of one of the game's cars, which lends everything else. A mod that
+//! A GTA V add-on car, motorbike, helicopter, plane or boat as a mod that adds a car to GTA VI (`vicerpf gta5 addon`): the values
+//! of its vehicles.meta and handling.meta and a converted body, on a copy of one of the game's cars, which lends everything else. A mod that
 //! replaces a car of GTA V has only the body.
 
 use crate::newcar::{self, Donor, Own};
@@ -773,7 +773,7 @@ mod tests {
     #[test]
     fn only_cars_on_a_car_without_a_folding_roof() {
         let donor = lent(&[]);
-        has(why(read(&START.replace("TYPE_CAR", "TYPE_BOAT"), &donor)), &["VEHICLE_TYPE_BOAT", "only cars", "motorbikes"]);
+        has(why(read(&START.replace("TYPE_CAR", "TYPE_TRAIN"), &donor)), &["VEHICLE_TYPE_TRAIN", "only cars", "motorbikes", "boats"]);
         has(why(read(&START.replace("VEHICLE_TYPE_CAR", ""), &donor)), &["<type> is empty or missing"]);
         has(why(given("", &lent(&[(joaat("type"), vec![3, 0, 0, 0])]))), &["fast is another kind of vehicle and this is a car", "--to a car"]);
         // a bike goes on a bike, and a car does not
@@ -784,6 +784,19 @@ mod tests {
         // and of the bikes only on the double
         has(why(takes("sanchez", Kind::Bike)), &["can't go on sanchez yet", "--to double"]);
         assert!(takes("Double", Kind::Bike).is_ok() && takes("banshee", Kind::Car).is_ok());
+        // a helicopter goes on the maverick alone
+        let (heli, air) = (START.replace("TYPE_CAR", "TYPE_HELI"), lent(&[(joaat("type"), vec![5, 0, 0, 0])]));
+        assert!(read(&heli, &air).unwrap().kind == Kind::Helicopter && takes("maverick", Kind::Helicopter).is_ok());
+        has(why(read(&heli, &donor)), &["fast is a car and this is a helicopter", "--to maverick"]);
+        has(why(given("", &air)), &["fast is a helicopter and this is a car", "--to a car"]);
+        has(why(takes("frogger", Kind::Helicopter)), &["a helicopter can't go on frogger yet", "--to maverick"]);
+        // planes and boats have two each
+        for (ty, of, kind, to) in [("PLANE", 1, Kind::Plane, ["shamal", "duster"]), ("BOAT", 9, Kind::Boat, ["squalo", "seashark"])] {
+            let (new, stock) = (START.replace("TYPE_CAR", &format!("TYPE_{ty}")), lent(&[(joaat("type"), vec![of, 0, 0, 0])]));
+            assert!(read(&new, &stock).unwrap().kind == kind && to.iter().all(|t| takes(t, kind).is_ok()), "{ty}");
+            has(why(read(&new, &donor)), &["fast is a car and this is", kind.row().one, "--to", to[0], to[1]]);
+            has(why(takes("maverick", kind)), &["can't go on maverick yet", to[0], to[1]]);
+        }
         for r in ROOF_ANIMATION {
             has(why(given("", &lent(&[(num(r), joaat("roof_open").to_le_bytes().to_vec())]))), &["fast has a folding roof", "--to"]);
         }
@@ -989,6 +1002,11 @@ mod tests {
     fn a_new_car_is_not_said_to_have_the_donors_liveries() {
         let l = rest("double", Kind::Bike);
         assert!(l[0].contains("parts without a model") && l[1].contains("parts with a model: the new bike has none") && l[2].contains("SubHandlingData"), "{l:?}");
+        let l = rest("maverick", Kind::Helicopter);
+        assert!(l[1].contains("the new helicopter has none") && l[2].contains("how it flies"), "{l:?}");
+        let (plane, boat) = (rest("shamal", Kind::Plane), rest("squalo", Kind::Boat));
+        assert!(plane[1].contains("the new plane has none") && plane[2].contains("how it flies"), "{plane:?}");
+        assert!(boat[0].contains("wake") && boat[1].contains("the new boat has none") && boat[2].contains("in the water"), "{boat:?}");
         let l = rest("banshee", Kind::Car);
         assert!(l[0].ends_with("sound: banshee's are used") && !l[0].contains("liveries"), "{}", l[0]);
         assert_eq!(l[1], "liveries and wraps: the new car has none");
@@ -1009,7 +1027,7 @@ mod tests {
         put(&d.join("x/oldcar_bumper.yft"), only_bones(&four[..1]));
         has(why(source(&d, None)), &["no vehicles.meta in it. ", "OpenIV"]);
         put(&d.join("x/big.yft"), only_bones(&six));
-        has(why(source(&d, None)), &["big is something else than cars and motorbikes"]);
+        has(why(source(&d, None)), &["big is something else than cars, motorbikes, helicopters, planes and boats"]);
         put(&d.join("x/oldcar_mods.rpf"), "x");
         has(why(source(&d, None)), &["no vehicles.meta in it", "take its files out with OpenIV"]);
         put(&d.join("x/OldCar.yft"), only_bones(&four));

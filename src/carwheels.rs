@@ -22,6 +22,8 @@ type Span = ([f64; 3], [f64; 3]);
 const REACH: f64 = 0.5;
 /// The same for a door, bonnet or boot, whose hinge is at its end.
 const LONG: f64 = 1.5;
+/// The same for a blade, from the hub of its rotor.
+const BLADE: f64 = 8.0;
 /// The kinds of collision: a list of parts, and a wheel.
 const LIST: u8 = 6;
 const DISC: u8 = 8;
@@ -39,12 +41,18 @@ const LAMP_AREAS: (u32, u8) = (0xFAE1_878F, 0x17);
 /// How far a lamp may be from the plate it lights, in metres.
 const LIT: f64 = 0.6;
 
-/// What to do with the four wheels, in the order of `WHEELS`.
+/// What to do with the wheels.
 pub(crate) struct Job {
+    /// Their bones: `WHEELS`, or `carkinds::NOSE` or `TAIL` for a plane. The two lists below are in this order, and what is
+    /// after the last bone counts for nothing.
+    pub names: &'static [&'static str],
     /// How far each one goes, in metres.
     pub moves: [[f64; 3]; 4],
     /// The radius and half the width of each one. None keeps the size it has.
     pub sizes: [Option<[f64; 2]>; 4],
+    /// They are on the landing gear of a plane. The collision of its legs is further from the wheel, its points on the ground
+    /// are on the wheels' own bones, and there can be a second wheel on the inside of a leg.
+    pub gear: bool,
 }
 
 /// Moves the wheels of a car, whose files are given as their blocks and the size of the virtual one. After an error the
@@ -55,7 +63,7 @@ pub(crate) fn place(files: &mut [(Vec<u8>, usize)], job: &Job) -> Result<f64> {
     let (mut first, mut off) = (None, 0.0f64);
     for (d, virt) in files {
         let mut file = File::new(d, *virt)?;
-        let wheels = WHEELS.iter().map(|w| Ok(place_of(&file.bones[file.bone(w)?].world))).collect::<Result<Vec<_>>>()?;
+        let wheels = job.names.iter().map(|w| Ok(place_of(&file.bones[file.bone(w)?].world))).collect::<Result<Vec<_>>>()?;
         ensure!(first.get_or_insert_with(|| wheels.clone()).iter().zip(&wheels).all(|(a, b)| far(*a, *b) < 1e-5), "the donor's files do not have their wheels at the same places");
         off = off.max(file.place(job)?);
     }
@@ -118,6 +126,72 @@ pub(crate) fn hinge(files: &mut [(Vec<u8>, usize)], hinge: &Hinge) -> Result<f64
     Ok(off)
 }
 
+/// A rotor of a helicopter that gets another place and size.
+pub(crate) struct Rotor {
+    /// the bone of its hub
+    pub name: &'static str,
+    /// where the hub goes
+    pub to: [f64; 3],
+    /// how much further than the hub what is drawn on it goes
+    pub up: [f64; 3],
+    /// how much larger what is drawn on it gets on each axis
+    pub size: [f64; 3],
+}
+
+/// Moves the rotors of a helicopter in every file of it, with all that hangs on them. After an error the files are no good any
+/// more. Says how far the crash cage is from the new place of a bone at most, in metres.
+pub(crate) fn rotors(files: &mut [(Vec<u8>, usize)], rotors: &[Rotor]) -> Result<f64> {
+    ensure!(rotors.iter().flat_map(|r| r.to.iter().chain(&r.up).chain(&r.size)).all(|c| c.is_finite()), "a rotor's new place is not a number");
+    ensure!(rotors.iter().flat_map(|r| r.size).all(|c| c > 0.0), "a rotor's new size is not a number over 0");
+    let (mut first, mut off) = (None, 0.0f64);
+    for (d, virt) in files {
+        let mut file = File::new(d, *virt)?;
+        let hubs = rotors.iter().map(|r| Ok(place_of(&file.bones[file.bone(r.name)?].world))).collect::<Result<Vec<_>>>()?;
+        ensure!(first.get_or_insert_with(|| hubs.clone()).iter().zip(&hubs).all(|(a, b)| far(*a, *b) < 1e-5), "the donor's files do not have their rotors at the same places");
+        off = off.max(file.rotors(rotors)?);
+    }
+    Ok(off)
+}
+
+/// Moves the parts of a plane or a boat that turn, such as its rudder, in every file of it, with the collision and the bones on them. One
+/// can hang on another, and then the outer one comes first in `parts`. What is drawn of the donor stays where it is. After an
+/// error the files are no good any more. Says how far the crash cage is from the new place of a bone at most, in metres.
+pub(crate) fn turning(files: &mut [(Vec<u8>, usize)], parts: &[(&'static str, [f64; 3])]) -> Result<f64> {
+    ensure!(parts.iter().flat_map(|p| p.1).all(f64::is_finite), "the new place of a part is not a number");
+    let mut off = 0.0f64;
+    for &(name, to) in parts {
+        let mut first = None;
+        for (d, virt) in files.iter_mut() {
+            let mut file = File::new(d, *virt)?;
+            let top = file.bone(name)?;
+            let from = place_of(&file.bones[top].world);
+            ensure!(far(*first.get_or_insert(from), from) < 1e-5, "the donor's files do not have {name} at the same place");
+            ensure!(file.bones[top].parent.is_some(), "the donor's {name} is all of it");
+            let (by, under) = (sub(to, from), file.under(top));
+            off = off.max(file.carry(&[(top, from, by)], &[(under, by)], BLADE)?);
+        }
+    }
+    Ok(off)
+}
+
+/// Says where a vertex goes, from its place.
+type Goes<'a> = &'a dyn Fn([f64; 3]) -> [f64; 3];
+
+/// Moves geometries of one file, whatever bones they are on: `at` are each one's level, model and number, and `goes` says where
+/// each vertex goes. After an error the file is no good any more.
+pub(crate) fn whole((d, virt): &mut (Vec<u8>, usize), at: &[(usize, usize, usize)], goes: Goes) -> Result<()> {
+    let mut file = File::new(d, *virt)?;
+    let (drawable, mut seen) = (file.at(0x18)?, HashMap::new());
+    for &(level, model, geometry) in at {
+        let list = file.r().v(drawable + 0x50 + 8 * level).with_context(|| format!("the donor has no level {level}"))?;
+        ensure!(model < file.r().u16(list + 8)? as usize, "the donor has no model {level}-{model}");
+        let m = file.at(file.at(list)? + 8 * model)?;
+        ensure!(geometry < file.r().u16(m + 0x36)? as usize, "the donor has no geometry {level}-{model}-{geometry}");
+        file.mesh(drawable, m, Place { level, model, geometry }, &[], Some(goes), &mut seen).with_context(|| format!("geometry {level}-{model}-{geometry}"))?;
+    }
+    Ok(())
+}
+
 /// Moves the bones of lamps to other places in every file of a car, as the game has the light of a lamp at its bone. The
 /// `_glass` bone of a lamp goes with it, and all else that hangs on it stays. A file without one of the bones is left as it is
 /// there. After an error the files are no good any more. Says how far the crash cage is from the new place of a bone at most,
@@ -178,6 +252,9 @@ pub(crate) fn lamp_areas(d: &mut [u8], virt: usize, areas: &BTreeMap<String, f64
     Ok(names)
 }
 
+/// What a child of a group has in place of its collision part when it has none, like the end of a helicopter's tail.
+const NO_PART: u16 = 0xFFFF;
+
 struct Bone {
     /// Where its record is.
     at: usize,
@@ -201,12 +278,15 @@ struct File<'a> {
     on: Vec<Option<usize>>,
 }
 
-/// A wheel whose vertices move: its bone, how far, its old place and how much larger it gets on each axis.
+/// A wheel or a rotor whose vertices move: its bones, the one it turns on first, how far, its old place and how much larger it
+/// gets on each axis.
 struct Moved {
-    bone: usize,
+    bones: Vec<usize>,
     by: [f64; 3],
     from: [f64; 3],
     size: [f64; 3],
+    /// Whether a vertex can be on it and on other bones too. It then goes as much of the way as its weight says.
+    shared: bool,
 }
 
 impl<'a> File<'a> {
@@ -218,7 +298,7 @@ impl<'a> File<'a> {
         let inverse = r.v(skeleton + 0x30).context("the donor's bones have no inverse binds")?;
         let parts = r.v(0x10).and_then(|p| r.v(p + 0x20)).context("the donor's file has no collision")?;
         ensure!(r.d.get(parts + 0x10) == Some(&LIST), "the donor's collision is not a list of parts");
-        // a group has the hash of its bone, its first child and the end of its children, and a child has its part
+        // a group has the hash of its bone, its first child and the end of its children, and a child has its part, or none
         let mut on = vec![None; r.u16(parts + 0x98)? as usize];
         let (groups, children) = r.v(0x20).zip(r.v(0x28)).context("the groups of the donor's collision are missing")?;
         for g in (0..r.u16(0x34)? as usize).map(|g| groups + 0x70 * g) {
@@ -226,6 +306,9 @@ impl<'a> File<'a> {
             let bone = bones.iter().position(|b| b.hash == hash);
             for child in r.u16(g + 0x1A)?..r.u16(g + 0x20)? {
                 let k = r.u16(children + 0x50 * child as usize + 0x4A)?;
+                if k == NO_PART {
+                    continue;
+                }
                 *on.get_mut(k as usize).context("a group has collision parts that are not there")? = bone;
             }
         }
@@ -261,29 +344,33 @@ impl<'a> File<'a> {
 
     /// Says how far the crash cage is from the new place of a bone at most.
     fn place(&mut self, job: &Job) -> Result<f64> {
-        let wheels = self.carried()?;
+        let wheels = self.carried(job.names)?;
         let all = wheels.concat();
         let before = self.gap(&all)?;
         let (mut changed, mut moved) = (BTreeSet::new(), Vec::new());
-        for (name, &by) in WHEELS.iter().zip(&job.moves) {
-            self.shift_wheel(name, by, &mut changed)?;
+        for (name, &by) in job.names.iter().zip(&job.moves) {
+            self.shift_wheel(name, by, job, &mut changed)?;
         }
         let off = self.recage(&wheels.into_iter().zip(job.moves).collect::<Vec<_>>())?;
-        for (i, name) in WHEELS.iter().enumerate() {
-            let bone = self.bone(name)?;
-            let (by, from) = (job.moves[i], place_of(&self.bones[bone].world));
-            let size = match job.sizes[i] {
-                Some(size) => self.resize(bone, size, add(from, by), &mut changed)?,
-                None => [1.0; 3],
-            };
-            moved.push(Moved { bone, by, from, size });
+        for (i, name) in job.names.iter().enumerate() {
+            let inner = format!("{name}_inr");
+            let inner = self.bones.iter().position(|b| job.gear && b.name == inner);
+            for bone in [Some(self.bone(name)?), inner].into_iter().flatten() {
+                let (by, from) = (job.moves[i], place_of(&self.bones[bone].world));
+                let size = match job.sizes[i] {
+                    Some(size) => self.resize(bone, size, add(from, by), job.gear, &mut changed)?,
+                    None => [1.0; 3],
+                };
+                moved.push(Moved { bones: vec![bone], by, from, size, shared: false });
+            }
         }
         self.refit(&changed)?;
         self.meshes(&moved)?;
         self.reread()?;
         for m in &moved {
-            let off = far(place_of(&self.bones[m.bone].world), add(m.from, m.by));
-            ensure!(off < 1e-5, "{} is {off:.6} m from its new place", self.bones[m.bone].name);
+            let bone = &self.bones[m.bones[0]];
+            let off = far(place_of(&bone.world), add(m.from, m.by));
+            ensure!(off < 1e-5, "{} is {off:.6} m from its new place", bone.name);
         }
         ensure!(self.gap(&all)? < before + 1e-5, "the bones and their inverse binds do not agree any more");
         Ok(off)
@@ -341,6 +428,24 @@ impl<'a> File<'a> {
         self.carry(&[(top, place_of(&self.bones[top].world), hinge.by)], &[(BTreeSet::from([top, own]).into_iter().collect(), hinge.by)], LONG)
     }
 
+    /// Moves the hubs of the rotors with all that is under them, and makes what is drawn on them larger or smaller around the hub.
+    /// The collision keeps its size. Says how far the crash cage is from the new place of a bone at most.
+    fn rotors(&mut self, rotors: &[Rotor]) -> Result<f64> {
+        let (mut tops, mut moved, mut drawn) = (Vec::new(), Vec::<(Vec<usize>, _)>::new(), Vec::new());
+        for r in rotors {
+            let top = self.bone(r.name)?;
+            let (from, bones) = (place_of(&self.bones[top].world), self.under(top));
+            ensure!(self.bones[top].parent.is_some() && !moved.iter().any(|(on, _)| on.iter().any(|b| bones.contains(b))), "the donor's {} holds more than a rotor", r.name);
+            let by = sub(r.to, from);
+            tops.push((top, from, by));
+            moved.push((bones.clone(), by));
+            drawn.push(Moved { bones, by: add(by, r.up), from, size: r.size, shared: true });
+        }
+        let off = self.carry(&tops, &moved, BLADE)?;
+        self.meshes(&drawn)?;
+        Ok(off)
+    }
+
     /// Moves the bone of a lamp to `to`. On one of the game's cars a turn signal hangs on its glass, and not the other way round.
     fn lamp(&mut self, name: &str, to: [f64; 3]) -> Result<f64> {
         let Some(own) = self.bones.iter().position(|b| b.name == name) else { return Ok(0.0) };
@@ -391,11 +496,11 @@ impl<'a> File<'a> {
         self.bones.iter().position(|b| b.name == name).with_context(|| format!("the donor has no bone {name}"))
     }
 
-    /// The bone that carries a wheel, and moves with it: the highest one over it that has none of the other wheels under
-    /// it. It is never the first bone, which is the whole car. An axle that two wheels share stays where it is.
-    fn carrier(&self, wheel: &str) -> Result<usize> {
+    /// The bone that carries a wheel, and moves with it: the highest one over it that has none of the other wheels in `all`
+    /// under it. It is never the first bone, which is the whole car. An axle that two wheels share stays where it is.
+    fn carrier(&self, wheel: &str, all: &[&str]) -> Result<usize> {
         let own = self.bone(wheel)?;
-        let wheels = WHEELS.iter().map(|w| self.bone(w)).collect::<Result<Vec<_>>>()?;
+        let wheels = all.iter().map(|w| self.bone(w)).collect::<Result<Vec<_>>>()?;
         let (mut top, mut at) = (None, self.bones[own].parent);
         while let Some(i) = at.filter(|&i| self.bones[i].parent.is_some()) {
             if self.under(i).iter().any(|b| *b != own && wheels.contains(b)) {
@@ -418,9 +523,9 @@ impl<'a> File<'a> {
         (top..on.len()).filter(|&i| on[i]).collect()
     }
 
-    /// The bones that move with each wheel, in the order of `WHEELS`.
-    fn carried(&self) -> Result<Vec<Vec<usize>>> {
-        WHEELS.iter().map(|w| Ok(self.under(self.carrier(w)?))).collect()
+    /// The bones that move with each of the wheels `all`.
+    fn carried(&self, all: &[&str]) -> Result<Vec<Vec<usize>>> {
+        all.iter().map(|w| Ok(self.under(self.carrier(w, all)?))).collect()
     }
 
     /// The largest distance between the place of one of `bones` and what its inverse bind says.
@@ -465,13 +570,15 @@ impl<'a> File<'a> {
     }
 
     /// Moves the bone that carries `wheel`, and all that is on it.
-    fn shift_wheel(&mut self, wheel: &str, by: [f64; 3], changed: &mut BTreeSet<usize>) -> Result<()> {
-        let (carrier, from) = (self.carrier(wheel)?, place_of(&self.bones[self.bone(wheel)?].world));
+    fn shift_wheel(&mut self, wheel: &str, by: [f64; 3], job: &Job, changed: &mut BTreeSet<usize>) -> Result<()> {
+        let (carrier, from) = (self.carrier(wheel, job.names)?, place_of(&self.bones[self.bone(wheel)?].world));
         let under = self.under(carrier);
         self.shift_bone(carrier, &under, by)?;
-        self.shift_parts(&under, by, (wheel, from, REACH), changed)?;
-        let ground = self.ground(from)?;
-        self.shift(ground, by)
+        self.shift_parts(&under, by, (wheel, from, if job.gear { LONG } else { REACH }), changed)?;
+        match self.ground(from, job.gear)? {
+            Some(ground) => self.shift(ground, by),
+            None => Ok(()),
+        }
     }
 
     /// Moves the collision parts of the bones `under`, which are `what`, at `from`, and get as far as `reach` from there.
@@ -519,8 +626,9 @@ impl<'a> File<'a> {
         Ok(worst)
     }
 
-    /// The point on the ground under a wheel at `wheel`. The feroci has its points 4 cm further out than the wheels.
-    fn ground(&self, wheel: [f64; 3]) -> Result<usize> {
+    /// The point on the ground under a wheel at `wheel`. The feroci has its points 4 cm further out than the wheels. None for
+    /// the `gear` of a plane without one, whose points are on the bones of its wheels and go with them.
+    fn ground(&self, wheel: [f64; 3], gear: bool) -> Result<Option<usize>> {
         let head = self.at(0x38)?;
         let (list, chassis) = (self.at(head)?, joaat("chassis"));
         let mut hits = Vec::new();
@@ -532,13 +640,13 @@ impl<'a> File<'a> {
                 }
             }
         }
-        ensure!(hits.len() == 1, "{} points on the ground are under a wheel of the donor, not 1", hits.len());
-        Ok(hits[0])
+        ensure!(hits.len() == 1 || gear && hits.is_empty(), "{} points on the ground are under a wheel of the donor, not 1", hits.len());
+        Ok(hits.pop())
     }
 
     /// Gives the collision of the wheel on `bone` a new radius and half width, and puts the ground under it. Says how
     /// much larger the wheel is on each axis.
-    fn resize(&mut self, bone: usize, [radius, half]: [f64; 2], wheel: [f64; 3], changed: &mut BTreeSet<usize>) -> Result<[f64; 3]> {
+    fn resize(&mut self, bone: usize, [radius, half]: [f64; 2], wheel: [f64; 3], gear: bool, changed: &mut BTreeSet<usize>) -> Result<[f64; 3]> {
         let name = &self.bones[bone].name;
         let own: Vec<usize> = (0..self.on.len()).filter(|&k| self.on[k] == Some(bone)).collect();
         ensure!(own.len() == 1, "{name} has {} collision parts, not 1", own.len());
@@ -562,8 +670,9 @@ impl<'a> File<'a> {
         self.put_floats(part + 0x20, &size)?;
         self.put_floats(part + 0x30, &[-half, -radius, -radius])?;
         self.put_floats(part + 0x60, &mass)?;
-        let ground = self.ground(wheel)?;
-        self.shift(ground, [0.0, 0.0, old - radius])?;
+        if let Some(ground) = self.ground(wheel, gear)? {
+            self.shift(ground, [0.0, 0.0, old - radius])?;
+        }
         changed.insert(own[0]);
         Ok([half / was, radius / old, radius / old])
     }
@@ -650,7 +759,7 @@ impl<'a> File<'a> {
         Ok((self.floats(tree + 0x20)?, self.floats(tree + 0x30)?))
     }
 
-    /// Moves the vertices that are on the wheels' bones, in every level.
+    /// Moves the vertices that are on the bones of the wheels or the rotors, in every level.
     fn meshes(&mut self, moved: &[Moved]) -> Result<()> {
         let drawable = self.at(0x18)?;
         let mut seen = HashMap::new();
@@ -659,15 +768,16 @@ impl<'a> File<'a> {
             for model in 0..self.r().u16(list + 8)? as usize {
                 let m = self.at(self.at(list)? + 8 * model)?;
                 for geometry in 0..self.r().u16(m + 0x36)? as usize {
-                    self.mesh(drawable, m, Place { level, model, geometry }, moved, &mut seen).with_context(|| format!("geometry {level}-{model}-{geometry}"))?;
+                    self.mesh(drawable, m, Place { level, model, geometry }, moved, None, &mut seen).with_context(|| format!("geometry {level}-{model}-{geometry}"))?;
                 }
             }
         }
         Ok(())
     }
 
-    /// `seen` has the vertices of the geometries before this one, and whether a wheel was in them.
-    fn mesh(&mut self, drawable: usize, model: usize, place: Place, moved: &[Moved], seen: &mut HashMap<usize, bool>) -> Result<()> {
+    /// `seen` has the vertices of the geometries before this one, and whether a wheel was in them. With `whole` that says where
+    /// all of it goes, whatever its bones are.
+    fn mesh(&mut self, drawable: usize, model: usize, place: Place, moved: &[Moved], whole: Option<Goes>, seen: &mut HashMap<usize, bool>) -> Result<()> {
         let r = self.r();
         let count = r.u16(model + 0x36)? as usize;
         let g = self.at(self.at(model + 8)? + 8 * place.geometry)?;
@@ -676,40 +786,63 @@ impl<'a> File<'a> {
         let vd = r.p(vb + 0x18).context("the vertices are missing")?;
         let n = (r.u32(decl + 0x138)? >> 10) as usize;
         let row = r.v(model + 0x28).map(|rows| rows + 144 * place.geometry);
-        let wheel = on_wheels(&r, decl, vd, n, row, moved)?;
+        let wheel = if whole.is_some() { vec![Some((0, 1.0)); n] } else { on_wheels(&r, decl, vd, n, row, moved)? };
         let any = wheel.iter().any(Option::is_some);
         let before = seen.insert(vd, any);
-        ensure!(before.is_none() || before == Some(false) && !any, "a wheel's vertices are in two geometries");
+        ensure!(before.is_none() || before == Some(false) && !any, "the vertices of a wheel or a rotor are in two geometries");
         if !any {
             return Ok(());
         }
-        ensure!(r.d.get(decl + 0xD0) == Some(&8), "the places of its vertices are not 8 bytes each");
+        // what has nothing but places can have them as plain numbers
+        let plain = whole.is_some() && r.d.get(decl + 0xD0) == Some(&12);
+        ensure!(plain || r.d.get(decl + 0xD0) == Some(&8), "the places of its vertices are not 8 bytes each");
         let three = |at: usize| -> Result<[f32; 3]> { Ok([r.f32(at)?, r.f32(at + 4)?, r.f32(at + 8)?]) };
-        let mut grid = Grid { offset: three(vd + 0x60)?, scale: three(vd + 0x70)?, axes: field_axes(r.u32(vd + 0x6C)?)? };
+        // and then there is no grid to read
+        let mut grid = match plain {
+            true => Grid { offset: [0.0; 3], scale: [1.0; 3], axes: [0, 1, 2] },
+            false => Grid { offset: three(vd + 0x60)?, scale: three(vd + 0x70)?, axes: field_axes(r.u32(vd + 0x6C)?)? },
+        };
         let data = vd + r.u32(decl)? as usize;
-        let stored = (0..n).map(|v| r.u64(data + 8 * v)).collect::<Result<Vec<u64>>>()?;
-        let old: Vec<[f64; 3]> = stored.iter().map(|&q| grid.unpack(q)).collect();
+        let stored = if plain { vec![0; n] } else { (0..n).map(|v| r.u64(data + 8 * v)).collect::<Result<Vec<u64>>>()? };
+        let old = if plain { (0..n).map(|v| floats(&r, data + 12 * v)).collect::<Result<_>>()? } else { stored.iter().map(|&q| grid.unpack(q)).collect::<Vec<[f64; 3]>>() };
         // where each vertex goes, on the grid it has
         let (mut new, mut wanted, mut fits) = (stored.clone(), old.clone(), true);
         for v in 0..n {
-            let Some(m) = wheel[v].map(|w| &moved[w]) else { continue };
-            wanted[v] = std::array::from_fn(|j| m.from[j] + m.by[j] + (old[v][j] - m.from[j]) * m.size[j]);
+            let Some((w, share)) = wheel[v] else { continue };
+            // a wheel that keeps its size keeps its shape to the last step
+            let mut same = None;
+            wanted[v] = match whole {
+                Some(goes) => goes(old[v]),
+                None => {
+                    let m = &moved[w];
+                    same = Some(m.by).filter(|_| m.size == [1.0; 3] && share == 1.0);
+                    std::array::from_fn(|j| {
+                        let to = m.from[j] + m.by[j] + (old[v][j] - m.from[j]) * m.size[j];
+                        if share < 1.0 { old[v][j] + (to - old[v][j]) * share } else { to }
+                    })
+                }
+            };
+            ensure!(wanted[v].iter().all(|c| c.is_finite()), "the new place is not a number");
+            if plain {
+                continue;
+            }
             let was = fields(stored[v]);
-            let to: [f64; 3] = std::array::from_fn(|k| match m.size {
-                // a wheel that keeps its size keeps its shape to the last step
-                [1.0, 1.0, 1.0] => was[k] as f64 + (m.by[grid.axes[k]] / grid.scale[k] as f64).round_ties_even(),
-                _ => grid.cell(k, wanted[v]),
+            let to: [f64; 3] = std::array::from_fn(|k| match same {
+                Some(by) => was[k] as f64 + (by[grid.axes[k]] / grid.scale[k] as f64).round_ties_even(),
+                None => grid.cell(k, wanted[v]),
             });
             fits &= to.iter().zip(FIELD_MAX).all(|(s, most)| (0.0..=most).contains(s));
             new[v] = pack(to.map(|s| s.max(0.0) as u64));
         }
-        if !fits {
+        if plain {
+            // these are written as they are
+        } else if !fits {
             grid.refit(&wanted);
             new = wanted.iter().map(|&p| grid.pack(p)).collect();
         } else if new == stored {
             return Ok(());
         }
-        let places: Vec<[f64; 3]> = new.iter().map(|&q| grid.unpack(q)).collect();
+        let places: Vec<[f64; 3]> = if plain { wanted } else { new.iter().map(|&q| grid.unpack(q)).collect() };
 
         // each group of triangles has a ball that holds it
         let md = r.p(self.at(self.at(g + 0x40)?)? + 0x18).context("the triangles are missing")?;
@@ -757,6 +890,9 @@ impl<'a> File<'a> {
 
         for (v, q) in new.iter().enumerate().filter(|(v, q)| stored[*v] != **q) {
             self.put(data + 8 * v, &q.to_le_bytes())?;
+        }
+        if plain {
+            self.put_floats(data, &places.concat())?;
         }
         if !fits {
             self.put(vd + 0x60, &grid.offset.map(f32::to_le_bytes).concat())?;
@@ -927,9 +1063,10 @@ fn steps(b: &Span, middle: [f64; 3], per: [f64; 3]) -> [f64; 6] {
     })
 }
 
-/// The wheel each vertex of a geometry is on, a place in `moved`.
-fn on_wheels(r: &R, decl: usize, vd: usize, n: usize, row: Option<usize>, moved: &[Moved]) -> Result<Vec<Option<usize>>> {
-    let wheel = |bone: usize| moved.iter().position(|m| m.bone == bone);
+/// The wheel each vertex of a geometry is on, a place in `moved`, and how much of it, up to 1.
+fn on_wheels(r: &R, decl: usize, vd: usize, n: usize, row: Option<usize>, moved: &[Moved]) -> Result<Vec<Option<(usize, f64)>>> {
+    let number = |bone: usize| moved.iter().position(|m| m.bones.contains(&bone));
+    let wheel = |bone: usize| number(bone).map(|w| (w, 1.0));
     let byte = |at: usize| r.d.get(at).map(|&b| b as usize).context("the vertices are cut short");
     let stream = |slot: usize| -> Result<(usize, usize)> { Ok((vd + r.u32(decl + 4 * slot)? as usize, byte(decl + 0xD0 + slot)?)) };
     let (at, size) = stream(20)?;
@@ -953,19 +1090,26 @@ fn on_wheels(r: &R, decl: usize, vd: usize, n: usize, row: Option<usize>, moved:
             ensure!(four == 4, "its vertices are on four bones each, without weights");
             (0..n)
                 .map(|v| {
-                    let mut on = Vec::new();
+                    let (mut on, mut all) = (Vec::new(), 0);
                     for k in 0..4 {
-                        if byte(weights + 4 * v + k)? > 0 {
-                            on.push(wheel(match size {
+                        let weight = byte(weights + 4 * v + k)?;
+                        if weight > 0 {
+                            all += weight;
+                            let one = number(match size {
                                 4 => byte(at + 4 * v + k)?,
                                 8 => r.u16(at + 8 * v + 2 * k)? as usize,
                                 _ => r.u32(at + 16 * v + 4 * k)? as usize,
-                            }));
+                            });
+                            on.push((one, weight));
                         }
                     }
-                    on.dedup();
-                    ensure!(on.len() < 2, "a vertex is on a wheel and on another bone");
-                    Ok(on.first().copied().flatten())
+                    let Some(&(first, _)) = on.iter().find(|o| o.0.is_some()).or(on.first()) else { return Ok(None) };
+                    if on.iter().all(|o| o.0 == first) {
+                        return Ok(first.map(|w| (w, 1.0)));
+                    }
+                    ensure!(on.iter().all(|o| o.0.is_none_or(|w| Some(w) == first && moved[w].shared)), "a vertex is on a wheel or a rotor and on another bone");
+                    let own: usize = on.iter().filter(|o| o.0 == first).map(|o| o.1).sum();
+                    Ok(first.map(|w| (w, own as f64 / all as f64)))
                 })
                 .collect()
         }
@@ -1054,6 +1198,7 @@ fn span(points: impl IntoIterator<Item = [f64; 3]>) -> Span {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::carkinds::NOSE;
     use crate::carwrite::tests::{fixture, jointed, DRAWABLE, JOINTED};
 
     /// The bones of a made car: the chassis, and each wheel under the bone that carries it.
@@ -1243,7 +1388,7 @@ pub(crate) mod tests {
     /// Checks all that holds a wheel's place or its size.
     fn checked(d: &mut Vec<u8>, places: [[f64; 3]; 4], sizes: [[f64; 2]; 4]) {
         let file = File::new(d, JOINTED).unwrap();
-        assert!(file.gap(&file.carried().unwrap().concat()).unwrap() < 1e-5);
+        assert!(file.gap(&file.carried(&WHEELS).unwrap().concat()).unwrap() < 1e-5);
         let axle = file.bones.len() - BONES.len();
         let three = |at: usize| file.floats::<3>(at).unwrap();
         for (w, (place, [radius, half])) in places.into_iter().zip(sizes).enumerate() {
@@ -1304,8 +1449,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// Checks that each box of the collision's tree holds its part and is no more than a step larger, and that the first
-    /// one holds all.
+    /// Checks that each box of the collision's tree holds its part and is only a few steps larger, and that the first one
+    /// holds all. A box is rounded out to a step, and once more when the tree grows for another part.
     fn boxed(file: &File) {
         let three = |at: usize| file.floats::<3>(at).unwrap();
         let (middle, step, low, high) = (three(TREE + 0x20), three(TREE + 0x40), three(TREE), three(TREE + 0x10));
@@ -1316,7 +1461,7 @@ pub(crate) mod tests {
         for (i, k) in [(1, 0), (3, 1), (5, 2), (7, 3), (8, 4)] {
             let (part, own, all) = (file.part_box(k).unwrap(), node(i), node(0));
             for a in 0..3 {
-                let small = 2.0 * step[a] + 1e-6;
+                let small = 3.0 * step[a] + 1e-6;
                 assert!(own.0[a] <= part.0[a] + 1e-6 && own.0[a] >= part.0[a] - small, "part {k}: {own:?} is not {part:?}");
                 assert!(own.1[a] >= part.1[a] - 1e-6 && own.1[a] <= part.1[a] + small, "part {k}: {own:?} is not {part:?}");
                 assert!(all.0[a] <= own.0[a] && all.1[a] >= own.1[a]);
@@ -1328,13 +1473,28 @@ pub(crate) mod tests {
         }
     }
 
-    const STAY: Job = Job { moves: [[0.0; 3]; 4], sizes: [None; 4] };
+    const STAY: Job = Job { names: &WHEELS, moves: [[0.0; 3]; 4], sizes: [None; 4], gear: false };
     const SAME: [[f64; 2]; 4] = [[RADIUS, HALF]; 4];
 
     fn placed(job: &Job) -> Vec<u8> {
         let mut files = [car()];
         place(&mut files, job).unwrap();
         std::mem::take(&mut files[0].0)
+    }
+
+    #[test]
+    fn a_child_can_have_no_collision_part() {
+        let (mut d, virt) = car();
+        let r = R { d: &d, virt };
+        let (group, children) = (r.v(0x20).unwrap() + 0x70, r.v(0x28).unwrap());
+        let part = children + 0x50 * r.u16(group + 0x1A).unwrap() as usize + 0x4A;
+        let k = r.u16(part).unwrap() as usize;
+        assert!(File::new(&mut d.clone(), virt).unwrap().on[k].is_some());
+        put(&mut d, part, &NO_PART.to_le_bytes());
+        assert_eq!(File::new(&mut d, virt).unwrap().on[k], None);
+        // any other number that is not in the list is an error
+        put(&mut d, part, &0xFFFEu16.to_le_bytes());
+        assert!(File::new(&mut d, virt).is_err());
     }
 
     #[test]
@@ -1383,12 +1543,12 @@ pub(crate) mod tests {
         let sizes = [[0.3, 0.1], [0.2, 0.0625], [0.45, 0.15], [0.35, 0.15]];
         let mut files = [made(&AXLE)];
         checked(&mut files[0].0, PLACES, SAME);
-        assert!(place(&mut files, &Job { moves, sizes: sizes.map(Some) }).unwrap() < 1e-4);
+        assert!(place(&mut files, &Job { moves, sizes: sizes.map(Some), ..STAY }).unwrap() < 1e-4);
         checked(&mut files[0].0, std::array::from_fn(|i| add(PLACES[i], moves[i])), sizes);
         let file = File::new(&mut files[0].0, JOINTED).unwrap();
-        assert_eq!(WHEELS.map(|w| file.bones[file.carrier(w).unwrap()].name.clone()), ["sus_dw_lf", "sus_dw_rf", "camber_lr", "camber_rr"]);
+        assert_eq!(WHEELS.map(|w| file.bones[file.carrier(w, &WHEELS).unwrap()].name.clone()), ["sus_dw_lf", "sus_dw_rf", "camber_lr", "camber_rr"]);
         // the vertices are where they go on the other car
-        let other = placed(&Job { moves, sizes: sizes.map(Some) });
+        let other = placed(&Job { moves, sizes: sizes.map(Some), ..STAY });
         for g in 0..2 {
             assert_eq!(vertices(&files[0].0, g), vertices(&other, g));
         }
@@ -1414,7 +1574,7 @@ pub(crate) mod tests {
 
     #[test]
     fn bone_numbers_of_a_byte_with_weights_are_read() {
-        let job = Job { moves: [[0.05, -0.1, 0.02]; 4], sizes: [Some([0.3, 0.1]); 4] };
+        let job = Job { moves: [[0.05, -0.1, 0.02]; 4], sizes: [Some([0.3, 0.1]); 4], ..STAY };
         let (numbers, weights) = ([[2, 0, 0, 0], [7, 2, 7, 7], [2, 2, 0, 0], [0, 2, 0, 0]], [[255, 0, 0, 0], [0, 255, 0, 0], [128, 127, 0, 0], [255, 0, 0, 0]]);
         let mut files = weighted(numbers, weights, 0x1E);
         place(&mut files, &job).unwrap();
@@ -1422,7 +1582,7 @@ pub(crate) mod tests {
         // half of the third vertex is on the chassis
         let mut half = numbers;
         half[2][1] = 0;
-        for (numbers, format, says) in [(half, 0x1E, "a vertex is on a wheel and on another bone"), (numbers, 0x1C, "bone numbers of 4 bytes")] {
+        for (numbers, format, says) in [(half, 0x1E, "a vertex is on a wheel or a rotor and on another bone"), (numbers, 0x1C, "bone numbers of 4 bytes")] {
             let e = format!("{:#}", place(&mut weighted(numbers, weights, format), &job).unwrap_err());
             assert!(e.contains(says), "{e}");
         }
@@ -1476,7 +1636,7 @@ pub(crate) mod tests {
     #[test]
     fn a_wheel_gets_another_size_around_its_middle() {
         let sizes = [[0.3, 0.1], [0.2, 0.0625], [RADIUS, HALF], [0.35, 0.15]];
-        let job = Job { moves: [[0.0; 3]; 4], sizes: [Some(sizes[0]), Some(sizes[1]), None, Some(sizes[3])] };
+        let job = Job { moves: [[0.0; 3]; 4], sizes: [Some(sizes[0]), Some(sizes[1]), None, Some(sizes[3])], ..STAY };
         let mut d = placed(&job);
         checked(&mut d, PLACES, sizes);
         // half as wide and half as high, around the wheel's place
@@ -1492,7 +1652,7 @@ pub(crate) mod tests {
     fn a_larger_wheel_makes_its_grid_and_boxes_larger() {
         let moves = [[-0.5, 0.75, -0.5], [0.5, 0.75, -0.5], [-0.5, -0.75, -0.5], [0.5, -0.75, -0.5]];
         let sizes = [[1.2, 0.5]; 4];
-        let mut d = placed(&Job { moves, sizes: sizes.map(Some) });
+        let mut d = placed(&Job { moves, sizes: sizes.map(Some), ..STAY });
         let places: [[f64; 3]; 4] = std::array::from_fn(|i| add(PLACES[i], moves[i]));
         checked(&mut d, places, sizes);
         let old = vertices(&car().0, 0);
@@ -1548,7 +1708,7 @@ pub(crate) mod tests {
             d.copy_within(a..a + 8, b);
         };
         let e = refused(&shared, &size);
-        assert!(e.contains("a wheel's vertices are in two geometries"), "{e}");
+        assert!(e.contains("the vertices of a wheel or a rotor are in two geometries"), "{e}");
         for bad in [f64::NAN, 0.0, -1.0] {
             let e = refused(&|_| (), &Job { sizes: [Some([bad, 0.1]), None, None, None], ..STAY });
             assert!(e.contains("not a number over 0"), "{e}");
@@ -1739,6 +1899,209 @@ pub(crate) mod tests {
         }
     }
 
+    /// The hubs are the bones that carry the front wheels in the made-up car.
+    #[test]
+    fn a_rotor_moves_and_gets_its_size() {
+        const HUBS: [&str; 2] = ["sus_dw_lf", "sus_dw_rf"];
+        let place = |d: &mut Vec<u8>, i: usize| place_of(&File::new(d, JOINTED).unwrap().bones[i].world);
+        let mut old = car().0;
+        let (by, size) = ([[0.05, -0.1, 0.2], [-0.05, 0.1, 0.1]], [[1.5, 1.5, 1.0], [1.0, 0.5, 0.5]]);
+        let hubs = [place(&mut old, 1), place(&mut old, 3)];
+        // what is drawn on the first one also goes up, and its bones do not
+        let up = [[0.0, 0.0, 0.3], [0.0; 3]];
+        let to = |k: usize| Rotor { name: HUBS[k], to: add(hubs[k], by[k]), up: up[k], size: size[k] };
+        let mut files = [car(), car()];
+        assert!(rotors(&mut files, &[to(0), to(1)]).unwrap() < 1e-4);
+        assert!(files[0].0 == files[1].0);
+        let new = &mut files[0].0;
+        // the first geometry is on the second rotor, and three vertices of the other one are on the first rotor
+        let went = |k: usize, p: [f64; 3]| std::array::from_fn(|j| hubs[k][j] + by[k][j] + up[k][j] + (p[j] - hubs[k][j]) * size[k][j]);
+        for v in 0..4 {
+            close(vertices(new, 0)[v], went(1, vertices(&old, 0)[v]));
+            close(vertices(new, 1)[v], if v < 3 { went(0, vertices(&old, 1)[v]) } else { vertices(&old, 1)[v] });
+        }
+        let (a, b) = (File::new(&mut old, JOINTED).unwrap(), File::new(new, JOINTED).unwrap());
+        assert!(b.gap(&(0..9).collect::<Vec<_>>()).unwrap() < 1e-5);
+        boxed(&b);
+        for i in 0..9 {
+            let by = if (1..5).contains(&i) { by[(i - 1) / 2] } else { [0.0; 3] };
+            close(place_of(&b.bones[i].world), add(place_of(&a.bones[i].world), by));
+        }
+        for k in 0..5 {
+            let by = if (1..3).contains(&k) { by[k - 1] } else { [0.0; 3] };
+            close(b.floats(MATRICES + 64 * k + 48).unwrap(), add(a.floats(MATRICES + 64 * k + 48).unwrap(), by));
+            // what it hits things with keeps its size
+            assert_eq!(b.floats::<3>(BOUNDS + 0x80 * k + 0x20).unwrap(), a.floats::<3>(BOUNDS + 0x80 * k + 0x20).unwrap());
+        }
+        // one that stays changes nothing
+        let mut files = [car()];
+        rotors(&mut files, &[Rotor { name: HUBS[0], to: hubs[0], up: [0.0; 3], size: [1.0; 3] }]).unwrap();
+        assert!(files[0].0 == car().0);
+    }
+
+    #[test]
+    fn a_vertex_half_on_a_rotor_goes_half_the_way() {
+        let old = car().0;
+        let hub = place_of(&File::new(&mut old.clone(), JOINTED).unwrap().bones[1].world);
+        let (by, size) = ([0.05, -0.1, 0.2], [1.5, 1.5, 1.0]);
+        let to = |name, from| Rotor { name, to: add(from, by), up: [0.0; 3], size };
+        let (mut numbers, weights) = ([[2, 0, 0, 0], [7, 2, 7, 7], [2, 0, 0, 0], [0, 2, 0, 0]], [[255, 0, 0, 0], [0, 255, 0, 0], [51, 204, 0, 0], [255, 0, 0, 0]]);
+        let mut files = weighted(numbers, weights, 0x1E);
+        rotors(&mut files, &[to("sus_dw_lf", hub)]).unwrap();
+        for (v, share) in [1.0, 1.0, 0.2, 0.0].into_iter().enumerate() {
+            let p = vertices(&old, 1)[v];
+            close(vertices(&files[0].0, 1)[v], std::array::from_fn(|k| p[k] + share * (hub[k] + by[k] + (p[k] - hub[k]) * size[k] - p[k])));
+        }
+        // and not when the rest of it is on the other rotor
+        numbers[2][1] = 4;
+        let other = place_of(&File::new(&mut old.clone(), JOINTED).unwrap().bones[3].world);
+        let e = format!("{:#}", rotors(&mut weighted(numbers, weights, 0x1E), &[to("sus_dw_lf", hub), to("sus_dw_rf", other)]).unwrap_err());
+        assert!(e.contains("a vertex is on a wheel or a rotor and on another bone"), "{e}");
+    }
+
+    #[test]
+    fn a_rotor_that_can_not_move_says_why() {
+        let refused = |change: &dyn Fn(&mut Vec<u8>), list: &[Rotor]| {
+            let mut files = [car(), car()];
+            change(&mut files[1].0);
+            format!("{:#}", rotors(&mut files, list).unwrap_err())
+        };
+        let one = |name, to, size| Rotor { name, to, up: [0.0; 3], size };
+        let hub = place_of(&File::new(&mut car().0, JOINTED).unwrap().bones[1].world);
+        assert_eq!(refused(&|_| (), &[one("sus_dw_lf", [f64::NAN; 3], [1.0; 3])]), "a rotor's new place is not a number");
+        assert_eq!(refused(&|_| (), &[one("sus_dw_lf", hub, [1.0, f64::INFINITY, 1.0])]), "a rotor's new place is not a number");
+        assert_eq!(refused(&|_| (), &[Rotor { up: [f64::NAN; 3], ..one("sus_dw_lf", hub, [1.0; 3]) }]), "a rotor's new place is not a number");
+        assert_eq!(refused(&|_| (), &[one("sus_dw_lf", hub, [1.0, 0.0, 1.0])]), "a rotor's new size is not a number over 0");
+        assert_eq!(refused(&|_| (), &[one("rotor", hub, [1.0; 3])]), "the donor has no bone rotor");
+        // the whole car, and a hub on another hub
+        assert_eq!(refused(&|_| (), &[one("chassis", [0.0; 3], [1.0; 3])]), "the donor's chassis holds more than a rotor");
+        assert_eq!(refused(&|_| (), &[one("sus_dw_lf", hub, [1.0; 3]), one("wheel_lf", hub, [1.0; 3])]), "the donor's wheel_lf holds more than a rotor");
+        let e = refused(&|d| words(d, 0x1000 + 0x50 + 0x10, &[0.6]), &[one("sus_dw_lf", hub, [1.0; 3])]);
+        assert_eq!(e, "the donor's files do not have their rotors at the same places");
+        // a file that is cut short stops with an error
+        let whole = car().0;
+        for n in (0..whole.len()).step_by(61) {
+            let _ = rotors(&mut [(whole[..n].to_vec(), n.min(JOINTED))], &[one("sus_dw_lf", [0.3, 0.4, 0.1], [2.0; 3])]);
+        }
+    }
+
+    /// A plane with a wheel under its nose, a second wheel on the inside of the left leg, and no points on the ground. The third
+    /// wheel is the left rear one, on the first leg, and the last leg has the right rear one.
+    fn plane() -> (Vec<u8>, usize) {
+        let (mut d, virt) = made(&["chassis", "gear_rl", "wheel_lr", "hub", "wheel_lr_inr", "gear_f", "wheel_lf", "gear_rr", "wheel_rr"]);
+        // the inner one hangs on the leg of the outer one, at the same place as before
+        let by = [0.0, PLACES[0][0] - PLACES[1][0], 0.0];
+        put(&mut d, 0x1000 + 0x50 * 3 + 0x46, &1i16.to_le_bytes());
+        for at in [0x1000 + 0x50 * 3 + 0x10, OWN + 64 * 3 + 48] {
+            words(&mut d, at, &by);
+        }
+        for k in 0..5 {
+            put(&mut d, GROUND + 0x40 * k + 0x38, &joaat("bodyshell").to_le_bytes());
+        }
+        (d, virt)
+    }
+
+    #[test]
+    fn a_planes_wheels_move_with_the_one_beside_them() {
+        let at = |d: &mut Vec<u8>| File::new(d, JOINTED).unwrap().bones.iter().map(|b| (b.name.clone(), place_of(&b.world))).collect::<HashMap<_, _>>();
+        let mut old = plane().0;
+        let was = at(&mut old);
+        close(was["wheel_lr_inr"], PLACES[1]);
+        let (front, left, right) = ([0.05, 0.1, -0.1], [-0.1, 0.05, 0.1], [0.1, 0.05, 0.1]);
+        let sizes = [None, Some([0.2, 0.25]), Some([0.3, 0.125]), None];
+        let job = Job { names: &NOSE, moves: [front, left, right, [9.0; 3]], sizes, gear: true };
+        let mut files = [plane(), plane()];
+        assert!(place(&mut files, &job).unwrap() < LOOSE);
+        assert!(files[0].0 == files[1].0);
+        let new = &mut files[0].0;
+        let now = at(new);
+        for (name, by) in [("wheel_lf", front), ("gear_f", front), ("wheel_lr", left), ("wheel_lr_inr", left), ("wheel_rr", right), ("chassis", [0.0; 3])] {
+            close(now[name], add(was[name], by));
+        }
+        // the first geometry is the inner wheel, and three vertices of the second one are the outer wheel. Both get the size
+        // around their own middle
+        let size = [0.25 / HALF, 0.2 / RADIUS, 0.2 / RADIUS];
+        let went = |middle: [f64; 3], p: [f64; 3]| std::array::from_fn(|j| middle[j] + left[j] + (p[j] - middle[j]) * size[j]);
+        for v in 0..4 {
+            close(vertices(new, 0)[v], went(PLACES[1], vertices(&old, 0)[v]));
+            close(vertices(new, 1)[v], if v < 3 { went(PLACES[0], vertices(&old, 1)[v]) } else { vertices(&old, 1)[v] });
+        }
+        let file = File::new(new, JOINTED).unwrap();
+        for (k, radius) in [(1, 0.2), (2, 0.2), (3, RADIUS), (4, 0.3)] {
+            assert!((file.floats::<1>(BOUNDS + 0x80 * k + 0x14).unwrap()[0] - radius).abs() < 1e-6, "{k}");
+        }
+        boxed(&file);
+        // a car has to have its points on the ground
+        let e = format!("{:#}", place(&mut [plane()], &Job { gear: false, ..job }).unwrap_err());
+        assert!(e.contains("0 points on the ground"), "{e}");
+    }
+
+    /// The bones that carry the front wheels stand for what turns.
+    #[test]
+    fn what_turns_moves_without_what_is_drawn() {
+        let mut old = car().0;
+        let places = |d: &mut Vec<u8>| File::new(d, JOINTED).unwrap().bones.iter().map(|b| place_of(&b.world)).collect::<Vec<_>>();
+        let was = places(&mut old);
+        let (outer, inner) = (add(was[1], [0.05, -0.1, 0.2]), add(was[2], [0.1, 0.1, 0.1]));
+        let mut files = [car(), car()];
+        // the wheel hangs on the first one, and comes after it
+        assert!(turning(&mut files, &[("sus_dw_lf", outer), ("wheel_lf", inner)]).unwrap() < LOOSE);
+        assert!(files[0].0 == files[1].0);
+        let new = &mut files[0].0;
+        for (i, at) in places(new).into_iter().enumerate() {
+            close(at, [outer, inner].get(i.wrapping_sub(1)).copied().unwrap_or(was[i]));
+        }
+        assert!((0..2).all(|g| vertices(new, g) == vertices(&old, g)));
+        let (a, b) = (File::new(&mut old, JOINTED).unwrap(), File::new(new, JOINTED).unwrap());
+        assert!(b.gap(&(0..9).collect::<Vec<_>>()).unwrap() < 1e-5);
+        boxed(&b);
+        close(b.floats(MATRICES + 64 + 48).unwrap(), inner);
+        close(b.floats(MATRICES + 64 * 2 + 48).unwrap(), a.floats(MATRICES + 64 * 2 + 48).unwrap());
+        for (part, said) in [(("rudder", inner), "the donor has no bone rudder"), (("chassis", inner), "the donor's chassis is all of it"), (("wheel_lf", [f64::NAN; 3]), "the new place of a part is not a number")] {
+            assert_eq!(format!("{:#}", turning(&mut [car()], &[part]).unwrap_err()), said);
+        }
+        let mut two = [car(), car()];
+        words(&mut two[1].0, 0x1000 + 0x50 + 0x10, &[0.6]);
+        assert!(format!("{:#}", turning(&mut two, &[("sus_dw_lf", outer)]).unwrap_err()).contains("not have sus_dw_lf at the same place"));
+    }
+
+    #[test]
+    fn a_whole_geometry_gets_another_place_and_size() {
+        let old = car();
+        let goes = |p: [f64; 3]| [0.6 + (p[0] - 0.5) * 1.5, p[1] * 0.5 - 0.2, p[2] * 2.0 + 0.05];
+        let mut new = old.clone();
+        whole(&mut new, &[(0, 0, 1)], &goes).unwrap();
+        for v in 0..4 {
+            // also the vertex on another bone than the others
+            close(vertices(&new.0, 1)[v], goes(vertices(&old.0, 1)[v]));
+        }
+        assert_eq!(vertices(&new.0, 0), vertices(&old.0, 0));
+        // places that are plain numbers have no grid, and other words where that would be
+        let (mut plain, decl) = (old.clone(), 0x900);
+        let at = plain.0.len();
+        put(&mut plain.0, decl, &((at - DATA[1]) as u32).to_le_bytes());
+        plain.0[decl + 0xD0] = 12;
+        plain.0[DATA[1] + 0x60..][..0x1C].fill(0xBF);
+        for p in vertices(&old.0, 1) {
+            plain.0.extend(p.iter().flat_map(|&c| (c as f32).to_le_bytes()));
+        }
+        whole(&mut plain, &[(0, 0, 1)], &goes).unwrap();
+        for v in 0..4 {
+            close(floats(&R { d: &plain.0, virt: JOINTED }, at + 12 * v).unwrap(), vertices(&new.0, 1)[v]);
+        }
+        assert!(plain.0[DATA[1] + 0x60..][..0x1C].iter().all(|&b| b == 0xBF));
+        let lost = |_| [0.0, f64::NAN, 0.0];
+        for (at, goes, said) in [((3, 0, 0), &goes as Goes, "no level 3"), ((0, 9, 0), &goes, "no model 0-9"), ((0, 0, 9), &goes, "no geometry 0-0-9"), ((0, 0, 1), &lost, "not a number")] {
+            let e = format!("{:#}", whole(&mut old.clone(), &[at], goes).unwrap_err());
+            assert!(e.contains(said), "{said}: {e}");
+        }
+    }
+
+    /// A plane's or a boat's parts that turn in place of the wheels of a car. The left elevator hangs on nothing else that turns.
+    pub(crate) fn winged() -> (Vec<u8>, usize) {
+        made(&["chassis", "rudder", "a", "elevator_l", "b", "steeringwheel", "c", "seat_dside_f", "d"])
+    }
+
     #[test]
     fn a_lamp_moves_with_its_glass_alone() {
         let place = |d: &mut Vec<u8>, name: &str| {
@@ -1925,7 +2288,7 @@ pub(crate) mod tests {
         };
         // how much wider and higher each wheel gets
         let ratio = |i: usize| [0.9, 1.0 + 0.02 * (i + 1) as f64];
-        let job = Job { moves, sizes: std::array::from_fn(|i| Some([sizes[i][0] * ratio(i)[1], sizes[i][1] * ratio(i)[0]])) };
+        let job = Job { moves, sizes: std::array::from_fn(|i| Some([sizes[i][0] * ratio(i)[1], sizes[i][1] * ratio(i)[0]])), ..STAY };
         let mut new = stock.clone();
         let cage = place(&mut new, &job).unwrap();
         let (mut on_wheel, mut in_cage, mut spots, mut worst) = ([0; 4], [0; 4], 0.0f64, 0.0f64);
@@ -1934,7 +2297,7 @@ pub(crate) mod tests {
             let (a, b) = (File::new(old, *virt).unwrap(), File::new(new, *virt).unwrap());
             let mut by = vec![[0.0; 3]; a.bones.len()];
             for (i, name) in WHEELS.iter().enumerate() {
-                let (wheel, top) = (a.bone(name).unwrap(), a.carrier(name).unwrap());
+                let (wheel, top) = (a.bone(name).unwrap(), a.carrier(name, &WHEELS).unwrap());
                 for k in a.under(top) {
                     assert_eq!(by[k], [0.0; 3], "{} is under two wheels' bones", a.bones[k].name);
                     by[k] = moves[i];
@@ -1945,7 +2308,7 @@ pub(crate) mod tests {
                 // the size, and the ground under the wheel
                 let [radius]: [f64; 1] = b.floats(disc(&b, name) + 0x14).unwrap();
                 assert!((radius - sizes[i][0] * ratio(i)[1]).abs() < 1e-6);
-                let ground = |f: &File, bone: usize| f.floats::<3>(f.ground(place_of(&f.bones[bone].world)).unwrap()).unwrap();
+                let ground = |f: &File, bone: usize| f.floats::<3>(f.ground(place_of(&f.bones[bone].world), false).unwrap().unwrap()).unwrap();
                 assert!(far(ground(&b, wheel), add(ground(&a, wheel), add(moves[i], [0.0, 0.0, sizes[i][0] - radius]))) < 1e-5);
             }
             let same = |at: usize, by: [f64; 3]| far(b.floats(at).unwrap(), add(a.floats(at).unwrap(), by)) < 1e-5;
@@ -1993,7 +2356,7 @@ pub(crate) mod tests {
             let wheels: [Moved; 4] = std::array::from_fn(|i| {
                 let bone = a.bone(WHEELS[i]).unwrap();
                 let [wide, high] = ratio(i);
-                Moved { bone, by: moves[i], from: place_of(&a.bones[bone].world), size: [wide, high, high] }
+                Moved { bones: vec![bone], by: moves[i], from: place_of(&a.bones[bone].world), size: [wide, high, high], shared: false }
             });
             let drawable = a.at(0x18).unwrap();
             for list in (0..4).filter_map(|l| a.r().v(drawable + 0x50 + 8 * l)) {
@@ -2005,7 +2368,7 @@ pub(crate) mod tests {
                         let on = on_wheels(&a.r(), decl, vd, n, a.r().v(model + 0x28).map(|rows| rows + 144 * g), &wheels).unwrap();
                         let (was, is) = (points(&a.r(), decl, vd, n), points(&b.r(), decl, vd, n));
                         for (v, w) in on.iter().enumerate() {
-                            let Some(i) = *w else {
+                            let Some((i, _)) = *w else {
                                 worst = worst.max(far(was[v], is[v]));
                                 continue;
                             };
@@ -2049,7 +2412,7 @@ pub(crate) mod tests {
         let folder = std::path::PathBuf::from(std::env::var("VICERPF_WHEELS").unwrap());
         let text = std::fs::read_to_string(folder.join("wheels.txt")).unwrap();
         let lines: Vec<Vec<f64>> = text.lines().map(|l| l.split_whitespace().map(|c| c.parse().unwrap()).collect()).collect();
-        let job = Job { moves: std::array::from_fn(|i| [lines[i][0], lines[i][1], lines[i][2]]), sizes: std::array::from_fn(|i| Some([lines[i][3], lines[i][4]])) };
+        let job = Job { moves: std::array::from_fn(|i| [lines[i][0], lines[i][1], lines[i][2]]), sizes: std::array::from_fn(|i| Some([lines[i][3], lines[i][4]])), ..STAY };
         let mut wrong = 0;
         for e in std::fs::read_dir(folder.join("before")).unwrap() {
             let from = e.unwrap().path();

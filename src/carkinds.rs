@@ -9,6 +9,9 @@ pub(crate) enum Kind {
     #[default]
     Car,
     Bike,
+    Helicopter,
+    Plane,
+    Boat,
 }
 
 /// What is known of one kind.
@@ -72,12 +75,72 @@ const ROWS: &[Row] = &[
         none: "liveries, wraps and tuning parts with a model",
         stays: Some("how it leans, wheelies and stoppies (SubHandlingData)"),
     },
+    Row {
+        kind: Kind::Helicopter,
+        word: "helicopter",
+        one: "a helicopter",
+        many: "helicopters",
+        gta5: "VEHICLE_TYPE_HELI",
+        gta6: "5",
+        bones: &["rotor_main", "rotor_rear"],
+        // one whose rotors tilt
+        never: &["prop_1", "elevator_l"],
+        only: &["maverick"],
+        to: "maverick",
+        bare: true,
+        lent: "collision, textures, seats, lights, colours and sound",
+        none: "liveries, wraps and tuning parts with a model",
+        stays: Some("how it flies (SubHandlingData)"),
+    },
+    Row {
+        kind: Kind::Plane,
+        word: "plane",
+        one: "a plane",
+        many: "planes",
+        gta5: "VEHICLE_TYPE_PLANE",
+        gta6: "1",
+        bones: &["elevator_l", "rudder"],
+        never: &["rotor_main"],
+        only: &["shamal", "duster"],
+        to: "shamal, or duster for one with a tail wheel",
+        bare: true,
+        lent: "collision, textures, lights, colours and sound",
+        none: "liveries, wraps and tuning parts with a model",
+        stays: Some("how it flies (SubHandlingData)"),
+    },
+    Row {
+        kind: Kind::Boat,
+        word: "boat",
+        one: "a boat",
+        many: "boats",
+        gta5: "VEHICLE_TYPE_BOAT",
+        gta6: "9",
+        bones: &["static_prop"],
+        // a car that can swim, and what flies
+        never: &["wheel_", "rotor_main", "prop_1", "elevator_l"],
+        only: &["squalo", "seashark"],
+        to: "squalo, or seashark for a jet ski",
+        bare: true,
+        lent: "collision, textures, lights, colours, wake and sound",
+        none: "liveries, wraps and tuning parts with a model",
+        stays: Some("how it lies in the water (SubHandlingData)"),
+    },
 ];
 
 impl Kind {
     pub(crate) fn row(self) -> &'static Row {
         // a test looks that each kind has one
         ROWS.iter().find(|r| r.kind == self).unwrap()
+    }
+
+    /// Whether it is fitted by its axles. The others keep their own size, and their lights and collision are the donor's.
+    pub(crate) fn rolls(self) -> bool {
+        matches!(self, Kind::Car | Kind::Bike)
+    }
+
+    /// Whether the donor's wheels go to the places of the original's.
+    pub(crate) fn wheeled(self) -> bool {
+        self.rolls() || self == Kind::Plane
     }
 
     /// The kind with these bones, None when it is none of them.
@@ -120,13 +183,16 @@ pub(crate) fn and<S: AsRef<str>>(all: &[S]) -> String {
 
 /// Every donor there is.
 pub(crate) fn donors() -> impl Iterator<Item = &'static Donor> {
-    CARS.iter()
+    CARS.iter().chain(&FLYERS).chain(&BOATS)
 }
 
 /// The left one of each axle, and the right one after it.
 pub(crate) const WHEELS: [&str; 4] = ["wheel_lf", "wheel_rf", "wheel_lr", "wheel_rr"];
 /// A bike's wheels are on the left ones' bones, in both games.
 pub(crate) const TWO_WHEELS: [&str; 2] = ["wheel_lf", "wheel_lr"];
+/// The wheels of a plane with one under its nose, and of one with one at its tail.
+pub(crate) const NOSE: [&str; 3] = ["wheel_lf", "wheel_lr", "wheel_rr"];
+pub(crate) const TAIL: [&str; 3] = ["wheel_lf", "wheel_rf", "wheel_lr"];
 
 /// A geometry of one level: its model, and its number in the model.
 pub(crate) type At = (usize, usize);
@@ -140,6 +206,9 @@ pub(crate) struct Slot {
     pub(crate) jobs: [&'static [At]; 4],
     /// The covers over the lamps, only in the near files. In the far one they are the lamps.
     pub(crate) covers: &'static [At],
+    /// The geometries that stay as the donor has them: the blur of a rotor that turns fast, or the shape that keeps the water
+    /// out of a boat.
+    pub(crate) keep: &'static [At],
     /// The shader each job's geometries have.
     pub(crate) shaders: [u32; 4],
 }
@@ -165,13 +234,17 @@ const DOUBLE_TINTED: &[u8] = &[7, 13, 18, 38, 42, 65, 87, 88, 91, 94, 95, 105, 1
 
 /// The shader of the clear covers over the lamps. The far files have no other one for lamps.
 pub(crate) const COVERS: u32 = 0x3892_06D1;
+/// The shader of the blur of a rotor.
+pub(crate) const BLUR: u32 = 0x4DC0_AC6A;
+/// The shader of the shape inside a boat where no water is drawn.
+pub(crate) const DRY: u32 = 0xFC34_F08B;
 pub(crate) const NEAR: [u32; 4] = [0x4AA3_8282, 0x4AA3_8282, 0xFA9C_C069, 0x03B2_7476];
 pub(crate) const LOW: [u32; 4] = [0x476A_C73A, 0x476A_C73A, 0xFA9C_C069, 0x476A_C73A];
 pub(crate) const FAR: [u32; 4] = [0x476A_C73A, 0x476A_C73A, 0xFA9C_C069, COVERS];
 
 /// The far file has its paint, trim and wheels in one geometry.
 const fn far(glass: &'static [At], lamps: &'static [At]) -> Slot {
-    Slot { file: 2, level: 0, jobs: [&[(0, 0)], &[], glass, lamps], covers: &[], shaders: FAR }
+    Slot { file: 2, level: 0, jobs: [&[(0, 0)], &[], glass, lamps], covers: &[], keep: &[], shaders: FAR }
 }
 
 pub(crate) static CARS: [Donor; 6] = [
@@ -183,9 +256,9 @@ pub(crate) static CARS: [Donor; 6] = [
         wheelbase: 2.633,
         tinted: &[],
         slots: [
-            Slot { file: 0, level: 0, jobs: [&[(1, 0)], &[(0, 1), (1, 1), (2, 0), (0, 2)], &[(0, 13)], &[(0, 5)]], covers: &[(0, 11), (0, 10), (0, 12)], shaders: NEAR },
-            Slot { file: 1, level: 0, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 0), (0, 2)], &[(0, 13)], &[(0, 5)]], covers: &[(0, 11), (0, 10), (0, 12)], shaders: NEAR },
-            Slot { file: 1, level: 1, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 0), (0, 2)], &[(0, 12)], &[(0, 5)]], covers: &[(0, 10), (0, 9), (0, 11)], shaders: LOW },
+            Slot { file: 0, level: 0, jobs: [&[(1, 0)], &[(0, 1), (1, 1), (2, 0), (0, 2)], &[(0, 13)], &[(0, 5)]], covers: &[(0, 11), (0, 10), (0, 12)], keep: &[], shaders: NEAR },
+            Slot { file: 1, level: 0, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 0), (0, 2)], &[(0, 13)], &[(0, 5)]], covers: &[(0, 11), (0, 10), (0, 12)], keep: &[], shaders: NEAR },
+            Slot { file: 1, level: 1, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 0), (0, 2)], &[(0, 12)], &[(0, 5)]], covers: &[(0, 10), (0, 9), (0, 11)], keep: &[], shaders: LOW },
             far(&[(0, 3)], &[(0, 2)]),
         ],
     },
@@ -197,9 +270,9 @@ pub(crate) static CARS: [Donor; 6] = [
         wheelbase: 2.768,
         tinted: &[],
         slots: [
-            Slot { file: 0, level: 0, jobs: [&[(1, 0)], &[(0, 1), (2, 1), (2, 4), (0, 3), (2, 6)], &[(0, 13)], &[(0, 2)]], covers: &[(0, 10), (0, 11), (0, 12)], shaders: NEAR },
-            Slot { file: 1, level: 0, jobs: [&[(1, 0)], &[(0, 1), (2, 4), (0, 2), (2, 6)], &[(0, 11)], &[(0, 3)]], covers: &[(0, 8), (0, 9), (0, 10)], shaders: NEAR },
-            Slot { file: 1, level: 1, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 3), (0, 2)], &[(0, 10)], &[(0, 3)]], covers: &[(0, 7), (0, 8), (0, 9)], shaders: LOW },
+            Slot { file: 0, level: 0, jobs: [&[(1, 0)], &[(0, 1), (2, 1), (2, 4), (0, 3), (2, 6)], &[(0, 13)], &[(0, 2)]], covers: &[(0, 10), (0, 11), (0, 12)], keep: &[], shaders: NEAR },
+            Slot { file: 1, level: 0, jobs: [&[(1, 0)], &[(0, 1), (2, 4), (0, 2), (2, 6)], &[(0, 11)], &[(0, 3)]], covers: &[(0, 8), (0, 9), (0, 10)], keep: &[], shaders: NEAR },
+            Slot { file: 1, level: 1, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 3), (0, 2)], &[(0, 10)], &[(0, 3)]], covers: &[(0, 7), (0, 8), (0, 9)], keep: &[], shaders: LOW },
             far(&[(0, 3)], &[(0, 2)]),
         ],
     },
@@ -211,9 +284,9 @@ pub(crate) static CARS: [Donor; 6] = [
         wheelbase: 2.819,
         tinted: &[],
         slots: [
-            Slot { file: 0, level: 0, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 1)], &[(0, 12)], &[(0, 2)]], covers: &[(0, 10), (0, 11)], shaders: NEAR },
-            Slot { file: 1, level: 0, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 1)], &[(0, 9)], &[(0, 2)]], covers: &[(0, 7), (0, 8)], shaders: NEAR },
-            Slot { file: 1, level: 1, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 0)], &[(0, 9)], &[(0, 2)]], covers: &[(0, 7), (0, 8)], shaders: LOW },
+            Slot { file: 0, level: 0, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 1)], &[(0, 12)], &[(0, 2)]], covers: &[(0, 10), (0, 11)], keep: &[], shaders: NEAR },
+            Slot { file: 1, level: 0, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 1)], &[(0, 9)], &[(0, 2)]], covers: &[(0, 7), (0, 8)], keep: &[], shaders: NEAR },
+            Slot { file: 1, level: 1, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 0)], &[(0, 9)], &[(0, 2)]], covers: &[(0, 7), (0, 8)], keep: &[], shaders: LOW },
             far(&[(0, 3)], &[(0, 2)]),
         ],
     },
@@ -225,9 +298,9 @@ pub(crate) static CARS: [Donor; 6] = [
         wheelbase: 2.880,
         tinted: &[],
         slots: [
-            Slot { file: 0, level: 0, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 1), (0, 0)], &[(0, 10)], &[(0, 2)]], covers: &[(0, 8), (0, 7), (0, 9), (0, 6)], shaders: NEAR },
-            Slot { file: 1, level: 0, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 1), (0, 0)], &[(0, 9)], &[(0, 2)]], covers: &[(0, 7), (0, 6), (0, 8), (0, 5)], shaders: NEAR },
-            Slot { file: 1, level: 1, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 1), (0, 0)], &[(0, 8)], &[(0, 2)]], covers: &[(0, 7), (0, 6), (0, 5)], shaders: LOW },
+            Slot { file: 0, level: 0, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 1), (0, 0)], &[(0, 10)], &[(0, 2)]], covers: &[(0, 8), (0, 7), (0, 9), (0, 6)], keep: &[], shaders: NEAR },
+            Slot { file: 1, level: 0, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 1), (0, 0)], &[(0, 9)], &[(0, 2)]], covers: &[(0, 7), (0, 6), (0, 8), (0, 5)], keep: &[], shaders: NEAR },
+            Slot { file: 1, level: 1, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 1), (0, 0)], &[(0, 8)], &[(0, 2)]], covers: &[(0, 7), (0, 6), (0, 5)], keep: &[], shaders: LOW },
             far(&[(0, 3)], &[(0, 2)]),
         ],
     },
@@ -239,14 +312,14 @@ pub(crate) static CARS: [Donor; 6] = [
         wheelbase: 3.571,
         tinted: &[],
         slots: [
-            Slot { file: 0, level: 0, jobs: [&[(0, 0)], &[(0, 1), (2, 1), (1, 1)], &[(0, 12)], &[(0, 3)]], covers: &[(0, 10), (0, 11)], shaders: NEAR },
-            Slot { file: 1, level: 0, jobs: [&[(0, 0)], &[(0, 1), (2, 1), (1, 1)], &[(0, 11)], &[(0, 2)]], covers: &[(0, 9), (0, 10)], shaders: NEAR },
-            Slot { file: 1, level: 1, jobs: [&[(0, 0)], &[(0, 1), (1, 1)], &[(0, 11)], &[(0, 2)]], covers: &[(0, 9), (0, 10)], shaders: LOW },
+            Slot { file: 0, level: 0, jobs: [&[(0, 0)], &[(0, 1), (2, 1), (1, 1)], &[(0, 12)], &[(0, 3)]], covers: &[(0, 10), (0, 11)], keep: &[], shaders: NEAR },
+            Slot { file: 1, level: 0, jobs: [&[(0, 0)], &[(0, 1), (2, 1), (1, 1)], &[(0, 11)], &[(0, 2)]], covers: &[(0, 9), (0, 10)], keep: &[], shaders: NEAR },
+            Slot { file: 1, level: 1, jobs: [&[(0, 0)], &[(0, 1), (1, 1)], &[(0, 11)], &[(0, 2)]], covers: &[(0, 9), (0, 10)], keep: &[], shaders: LOW },
             far(&[(0, 6)], &[(0, 4)]),
         ],
     },
     // these files are the whole bike: its mudguards, exhausts and other parts for the shop are in files of their own.
-    // (0, 4) of the first and (0, 3) of the second have bone weights in a form carwrite doesn't write, so they get no trim
+    // (0, 4) of the first and (0, 3) of the second have bone weights and no bone table. They get no trim, that was not tried
     Donor {
         name: "double",
         archive: "vehicles_motorbikes",
@@ -255,10 +328,90 @@ pub(crate) static CARS: [Donor; 6] = [
         wheelbase: 1.399,
         tinted: DOUBLE_TINTED,
         slots: [
-            Slot { file: 0, level: 0, jobs: [&[(0, 0)], &[(0, 1), (0, 2), (0, 3), (0, 6)], &[(0, 14)], &[(0, 5)]], covers: &[(0, 12), (0, 13)], shaders: NEAR },
-            Slot { file: 1, level: 0, jobs: [&[(0, 0)], &[(0, 1), (0, 2), (0, 5)], &[(0, 12)], &[(0, 4)]], covers: &[(0, 10), (0, 11)], shaders: NEAR },
-            Slot { file: 1, level: 1, jobs: [&[(0, 0)], &[(0, 1), (0, 2), (0, 5)], &[(0, 12)], &[(0, 4)]], covers: &[(0, 10), (0, 11)], shaders: LOW },
-            Slot { file: 2, level: 0, jobs: [&[(0, 0)], &[], &[(0, 2)], &[(0, 1)]], covers: &[], shaders: FAR },
+            Slot { file: 0, level: 0, jobs: [&[(0, 0)], &[(0, 1), (0, 2), (0, 3), (0, 6)], &[(0, 14)], &[(0, 5)]], covers: &[(0, 12), (0, 13)], keep: &[], shaders: NEAR },
+            Slot { file: 1, level: 0, jobs: [&[(0, 0)], &[(0, 1), (0, 2), (0, 5)], &[(0, 12)], &[(0, 4)]], covers: &[(0, 10), (0, 11)], keep: &[], shaders: NEAR },
+            Slot { file: 1, level: 1, jobs: [&[(0, 0)], &[(0, 1), (0, 2), (0, 5)], &[(0, 12)], &[(0, 4)]], covers: &[(0, 10), (0, 11)], keep: &[], shaders: LOW },
+            Slot { file: 2, level: 0, jobs: [&[(0, 0)], &[], &[(0, 2)], &[(0, 1)]], covers: &[], keep: &[], shaders: FAR },
+        ],
+    },
+];
+
+pub(crate) static FLYERS: [Donor; 3] = [
+    // its lamps in the far file are in one geometry with the covers' shader, like those of a car
+    Donor {
+        name: "maverick",
+        archive: "vehicles_flyers",
+        folds: false,
+        kind: Kind::Helicopter,
+        // it has skids
+        wheelbase: 0.0,
+        tinted: &[],
+        slots: [
+            Slot { file: 0, level: 0, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (0, 3), (2, 3), (2, 1)], &[(0, 9)], &[(0, 2)]], covers: &[(0, 7), (0, 8), (0, 6)], keep: &[(1, 4)], shaders: NEAR },
+            Slot { file: 1, level: 0, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (0, 3), (2, 3), (2, 1)], &[(0, 9)], &[(0, 2)]], covers: &[(0, 7), (0, 8), (0, 6)], keep: &[(1, 4)], shaders: NEAR },
+            Slot { file: 1, level: 1, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (0, 3), (2, 1), (2, 2)], &[(0, 8)], &[(0, 2)]], covers: &[(0, 6), (0, 7), (0, 5)], keep: &[(1, 4)], shaders: LOW },
+            Slot { file: 2, level: 0, jobs: [&[(0, 0)], &[], &[(0, 6)], &[(0, 4)]], covers: &[], keep: &[(0, 3), (0, 5)], shaders: FAR },
+        ],
+    },
+    Donor {
+        name: "shamal",
+        archive: "vehicles_flyers",
+        folds: false,
+        kind: Kind::Plane,
+        wheelbase: 8.57,
+        tinted: &[],
+        slots: [
+            Slot { file: 0, level: 0, jobs: [&[(1, 0)], &[(1, 1), (2, 0), (2, 1), (0, 1), (0, 0)], &[(0, 9)], &[(0, 2)]], covers: &[(0, 8), (0, 6), (0, 7), (0, 5)], keep: &[], shaders: NEAR },
+            Slot { file: 1, level: 0, jobs: [&[(1, 0)], &[(1, 1), (2, 0), (2, 1), (0, 1), (0, 0)], &[(0, 9)], &[(0, 2)]], covers: &[(0, 8), (0, 6), (0, 7), (0, 5)], keep: &[], shaders: NEAR },
+            Slot { file: 1, level: 1, jobs: [&[(1, 0)], &[(1, 1), (2, 0), (2, 1), (0, 0), (0, 1)], &[(0, 9)], &[(0, 2)]], covers: &[(0, 8), (0, 6), (0, 7), (0, 5)], keep: &[], shaders: LOW },
+            far(&[(0, 7)], &[(0, 6)]),
+        ],
+    },
+    // it has one propeller, and its third wheel is at the tail
+    Donor {
+        name: "duster",
+        archive: "vehicles_flyers",
+        folds: false,
+        kind: Kind::Plane,
+        wheelbase: 5.89,
+        tinted: &[],
+        slots: [
+            Slot { file: 0, level: 0, jobs: [&[(1, 0)], &[(1, 1), (2, 1), (2, 0), (2, 2), (0, 1)], &[(0, 5)], &[(0, 3)]], covers: &[(0, 4)], keep: &[(1, 3)], shaders: NEAR },
+            Slot { file: 1, level: 0, jobs: [&[(1, 0)], &[(1, 1), (2, 1), (2, 2), (2, 0), (0, 0)], &[(0, 5)], &[(0, 3)]], covers: &[(0, 4)], keep: &[(1, 3)], shaders: NEAR },
+            Slot { file: 1, level: 1, jobs: [&[(1, 0)], &[(1, 1), (2, 1), (2, 2), (2, 0), (0, 0)], &[(0, 5)], &[(0, 3)]], covers: &[(0, 4)], keep: &[(1, 3)], shaders: LOW },
+            Slot { file: 2, level: 0, jobs: [&[(0, 0)], &[], &[(0, 5), (0, 6)], &[(0, 4)]], covers: &[], keep: &[(0, 3)], shaders: FAR },
+        ],
+    },
+];
+
+pub(crate) static BOATS: [Donor; 2] = [
+    Donor {
+        name: "squalo",
+        archive: "vehicles_boats_speed",
+        folds: false,
+        kind: Kind::Boat,
+        wheelbase: 0.0,
+        tinted: &[],
+        slots: [
+            Slot { file: 0, level: 0, jobs: [&[(1, 0)], &[(1, 1), (2, 1), (1, 2), (2, 3), (2, 0)], &[(0, 10)], &[(0, 4)]], covers: &[(0, 9), (0, 8), (0, 7)], keep: &[(1, 6), (1, 7)], shaders: NEAR },
+            Slot { file: 1, level: 0, jobs: [&[(1, 0)], &[(1, 1), (2, 1), (1, 2), (2, 3), (2, 0)], &[(0, 9)], &[(0, 4)]], covers: &[(0, 8), (0, 7)], keep: &[(1, 6), (1, 7)], shaders: NEAR },
+            Slot { file: 1, level: 1, jobs: [&[(1, 0)], &[(1, 1), (2, 1), (1, 2), (2, 3), (2, 0)], &[(0, 8)], &[(0, 4)]], covers: &[(0, 7), (0, 6)], keep: &[(1, 6), (1, 7)], shaders: LOW },
+            Slot { file: 2, level: 0, jobs: [&[(0, 0)], &[], &[(0, 7)], &[(0, 5)]], covers: &[], keep: &[(0, 3), (0, 4)], shaders: FAR },
+        ],
+    },
+    // a jet ski. It has no glass
+    Donor {
+        name: "seashark",
+        archive: "vehicles_boats_sports",
+        folds: false,
+        kind: Kind::Boat,
+        wheelbase: 0.0,
+        tinted: &[],
+        slots: [
+            Slot { file: 0, level: 0, jobs: [&[(0, 0)], &[(0, 2), (0, 3)], &[], &[(0, 4)]], covers: &[(0, 12)], keep: &[(0, 10), (0, 11)], shaders: NEAR },
+            Slot { file: 1, level: 0, jobs: [&[(0, 0)], &[(0, 2), (0, 3)], &[], &[(0, 4)]], covers: &[(0, 10)], keep: &[(0, 8), (0, 9)], shaders: NEAR },
+            Slot { file: 1, level: 1, jobs: [&[(0, 0)], &[(0, 2), (0, 3)], &[], &[(0, 4)]], covers: &[(0, 9)], keep: &[(0, 7), (0, 8)], shaders: LOW },
+            far(&[], &[]),
         ],
     },
 ];
@@ -269,7 +422,7 @@ mod tests {
 
     #[test]
     fn each_kind_has_a_row_and_a_donor() {
-        for k in [Kind::Car, Kind::Bike] {
+        for k in [Kind::Car, Kind::Bike, Kind::Helicopter, Kind::Plane, Kind::Boat] {
             let r = k.row();
             assert_eq!(ROWS.iter().filter(|r| r.kind == k).count(), 1, "{k:?}");
             assert_eq!(Kind::of_bones(r.bones.iter().copied()), Some(k));
@@ -292,8 +445,11 @@ mod tests {
         assert_eq!(Kind::of_type("VEHICLE_TYPE_CAR", Some(Kind::Bike)), Some(Kind::Car));
         assert_eq!(Kind::of_type("VEHICLE_TYPE_BIKE", Some(Kind::Bike)), Some(Kind::Bike));
         assert_eq!(Kind::of_type("VEHICLE_TYPE_TRAIN", Some(Kind::Car)), None);
-        assert_eq!((Kind::one_of("7"), Kind::one_of("9")), (Some("a motorbike"), None));
-        assert_eq!(listed(|r| r.many.into()), "cars and motorbikes");
+        // a plane on floats is one too, and only its fit says that it can't be converted
+        assert_eq!(Kind::of_bones(["elevator_l", "rudder", "prop_1"].into_iter()), Some(Kind::Plane));
+        assert_eq!(Kind::of_bones(["static_prop", "rudder", "handlebars"].into_iter()), Some(Kind::Boat));
+        assert_eq!((Kind::one_of("7"), Kind::one_of("12")), (Some("a motorbike"), None));
+        assert_eq!(listed(|r| r.many.into()), "cars, motorbikes, helicopters, planes and boats");
         assert_eq!([and(&["a"]), and(&["a", "b", "c"]), and::<&str>(&[])], ["a", "a, b and c", ""]);
     }
 }

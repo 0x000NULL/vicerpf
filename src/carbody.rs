@@ -5,7 +5,7 @@
 //! donor keeps its materials, its other bones and the collision of its body. Its geometries that got nothing keep
 //! one flat triangle. `carwheels.rs` puts its wheels where the car has them, in the car's sizes.
 
-use crate::carkinds::{and, donors, At, Donor, Kind, Slot, COVERS, TWO_WHEELS, WHEELS};
+use crate::carkinds::{and, donors, At, Donor, Kind, Slot, BLUR, COVERS, DRY, NOSE, TAIL, TWO_WHEELS, WHEELS};
 use crate::carplates::{self, joined, Triangle};
 use crate::carwrite::{self, Mesh, Nearest, Place, Vertex};
 use crate::farthin::Thinner;
@@ -119,6 +119,101 @@ struct Fit {
     shift: [f64; 3],
     /// How far each wheel of the donor is from where the car had it, in metres.
     wheels: Vec<(&'static str, [f64; 3])>,
+    /// The rotors of a helicopter or the propeller of a plane, in the order of `turns`.
+    rotors: Vec<Rotor>,
+}
+
+/// A rotor or propeller of GTA V, and what the donor has for it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Turns {
+    /// How the names of its bones start in GTA V, and the hub of the donor.
+    name: &'static str,
+    hub: &'static str,
+    /// The donor's two blades, the one to the higher side first, and the same two when they turn fast. Both can be one bone.
+    slow: [&'static str; 2],
+    fast: [&'static str; 2],
+    /// The axis it turns around, and the one the donor's blades lie along.
+    around: usize,
+    along: usize,
+}
+
+/// The rotor on top of a helicopter, and the one at its tail.
+static ROTORS: [Turns; 2] = [
+    Turns { name: "rotor_main", hub: "ROTOR_MAIN", slow: ["slow_n_01", "slow_s_01"], fast: ["rotor_main_fast_n", "rotor_main_fast_s"], around: 2, along: 1 },
+    Turns { name: "rotor_rear", hub: "ROTOR_REAR", slow: ["rotor_rear_slow_n", "rotor_rear_slow_s"], fast: ["rotor_rear_fast_n", "rotor_rear_fast_s"], around: 0, along: 2 },
+];
+
+/// The propeller of a plane with one in its nose. The donor has one bone for all blades, so any number of them goes on it.
+static PROPELLER: [Turns; 1] = [Turns { name: "prop_1", hub: "prop_1", slow: ["prop_1_slow"; 2], fast: ["prop_1_fast"; 2], around: 1, along: 2 }];
+
+impl Turns {
+    /// Whether all its blades are on one bone.
+    fn single(&self) -> bool {
+        self.slow[0] == self.slow[1]
+    }
+}
+
+/// What turns on a donor with these bones: the rotors of a helicopter, the propeller of a plane that has one, or nothing.
+fn turns<V>(donor: &HashMap<&str, V>) -> &'static [Turns] {
+    [&ROTORS[..], &PROPELLER].into_iter().find(|t| donor.contains_key(t[0].hub)).unwrap_or_default()
+}
+
+/// A rotor that has two blades along the donor's is no wider than this part of its length.
+const TWO_BLADES: f64 = 0.2;
+
+/// Where a rotor of the original goes.
+#[derive(Clone, Debug, PartialEq)]
+struct Rotor {
+    turns: &'static Turns,
+    /// The place of its hub on the donor.
+    hub: [f64; 3],
+    /// How long its blades are, and how long the donor's are, in metres.
+    long: f64,
+    was: f64,
+    /// How much further along the axis its blades are from the hub than the donor's.
+    up: f64,
+    /// Whether its blades hang on the donor's: a rotor with two blades where the donor has them, and any propeller. Else all
+    /// of them are on the hub.
+    two: bool,
+}
+
+/// The rotor that a bone of the original is on, and whether it is drawn while that turns fast. A part of it on a bone with
+/// another name goes with the bone it hangs on.
+fn rotor(bones: &[Bone], i: usize, list: &[Turns]) -> Option<(usize, bool)> {
+    let (mut at, mut steps, mut fast) = (Some(i), 0, false);
+    while let Some(b) = at.and_then(|i| bones.get(i)).filter(|_| steps <= bones.len()) {
+        if let Some(k) = list.iter().position(|r| b.name.starts_with(r.name)) {
+            fast |= b.name[list[k].name.len()..].starts_with("_fast");
+            return Some((k, fast));
+        }
+        (at, steps) = (b.parent, steps + 1);
+    }
+    None
+}
+
+/// The name of a bone, and of each one it hangs on.
+fn line(bones: &[Bone], i: usize) -> impl Iterator<Item = &str> + '_ {
+    std::iter::successors(bones.get(i), |b| b.parent.and_then(|p| bones.get(p))).take(bones.len()).map(|b| b.name.as_str())
+}
+
+/// Whether a bone is on what takes the place of a propeller when it turns fast.
+fn blurred(bones: &[Bone], i: usize) -> bool {
+    line(bones, i).any(|n| n.starts_with("prop_") && n.ends_with("_fast"))
+}
+
+/// Whether a bone is on the screw or the rudder of a boat, which are lower than its keel.
+fn below(bones: &[Bone], i: usize) -> bool {
+    line(bones, i).any(|n| ["static_prop", "moving_prop", "rudder"].iter().any(|b| n.starts_with(b)))
+}
+
+/// The name GTA VI has for a bone of a plane.
+fn renamed(name: &str) -> &str {
+    match name {
+        "tail" => "tail_fin",
+        "gear_door_rl2" => "gear_door_rl1",
+        "gear_door_rr2" => "gear_door_rr1",
+        _ => name,
+    }
 }
 
 impl Fit {
@@ -145,13 +240,51 @@ fn axles(of: &HashMap<&str, [f64; 3]>, whose: &str) -> Result<(Vec<(&'static str
     Ok((wheels, base))
 }
 
+/// The three wheels of a plane, in the order of `NOSE` or of `TAIL`.
+type Gear = [(&'static str, [f64; 3]); 3];
+
+fn gear(of: &HashMap<&str, [f64; 3]>, whose: &str) -> Result<Gear> {
+    let names = [NOSE, TAIL].into_iter().find(|names| names.iter().all(|n| of.contains_key(n)));
+    let names = names.with_context(|| format!("{whose} has no three wheels, with one of them under the nose or at the tail. Planes on floats or skids can't be converted yet"))?;
+    let mut out = names.map(|n| (n, of[n]));
+    let middle = |a: [f64; 3], b: [f64; 3]| std::array::from_fn(|i| (a[i] + b[i]) / 2.0);
+    let ahead = if names == NOSE {
+        // some have two under the nose, and the donor's one goes between them
+        if let Some(right) = of.get("wheel_rf") {
+            out[0].1 = middle(out[0].1, *right);
+        }
+        out[0].1[1] - middle(out[1].1, out[2].1)[1]
+    } else {
+        middle(out[0].1, out[1].1)[1] - out[2].1[1]
+    };
+    ensure!(ahead.is_finite() && ahead > 0.5, "the front wheels of {whose} are {ahead:.2} m in front of the rear ones");
+    Ok(out)
+}
+
+/// The middle of the two wheels that carry a plane.
+fn main_wheels(gear: &Gear) -> [f64; 3] {
+    let first = (gear[1].0 == NOSE[1]) as usize;
+    std::array::from_fn(|i| (gear[first].1[i] + gear[first + 1].1[i]) / 2.0)
+}
+
+/// The donor that has its wheels and its propeller where a plane with these bones has them, and why it is that one.
+fn plane_donor(of: &HashMap<&str, [f64; 3]>) -> Result<(&'static str, &'static str)> {
+    if gear(of, "the plane")?.map(|w| w.0) == NOSE {
+        return Ok(("shamal", "it has a wheel under its nose, and so does the plane"));
+    }
+    let count = of.keys().filter_map(|n| n.strip_prefix("prop_")).filter(|n| n.parse::<u8>().is_ok()).count();
+    ensure!(count == 1, "the plane has a wheel at its tail and {count} propellers. Only one with a single propeller can be converted yet");
+    Ok(("duster", "it has a wheel at its tail and one propeller, and so does the plane"))
+}
+
 /// What a `.yft` is, by its wheels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Wheels {
     /// four wheels: what is between the axles in metres, and whether it has doors at the back
     Car { base: f64, rear: bool },
     Bike,
-    /// a truck, a trailer, a quad, a bicycle, a plane: nothing here can take its body
+    /// what has no wheels to fit it by, like a helicopter, a plane and a boat, and what nothing here can take the body of: a truck,
+    /// a trailer, a quad, a bicycle
     Other,
 }
 
@@ -162,17 +295,22 @@ fn has_rear_doors<V>(of: &HashMap<&str, V>) -> bool {
 
 /// What kind of vehicle these are the bones of, None when it is one that can't be converted.
 fn kind_of(at: &HashMap<&str, [f64; 3]>) -> Option<Kind> {
-    Kind::of_bones(at.keys().copied()).filter(|_| axles(at, "it").is_ok())
+    Kind::of_bones(at.keys().copied()).filter(|k| match k {
+        Kind::Helicopter | Kind::Boat => true,
+        Kind::Plane => gear(at, "it").is_ok(),
+        Kind::Car | Kind::Bike => axles(at, "it").is_ok(),
+    })
 }
 
-/// What the `.yft` in `d` is by its bones. None for one without wheels: a tuning part, a ped or an object.
+/// What the `.yft` in `d` is by its bones. None for one that is no vehicle: a tuning part, a ped or an object.
 pub(crate) fn by_wheels(d: &[u8]) -> Result<Option<Wheels>> {
     let bones = yft::bones(d)?;
     let at = places(&bones);
-    if !at.keys().any(|n| n.starts_with("wheel_")) {
+    let kind = kind_of(&at);
+    if kind.is_none() && !at.keys().any(|n| n.starts_with("wheel_")) {
         return Ok(None);
     }
-    Ok(Some(match (kind_of(&at), axles(&at, "it")) {
+    Ok(Some(match (kind, axles(&at, "it")) {
         (Some(Kind::Car), Ok((_, base))) => Wheels::Car { base, rear: has_rear_doors(&at) },
         (Some(Kind::Bike), _) => Wheels::Bike,
         _ => Wheels::Other,
@@ -197,12 +335,188 @@ pub(crate) fn closest(base: f64, names: &[&'static str]) -> Option<&'static str>
     names.iter().copied().min_by(|a, b| off(a).total_cmp(&off(b)))
 }
 
+/// How far something that turns gets from its hub on each axis, how long its blades are, and how far along its axis their outer
+/// halves are from the hub.
+type Reach = Option<([f64; 3], f64, f64)>;
+
+/// The reach of each of `turns`, by what is drawn on them. `hubs` are the places of their hubs, and `on` says which one a vertex
+/// is on. None for one that nothing is drawn on.
+fn spread(turns: &[Turns], hubs: &[[f64; 3]], on: &[(usize, [f64; 3])]) -> Vec<Reach> {
+    let mut out: Vec<Reach> = vec![None; turns.len()];
+    for &(k, p) in on {
+        let mut off = sub(p, hubs[k]).map(f64::abs);
+        let (wide, most, _) = out[k].get_or_insert(([0.0; 3], 0.0, 0.0));
+        *wide = std::array::from_fn(|i| wide[i].max(off[i]));
+        off[turns[k].around] = 0.0;
+        *most = most.max(long(off));
+    }
+    for (k, reach) in out.iter_mut().enumerate() {
+        let Some((_, most, high)) = reach else { continue };
+        let (mut sum, mut count) = (0.0, 0.0);
+        for (_, p) in on.iter().filter(|o| o.0 == k) {
+            let mut off = sub(*p, hubs[k]);
+            let along = std::mem::take(&mut off[turns[k].around]);
+            if long(off) >= *most / 2.0 {
+                (sum, count) = (sum + along, count + 1.0);
+            }
+        }
+        *high = sum / count;
+    }
+    out
+}
+
+/// The bone and the place of every vertex a body takes the place of in the donor's closest file.
+fn drawn(r: &R, donor: &Donor) -> Result<Vec<(usize, [f64; 3])>> {
+    let mut out = Vec::new();
+    for slot in donor.slots.iter().filter(|s| s.file == 0) {
+        for &at in slot.jobs.iter().copied().flatten() {
+            let g = model::geometry(r, geometry(r, slot.level, at)?, 0)?;
+            out.extend(g.positions.iter().enumerate().map(|(v, p)| (heaviest(&g, v), p.map(f64::from))));
+        }
+    }
+    Ok(out)
+}
+
+/// The bone and the place of every corner of the triangles in the original's closest level. A triangle with a corner that is not
+/// there is left out.
+fn corners(car: &yft::Body) -> Result<impl Iterator<Item = (usize, [f64; 3])> + '_> {
+    let level = car.levels.iter().find(|l| !l.is_empty()).context("nothing of it is drawn")?;
+    let corner = |g: &Geometry, v: u32| Some((heaviest(g, v as usize), g.positions.get(v as usize)?.map(f64::from))).filter(|c| c.1.iter().all(|c| c.is_finite()));
+    let all = level.iter().map(|p| &p.geometry).flat_map(move |g| g.indices.chunks_exact(3).filter_map(move |t| Some([corner(g, t[0])?, corner(g, t[1])?, corner(g, t[2])?])));
+    Ok(all.flatten())
+}
+
+/// The hubs of what turns: `name` says which bone of a `Turns` is the hub.
+fn hubs(at: &HashMap<&str, [f64; 3]>, list: &'static [Turns], name: impl Fn(&Turns) -> &'static str, whose: &str) -> Result<Vec<[f64; 3]>> {
+    list.iter().map(|t| at.get(name(t)).copied().with_context(|| format!("{whose} has no bone {}", name(t)))).collect()
+}
+
+/// Which of `list` a bone of the donor is a blade of. The tip of a blade has a bone of its own, which hangs on the blade's.
+fn blade_of(bones: &[Bone], bone: usize, list: &[Turns]) -> Option<usize> {
+    list.iter().position(|t| line(bones, bone).any(|n| t.slow.contains(&n)))
+}
+
+/// Puts what turns at its own place on the donor. `from` are the original's hubs, `own` is how far its blades reach and `stock`
+/// how far the donor's do.
+fn hang(out: &mut Fit, list: &'static [Turns], from: &[[f64; 3]], own: &[Reach], stock: &[Reach], donor: &Donor) -> Result<()> {
+    for (k, turns) in list.iter().enumerate() {
+        let (_, was, high) = stock[k].with_context(|| format!("the donor has no blades on {}", turns.hub))?;
+        let hub = out.put(from[k]);
+        out.rotors.push(match own[k] {
+            // its blades are somewhere else, so the hub is all there is to go by
+            None => Rotor { turns, hub, long: was, was, up: 0.0, two: false },
+            Some((wide, long, own)) => {
+                let two_on_top = if donor.kind == Kind::Helicopter { ". Helicopters with two rotors on top can't be converted yet" } else { "" };
+                ensure!(wide[turns.around] < long, "{} turns around another axis than the {}'s{two_on_top}", turns.name, donor.name);
+                let across = 3 - turns.around - turns.along;
+                ensure!((0.2..5.0).contains(&(long / was)), "the blades of {} are {long:.2} m long, and those of the {} are {was:.2} m", turns.name, donor.name);
+                Rotor { turns, hub, long, was, up: own - high, two: turns.single() || wide[across] < TWO_BLADES * long }
+            }
+        });
+    }
+    Ok(())
+}
+
+/// How far to the front the pilot of the original has to go to sit as far from the front as the donor's. None without a seat.
+fn seated(own: &HashMap<&str, [f64; 3]>, to: &HashMap<&str, [f64; 3]>) -> Option<f64> {
+    let seat = |at: &HashMap<&str, [f64; 3]>| at.get("seat_dside_f").map(|p| p[1]);
+    Some(seat(to)? - seat(own)?)
+}
+
+/// Fits a helicopter: in its own size, with its skids on the ground and its pilot as far from the front as the donor's.
+/// `drawn` is what is drawn of the donor, as the bone of each vertex and its place.
+fn fit_helicopter(car: &yft::Body, donor: &Donor, bones: &[Bone], drawn: &[(usize, [f64; 3])]) -> Result<Fit> {
+    let (own, to) = (places(&car.bones), places(bones));
+    let (from, stock) = (hubs(&own, &ROTORS, |t| t.name, "the helicopter")?, hubs(&to, &ROTORS, |t| t.hub, "the donor")?);
+    let (mut low, mut turning) = (f64::MAX, Vec::new());
+    for (bone, p) in corners(car)? {
+        match rotor(&car.bones, bone, &ROTORS) {
+            // the blur is wider than the blades
+            Some((k, false)) => turning.push((k, p)),
+            Some(_) => {}
+            None => low = low.min(p[2]),
+        }
+    }
+    ensure!(low < f64::MAX, "nothing but its rotors is drawn");
+    let (mut under, mut blades) = (f64::MAX, Vec::new());
+    for &(bone, p) in drawn {
+        match blade_of(bones, bone, &ROTORS) {
+            Some(k) => blades.push((k, p)),
+            None => under = under.min(p[2]),
+        }
+    }
+    // without a seat the hub of the rotor says it
+    let front = seated(&own, &to).unwrap_or(stock[0][1] - from[0][1]);
+    let mut out = Fit { scale: 1.0, shift: [0.0, front, under - low], wheels: Vec::new(), rotors: Vec::new() };
+    hang(&mut out, &ROTORS, &from, &spread(&ROTORS, &from, &turning), &spread(&ROTORS, &stock, &blades), donor)?;
+    Ok(out)
+}
+
+/// Fits a plane: in its own size, with the two wheels that carry it where the donor has them.
+fn fit_plane(car: &yft::Body, donor: &Donor, bones: &[Bone], drawn: &[(usize, [f64; 3])]) -> Result<Fit> {
+    let (own, to) = (places(&car.bones), places(bones));
+    let (wheels, theirs) = (gear(&own, "the plane")?, gear(&to, "the donor")?);
+    ensure!(wheels.map(|w| w.0) == theirs.map(|w| w.0), "the {} has its third wheel at the other end", donor.name);
+    let by = sub(main_wheels(&theirs), main_wheels(&wheels));
+    let mut out = Fit { scale: 1.0, shift: [0.0, by[1], by[2]], wheels: Vec::new(), rotors: Vec::new() };
+    out.wheels = wheels.iter().zip(&theirs).map(|(a, b)| (a.0, sub(b.1, out.put(a.1)))).collect();
+    let list = turns(&to);
+    if !list.is_empty() {
+        let (from, stock) = (hubs(&own, list, |t| t.name, "the plane")?, hubs(&to, list, |t| t.hub, "the donor")?);
+        let turning: Vec<_> = corners(car)?.filter_map(|(bone, p)| rotor(&car.bones, bone, list).filter(|t| !t.1).map(|t| (t.0, p))).collect();
+        let blades: Vec<_> = drawn.iter().filter_map(|&(bone, p)| Some((blade_of(bones, bone, list)?, p))).collect();
+        hang(&mut out, list, &from, &spread(list, &from, &turning), &spread(list, &stock, &blades), donor)?;
+    }
+    Ok(out)
+}
+
+/// The low corner and the high one.
+type Span = ([f64; 3], [f64; 3]);
+
+fn span(points: impl Iterator<Item = [f64; 3]>) -> Option<Span> {
+    points.fold(None, |s: Option<Span>, p| {
+        let (low, high) = s.unwrap_or((p, p));
+        Some((std::array::from_fn(|i| low[i].min(p[i])), std::array::from_fn(|i| high[i].max(p[i]))))
+    })
+}
+
+fn center((low, high): Span) -> [f64; 3] {
+    std::array::from_fn(|i| (low[i] + high[i]) / 2.0)
+}
+
+/// The box around the paint of the original's closest level.
+fn painted(car: &yft::Body) -> Option<Span> {
+    let level = car.levels.iter().find(|l| !l.is_empty())?;
+    let paint = level.iter().map(|p| &p.geometry).filter(|g| car.shaders.get(g.shader).and_then(|s| job(s)) == Some(PAINT));
+    span(paint.flat_map(|g| g.indices.iter().filter_map(|&v| g.positions.get(v as usize))).map(|p| p.map(f64::from)).filter(|p| p.iter().all(|c| c.is_finite())))
+}
+
+/// The box around the paint of the donor's closest level.
+fn stock_paint(r: &R, donor: &Donor) -> Result<Span> {
+    let slot = &donor.slots[0];
+    let paint = slot.jobs[PAINT].iter().map(|&at| Ok(model::geometry(r, geometry(r, slot.level, at)?, 0)?.positions)).collect::<Result<Vec<_>>>()?;
+    span(paint.into_iter().flatten().map(|p| p.map(f64::from))).context("the donor has no paint")
+}
+
+/// Fits a boat: in its own size, with its keel as low as the donor's and its pilot as far from the front. `hulls` are the
+/// boxes around the paint of both, and the donor's is the second one.
+fn fit_boat(car: &yft::Body, bones: &[Bone], drawn: &[(usize, [f64; 3])], hulls: (Span, Span)) -> Result<Fit> {
+    let (own, to) = (places(&car.bones), places(bones));
+    let keel = |low: f64, p: [f64; 3]| low.min(p[2]);
+    let low = corners(car)?.filter(|c| !below(&car.bones, c.0)).map(|c| c.1).fold(f64::MAX, keel);
+    let under = drawn.iter().filter(|d| !below(bones, d.0)).map(|d| d.1).fold(f64::MAX, keel);
+    ensure!(low < f64::MAX && under < f64::MAX, "nothing but its screw is drawn");
+    // without a seat its middle goes where the donor's is
+    let front = seated(&own, &to).unwrap_or(center(hulls.1)[1] - center(hulls.0)[1]);
+    Ok(Fit { scale: 1.0, shift: [0.0, front, under - low], wheels: Vec::new(), rotors: Vec::new() })
+}
+
 fn fit(car: &HashMap<&str, [f64; 3]>, donor: &HashMap<&str, [f64; 3]>) -> Result<Fit> {
     let ((from, a), (to, b)) = (axles(car, "the car")?, axles(donor, "the donor")?);
     ensure!(from.len() == to.len(), "the car has {} wheels, and the donor has {}", from.len(), to.len());
     let middle = |w: &[(&str, [f64; 3])]| -> [f64; 3] { std::array::from_fn(|i| w.iter().map(|w| w.1[i]).sum::<f64>() / w.len() as f64) };
     let (scale, m, n) = (b / a, middle(&from), middle(&to));
-    let mut out = Fit { scale, shift: std::array::from_fn(|i| n[i] - scale * m[i]), wheels: Vec::new() };
+    let mut out = Fit { scale, shift: std::array::from_fn(|i| n[i] - scale * m[i]), wheels: Vec::new(), rotors: Vec::new() };
     out.wheels = from.iter().zip(&to).map(|(a, b)| (a.0, sub(b.1, out.put(a.1)))).collect();
     Ok(out)
 }
@@ -210,6 +524,10 @@ fn fit(car: &HashMap<&str, [f64; 3]>, donor: &HashMap<&str, [f64; 3]>) -> Result
 /// The donor's bone for bone `i` of the car: the same name, or that of the closest parent both cars have.
 fn home(bones: &[Bone], i: usize, donor: &HashMap<&str, usize>) -> String {
     let (mut at, mut steps) = (Some(i), 0);
+    let (list, flies) = (turns(donor), donor.contains_key(ROTORS[0].hub));
+    if let Some((k, _)) = rotor(bones, i, list) {
+        return list[k].hub.to_string();
+    }
     while let Some(b) = at.and_then(|i| bones.get(i)).filter(|_| steps <= bones.len()) {
         // what moves with the bonnet, the boot, the handlebars or the swingarm follows these where the donor has them
         if matches!(b.name.as_str(), "bonnet" | "boot" | "engine" | "handlebars" | "swingarm") {
@@ -218,9 +536,13 @@ fn home(bones: &[Bone], i: usize, donor: &HashMap<&str, usize>) -> String {
                 return mesh;
             }
         }
+        // the skids of a stock helicopter hang on bones that can give way, and its wheels are not drawn
+        if flies && ["suspension_", "wheel"].iter().any(|n| b.name.starts_with(n)) {
+            break;
+        }
         // on the donor the chassis holds up the whole car, and the body is on bodyshell
-        if b.name != "chassis" && donor.contains_key(b.name.as_str()) {
-            return b.name.clone();
+        if let Some(name) = [b.name.as_str(), renamed(&b.name)].into_iter().find(|n| *n != "chassis" && donor.contains_key(n)) {
+            return name.to_string();
         }
         // a stock bike has one lamp for both, and a car has a bone for each
         if b.name == "brakelight_l" && donor.contains_key("taillight_l") && !donor.contains_key("wheel_rf") {
@@ -301,6 +623,8 @@ struct Sorted {
     wheels: usize,
     /// Triangles with no area.
     flat: usize,
+    /// Triangles of a rotor that are only for when it turns fast, and have no place on the donor's.
+    fast: usize,
     /// The car's extra parts, by the job they are in.
     extras: [BTreeSet<String>; 4],
     /// Triangles of lamps that are with the glass.
@@ -371,6 +695,25 @@ fn sort(car: &yft::Body, level: &[yft::BodyPart], fit: &Fit, donor: &HashMap<&st
     let extras: Vec<Option<&str>> = (0..car.bones.len()).map(|i| extra(&car.bones, i)).collect();
     let pane: Vec<bool> = car.bones.iter().map(|b| PANES.contains(&b.name.as_str())).collect();
     let number = |c: f32| if c.is_finite() { c as f64 } else { 0.0 };
+    let turning: Vec<Option<(usize, bool)>> = (0..car.bones.len()).map(|i| rotor(&car.bones, i, turns(donor)).filter(|r| r.0 < fit.rotors.len())).collect();
+    // on a plane without a propeller the blades stand still
+    let still = donor.contains_key("elevator_l") && fit.rotors.is_empty();
+    // the donor's blade for a vertex of a rotor whose blades hang on the donor's, by its side of the hub
+    let blade = |bone: usize, p: [f64; 3]| -> Option<&'static str> {
+        let (k, fast) = turning.get(bone).copied().flatten().filter(|t| fit.rotors[t.0].two)?;
+        let Rotor { turns, hub, .. } = &fit.rotors[k];
+        // what is on the hub itself is there at any speed
+        if turns.single() && car.bones[bone].name == turns.name {
+            return Some(turns.hub);
+        }
+        let side = (p[turns.along] < hub[turns.along]) as usize;
+        Some(if fast { turns.fast } else { turns.slow }[side])
+    };
+    // blades that are on the hub are always drawn, so what takes their place when they turn fast would be there twice
+    let twice = |t: &[u32], bones: &[usize]| {
+        let bone = bones[t[0] as usize];
+        turning.get(bone).copied().flatten().map_or(still && blurred(&car.bones, bone), |(k, fast)| fast && !fit.rotors[k].two)
+    };
     // for each job the place of each bone of the car in its `names`; the last one is for a bone the car does not have
     // and for the lamps, of each bone with each lamp
     let mut known: [Vec<Option<u16>>; 4] = std::array::from_fn(|j| vec![None; (car.bones.len() + 1) * if j == LAMPS { 16 } else { 1 }]);
@@ -399,10 +742,19 @@ fn sort(car: &yft::Body, level: &[yft::BodyPart], fit: &Fit, donor: &HashMap<&st
             // the paint's first set of coordinates repeats, and its second one covers the whole car once
             let own = if j == PAINT { part.second.as_ref() } else { g.uvs.as_ref() };
             for v in 0..g.positions.len() {
-                soup.positions.push(fit.put(g.positions[v].map(f64::from)));
+                let at = fit.put(g.positions[v].map(f64::from));
+                soup.positions.push(at);
                 soup.normals.push(g.normals.get(v).and_then(|n| unit(n.map(f64::from))).unwrap_or([0.0, 0.0, 1.0]));
                 soup.uvs.push(own.and_then(|u| u.get(v)).map_or([0.0; 2], |u| u.map(number)));
                 let lamp = part.lamps.as_ref().filter(|_| j == LAMPS).and_then(|l| l.get(v)).map_or(0, |&n| lamp(n, g.positions[v]));
+                if let Some(name) = blade(bones[v], at) {
+                    let place = soup.names.iter().position(|n| n == name).unwrap_or_else(|| {
+                        soup.names.push(name.to_string());
+                        soup.names.len() - 1
+                    });
+                    soup.bones.push(place as u16);
+                    continue;
+                }
                 let place = &mut known[j][bones[v].min(homes.len()) + lamp as usize * (homes.len() + 1)];
                 soup.bones.push(*place.get_or_insert_with(|| {
                     let name = lamp_bone(lamp, donor).or(homes.get(bones[v]).map(String::as_str)).unwrap_or("bodyshell").to_string();
@@ -420,6 +772,10 @@ fn sort(car: &yft::Body, level: &[yft::BodyPart], fit: &Fit, donor: &HashMap<&st
                 }
                 if on_wheel(t) {
                     out.wheels += 1;
+                    continue;
+                }
+                if twice(t, &bones) {
+                    out.fast += 1;
                     continue;
                 }
                 let part = extras.get(bones[t[0] as usize]).copied().flatten();
@@ -677,8 +1033,9 @@ fn shader(r: &R, level: usize, at: At) -> Result<u32> {
 
 /// Checks that a file of the donor is laid out the way the table says.
 fn suits(r: &R, donor: &Donor, file: usize) -> Result<()> {
+    let kept = if donor.kind == Kind::Boat { DRY } else { BLUR };
     for slot in donor.slots.iter().filter(|s| s.file == file) {
-        for (list, expected) in slot.jobs.into_iter().zip(slot.shaders).chain([(slot.covers, COVERS)]) {
+        for (list, expected) in slot.jobs.into_iter().zip(slot.shaders).chain([(slot.covers, COVERS), (slot.keep, kept)]) {
             for &at in list {
                 let is = shader(r, slot.level, at)?;
                 ensure!(is == expected, "geometry {}-{}-{} of {}{} has shader {is:08X}, and {:08X} was expected: this game has another version of the car", slot.level, at.0, at.1, donor.name, ENDS[file], expected);
@@ -940,6 +1297,7 @@ struct Level {
     others: BTreeMap<String, usize>,
     wheels: usize,
     flat: usize,
+    fast: usize,
     extras: [BTreeSet<String>; 4],
     /// Triangles of lamps that are with the glass.
     clear: usize,
@@ -1180,7 +1538,7 @@ fn fill(blocks: &mut Vec<u8>, virt: usize, slot: &Slot, tinted: &[u8], jobs: &[C
             Err(e) => out.left.push((format!("the coloured covers of the lamps ({} triangles)", mesh.triangles.len()), format!("{e:#}"))),
         }
     }
-    let keep: Vec<At> = out.puts.iter().map(|p| p.at).collect();
+    let keep: Vec<At> = out.puts.iter().map(|p| p.at).chain(slot.keep.iter().copied()).collect();
     out.full = empty(&mut new, virt, slot.level, &keep)?;
     fold(&mut new, virt, slot.level, &keep)?;
     *blocks = new;
@@ -1282,6 +1640,10 @@ fn read_back(file: &[u8], slots: &[(&Slot, &Level)]) -> Result<()> {
                 let name = format!("geometry {}-{m}-{g}", slot.level);
                 let read = model::geometry(&r, geometry(&r, slot.level, (m, g))?, 0).with_context(|| name.clone())?;
                 let mut real: Vec<[u32; 3]> = read.indices.chunks_exact(3).filter(|t| t[0] != t[1] && t[1] != t[2] && t[0] != t[2]).map(|t| turned([t[0], t[1], t[2]])).collect();
+                if slot.keep.contains(&(m, g)) {
+                    ensure!(!real.is_empty(), "{name} is not there any more");
+                    continue;
+                }
                 let Some(put) = level.puts.iter().find(|p| p.at == (m, g)) else {
                     ensure!(real.is_empty(), "{name} still has {} triangles of the donor", real.len());
                     continue;
@@ -1328,7 +1690,7 @@ struct Done {
     spare: BTreeSet<String>,
 }
 
-/// A door, bonnet or boot of the car, or what turns on a bike.
+/// A door, bonnet or boot of the car, or what turns on a bike, a plane or a boat.
 struct Hinge {
     name: String,
     /// How far the donor's hinge is from where the car had it, in metres.
@@ -1368,25 +1730,30 @@ struct Plates {
     cage: f64,
 }
 
-/// In the order of `WHEELS`.
+/// In the order of the wheels in a `Fit`.
 type Sizes = [Option<[f64; 2]>; 4];
 
 /// The sizes the donor's wheels get. A wheel of the car without collision has the size of the other one on its axle.
 fn sizes(car: &yft::Body, fit: &Fit) -> Sizes {
-    let own = WHEELS.map(|w| {
+    let own = |w: &str| {
         let size = car.wheels.iter().find(|(n, _)| n == w)?.1.map(|c| c as f64 * fit.scale);
         // anything else is not the size of a wheel
         ((0.1..=2.0).contains(&size[0]) && (0.02..=1.0).contains(&size[1])).then_some(size)
-    });
-    std::array::from_fn(|i| own[i].or(own[i ^ 1]))
+    };
+    std::array::from_fn(|i| {
+        let name = fit.wheels.get(i)?.0;
+        own(name).or_else(|| own(WHEELS[WHEELS.iter().position(|w| *w == name)? ^ 1]))
+    })
 }
 
 /// Puts the donor's wheels where the car has them. When one of the files does not take that, all of them stay as they are.
 fn place_wheels(car: &yft::Body, fit: &Fit, files: Vec<(Vec<u8>, usize)>) -> (Vec<(Vec<u8>, usize)>, Result<Sizes, String>, f64) {
-    if fit.wheels.len() != WHEELS.len() {
+    let all: [&'static [&'static str]; 3] = [&WHEELS, &NOSE, &TAIL];
+    let Some(names) = all.into_iter().find(|n| n.iter().eq(fit.wheels.iter().map(|w| &w.0))) else {
         return (files, Err("only a car with four wheels can have them moved".to_string()), 0.0);
-    }
-    let job = carwheels::Job { moves: std::array::from_fn(|i| fit.wheels[i].1.map(|c| -c)), sizes: sizes(car, fit) };
+    };
+    let moves = std::array::from_fn(|i| fit.wheels.get(i).map_or([0.0; 3], |w| w.1.map(|c| -c)));
+    let job = carwheels::Job { names, moves, sizes: sizes(car, fit), gear: names.len() == 3 };
     let mut new = files.clone();
     match carwheels::place(&mut new, &job) {
         Ok(cage) => (new, Ok(job.sizes), cage),
@@ -1423,6 +1790,71 @@ fn place_hinges(off: Vec<(String, [f64; 3])>, own: &HashMap<&str, [f64; 3]>, fit
         hinges.push(Hinge { name, off, moved });
     }
     (files, hinges)
+}
+
+/// What turns on a plane or a boat, and its seats, as GTA VI names them. What hangs on another one comes after it.
+const TURNING: [&str; 17] = [
+    "gear_door_fl", "gear_door_fr", "gear_door_rl1", "gear_door_rr1", "flap_l", "flap_r", "airbrake_l", "airbrake_r", "aileron_l", "aileron_r", "elevator_l", "elevator_r", "rudder", "handlebars", "steeringwheel",
+    "seat_dside_f", "seat_pside_f",
+];
+
+/// Puts what turns on a plane or a boat where the original has it, `own`. `to` are the places on the donor. One that can't move
+/// stays, and the others still go.
+fn place_turning(own: &HashMap<&str, [f64; 3]>, to: &HashMap<&str, [f64; 3]>, fit: &Fit, mut files: Vec<(Vec<u8>, usize)>) -> (Vec<(Vec<u8>, usize)>, Vec<Hinge>) {
+    let mut out = Vec::new();
+    for name in TURNING {
+        let of = own.get(name).or_else(|| own.iter().find(|(n, _)| renamed(n) == name).map(|(_, p)| p));
+        let (Some(at), Some(was)) = (of.map(|p| fit.put(*p)), to.get(name)) else { continue };
+        let mut new = files.clone();
+        let moved = match carwheels::turning(&mut new, &[(name, at)]) {
+            Ok(cage) => {
+                files = new;
+                Ok(cage)
+            }
+            Err(e) => Err(format!("{e:#}")),
+        };
+        out.push(Hinge { name: name.to_string(), off: sub(*was, at), moved });
+    }
+    (files, out)
+}
+
+/// How high the lowest of `hull` is at a place, seen from below. None where there is nothing over it.
+fn floor(hull: &[Triangle], x: f64, y: f64) -> Option<f64> {
+    let at = |[a, b, c]: &Triangle| {
+        let (u, v, p) = (sub(*b, *a), sub(*c, *a), [x - a[0], y - a[1]]);
+        let area = u[0] * v[1] - u[1] * v[0];
+        let (s, t) = ((p[0] * v[1] - p[1] * v[0]) / area, (u[0] * p[1] - u[1] * p[0]) / area);
+        // a triangle that stands upright has no area from below, and its s and t are no numbers over 0
+        (area.abs() > 1e-9 && s >= -1e-6 && t >= -1e-6 && s + t <= 1.0 + 1e-6).then(|| a[2] + s * u[2] + t * v[2])
+    };
+    hull.iter().filter_map(at).reduce(f64::min)
+}
+
+/// How far the shape that keeps the water out stays in the hull.
+const INSIDE: f64 = 0.01;
+
+/// Where a place of the shape that keeps the water out goes to be in the hull: up from under it, and to its middle from beside it.
+/// The water next to a boat would have a hole where the shape sticks out.
+fn inside(hull: &[Triangle], middle: [f64; 3], p: [f64; 3]) -> [f64; 3] {
+    (0..=50).find_map(|k| {
+        let near = |i: usize| p[i] + (middle[i] - p[i]) * k as f64 / 100.0;
+        Some([near(0), near(1), p[2].max(floor(hull, near(0), near(1))? + INSIDE)])
+    }).unwrap_or(p)
+}
+
+/// Gives the shape that keeps the water out of a boat the size of the original's hull. `stock` is the box around the donor's
+/// paint, `own` the one around the original's in its place, and `hull` are the triangles of that.
+fn stretch(files: &mut [(Vec<u8>, usize)], donor: &Donor, stock: Span, own: Span, hull: &[Triangle]) -> Result<()> {
+    let size: [f64; 3] = std::array::from_fn(|k| (own.1[k] - own.0[k]) / (stock.1[k] - stock.0[k]));
+    ensure!(size.iter().all(|s| (0.2..5.0).contains(s)), "the hull is {:.2}, {:.2} and {:.2} times the size of the {}'s, and only 0.2 to 5 times can be made", size[0], size[1], size[2], donor.name);
+    for (f, file) in files.iter_mut().enumerate() {
+        let at: Vec<_> = donor.slots.iter().filter(|s| s.file == f).flat_map(|s| s.keep.iter().map(|k| (s.level, k.0, k.1))).collect();
+        if !at.is_empty() {
+            let (from, to) = (center(stock), center(own));
+            carwheels::whole(file, &at, &|p| inside(hull, to, std::array::from_fn(|k| to[k] + (p[k] - from[k]) * size[k])))?;
+        }
+    }
+    Ok(())
 }
 
 /// The shader GTA V draws a number plate with.
@@ -1647,7 +2079,33 @@ fn convert(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, stock: Vec<(V
     let all: Vec<Vec<Bone>> = files.iter().map(|(d, virt)| bones(&R { d, virt: *virt })).collect::<Result<_>>()?;
     let home = carcage::Home::read(&files)?;
     let (from, to) = (places(&car.bones), places(&all[0]));
-    let fit = fit(&from, &to)?;
+    let closest = R { d: &files[0].0, virt: files[0].1 };
+    let mut hull = None;
+    let fit = match donor.kind {
+        Kind::Car | Kind::Bike => fit(&from, &to)?,
+        Kind::Helicopter => fit_helicopter(car, donor, &all[0], &drawn(&closest, donor)?)?,
+        Kind::Plane => fit_plane(car, donor, &all[0], &drawn(&closest, donor)?)?,
+        Kind::Boat => {
+            let (own, stock) = (painted(car).context("none of its triangles have a paint shader")?, stock_paint(&closest, donor)?);
+            let fit = fit_boat(car, &all[0], &drawn(&closest, donor)?, (own, stock))?;
+            let points = corners(car)?.map(|(bone, p)| (below(&car.bones, bone), fit.put(p))).collect::<Vec<_>>();
+            let triangles: Vec<Triangle> = points.chunks_exact(3).filter(|t| !t.iter().any(|p| p.0)).map(|t| [t[0].1, t[1].1, t[2].1]).collect();
+            hull = Some((stock, (fit.put(own.0), fit.put(own.1)), triangles));
+            fit
+        }
+    };
+    // these move before the body is written, as that makes what the donor has on its rotors as large as the new ones
+    if !fit.rotors.is_empty() {
+        let rotors: Vec<_> = fit.rotors.iter().map(|r| carwheels::Rotor { name: r.turns.hub, to: r.hub, up: std::array::from_fn(|k| if k == r.turns.around { r.up } else { 0.0 }), size: std::array::from_fn(|k| if k == r.turns.around { 1.0 } else { r.long / r.was }) }).collect();
+        carwheels::rotors(&mut files, &rotors).with_context(|| format!("the donor's {} could not be moved", if donor.kind == Kind::Plane { "propeller" } else { "rotors" }))?;
+    }
+    let mut turning = Vec::new();
+    if matches!(donor.kind, Kind::Plane | Kind::Boat) {
+        (files, turning) = place_turning(&from, &to, &fit, files);
+    }
+    if let Some((stock, own, hull)) = hull {
+        stretch(&mut files, donor, stock, own, &hull).context("the shape that keeps the water out could not be made")?;
+    }
     let source = |s: usize| if s == 4 { hi.map(|h| (h, &h.levels[0])) } else { Some((car, &car.levels[s])) };
     ensure!((0..5).filter_map(source).any(|(c, l)| l.iter().any(|p| c.shaders.get(p.geometry.shader).and_then(|s| job(s)) == Some(PAINT))), "none of its triangles have a paint shader");
     // the levels have the same extra parts, so the first one with plates says it for all of them
@@ -1732,7 +2190,7 @@ fn convert(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, stock: Vec<(V
             } else if paint.meshes.is_empty() {
                 Some("all its paint is flat or on a wheel".to_string())
             } else if full {
-                let wheels = if slot.file == 2 { ", with the donor's wheels" } else { "" };
+                let wheels = if slot.file == 2 && donor.kind.wheeled() { ", with the donor's wheels" } else { "" };
                 Some(format!("its paint has {} triangles. One geometry takes {MOST_TRIANGLES} triangles and {MOST_VERTICES} vertices{wheels}", had(PAINT)))
             } else {
                 None
@@ -1763,7 +2221,7 @@ fn convert(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, stock: Vec<(V
                     made.push((j, has, had(j)));
                 }
             }
-            let mut tried = Level { from: Some(k), lighter: made, others: sorted.others, wheels: sorted.wheels, flat: sorted.flat, extras: sorted.extras, clear: sorted.clear, ..Level::default() };
+            let mut tried = Level { from: Some(k), lighter: made, others: sorted.others, wheels: sorted.wheels, flat: sorted.flat, fast: sorted.fast, extras: sorted.extras, clear: sorted.clear, ..Level::default() };
             fill(blocks, *virt, slot, donor.tinted, &jobs, &mut tried).with_context(|| format!("{}{} level {}", donor.name, ENDS[slot.file], slot.level))?;
             if tried.from.is_none() {
                 let why = tried.left.into_iter().find(|l| l.0.starts_with(JOBS[PAINT])).map(|l| l.1).unwrap_or_default();
@@ -1786,9 +2244,10 @@ fn convert(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, stock: Vec<(V
     ensure!(levels.iter().any(|l| l.from.is_some()), "nothing of it could be written: {}", levels.iter().flat_map(|l| &l.left).map(|(n, w)| format!("{n}: {w}")).collect::<Vec<_>>().join("; "));
     let shut = shut(&from, &to);
     let mut hinges = Vec::new();
+    let steers: &[&str] = if donor.kind.rolls() { &["handlebars", "swingarm"] } else { &[] };
     for name in &used {
         let plain = name.strip_suffix("_mesh").unwrap_or(name);
-        let hinge = plain.starts_with("door_") || matches!(plain, "bonnet" | "boot" | "handlebars" | "swingarm");
+        let hinge = plain.starts_with("door_") || matches!(plain, "bonnet" | "boot") || steers.contains(&plain);
         if let (true, Some(a), Some(b)) = (hinge, from.get(plain), to.get(plain).or(to.get(name.as_str()))) {
             // a car can have parts of one door on two bones
             if !hinges.iter().any(|(n, _)| n == plain) {
@@ -1802,9 +2261,18 @@ fn convert(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, stock: Vec<(V
         let slots: Vec<_> = donor.slots.iter().zip(&levels).filter(|(s, _)| s.file == f).collect();
         read_back(file, &slots).with_context(|| format!("{}{} does not read back", donor.name, ENDS[f]))?;
     }
-    let (files, wheels, cage) = place_wheels(car, &fit, files);
+    let (files, wheels, cage) = if donor.kind.wheeled() { place_wheels(car, &fit, files) } else { (files, Ok(Sizes::default()), 0.0) };
     // before the plates, as one of them can hang on the boot
-    let (files, hinges) = place_hinges(hinges, &from, &fit, &levels, files);
+    let (mut files, hinges) = place_hinges(hinges, &from, &fit, &levels, files);
+    let hinges: Vec<Hinge> = turning.into_iter().chain(hinges).collect();
+    if !donor.kind.rolls() {
+        // its lamps and collision stay the donor's, and it has no number plates
+        let (plates, lamps) = (Plates { moved: Ok(Vec::new()), cage: 0.0 }, Lamps { moved: Ok(None), cage: 0.0, areas: Ok(Areas::default()) });
+        if let Some(home) = home {
+            home.place(&mut files)?;
+        }
+        return Ok(Done { files: sized(&files), levels, fit, hinges, shut, wheels, cage, plates, lamps, spare });
+    }
     // the plates go on what is drawn from close by. A level can lack the plates that another one has
     let drawn = levels.iter().find_map(|l| l.from);
     let own = drawn.iter().chain(SOURCES[0]).filter_map(|&k| source(k)).map(|(c, l)| own_plates(c, l, &fit)).find(|p| !p.is_empty()).unwrap_or_default();
@@ -1859,6 +2327,10 @@ pub fn check_donor(name: &str) -> Result<()> {
 /// The donor to use, and why.
 fn choose(car: &yft::Body, asked: Option<&str>) -> Result<(&'static Donor, String)> {
     let at = places(&car.bones);
+    // a plane that can't be converted says what it lacks
+    if Kind::of_bones(at.keys().copied()) == Some(Kind::Plane) {
+        gear(&at, "the plane")?;
+    }
     // one that is none of the kinds is still tried on what has as many wheels
     let known = kind_of(&at);
     let kind = known.unwrap_or(if is_bike(&at) { Kind::Bike } else { Kind::Car });
@@ -1867,7 +2339,24 @@ fn choose(car: &yft::Body, asked: Option<&str>) -> Result<(&'static Donor, Strin
         // what it is can only be said of one that is a kind of its own: a quad is no car
         ensure!(d.kind == kind || known.is_some(), "{} can't be the donor: it is {}, and this is not one", d.name, d.kind.row().one);
         ensure!(d.kind == kind, "{} can't be the donor: it is {}, and this is {}. {} can take it", d.name, d.kind.row().one, kind.row().one, names(kind));
+        if kind == Kind::Plane {
+            let (on, _) = plane_donor(&at)?;
+            ensure!(d.name == on, "{} can't be the donor: it has its third wheel at the other end. {on} can take it", d.name);
+        }
         return Ok((d, "you asked for it".to_string()));
+    }
+    match kind {
+        Kind::Helicopter => {
+            let d = donors().find(|d| d.kind == kind).context("nothing can take it")?;
+            return Ok((d, format!("it is the one {} that can take a body", kind.row().word)));
+        }
+        Kind::Plane => {
+            let (name, why) = plane_donor(&at)?;
+            return Ok((named(name)?, why.to_string()));
+        }
+        Kind::Boat if at.contains_key("handlebars") => return Ok((named("seashark")?, "it is a jet ski, and the boat has handlebars too".to_string())),
+        Kind::Boat => return Ok((named("squalo")?, "it is the one that can take the body of a boat with a hull".to_string())),
+        Kind::Car | Kind::Bike => {}
     }
     let (_, base) = axles(&at, "the car")?;
     if kind != Kind::Car {
@@ -1927,6 +2416,11 @@ fn cm(v: [f64; 3]) -> f64 {
 
 /// What will look wrong in the game, in plain words. `roof`: the car can have the donor's own roof on.
 fn looks(donor: &Donor, done: &Done, roof: bool) -> Vec<String> {
+    if !donor.kind.rolls() {
+        let mut out = looks_flying(donor, done);
+        out.extend(looks_levels(donor, done));
+        return out;
+    }
     let mut out = vec![
         "the trim and the lamps each take one spot of the donor's textures, so they have no pictures of their own".to_string(),
         "badges, decals and dials are missing, and all paint has one colour".to_string(),
@@ -2019,16 +2513,85 @@ fn looks(donor: &Donor, done: &Done, roof: bool) -> Vec<String> {
             out.push(format!("after a hit a door, bonnet or boot can jump by up to {:.1} cm, as the donor's crash cage ends before its hinge", 100.0 * jump));
         }
     }
+    out.extend(looks_extras(done));
+    if roof && donor.name == "banshee" {
+        out.push("the banshee's hardtop is in files of its own (banshee_roof_stock), so a car with that roof on still shows it".to_string());
+    }
+    out.extend(looks_levels(donor, done));
+    out
+}
+
+/// The extra parts that are always there.
+fn looks_extras(done: &Done) -> Option<String> {
     let drawn = |l: &Level| (0..4).filter(|&j| l.written[j] > 0).flat_map(|j| l.extras[j].iter().cloned()).collect::<Vec<_>>();
     let mut extras: Vec<String> = done.levels.iter().filter(|l| l.from.is_some()).flat_map(drawn).collect();
     extras.sort_by(|a, b| a.len().cmp(&b.len()).then(a.cmp(b)));
     extras.dedup();
-    if !extras.is_empty() {
-        out.push(format!("GTA V picks which extra parts a car has, and here these are always there, all at once: {}", extras.join(", ")));
+    (!extras.is_empty()).then(|| format!("GTA V picks which extra parts a car has, and here these are always there, all at once: {}", extras.join(", ")))
+}
+
+/// What will look wrong on a helicopter, a plane or a boat.
+fn looks_flying(donor: &Donor, done: &Done) -> Vec<String> {
+    let also = match donor.kind {
+        _ if done.fit.rotors.is_empty() => "",
+        Kind::Plane => ", also that of the propeller",
+        _ => ", also that of the rotors",
+    };
+    let mut out = vec![
+        "the trim and the lamps each take one spot of the donor's textures, so they have no pictures of their own".to_string(),
+        "badges, decals and dials are missing, and all paint has one colour".to_string(),
+        format!("the collision is the donor's{also}, so you can hit or walk through places where the two {} differ", donor.kind.row().many),
+    ];
+    match donor.kind {
+        Kind::Helicopter => out.push(format!("the seats, the controls and the light of each lamp are in the places of the {}", donor.name)),
+        _ => out.push(format!("the light of each lamp is where the {} has it", donor.name)),
     }
-    if roof && donor.name == "banshee" {
-        out.push("the banshee's hardtop is in files of its own (banshee_roof_stock), so a car with that roof on still shows it".to_string());
+    if donor.kind == Kind::Boat {
+        out.push("the wake is the donor's, and so is the shape that keeps the water out, in the size of the original's hull".to_string());
     }
+    if donor.kind == Kind::Plane {
+        out.push(match &done.wheels {
+            Ok(sizes) if sizes.iter().zip(&done.fit.wheels).all(|(s, _)| s.is_some()) => "the wheels are the donor's, at the places and in the sizes of the original's own".to_string(),
+            Ok(_) => "the wheels are the donor's, at the places of the original's own. Its file has no size that fits for one or more of them, so these keep the donor's".to_string(),
+            Err(why) => format!("the wheels are the donor's, and off from where the original had them: {}. They could not be moved: {why}", done.fit.wheels.iter().map(|w| format!("{} {:.1} cm", w.0, cm(w.1))).collect::<Vec<_>>().join(", ")),
+        });
+        if done.cage > carwheels::LOOSE {
+            out.push(format!("after a hit a wheel can jump by up to {:.1} cm, as the donor's crash cage ends before its place", 100.0 * done.cage));
+        }
+    }
+    for r in &done.fit.rotors {
+        let which = ["tail rotor", "propeller", "main rotor"][r.turns.around];
+        out.push(format!("the {which} turns at the original's own hub, with blades of {:.1} m", r.long));
+        if !r.two {
+            out.push(format!("the blades of the {which} are fixed to its hub, so they stay visible when it turns fast"));
+        }
+    }
+    if !done.shut.is_empty() {
+        out.push(format!("these stay shut, as the donor has none: {}", done.shut.join(", ")));
+    }
+    let (turning, doors): (Vec<&Hinge>, Vec<&Hinge>) = done.hinges.iter().partition(|h| TURNING.contains(&h.name.as_str()));
+    let own: Vec<_> = turning.iter().filter(|h| h.moved.is_ok() && !h.name.starts_with("seat_")).map(|h| h.name.as_str()).collect();
+    if !own.is_empty() {
+        out.push(format!("these turn around the original's own hinges: {}", own.join(", ")));
+    }
+    let stuck: Vec<_> = turning.iter().filter_map(|h| Some((h, h.moved.as_ref().err()?))).collect();
+    if let Some((_, why)) = stuck.first() {
+        let list: Vec<_> = stuck.iter().map(|(h, _)| format!("{} {:.1} cm", h.name, cm(h.off))).collect();
+        out.push(format!("these are where the donor has them, off by: {}. They could not be moved: {why}", list.join(", ")));
+    }
+    for h in doors {
+        match &h.moved {
+            Ok(_) => out.push(format!("{} opens around the original's own hinge", h.name)),
+            Err(why) => out.push(format!("{} opens around the donor's hinge, off by {:.1} cm. It could not be moved: {why}", h.name, cm(h.off))),
+        }
+    }
+    out.extend(looks_extras(done));
+    out
+}
+
+/// What will look wrong in each level.
+fn looks_levels(donor: &Donor, done: &Done) -> Vec<String> {
+    let mut out = Vec::new();
     for (slot, level) in donor.slots.iter().zip(&done.levels) {
         let at = format!("level {} of {}{}", slot.level, donor.name, ENDS[slot.file]);
         let Some(from) = level.from else {
@@ -2062,10 +2625,24 @@ fn left(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, done: &Done) -> 
         let at = format!("{}{} level {}", donor.name, ENDS[slot.file], slot.level);
         out.extend(level.left.iter().map(|(n, w)| (format!("{at}: {n}"), w.clone())));
         if Some(s) == closest {
-            let why = |s: &str| if s.starts_with(PLATE) { "the game puts its own number plates on" } else { "the donor has no place for it" };
+            let why = |s: &str| match s {
+                _ if s.starts_with(PLATE) => "the game puts its own number plates on",
+                "vehicle_blurredrotor" if !done.fit.rotors.is_empty() => "the donor's own blur is used, in the size of the original's blades",
+                _ => "the donor has no place for it",
+            };
             out.extend(level.others.iter().map(|(s, n)| (format!("{s} ({n} triangles)"), why(s).to_string())));
             if level.wheels > 0 {
-                out.push((format!("the car's own wheels ({} triangles)", level.wheels), "the donor's are used".to_string()));
+                let why = match donor.kind {
+                    Kind::Helicopter => "the donor has skids",
+                    Kind::Boat => "the donor has none",
+                    _ => "the donor's are used",
+                };
+                let whose = if donor.kind.rolls() { "car" } else { donor.kind.row().word };
+                out.push((format!("the {whose}'s own wheels ({} triangles)", level.wheels), why.to_string()));
+            }
+            if level.fast > 0 {
+                let what = if donor.kind == Kind::Plane { "propeller" } else { "rotor" };
+                out.push((format!("the blades of a {what} that turns fast ({} triangles)", level.fast), "its slow blades are always there".to_string()));
             }
             if level.flat > 0 {
                 out.push((format!("flat triangles ({})", level.flat), "they have no area".to_string()));
@@ -2078,7 +2655,11 @@ fn left(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, done: &Done) -> 
         out.push((format!("the extra parts {}", names.join(", ")), "they are for number plates, and the game's are not on them".to_string()));
     }
     if car.bones.iter().any(|b| b.name.starts_with("wheel_lm") || b.name.starts_with("wheel_rm")) {
-        out.push(("the car's middle wheels".to_string(), "the donor has four wheels".to_string()));
+        let has = if donor.kind == Kind::Plane { "the donor has three wheels" } else { "the donor has four wheels" };
+        out.push((format!("the {}'s middle wheels", if donor.kind.rolls() { "car" } else { donor.kind.row().word }), has.to_string()));
+    }
+    if donor.kind == Kind::Plane && done.fit.rotors.is_empty() && car.bones.iter().any(|b| b.name.starts_with("prop_")) {
+        out.push(("the turning of its propellers".to_string(), format!("the {} has none, so they stand still", donor.name)));
     }
     let from: BTreeSet<usize> = done.levels.iter().filter_map(|l| l.from).collect();
     for k in 0..5 {
@@ -2175,7 +2756,12 @@ pub fn print(exe: &Exe, yft: &Path, hi: Option<&Path>, donor: Option<&str>, game
     ydr::write_new(&files)?;
 
     let level = |slot: &Slot, l: &Level| -> Value {
-        let far = if l.written[TRIM] > 0 { "paint, trim and the donor's wheels" } else { "paint and the donor's wheels" };
+        let far = match (l.written[TRIM] > 0, donor.kind.wheeled()) {
+            (true, true) => "paint, trim and the donor's wheels",
+            (false, true) => "paint and the donor's wheels",
+            (true, false) => "paint and trim",
+            (false, false) => "paint",
+        };
         let geometries: Vec<Value> = l.puts.iter().map(|p| json!({"job": if slot.file == 2 && p.job == PAINT { far } else { JOBS[p.job] }, "geometry": format!("{}-{}-{}", slot.level, p.at.0, p.at.1), "vertices": p.mesh.vertices.len(), "triangles": p.mesh.triangles.len()})).collect();
         json!({"level": slot.level, "from": l.from.map(|f| SOURCE_NAMES[f]), "triangles": JOBS.iter().zip(l.written).map(|(j, n)| (j.to_string(), json!(n))).collect::<serde_json::Map<_, _>>(), "geometries": geometries})
     };
@@ -2386,7 +2972,7 @@ mod tests {
         assert_eq!(pick(four(1.8), Some("boxville")).unwrap(), "boxville");
         assert_eq!(pick(chassis(1.4, -1.4, 0.8), Some("banshee")).unwrap(), "banshee");
         let e = format!("{:#}", pick(chassis(1.4, -1.4, 0.8), Some("cheetah")).unwrap_err());
-        assert!(e.ends_with("These can: banshee, zion2, feroci, boxville, double"), "{e}");
+        assert!(e.ends_with("These can: banshee, zion2, feroci, boxville, double, maverick, shamal, duster, squalo, seashark"), "{e}");
         // two wheels go on the bike, and nothing else does
         assert_eq!(pick(frame(0.75, -0.5), None).unwrap(), "double");
         assert_eq!(pick(frame(0.75, -0.5), Some("Double")).unwrap(), "double");
@@ -2399,10 +2985,35 @@ mod tests {
         quad.push(bone("handlebars", Some(0), [0.0; 3]));
         let e = format!("{:#}", pick(quad, Some("double")).unwrap_err());
         assert!(e.ends_with("double can't be the donor: it is a motorbike, and this is not one"), "{e}");
+        // a plane goes on the one with its third wheel at the same end, and a boat with handlebars is a jet ski
+        let plane = |wheels: &[(&'static str, [f32; 3])], more: &[&str]| {
+            let mut bones = vec![bone("chassis", None, [0.0; 3])];
+            bones.extend(wheels.iter().map(|(n, at)| bone(n, Some(0), *at)));
+            bones.extend(["elevator_l", "rudder"].iter().chain(more).map(|n| bone(n, Some(0), [0.0; 3])));
+            bones
+        };
+        let nose = [("wheel_lf", [0.0, 5.0, -1.0]), ("wheel_lr", [-1.0, -1.0, -1.0]), ("wheel_rr", [1.0, -1.0, -1.0])];
+        let tail = [("wheel_lf", [-1.0, 1.5, -1.0]), ("wheel_rf", [1.0, 1.5, -1.0]), ("wheel_lr", [0.0, -4.0, -0.5])];
+        assert_eq!([None, Some("shamal")].map(|to| pick(plane(&nose, &["prop_1", "prop_2"]), to).unwrap()), ["shamal"; 2]);
+        assert_eq!([None, Some("duster")].map(|to| pick(plane(&tail, &["prop_1", "prop_1_slow"]), to).unwrap()), ["duster"; 2]);
+        for (bones, asked, said) in [
+            (plane(&nose, &[]), Some("duster"), "duster can't be the donor: it has its third wheel at the other end. shamal can take it"),
+            (plane(&nose, &[]), Some("squalo"), "squalo can't be the donor: it is a boat, and this is a plane. shamal and duster can take it"),
+            (plane(&tail, &["prop_1", "prop_2"]), None, "a wheel at its tail and 2 propellers. Only one with a single propeller can be converted yet"),
+            (plane(&tail, &[]), None, "a wheel at its tail and 0 propellers"),
+            (plane(&nose[1..], &["prop_1"]), None, "Planes on floats or skids can't be converted yet"),
+            (plane(&[], &["prop_1"]), Some("shamal"), "Planes on floats or skids can't be converted yet"),
+        ] {
+            let e = format!("{:#}", pick(bones, asked).unwrap_err());
+            assert!(e.contains(said), "{said}: {e}");
+        }
+        let boat = |more: &str| vec![bone("chassis", None, [0.0; 3]), bone("static_prop", Some(0), [0.0; 3]), bone(more, Some(0), [0.0; 3])];
+        assert_eq!((pick(boat("steeringwheel"), None).unwrap(), pick(boat("handlebars"), None).unwrap()), ("squalo", "seashark"));
+        assert_eq!(pick(boat("handlebars"), Some("squalo")).unwrap(), "squalo");
         // a new car takes no donor with a folding roof
         for name in ["cheetah", "zion2"] {
             let e = format!("{:#}", check_donor(name).unwrap_err());
-            assert!(e.contains(name) && e.ends_with("These can: banshee, feroci and boxville, and double for a motorbike"), "{e}");
+            assert!(e.contains(name) && e.ends_with("These can: banshee, feroci and boxville, and double for a motorbike, and maverick for a helicopter, and shamal and duster for a plane, and squalo and seashark for a boat"), "{e}");
         }
         assert!(["banshee", "Feroci", "Stanier", "boxville", "double"].iter().all(|d| check_donor(d).is_ok()));
     }
@@ -2441,6 +3052,357 @@ mod tests {
         assert_eq!(closest(2.75, &[]), None);
     }
 
+    /// A helicopter of GTA V with skids at -0.5 and a main rotor 2 m over the ground. `blades` are the directions of the main
+    /// rotor's, each 5 m long, and those of the tail rotor are 1 m long and go up and down.
+    fn helicopter(blades: &[[f32; 2]]) -> yft::Body {
+        let mut bones = vec![bone("chassis", None, [0.0; 3])];
+        for (name, parent, at) in [("rotor_main", 0, [0.0, 0.0, 2.0]), ("rotor_main_slow", 1, [0.0; 3]), ("rotor_main_fast", 1, [0.0; 3]), ("rotor_rear", 0, [0.0, -5.0, 1.0]), ("rotor_rear_slow", 4, [0.0; 3]), ("rotor_rear_fast", 4, [0.0; 3]), ("seat_dside_f", 0, [0.0, 1.0, 0.0])] {
+            bones.push(bone(name, Some(parent), at));
+        }
+        let blade = |joint: u16, tip: [f32; 3], wide: [f32; 3], hub: [f32; 3]| {
+            let at = |k: f32, s: f32| std::array::from_fn(|i| hub[i] + k * tip[i] + s * wide[i]);
+            part(0, joint, vec![at(0.1, 1.0), at(1.0, 1.0), at(1.0, -1.0)], vec![0, 1, 2], None)
+        };
+        let mut level = vec![part(0, 0, vec![[-1.0, 0.0, -0.5], [1.0, 0.0, -0.5], [0.0, 1.0, 1.0]], vec![0, 1, 2], None)];
+        for joint in [2, 3] {
+            level.extend(blades.iter().map(|&[x, y]| blade(joint, [x, y, 0.0], [-y * 0.02, x * 0.02, 0.0], [0.0, 0.0, 2.0])));
+        }
+        level.extend([5, 6].into_iter().flat_map(|j| [1.0, -1.0].map(|z| blade(j, [0.0, 0.0, z], [0.0, 0.05, 0.0], [0.0, -5.0, 1.0]))));
+        let mut car = yft::Body { bones, shaders: vec!["vehicle_paint1".to_string()], painted: Vec::new(), levels: Default::default(), wheels: Vec::new() };
+        car.levels[0] = level;
+        car
+    }
+
+    /// The bones a stock helicopter has for it, and its vertices: skids at -1, main blades of 4 m and tail blades of 0.5 m. One
+    /// main blade has a bone for its tip, and both are lower at their tips.
+    fn stock_helicopter() -> (Vec<Bone>, Vec<(usize, [f64; 3])>) {
+        let mut bones = vec![bone("bodyshell", None, [0.0; 3]), bone("seat_dside_f", Some(0), [0.0, 1.5, 0.0]), bone("ROTOR_MAIN", Some(0), [0.0, -0.5, 3.0]), bone("ROTOR_REAR", Some(0), [0.0, -8.0, 1.5])];
+        bones.extend(ROTORS.iter().enumerate().flat_map(|(k, r)| r.slow.into_iter().chain(r.fast).map(move |n| bone(n, Some(2 + k), [0.0; 3]))));
+        bones.push(bone("ROTOR_MAIN_FLEX_N_SLOW", Some(4), [0.0; 3]));
+        let drawn = vec![(0, [0.0, 0.0, -1.0]), (0, [0.0, 0.0, 1.0]), (4, [0.0, 1.0, 3.5]), (12, [0.0, 3.5, 2.75]), (5, [0.0, -4.5, 2.75]), (8, [0.0, -8.0, 2.0]), (9, [0.0, -8.0, 1.0])];
+        (bones, drawn)
+    }
+
+    const TWO: [[f32; 2]; 2] = [[0.0, 5.0], [0.0, -5.0]];
+
+    #[test]
+    fn a_helicopter_lands_on_its_skids() {
+        let (bones, drawn) = stock_helicopter();
+        let fit = |car: &yft::Body| fit_helicopter(car, &carkinds::FLYERS[0], &bones, &drawn);
+        let f = fit(&helicopter(&TWO)).unwrap();
+        // the pilot is half a metre further to the front, and the skids half a metre lower
+        assert_eq!((f.scale, f.shift, f.wheels.len()), (1.0, [0.0, 0.5, -0.5], 0));
+        assert_eq!((f.rotors[0].hub, f.rotors[1].hub), ([0.0, 0.5, 1.5], [0.0, -4.5, 0.5]));
+        assert!(f.rotors.iter().all(|r| r.two), "{:?}", f.rotors);
+        for (r, (long, was)) in f.rotors.iter().zip([(5.0, 4.0), (1.0, 0.5)]) {
+            assert!((r.long - long).abs() < 0.01 && (r.was - was).abs() < 1e-9, "{r:?}");
+        }
+        // the donor's main blades are a quarter of a metre under their hub, and the original's are not
+        assert!((f.rotors[0].up - 0.25).abs() < 0.01 && f.rotors[1].up.abs() < 0.01, "{:?}", f.rotors);
+        // four blades, and two that lie across
+        for blades in [&[[0.0, 5.0], [0.0, -5.0], [5.0, 0.0], [-5.0, 0.0]][..], &[[5.0, 0.0], [-5.0, 0.0]]] {
+            assert_eq!(fit(&helicopter(blades)).unwrap().rotors.iter().map(|r| r.two).collect::<Vec<_>>(), [false, true]);
+        }
+        // without a pilot's seat the hub says how far to the front it goes
+        let mut car = helicopter(&TWO);
+        car.bones[7].name = "seat".to_string();
+        assert_eq!(fit(&car).unwrap().shift, [0.0, -0.5, -0.5]);
+    }
+
+    #[test]
+    fn a_helicopter_that_does_not_fit_says_why() {
+        let (bones, drawn) = stock_helicopter();
+        let why = |car: &yft::Body, drawn: &[_]| format!("{:#}", fit_helicopter(car, &carkinds::FLYERS[0], &bones, drawn).err().unwrap());
+        let mut car = helicopter(&TWO);
+        car.bones[4].name = "tail".to_string();
+        assert!(why(&car, &drawn).contains("the helicopter has no bone rotor_rear"), "{}", why(&car, &drawn));
+        // its second rotor lies flat over its tail
+        let mut car = helicopter(&TWO);
+        for p in car.levels[0].iter_mut().filter(|p| p.geometry.joints[0][0] == 5) {
+            p.geometry.positions = vec![[0.0, -5.0, 1.0], [2.0, -5.0, 1.0], [2.0, -4.9, 1.0]];
+        }
+        assert!(why(&car, &drawn).contains("two rotors on top can't be converted yet"), "{}", why(&car, &drawn));
+        // blades of 25 m
+        assert!(why(&helicopter(&[[0.0, 25.0], [0.0, -25.0]]), &drawn).contains("are 25.00 m long"));
+        // the donor lacks them
+        assert!(why(&helicopter(&TWO), &drawn[..2]).contains("no blades on ROTOR_MAIN"));
+        let mut car = helicopter(&TWO);
+        car.levels[0].remove(0);
+        assert!(why(&car, &drawn).contains("nothing but its rotors"));
+    }
+
+    /// Each blade goes to the donor's on its side, also when it turns fast. Blades that the donor has no place for are on the
+    /// hub, and what takes their place when they turn fast is left out.
+    #[test]
+    fn blades_go_to_the_donors() {
+        let (bones, drawn) = stock_helicopter();
+        let names = numbers(&bones);
+        let on = |blades: &[[f32; 2]]| {
+            let car = helicopter(blades);
+            let fit = fit_helicopter(&car, &carkinds::FLYERS[0], &bones, &drawn).unwrap();
+            let s = sort(&car, &car.levels[0], &fit, &names, &BTreeSet::new(), false, true);
+            let paint = &s.jobs[PAINT];
+            let of: Vec<_> = paint.triangles.iter().map(|t| (paint.names[paint.bones[t[0] as usize] as usize].clone(), paint.positions[t[1] as usize])).collect();
+            assert!(paint.triangles.iter().all(|t| t.iter().all(|&v| paint.bones[v as usize] == paint.bones[t[0] as usize])), "a blade is on two bones");
+            (of, s.fast)
+        };
+        let (two, fast) = on(&TWO);
+        assert_eq!(two.iter().map(|t| t.0.as_str()).collect::<Vec<_>>(), ["bodyshell", "slow_n_01", "slow_s_01", "rotor_main_fast_n", "rotor_main_fast_s", "rotor_rear_slow_n", "rotor_rear_slow_s", "rotor_rear_fast_n", "rotor_rear_fast_s"]);
+        assert!(two[1].1[1] > 5.0 && two[2].1[1] < -4.0 && two[5].1[2] > 1.0 && two[6].1[2] < 0.0 && fast == 0, "{two:?}");
+        let (four, fast) = on(&[[0.0, 5.0], [0.0, -5.0], [5.0, 0.0], [-5.0, 0.0]]);
+        assert_eq!(four.iter().filter(|t| t.0 == "ROTOR_MAIN").count(), 4);
+        assert!(four.iter().all(|t| !t.0.contains("main_fast") && !t.0.starts_with("slow_")) && four.len() == 9 && fast == 4, "{four:?} {fast}");
+    }
+
+    #[test]
+    fn the_parts_of_a_helicopter_find_the_donors() {
+        let mut bones = vec![bone("chassis", None, [0.0; 3])];
+        for (name, parent) in [("rotor_main", 0), ("rotor_main_fast", 1), ("misc_a", 2), ("wheel_lf", 0), ("suspension_lf", 0), ("door_dside_f", 0)] {
+            bones.push(bone(name, Some(parent), [0.0; 3]));
+        }
+        assert_eq!((0..5).map(|i| rotor(&bones, i, &ROTORS)).collect::<Vec<_>>(), [None, Some((0, false)), Some((0, true)), Some((0, true)), None]);
+        let donor: HashMap<&str, usize> = ["ROTOR_MAIN", "ROTOR_REAR", "wheel_lf", "suspension_lf", "door_dside_f", "bodyshell"].into_iter().zip(0..).collect();
+        assert_eq!((0..7).map(|i| home(&bones, i, &donor)).collect::<Vec<_>>(), ["bodyshell", "ROTOR_MAIN", "ROTOR_MAIN", "ROTOR_MAIN", "bodyshell", "bodyshell", "door_dside_f"]);
+        // on a car they are parts like any other
+        let car: HashMap<&str, usize> = [("wheel_lf", 0), ("bodyshell", 1)].into();
+        assert_eq!((home(&bones, 1, &car), home(&bones, 4, &car)), ("bodyshell".to_string(), "wheel_lf".to_string()));
+    }
+
+    /// A plane of GTA V, 2 m wide at its main wheels, whose propeller has four blades of 1 m. `nose` says where the third wheel is.
+    fn plane(nose: bool) -> yft::Body {
+        let mut bones = vec![bone("chassis", None, [0.0; 3])];
+        let wheels = if nose { [("wheel_lf", [0.0, 5.0, -1.0]), ("wheel_lr", [-1.0, 1.0, -1.0]), ("wheel_rr", [1.0, 1.0, -1.0])] } else { [("wheel_lf", [-1.0, 1.0, -1.0]), ("wheel_rf", [1.0, 1.0, -1.0]), ("wheel_lr", [0.0, -4.0, -0.5])] };
+        bones.extend(wheels.map(|(n, at)| bone(n, Some(0), at)));
+        for (name, parent, at) in [("prop_1", 0, [0.0, 3.0, 0.0]), ("prop_1_slow", 4, [0.0; 3]), ("prop_1_fast", 4, [0.0; 3]), ("tail", 0, [0.0, -4.0, 1.0]), ("rudder", 7, [0.0; 3]), ("elevator_l", 7, [-0.5, 0.0, 0.0])] {
+            bones.push(bone(name, Some(parent), at));
+        }
+        // the spinner is on the hub itself
+        let mut level = vec![part(0, 0, vec![[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 1.0]], vec![0, 1, 2], None), part(0, 4, vec![[0.0, 3.2, 0.0], [0.1, 3.0, 0.0], [-0.1, 3.0, 0.0]], vec![0, 1, 2], None)];
+        for joint in [5, 6] {
+            level.extend([[1.0f32, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]].map(|[x, z]| part(0, joint, [[0.1, 0.05], [1.0, 0.0], [0.1, -0.05]].map(|[k, s]| [k * x + s * z, 3.0, k * z - s * x]).to_vec(), vec![0, 1, 2], None)));
+        }
+        let mut car = yft::Body { bones, shaders: vec!["vehicle_paint1".to_string()], painted: Vec::new(), levels: Default::default(), wheels: Vec::new() };
+        car.levels[0] = level;
+        car
+    }
+
+    /// The bones of the duster or the shamal in short, and what is drawn of them. The duster's blades are 1.25 m long.
+    fn stock_plane(nose: bool) -> (Vec<Bone>, Vec<(usize, [f64; 3])>) {
+        let mut bones = vec![bone("bodyshell", None, [0.0; 3])];
+        let wheels = if nose { [("wheel_lf", [0.0, 7.0, -1.5]), ("wheel_lr", [-1.5, 2.0, -1.5]), ("wheel_rr", [1.5, 2.0, -1.5])] } else { [("wheel_lf", [-1.25, 1.5, -1.5]), ("wheel_rf", [1.25, 1.5, -1.5]), ("wheel_lr", [0.0, -4.0, -0.5])] };
+        bones.extend(wheels.map(|(n, at)| bone(n, Some(0), at)));
+        bones.extend(["tail_fin", "elevator_l"].map(|n| bone(n, Some(0), [0.0; 3])));
+        if !nose {
+            bones.extend([("prop_1", 0, [0.0, 3.5, 0.0]), ("prop_1_fast", 6, [0.0; 3]), ("prop_1_slow", 6, [0.0; 3])].map(|(n, p, at)| bone(n, Some(p), at)));
+            return (bones, vec![(0, [0.0; 3]), (8, [0.0, 3.5, 1.25]), (8, [0.0, 3.5, -1.25])]);
+        }
+        (bones, vec![(0, [0.0; 3])])
+    }
+
+    #[test]
+    fn a_plane_lands_on_the_wheels_that_carry_it() {
+        let made = |nose: bool, donor: &str, change: &dyn Fn(&mut yft::Body)| {
+            let (mut car, (bones, drawn)) = (plane(nose), stock_plane(nose));
+            change(&mut car);
+            fit_plane(&car, named(donor).unwrap(), &bones, &drawn)
+        };
+        let f = made(false, "duster", &|_| ()).unwrap();
+        assert_eq!((f.scale, f.shift), (1.0, [0.0, 0.5, -0.5]));
+        assert_eq!(f.wheels, [("wheel_lf", [-0.25, 0.0, 0.0]), ("wheel_rf", [0.25, 0.0, 0.0]), ("wheel_lr", [0.0, -0.5, 0.5])]);
+        assert!(f.rotors.len() == 1 && f.rotors[0].hub == [0.0, 3.5, -0.5] && f.rotors[0].two, "{:?}", f.rotors);
+        assert!((f.rotors[0].long - 1.0).abs() < 0.01 && f.rotors[0].was == 1.25, "{:?}", f.rotors);
+        // the third wheel can be at another place, and says nothing on where the plane goes
+        let f = made(true, "shamal", &|_| ()).unwrap();
+        assert_eq!((f.shift, f.rotors.len()), ([0.0, 1.0, -0.5], 0));
+        assert_eq!(f.wheels, [("wheel_lf", [0.0, 1.0, 0.0]), ("wheel_lr", [-0.5, 0.0, 0.0]), ("wheel_rr", [0.5, 0.0, 0.0])]);
+        // the donor's one goes between two under the nose
+        let two = |car: &mut yft::Body| {
+            car.bones[1].translation = [-0.25, 5.0, -1.0];
+            car.bones.push(bone("wheel_rf", Some(0), [0.25, 5.0, -1.0]));
+        };
+        assert_eq!(made(true, "shamal", &two).unwrap().wheels[0], ("wheel_lf", [0.0, 1.0, 0.0]));
+        let why = |nose: bool, donor: &str, change: &dyn Fn(&mut yft::Body)| format!("{:#}", made(nose, donor, change).err().unwrap());
+        assert!(why(false, "duster", &|c| c.bones[4].name = "prop_2".to_string()).contains("the plane has no bone prop_1"));
+        assert!(why(true, "shamal", &|c| c.bones[1].translation[1] = 1.25).contains("the front wheels of the plane are 0.25 m in front"));
+        let (bones, drawn) = stock_plane(true);
+        assert!(format!("{:#}", fit_plane(&plane(false), named("shamal").unwrap(), &bones, &drawn).err().unwrap()).contains("the shamal has its third wheel at the other end"));
+    }
+
+    /// Any number of blades goes on the one bone the duster has for them. On the shamal they stand still, and what takes their
+    /// place when they turn fast is left out.
+    #[test]
+    fn the_blades_of_a_plane_find_their_place() {
+        let on = |nose: bool, donor: &str| {
+            let (car, (bones, drawn)) = (plane(nose), stock_plane(nose));
+            let fit = fit_plane(&car, named(donor).unwrap(), &bones, &drawn).unwrap();
+            let s = sort(&car, &car.levels[0], &fit, &numbers(&bones), &BTreeSet::new(), false, true);
+            let paint = &s.jobs[PAINT];
+            (paint.triangles.iter().map(|t| paint.names[paint.bones[t[0] as usize] as usize].clone()).collect::<Vec<_>>(), s.fast)
+        };
+        let (names, fast) = on(false, "duster");
+        assert_eq!(names, [["bodyshell", "prop_1"].as_slice(), &["prop_1_slow"; 4], &["prop_1_fast"; 4]].concat());
+        assert_eq!(fast, 0);
+        assert_eq!(on(true, "shamal"), (vec!["bodyshell".to_string(); 6], 4));
+    }
+
+    #[test]
+    fn the_parts_of_a_plane_find_the_donors() {
+        let mut car = plane(true);
+        for (name, parent) in [("gear_door_rr2", 0), ("misc_a", 7), ("rudder_b", 8)] {
+            car.bones.push(bone(name, Some(parent), [0.0; 3]));
+        }
+        let donor: HashMap<&str, usize> = ["bodyshell", "elevator_l", "tail_fin", "rudder", "gear_door_rr1"].into_iter().zip(0..).collect();
+        assert_eq!((7..13).map(|i| home(&car.bones, i, &donor)).collect::<Vec<_>>(), ["tail_fin", "rudder", "elevator_l", "gear_door_rr1", "tail_fin", "rudder"]);
+    }
+
+    /// A boat of GTA V: its keel is at -0.5, and its screw is lower.
+    fn boat() -> yft::Body {
+        let bones = vec![bone("chassis", None, [0.0; 3]), bone("static_prop", Some(0), [0.0, -3.0, -1.0]), bone("blade", Some(1), [0.0; 3]), bone("seat_dside_f", Some(0), [0.0, 1.0, 0.0])];
+        let mut car = yft::Body { bones, shaders: ["vehicle_paint1", "vehicle_mesh"].map(str::to_string).to_vec(), painted: Vec::new(), levels: Default::default(), wheels: Vec::new() };
+        car.levels[0] = vec![
+            part(0, 0, vec![[-1.0, -3.0, 0.5], [1.0, -3.0, 0.5], [0.0, 5.0, -0.5]], vec![0, 1, 2], None),
+            part(1, 0, vec![[-1.0, 0.0, 2.0], [1.0, 0.0, 2.0], [0.0, 1.0, 2.0]], vec![0, 1, 2], None),
+            part(1, 2, vec![[-1.0, -3.0, -1.5], [1.0, -3.0, -1.5], [0.0, -3.0, -1.0]], vec![0, 1, 2], None),
+        ];
+        car
+    }
+
+    #[test]
+    fn a_boat_lies_on_its_keel() {
+        let bones = [bone("bodyshell", None, [0.0; 3]), bone("rudder", Some(0), [0.0; 3]), bone("seat_dside_f", Some(0), [0.0, 1.5, 0.0])];
+        let drawn = [(0, [0.0, 0.0, -0.75]), (0, [0.0; 3]), (1, [0.0, 0.0, -2.0])];
+        let mut car = boat();
+        let own = painted(&car).unwrap();
+        assert_eq!(own, ([-1.0, -3.0, -0.5], [1.0, 5.0, 0.5]));
+        let hulls = (own, ([-1.0, -2.0, -0.75], [1.0, 4.0, 1.0]));
+        // neither the screw nor the rudder says how low it lies
+        let f = fit_boat(&car, &bones, &drawn, hulls).unwrap();
+        assert_eq!((f.scale, f.shift, f.wheels.len(), f.rotors.len()), (1.0, [0.0, 0.5, -0.25], 0, 0));
+        // without a seat its middle goes where the donor's is
+        car.bones[3].name = "seat".to_string();
+        assert_eq!(fit_boat(&car, &bones, &drawn, hulls).unwrap().shift, [0.0, 0.0, -0.25]);
+        car.levels[0].drain(..2);
+        assert!(painted(&car).is_none());
+        assert!(format!("{:#}", fit_boat(&car, &bones, &drawn, hulls).err().unwrap()).contains("nothing but its screw"));
+    }
+
+    /// What turns goes to the original's own places, and one that can't doesn't stop the others.
+    #[test]
+    fn what_turns_goes_to_its_own_place() {
+        let stock = || vec![carwheels::tests::winged(); 2];
+        let at = |files: &[(Vec<u8>, usize)]| bones(&R { d: &files[1].0, virt: files[1].1 }).unwrap();
+        let bones = at(&stock());
+        let to = places(&bones);
+        let fit = Fit { scale: 1.0, shift: [0.0, 0.5, 0.0], wheels: Vec::new(), rotors: Vec::new() };
+        let went = |name: &str, by: f64| [to[name][0] + by, to[name][1] - 0.5, to[name][2]];
+        // the flap is not on the donor
+        let own: HashMap<&str, [f64; 3]> = [("rudder", went("rudder", 0.05)), ("seat_dside_f", went("seat_dside_f", -0.05)), ("flap_l", [0.0; 3]), ("elevator_l", [f64::NAN; 3])].into();
+        let (files, hinges) = place_turning(&own, &to, &fit, stock());
+        let now = at(&files);
+        let now = places(&now);
+        assert!(long(sub(now["rudder"], [to["rudder"][0] + 0.05, to["rudder"][1], to["rudder"][2]])) < 1e-5);
+        assert!((now["seat_dside_f"][0] - to["seat_dside_f"][0] + 0.05).abs() < 1e-5);
+        assert_eq!((now["elevator_l"], now["steeringwheel"]), (to["elevator_l"], to["steeringwheel"]));
+        assert_eq!(hinges.iter().map(|h| (h.name.as_str(), h.moved.is_ok())).collect::<Vec<_>>(), [("elevator_l", false), ("rudder", true), ("seat_dside_f", true)]);
+        // GTA V's name for a door of the gear counts too
+        let (door, donor): (HashMap<&str, [f64; 3]>, HashMap<&str, [f64; 3]>) = ([("gear_door_rl2", [0.0; 3])].into(), [("gear_door_rl1", [0.0; 3])].into());
+        assert_eq!(place_turning(&door, &donor, &fit, stock()).1[0].name, "gear_door_rl1");
+    }
+
+    #[test]
+    fn the_shape_against_the_water_gets_the_size_of_the_hull() {
+        let squalo = named("squalo").unwrap();
+        let stock: Span = ([-1.5, -5.0, -1.0], [1.5, 4.0, 1.0]);
+        stretch(&mut [], squalo, stock, ([-1.0, -4.0, -1.0], [1.0, 4.0, 1.0]), &[]).unwrap();
+        let e = format!("{:#}", stretch(&mut [], squalo, stock, ([-0.1, -4.0, -1.0], [0.1, 4.0, 1.0]), &[]).unwrap_err());
+        assert!(e.contains("0.07, 0.89 and 1.00 times the size of the squalo's"), "{e}");
+        // a hull with no height is no number to go by
+        assert!(stretch(&mut [], squalo, ([0.0; 3], [0.0; 3]), stock, &[]).is_err());
+        // each file of it has the shape
+        let e = format!("{:#}", stretch(&mut [(Vec::new(), 0)], squalo, stock, stock, &[]).unwrap_err());
+        assert!(e.contains("no bones"), "{e}");
+    }
+
+    #[test]
+    fn the_shape_against_the_water_stays_in_the_hull() {
+        // a hull with a keel 1 m under its sides, a deck over it, and a rail that stands upright
+        let side = |s: f64| [[[0.0, -4.0, -1.0], [s, -4.0, 0.0], [s, 4.0, 0.0]], [[0.0, -4.0, -1.0], [s, 4.0, 0.0], [0.0, 4.0, -1.0]]];
+        let mut hull = [side(-1.0), side(1.0)].concat();
+        hull.extend([[[-1.0, -4.0, 0.5], [1.0, -4.0, 0.5], [0.0, 4.0, 0.5]], [[0.5, -4.0, -3.0], [0.5, 4.0, -3.0], [0.5, 4.0, 1.0]]]);
+        assert_eq!((floor(&hull, 0.0, 0.0), floor(&hull, 0.25, 1.0), floor(&hull, 1.5, 0.0)), (Some(-1.0), Some(-0.75), None));
+        let goes = |p| inside(&hull, [0.0; 3], p);
+        let near = |a: [f64; 3], b: [f64; 3]| assert!(long(sub(a, b)) < 1e-9, "{a:?} {b:?}");
+        // in the hull it stays, and from under it it goes up
+        near(goes([0.25, 1.0, -0.5]), [0.25, 1.0, -0.5]);
+        near(goes([0.75, 1.0, -0.9]), [0.75, 1.0, -0.24]);
+        // from beside it it goes to the middle first
+        let p = goes([1.25, 2.0, -0.9]);
+        near(p, [1.0, 1.6, 0.01]);
+        // and far from it there is nothing to go by
+        near(goes([9.0, 0.0, -0.9]), [9.0, 0.0, -0.9]);
+    }
+
+    #[test]
+    fn what_a_plane_and_a_boat_lack_is_said() {
+        let hinge = |name: &str, moved: Result<f64, String>| Hinge { name: name.to_string(), off: [0.03, 0.0, 0.0], moved };
+        let level = |fast| Level { from: Some(0), wheels: 4, fast, ..Level::default() };
+        let done = |fit: Fit, hinges: Vec<Hinge>, wheels, fast| Done { files: Vec::new(), levels: vec![level(fast)], fit, hinges, shut: Vec::new(), wheels, cage: 0.0, plates: bare(), lamps: dark(), spare: BTreeSet::new() };
+        let has = |text: &str, all: &[&str]| all.iter().for_each(|s| assert!(text.contains(s), "{s}: {text}"));
+        let three = |names: [&'static str; 3]| names.map(|w| (w, [0.02, 0.0, 0.0])).to_vec();
+        let (duster, shamal, squalo) = (named("duster").unwrap(), named("shamal").unwrap(), named("squalo").unwrap());
+
+        let turning = vec![Rotor { turns: &PROPELLER[0], hub: [0.0; 3], long: 1.24, was: 1.2, up: 0.0, two: true }];
+        let d = done(Fit { scale: 1.0, shift: [0.0; 3], wheels: three(TAIL), rotors: turning }, vec![hinge("rudder", Ok(0.0)), hinge("aileron_l", Err("too far".to_string())), hinge("door_dside_f", Ok(0.0)), hinge("seat_dside_f", Ok(0.0))], Ok([Some([0.3, 0.1]), Some([0.3, 0.1]), Some([0.2, 0.1]), None]), 0);
+        let text = looks(duster, &d, false).join("\n");
+        has(&text, &["also that of the propeller", "propeller turns at the original's own hub, with blades of 1.2 m", "in the sizes of the original's own", "own hinges: rudder", "off by: aileron_l 3.0 cm. They could not be moved: too far", "door_dside_f opens around the original's"]);
+        assert!(!text.contains("seat_dside_f") && !text.contains("fixed to its hub") && !text.contains("wake"), "{text}");
+
+        let d = done(Fit { scale: 1.0, shift: [0.0; 3], wheels: three(NOSE), rotors: Vec::new() }, Vec::new(), Err("no leg".to_string()), 7);
+        has(&looks(shamal, &d, false).join("\n"), &["wheel_lf 2.0 cm, wheel_lr 2.0 cm, wheel_rr 2.0 cm. They could not be moved: no leg"]);
+        let out = left(&plane(true), None, shamal, &d);
+        let out = out.iter().map(|(a, b)| format!("{a}: {b}")).collect::<Vec<_>>().join("\n");
+        has(&out, &["the turning of its propellers: the shamal has none, so they stand still", "the plane's own wheels (4 triangles): the donor's are used", "propeller that turns fast (7 triangles)"]);
+
+        let d = done(Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new(), rotors: Vec::new() }, Vec::new(), Ok(Sizes::default()), 0);
+        let text = looks(squalo, &d, false).join("\n");
+        has(&text, &["two boats differ", "the wake is the donor's", "light of each lamp is where the squalo has it"]);
+        assert!(!text.contains("wheel") && !text.contains("propeller") && !text.contains("plate"), "{text}");
+    }
+
+    /// The blur of the donor's rotor stays, and a file that has lost it is refused.
+    #[test]
+    fn the_blur_of_a_rotor_stays() {
+        let slot = Slot { file: 0, level: 0, jobs: [&[(0, 1)], &[], &[], &[]], covers: &[], keep: &[(0, 0)], shaders: [7, 0, 0, 0] };
+        let gone = Slot { keep: &[], ..slot };
+        let mesh = on(cuboid([-0.5; 3], [0.5; 3]), "door_a");
+        let made = |slot: &Slot| {
+            let (mut blocks, mut level) = (donor(), Level { from: Some(0), ..Level::default() });
+            fill(&mut blocks, JOINTED, slot, &[], &[Cut { meshes: vec![mesh.clone()], rest: 0 }, Cut::default(), Cut::default(), Cut::default()], &mut level).unwrap();
+            (carwrite::to_sized(&blocks, JOINTED), level)
+        };
+        let (kept, level) = made(&slot);
+        read_back(&kept, &[(&slot, &level)]).unwrap();
+        assert!(read_back(&kept, &[(&gone, &level)]).is_err());
+        let (flat, level) = made(&gone);
+        read_back(&flat, &[(&gone, &level)]).unwrap();
+        assert!(format!("{:#}", read_back(&flat, &[(&slot, &level)]).unwrap_err()).contains("not there any more"));
+    }
+
+    #[test]
+    fn what_a_helicopter_lacks_is_said() {
+        let rotor = |k: usize, two| Rotor { turns: &ROTORS[k], hub: [0.0; 3], long: 6.94, was: 5.0, up: 0.0, two };
+        let level = Level { from: Some(0), wheels: 4, fast: 7, ..Level::default() };
+        let hinge = Hinge { name: "door_dside_f".to_string(), off: [0.0; 3], moved: Ok(0.0) };
+        let done = Done { files: Vec::new(), levels: vec![level], fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new(), rotors: vec![rotor(0, false), rotor(1, true)] }, hinges: vec![hinge], shut: Vec::new(), wheels: Ok(Sizes::default()), cage: 0.0, plates: bare(), lamps: dark(), spare: BTreeSet::new() };
+        let text = looks(&carkinds::FLYERS[0], &done, false).join("\n");
+        for said in ["also that of the rotors", "main rotor turns at the original's own hub, with blades of 6.9 m", "blades of the main rotor are fixed to its hub", "door_dside_f opens around"] {
+            assert!(text.contains(said), "{said}: {text}");
+        }
+        assert!(!text.contains("tail rotor are fixed") && !text.contains("wheel") && !text.contains("plate"), "{text}");
+        let out = left(&helicopter(&TWO), None, &carkinds::FLYERS[0], &done);
+        assert!(out.iter().any(|l| l.0.contains("wheels (4 triangles)") && l.1 == "the donor has skids") && out.iter().any(|l| l.0.contains("turns fast (7 triangles)")), "{out:?}");
+    }
+
     /// The size is looked at first: the whole file would go into memory.
     #[test]
     fn a_huge_yft_is_not_read() {
@@ -2473,7 +3435,7 @@ mod tests {
         ];
         let car = yft::Body { bones, shaders, painted: Vec::new(), levels: Default::default(), wheels: Vec::new() };
         let donor: HashMap<&str, usize> = [("bodyshell", 0), ("door_dside_f", 1)].into();
-        let still = Fit { scale: 2.0, shift: [1.0, 0.0, 0.0], wheels: Vec::new() };
+        let still = Fit { scale: 2.0, shift: [1.0, 0.0, 0.0], wheels: Vec::new(), rotors: Vec::new() };
         let s = sort(&car, &level, &still, &donor, &BTreeSet::new(), false, true);
         assert_eq!(s.jobs.iter().map(|j| j.triangles.len()).collect::<Vec<_>>(), [2, 1, 0, 0]);
         assert_eq!((s.wheels, s.flat), (1, 2));
@@ -2494,7 +3456,7 @@ mod tests {
         ];
         let car = yft::Body { bones: chassis(1.3, -1.3, 0.8), shaders, painted: Vec::new(), levels: Default::default(), wheels: Vec::new() };
         let donor: HashMap<&str, usize> = [("bodyshell", 0)].into();
-        let s = sort(&car, &level, &Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, &donor, &BTreeSet::new(), false, true);
+        let s = sort(&car, &level, &Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new(), rotors: Vec::new() }, &donor, &BTreeSet::new(), false, true);
         assert_eq!(s.jobs.iter().map(|j| j.triangles.len()).collect::<Vec<_>>(), [0, 2, 0, 1]);
         assert_eq!(s.others.into_iter().collect::<Vec<_>>(), [("vehicle_dash_emissive".to_string(), 1)]);
     }
@@ -2512,7 +3474,7 @@ mod tests {
         let level = vec![mixed, part(0, at, SQUARE.to_vec(), vec![0, 1, 2], None)];
         let car = yft::Body { bones, shaders, painted: Vec::new(), levels: Default::default(), wheels: Vec::new() };
         let donor: HashMap<&str, usize> = [("bodyshell", 0), ("windscreen", 1)].into();
-        let s = sort(&car, &level, &Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, &donor, &BTreeSet::new(), false, true);
+        let s = sort(&car, &level, &Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new(), rotors: Vec::new() }, &donor, &BTreeSet::new(), false, true);
         assert_eq!(s.jobs.iter().map(|j| j.triangles.len()).collect::<Vec<_>>(), [1, 1, 2, 0]);
         let on = |j: usize| s.jobs[j].triangles.iter().flatten().map(|&v| s.jobs[j].names[s.jobs[j].bones[v as usize] as usize].as_str()).collect::<Vec<_>>();
         assert!(on(GLASS).iter().all(|n| *n == "windscreen") && on(TRIM).iter().all(|n| *n == "bodyshell"));
@@ -2537,7 +3499,7 @@ mod tests {
         let mut car = yft::Body { bones, shaders, painted: vec![false, true, false, true], levels: Default::default(), wheels: Vec::new() };
         let donor: HashMap<&str, usize> = [("bodyshell", 0), ("windscreen", 1)].into();
         let jobs = |car: &yft::Body| {
-            let s = sort(car, &level, &Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, &donor, &BTreeSet::new(), false, true);
+            let s = sort(car, &level, &Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new(), rotors: Vec::new() }, &donor, &BTreeSet::new(), false, true);
             s.jobs.iter().map(|j| j.triangles.len()).collect::<Vec<_>>()
         };
         assert_eq!(jobs(&car), [3, 2, 2, 0]);
@@ -2555,13 +3517,13 @@ mod tests {
         let level = [one(0, 5), one(0, 6), one(0, 0), one(0, 8), one(1, 9), one(1, 10)];
         let car = yft::Body { bones, shaders, painted: Vec::new(), levels: Default::default(), wheels: Vec::new() };
         let donor: HashMap<&str, usize> = [("bodyshell", 0), ("wheel_lf", 1)].into();
-        let s = sort(&car, &level, &Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, &donor, &BTreeSet::new(), false, true);
+        let s = sort(&car, &level, &Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new(), rotors: Vec::new() }, &donor, &BTreeSet::new(), false, true);
         assert_eq!((s.wheels, s.jobs[PAINT].triangles.len(), s.jobs[TRIM].triangles.len()), (2, 2, 2));
         assert!(s.extras[PAINT].iter().eq(["extra_2"]) && s.extras[TRIM].iter().eq(["extra_10"]));
         // only the jobs that were written are drawn
         let line = |written| {
             let levels = vec![Level { from: Some(0), written, extras: s.extras.clone(), ..Level::default() }];
-            let done = Done { files: Vec::new(), spare: BTreeSet::new(), levels, fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new(), shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0, plates: bare(), lamps: dark() };
+            let done = Done { files: Vec::new(), spare: BTreeSet::new(), levels, fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new(), rotors: Vec::new() }, hinges: Vec::new(), shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0, plates: bare(), lamps: dark() };
             looks(&carkinds::CARS[1], &done, true).into_iter().find(|l| l.contains("extra parts"))
         };
         let mut both = [0; 4];
@@ -2572,18 +3534,18 @@ mod tests {
         assert!(line([0; 4]).is_none());
         // a car on the stanier says first that it looks wrong
         let first = |d| {
-            let done = Done { files: Vec::new(), spare: BTreeSet::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new(), shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0, plates: bare(), lamps: dark() };
+            let done = Done { files: Vec::new(), spare: BTreeSet::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new(), rotors: Vec::new() }, hinges: Vec::new(), shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0, plates: bare(), lamps: dark() };
             looks(d, &done, false).swap_remove(0)
         };
         assert!(first(named("stanier").unwrap()).starts_with("cars on the stanier are not right yet"));
         assert!(!first(&carkinds::CARS[0]).contains("stanier"));
         // doors the donor has none of are named, whoever picked it
         let shut = shut(&["door_dside_f", "door_dside_r", "bonnet", "boot"].map(|n| (n, 0)).into(), &["door_dside_f", "boot_mesh", "bonnet"].map(|n| (n, 0)).into());
-        let done = Done { files: Vec::new(), spare: BTreeSet::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new(), shut, wheels: Ok([None; 4]), cage: 0.0, plates: bare(), lamps: dark() };
+        let done = Done { files: Vec::new(), spare: BTreeSet::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new(), rotors: Vec::new() }, hinges: Vec::new(), shut, wheels: Ok([None; 4]), cage: 0.0, plates: bare(), lamps: dark() };
         assert!(looks(&carkinds::CARS[0], &done, false).iter().any(|l| l == "these stay shut, as the donor has none: door_dside_r"));
         // a car made much smaller or larger says so
         let sized = |scale| {
-            let done = Done { files: Vec::new(), spare: BTreeSet::new(), levels: Vec::new(), fit: Fit { scale, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new(), shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0, plates: bare(), lamps: dark() };
+            let done = Done { files: Vec::new(), spare: BTreeSet::new(), levels: Vec::new(), fit: Fit { scale, shift: [0.0; 3], wheels: Vec::new(), rotors: Vec::new() }, hinges: Vec::new(), shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0, plates: bare(), lamps: dark() };
             looks(&carkinds::CARS[0], &done, false).into_iter().find(|l| l.contains("its own size"))
         };
         assert!(sized(0.774).unwrap().starts_with("the car is 77% of its own size") && sized(1.04).is_none());
@@ -2594,7 +3556,7 @@ mod tests {
     fn a_level_without_glass_is_named() {
         let level = |from, glass, left: &[&str]| Level { from: Some(from), written: [9, 9, glass, 9], left: left.iter().map(|n| (n.to_string(), String::new())).collect(), ..Level::default() };
         let levels = vec![level(4, 5, &[]), level(1, 5, &[]), level(2, 0, &[]), level(2, 0, &["glass (5 triangles)"])];
-        let done = Done { files: Vec::new(), spare: BTreeSet::new(), levels, fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new(), shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0, plates: bare(), lamps: dark() };
+        let done = Done { files: Vec::new(), spare: BTreeSet::new(), levels, fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new(), rotors: Vec::new() }, hinges: Vec::new(), shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0, plates: bare(), lamps: dark() };
         let gone: Vec<String> = looks(named("double").unwrap(), &done, true).into_iter().filter(|l| l.starts_with("level ") && l.contains("has no")).collect();
         assert_eq!(gone, ["level 1 of double_mid has no glass: low of the original has none"]);
     }
@@ -2611,11 +3573,15 @@ mod tests {
     #[test]
     fn wheels_get_the_cars_sizes() {
         let mut car = yft::Body { bones: Vec::new(), shaders: Vec::new(), painted: Vec::new(), levels: Default::default(), wheels: Vec::new() };
-        let twice = Fit { scale: 2.0, shift: [0.0; 3], wheels: Vec::new() };
+        let of = |names: &[&'static str]| Fit { scale: 2.0, shift: [0.0; 3], wheels: names.iter().map(|w| (*w, [0.0; 3])).collect(), rotors: Vec::new() };
+        let twice = of(&WHEELS);
         assert_eq!(sizes(&car, &twice), [None; 4]);
         car.wheels = [("wheel_rf", [0.25, 0.125]), ("wheel_lr", [0.375, 0.25]), ("wheel_rr", [f32::NAN, 0.25])].map(|(n, s)| (n.to_string(), s)).to_vec();
         // the left front one has none, and the right rear one can't be a wheel's
         assert_eq!(sizes(&car, &twice), [[0.5, 0.25], [0.5, 0.25], [0.75, 0.5], [0.75, 0.5]].map(Some));
+        // the lists of a plane are in the order of its own three wheels
+        assert_eq!(sizes(&car, &of(&NOSE)), [Some([0.5, 0.25]), Some([0.75, 0.5]), Some([0.75, 0.5]), None]);
+        assert_eq!(sizes(&car, &of(&TAIL)), [Some([0.5, 0.25]), Some([0.5, 0.25]), Some([0.75, 0.5]), None]);
         car.wheels.truncate(1);
         assert_eq!(sizes(&car, &twice), [Some([0.5, 0.25]), Some([0.5, 0.25]), None, None]);
     }
@@ -2624,7 +3590,7 @@ mod tests {
     #[test]
     fn wheels_move_in_every_file_or_in_none() {
         let car = yft::Body { bones: Vec::new(), shaders: Vec::new(), painted: Vec::new(), levels: Default::default(), wheels: vec![("wheel_lf".to_string(), [0.3, 0.1])] };
-        let fit = Fit { scale: 1.0, shift: [0.0; 3], wheels: WHEELS.map(|w| (w, [0.05, 0.0, 0.0])).to_vec() };
+        let fit = Fit { scale: 1.0, shift: [0.0; 3], wheels: WHEELS.map(|w| (w, [0.05, 0.0, 0.0])).to_vec(), rotors: Vec::new() };
         let stock = || vec![carwheels::tests::car(); 2];
         let (new, got, cage) = place_wheels(&car, &fit, stock());
         assert!(cage < 1e-4);
@@ -2634,7 +3600,7 @@ mod tests {
         let x = |files: &[(Vec<u8>, usize)]| places(&bones(&R { d: &files[0].0, virt: files[0].1 }).unwrap())["wheel_lf"][0];
         assert!((x(&new) - x(&stock()) + 0.05).abs() < 1e-6);
         // 1.5 m to the right is half a metre past the end of the crash cage
-        let long = Fit { scale: 1.0, shift: [0.0; 3], wheels: WHEELS.iter().zip([0.0, 0.0, 0.0, -1.5]).map(|(&w, x)| (w, [x, 0.0, 0.0])).collect() };
+        let long = Fit { scale: 1.0, shift: [0.0; 3], wheels: WHEELS.iter().zip([0.0, 0.0, 0.0, -1.5]).map(|(&w, x)| (w, [x, 0.0, 0.0])).collect(), rotors: Vec::new() };
         let (_, _, cage) = place_wheels(&car, &long, stock());
         assert!((cage - 0.5).abs() < 1e-3, "{cage}");
         let mut bad = stock();
@@ -2643,7 +3609,7 @@ mod tests {
         let (new, why, _) = place_wheels(&car, &fit, bad.clone());
         assert!(new == bad);
         assert!(why.as_ref().unwrap_err().contains("no bone over wheel_lf that is only that wheel's"));
-        let said = |wheels, cage| looks(&carkinds::CARS[1], &Done { files: Vec::new(), spare: BTreeSet::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: WHEELS.map(|w| (w, [0.05, 0.0, 0.0])).to_vec() }, hinges: Vec::new(), shut: Vec::new(), wheels, cage, plates: bare(), lamps: dark() }, true).join("\n");
+        let said = |wheels, cage| looks(&carkinds::CARS[1], &Done { files: Vec::new(), spare: BTreeSet::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: WHEELS.map(|w| (w, [0.05, 0.0, 0.0])).to_vec(), rotors: Vec::new() }, hinges: Vec::new(), shut: Vec::new(), wheels, cage, plates: bare(), lamps: dark() }, true).join("\n");
         let text = said(why, 0.0);
         assert!(text.contains("wheel_lf 5.0 cm") && text.contains("could not be moved: the donor has no bone over wheel_lf"), "{text}");
         let text = said(got, 0.0);
@@ -2657,7 +3623,7 @@ mod tests {
     #[test]
     fn a_bikes_wheels_stay() {
         let bike = yft::Body { bones: Vec::new(), shaders: Vec::new(), painted: Vec::new(), levels: Default::default(), wheels: vec![("wheel_lf".to_string(), [0.3, 0.1])] };
-        let two = || Fit { scale: 1.0, shift: [0.0; 3], wheels: TWO_WHEELS.map(|w| (w, [0.0, 0.0, 0.02])).to_vec() };
+        let two = || Fit { scale: 1.0, shift: [0.0; 3], wheels: TWO_WHEELS.map(|w| (w, [0.0, 0.0, 0.02])).to_vec(), rotors: Vec::new() };
         let stock = vec![carwheels::tests::car()];
         let (files, wheels, cage) = place_wheels(&bike, &two(), stock.clone());
         assert!(files == stock && wheels.is_err());
@@ -2681,7 +3647,7 @@ mod tests {
         };
         let shaders = ["vehicle_paint1", "vehicle_licenseplate"].map(str::to_string).to_vec();
         let car = yft::Body { bones: chassis(1.3, -1.3, 0.8), shaders, painted: Vec::new(), levels: Default::default(), wheels: Vec::new() };
-        let still = Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() };
+        let still = Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new(), rotors: Vec::new() };
         let mut level: Vec<_> = hooks.iter().map(|h| part(1, 0, sheet(h).to_vec(), vec![0, 1, 2, 0, 2, 3], None)).collect();
         level.push(part(0, 0, SQUARE.to_vec(), vec![0, 1, 2], None));
         // a corner that is not there takes its triangle with it
@@ -2705,7 +3671,7 @@ mod tests {
         let bad = vec![stock.clone(), carwheels::tests::car()];
         let (same, why) = place_plates(&own, &[], None, bad.clone());
         assert!(same == bad && why.moved.is_err());
-        let said = |plates| looks(&carkinds::CARS[0], &Done { files: Vec::new(), spare: BTreeSet::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new(), shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0, plates, lamps: dark() }, false).join("\n");
+        let said = |plates| looks(&carkinds::CARS[0], &Done { files: Vec::new(), spare: BTreeSet::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new(), rotors: Vec::new() }, hinges: Vec::new(), shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0, plates, lamps: dark() }, false).join("\n");
         let text = said(why);
         assert!(text.contains("the number plates are where the banshee has them") && text.contains("could not be moved: the donor's files"), "{text}");
         let text = said(none);
@@ -2727,7 +3693,7 @@ mod tests {
         bones.extend(["extra_1", "extra_2", "extra_3", "extra_10"].map(|n| bone(n, Some(0), [0.0; 3])));
         let shaders = ["vehicle_paint1", "vehicle_mesh", "vehicle_licenseplate"].map(str::to_string).to_vec();
         let car = yft::Body { bones, shaders, painted: Vec::new(), levels: Default::default(), wheels: Vec::new() };
-        let still = Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() };
+        let still = Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new(), rotors: Vec::new() };
         // two plates at the front, each with its holder, a holder without a plate and a part of the roof
         let sheet = |shader, on: u16, out: f64, up: f64, half: f64| {
             let at = [[-half, -0.07], [half, -0.07], [half, 0.07], [-half, 0.07]].map(|[a, b]| [(x + a) as f32, (y + out) as f32, (z + up + b) as f32]);
@@ -2744,7 +3710,7 @@ mod tests {
         assert_eq!((all.jobs[TRIM].triangles.len(), some.jobs[TRIM].triangles.len(), some.jobs[PAINT].triangles.len()), (8, 4, 1));
         assert!(some.extras[TRIM].iter().eq(["extra_2", "extra_3"]));
         let said = |spare| {
-            let done = Done { files: Vec::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new(), shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0, plates: bare(), lamps: dark(), spare };
+            let done = Done { files: Vec::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new(), rotors: Vec::new() }, hinges: Vec::new(), shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0, plates: bare(), lamps: dark(), spare };
             left(&car, None, &carkinds::CARS[0], &done).into_iter().map(|l| l.0).find(|n| n.contains("extra"))
         };
         assert_eq!(said(spare).as_deref(), Some("the extra parts extra_1, extra_10"));
@@ -2756,7 +3722,7 @@ mod tests {
     fn hinges_go_to_the_cars_own() {
         let stock = carwheels::tests::opened("door_droop_dside_f");
         let files = || vec![stock.clone(), stock.clone()];
-        let still = Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() };
+        let still = Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new(), rotors: Vec::new() };
         // the car's hinges, and the middle of what is on each. The bonnet's is at the other end
         let (door, bonnet) = ([0.3, 0.55, 0.1], [0.75, 0.9, -0.25]);
         let own: HashMap<&str, [f64; 3]> = [("door_dside_f", door), ("bonnet", bonnet), ("handlebars", [0.0; 3])].into();
@@ -2786,7 +3752,7 @@ mod tests {
         let bad = vec![stock.clone(), carwheels::tests::car()];
         let (same, why) = place_hinges(off(), &own, &still, &levels, bad.clone());
         assert!(same == bad && why.iter().all(|h| h.moved.is_err()));
-        let said = |donor: &str, hinges| looks(named(donor).unwrap(), &Done { files: Vec::new(), spare: BTreeSet::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges, shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0, plates: bare(), lamps: dark() }, false).join("\n");
+        let said = |donor: &str, hinges| looks(named(donor).unwrap(), &Done { files: Vec::new(), spare: BTreeSet::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new(), rotors: Vec::new() }, hinges, shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0, plates: bare(), lamps: dark() }, false).join("\n");
         let text = said("banshee", hinges);
         assert!(text.contains("own hinges: door_dside_f\n"), "{text}");
         assert!(text.contains("bonnet opens around the donor's hinge, off by 40.0 cm. It could not be moved: the original has its hinge at the other end"), "{text}");
@@ -2940,7 +3906,7 @@ mod tests {
         bad[1].0.truncate(100);
         let (same, why) = place_lamps(&near, &bones, bad.clone());
         assert!(same == bad && why.moved.is_err());
-        let said = |lamps| looks(&carkinds::CARS[0], &Done { files: Vec::new(), spare: BTreeSet::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new(), shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0, plates: bare(), lamps }, false).join("\n");
+        let said = |lamps| looks(&carkinds::CARS[0], &Done { files: Vec::new(), spare: BTreeSet::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new(), rotors: Vec::new() }, hinges: Vec::new(), shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0, plates: bare(), lamps }, false).join("\n");
         assert!(said(why).contains("the light of each lamp is where the banshee has it"));
         assert!(!said(dark()).contains("the light of"));
         assert!(!said(dark()).contains("list of lamps"));
@@ -2958,9 +3924,9 @@ mod tests {
     fn a_lamp_counts_in_every_level_of_its_file() {
         const NEAR_LAMPS: [&[At]; 4] = [&[(1, 0)], &[], &[], &[(0, 5)]];
         const SLOTS: [Slot; 3] = [
-            Slot { file: 0, level: 0, jobs: NEAR_LAMPS, covers: &[(0, 9)], shaders: NEAR },
-            Slot { file: 1, level: 0, jobs: NEAR_LAMPS, covers: &[(0, 9)], shaders: NEAR },
-            Slot { file: 1, level: 1, jobs: NEAR_LAMPS, covers: &[(0, 9)], shaders: LOW },
+            Slot { file: 0, level: 0, jobs: NEAR_LAMPS, covers: &[(0, 9)], keep: &[], shaders: NEAR },
+            Slot { file: 1, level: 0, jobs: NEAR_LAMPS, covers: &[(0, 9)], keep: &[], shaders: NEAR },
+            Slot { file: 1, level: 1, jobs: NEAR_LAMPS, covers: &[(0, 9)], keep: &[], shaders: LOW },
         ];
         // a triangle of the given size on each bone
         let put = |job: usize, at: At, list: &[(&str, f64)]| {
@@ -3103,7 +4069,7 @@ mod tests {
     }
 
     /// A donor with one model of two geometries, whose second one takes the paint.
-    const ONE: Slot = Slot { file: 0, level: 0, jobs: [&[(0, 1)], &[], &[], &[]], covers: &[], shaders: [7, 0, 0, 0] };
+    const ONE: Slot = Slot { file: 0, level: 0, jobs: [&[(0, 1)], &[], &[], &[]], covers: &[], keep: &[], shaders: [7, 0, 0, 0] };
 
     /// The writer's small file, with a group of two shaders in a place nothing uses.
     fn donor() -> Vec<u8> {
@@ -3253,7 +4219,7 @@ mod tests {
     /// The trim of a near file is compared with the donor's paint, not with that of the car. A tinted number is left out.
     #[test]
     fn the_trim_that_is_written_has_one_panel_number() {
-        let slot = Slot { file: 0, level: 0, jobs: [&[], &[(0, 1)], &[], &[]], covers: &[], shaders: [0, 7, 0, 0] };
+        let slot = Slot { file: 0, level: 0, jobs: [&[], &[(0, 1)], &[], &[]], covers: &[], keep: &[], shaders: [0, 7, 0, 0] };
         let mesh = on(cuboid([0.0; 3], [1.0, 1.0, 0.1]), "door_a");
         let (mut blocks, mut level) = (panels([0, 9, 3, 3]), Level { from: Some(0), ..Level::default() });
         fill(&mut blocks, JOINTED, &slot, &[3], &[Cut::default(), Cut { meshes: vec![mesh], rest: 0 }, Cut::default(), Cut::default()], &mut level).unwrap();
@@ -3368,7 +4334,7 @@ mod tests {
     /// The reason is that of the triangles left out, not of a geometry that was passed over on the way.
     #[test]
     fn the_reason_belongs_to_what_was_left_out() {
-        let two = Slot { file: 0, level: 0, jobs: [&[(0, 0), (0, 1)], &[], &[], &[]], covers: &[], shaders: [5, 0, 0, 0] };
+        let two = Slot { file: 0, level: 0, jobs: [&[(0, 0), (0, 1)], &[], &[], &[]], covers: &[], keep: &[], shaders: [5, 0, 0, 0] };
         let mesh = on(cuboid([-0.5; 3], [0.5; 3]), "door_a");
         let mut level = Level { from: Some(0), ..Level::default() };
         fill(&mut donor(), JOINTED, &two, &[], &[Cut { meshes: vec![mesh], rest: 5 }, Cut::default(), Cut::default(), Cut::default()], &mut level).unwrap();
@@ -3385,7 +4351,7 @@ mod tests {
     /// A mesh too large for any geometry is tried once.
     #[test]
     fn a_mesh_too_large_is_not_tried_again() {
-        let two = Slot { file: 0, level: 0, jobs: [&[(0, 1), (0, 0)], &[], &[], &[]], covers: &[], shaders: [7, 0, 0, 0] };
+        let two = Slot { file: 0, level: 0, jobs: [&[(0, 1), (0, 0)], &[], &[], &[]], covers: &[], keep: &[], shaders: [7, 0, 0, 0] };
         let mut mesh = on(cuboid([-0.5; 3], [0.5; 3]), "door_a");
         mesh.triangles = mesh.triangles.iter().copied().cycle().take(65_536).collect();
         let e = carwrite::write(&donor(), JOINTED, Place { level: 0, model: 0, geometry: 1 }, &mesh, false).unwrap_err();
@@ -3532,7 +4498,7 @@ mod tests {
         let level = [part(0, at, SQUARE.to_vec(), vec![0, 1, 2], None)];
         let donor: HashMap<&str, usize> = [("bodyshell", 0), ("headlight_l", 1), ("headlight_l_glass", 2)].into();
         for (covers, name) in [(false, "headlight_l"), (true, "headlight_l_glass")] {
-            let s = sort(&car, &level, &Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, &donor, &BTreeSet::new(), covers, true);
+            let s = sort(&car, &level, &Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new(), rotors: Vec::new() }, &donor, &BTreeSet::new(), covers, true);
             assert_eq!((s.jobs[LAMPS].triangles.len(), &s.jobs[LAMPS].names[..]), (1, &[name.to_string()][..]));
         }
         assert!(donors().flat_map(|d| &d.slots).all(|s| (s.file == 2) == (s.shaders[LAMPS] == COVERS)));
@@ -3613,7 +4579,7 @@ mod tests {
             let from = u32::from_le_bytes(stock[decl + 4 * stream..][..4].try_into().unwrap()) as usize;
             (0..4).for_each(|v| stock[JOINTED + 0x200 + from + 4 * v + byte] = values[v]);
         }
-        const SLOT: Slot = Slot { file: 0, level: 0, jobs: [&[], &[], &[], &[(0, 0)]], covers: &[(0, 1)], shaders: [0, 0, 0, 5] };
+        const SLOT: Slot = Slot { file: 0, level: 0, jobs: [&[], &[], &[], &[(0, 0)]], covers: &[(0, 1)], keep: &[], shaders: [0, 0, 0, 5] };
         let run = |bone: &str| {
             let mesh = on(cuboid([-0.5; 3], [0.5; 3]), bone);
             covers(&R { d: &stock, virt: JOINTED }, &SLOT, &[&mesh]).unwrap()
@@ -3648,7 +4614,7 @@ mod tests {
         bones.push(bone("boot", Some(0), [0.0; 3]));
         let car = yft::Body { bones, shaders: vec![yft::LAMPS.to_string()], painted: Vec::new(), levels: Default::default(), wheels: Vec::new() };
         let donor: HashMap<&str, usize> = ["bodyshell", "boot_mesh", "taillight_l", "taillight_r", "brakelight_m1", "indicator_lr", "headlight_l", "headlight_r", "headlight_hi_r", "taillight_glass_l"].into_iter().zip(0..).collect();
-        let fit = Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() };
+        let fit = Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new(), rotors: Vec::new() };
         let names = |numbers: Option<[u8; 4]>, y: f32, covers: bool| {
             let mut one = part(0, at, SQUARE.map(|p| [p[0] - 0.5, p[1] + y, p[2]]).to_vec(), vec![0, 1, 2, 0, 2, 3], None);
             one.lamps = numbers.map(|n| n.to_vec());
@@ -3679,7 +4645,8 @@ mod tests {
             // Its own vertices are right in its crash cage already, and only the bike has none. A few of some stock cars are in
             // cells while the rest of their part only follows its bone, and those would follow it too.
             let home = carcage::Home::read(&files).unwrap();
-            assert_eq!(home.is_none(), d.name == "double");
+            println!("{}: a crash cage: {}", d.name, home.is_some());
+            assert!(!d.kind.rolls() || home.is_none() == (d.name == "double"));
             if let Some(home) = home {
                 let mut same = files.clone();
                 home.place(&mut same).unwrap();
@@ -3697,7 +4664,7 @@ mod tests {
             }
             // every lamp with a glass bone has a cover to take the new one from. The lower near level of the zion2 has none
             // for its rear signals and reversing lights
-            for slot in &d.slots[..3] {
+            for slot in d.slots[..3].iter().filter(|_| d.kind.rolls()) {
                 let r = R { d: &files[slot.file].0, virt: files[slot.file].1 };
                 let bones = bones(&r).unwrap();
                 let donor = numbers(&bones);
@@ -3710,6 +4677,17 @@ mod tests {
                 }
             }
             let bones = bones(&R { d: &files[0].0, virt: files[0].1 }).unwrap();
+            if !d.kind.rolls() {
+                let at = places(&bones);
+                assert_eq!(turns(&at).len(), match d.name { "maverick" => 2, "duster" => 1, _ => 0 }, "{}", d.name);
+                // each part that turns by itself can get another place
+                for name in TURNING.into_iter().filter(|n| at.contains_key(n)) {
+                    let to = std::array::from_fn(|k| at[name][k] + [0.03, -0.05, 0.02][k]);
+                    let off = carwheels::turning(&mut files.clone(), &[(name, to)]).unwrap_or_else(|e| panic!("{} {name}: {e:#}", d.name));
+                    println!("{}: {name} moved, and the crash cage is {off:.4} m from it", d.name);
+                }
+                continue;
+            }
             let (_, base) = axles(&places(&bones), d.name).unwrap();
             assert!((base - d.wheelbase).abs() < 0.002, "{} {base}", d.name);
             // every donor has a rear plate, and only the bike has no front one
@@ -3745,7 +4723,7 @@ mod tests {
                 "boxville" => ["wheel_turn_lf", "wheel_turn_rf", "camber_lr", "camber_rr"],
                 bike => {
                     let car = yft::Body { bones: Vec::new(), shaders: Vec::new(), painted: Vec::new(), levels: Default::default(), wheels: Vec::new() };
-                    let fit = Fit { scale: 1.0, shift: [0.0; 3], wheels: vec![(WHEELS[0], [0.05; 3]), (WHEELS[2], [0.05; 3])] };
+                    let fit = Fit { scale: 1.0, shift: [0.0; 3], wheels: vec![(WHEELS[0], [0.05; 3]), (WHEELS[2], [0.05; 3])], rotors: Vec::new() };
                     let (new, why, _) = place_wheels(&car, &fit, files.clone());
                     assert!(new == files && why.unwrap_err().contains("only a car with four wheels"), "{bike}");
                     continue;

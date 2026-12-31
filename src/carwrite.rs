@@ -23,7 +23,7 @@ const FLOATS_CODE: u32 = 0x42;
 pub(crate) const BLOCK: usize = 0x10000;
 /// The bone table's entry of a meshlet whose vertices follow different bones.
 const MIXED: u16 = 0xFFFF;
-/// The meshlet flags of a geometry without bones, and the bit that says a bone table follows the references.
+/// The meshlet flags of a geometry without a bone table, and the bit that says one follows the references.
 pub(crate) const NO_BONES: u16 = 0x8000;
 const TABLE: u16 = 0x4000;
 /// A geometry's row of bone bits, in bytes.
@@ -103,11 +103,10 @@ pub fn write(data: &[u8], virt: usize, at: Place, mesh: &Mesh, keep: bool) -> Re
 
     // the entry's own meshlets
     let flags = r.u16(md + 2)?;
-    // a weapon's model: each vertex has its bone, but there is no bone table and no row of bone bits. The geometries of
-    // vehicles with weights and no table all have the row, and stay refused
-    let weapon = flags == NO_BONES && data[decl + 0xD0 + 16] != 0 && r.v(model + 0x28).is_none();
-    let whole = whole(flags).filter(|_| !weapon);
-    ensure!(whole.is_some() || weapon || matches!(flags, 0xC000 | 0xC002), "meshlet flags 0x{flags:04x} are not handled");
+    let whole = whole(flags, data[decl + 0xD0 + 20] != 0);
+    ensure!(whole.is_some() || matches!(flags, 0xC000 | 0xC002 | NO_BONES), "meshlet flags 0x{flags:04x} are not handled");
+    // a weapon's model: each vertex has its bone, but there is no bone table and no row of bone bits
+    let weapon = whole.is_none() && flags == NO_BONES && r.v(model + 0x28).is_none();
 
     // the streams
     let word = r.u32(decl + 0x138)?;
@@ -120,9 +119,8 @@ pub fn write(data: &[u8], virt: usize, at: Place, mesh: &Mesh, keep: bool) -> Re
     // the bytes of one bone number; with weights a vertex has four numbers, and the flags do not say their size
     let width = match (weights, number, flags) {
         ((0, _), (0, _), _) if whole.is_some() => 0,
-        ((0, _), (1, 0x3E), 0xC000) | ((4, 0x1C), (4, 0x1E), 0xC000) => 1,
-        ((4, 0x1C), (4, 0x1E), NO_BONES) if weapon => 1,
-        ((0, _), (2, 0x39), 0xC002) | ((4, 0x1C), (8, 0x0C), 0xC000) => 2,
+        ((0, _), (1, 0x3E), 0xC000) | ((4, 0x1C), (4, 0x1E), 0xC000 | NO_BONES) => 1,
+        ((0, _), (2, 0x39), 0xC002) | ((4, 0x1C), (8, 0x0C), 0xC000 | NO_BONES) => 2,
         _ => bail!("bone numbers of {} bytes, format 0x{:x}, and weights of {} bytes, format 0x{:x}, do not go with meshlet flags 0x{flags:04x}", number.0, number.1, weights.0, weights.1),
     };
     for (s, size, format) in [(0, 8, 0x10), (4, 4, 0x29), (9, 4, 0x18), (28, 4, 0x26), (29, 4, 0x26), (30, 4, 0x26), (31, 4, 0x26)] {
@@ -350,15 +348,16 @@ pub(crate) fn check(mesh: &Mesh) -> Result<()> {
 }
 
 /// The bone a geometry with these meshlet flags follows as a whole. One without bones is written like one that follows bone
-/// 0, but has no bone table.
-fn whole(flags: u16) -> Option<u16> {
-    (flags >> 13 == 7).then_some(flags >> 1 & 0xFFF).or((flags == NO_BONES).then_some(0))
+/// 0, but has no bone table. With `numbers` each vertex says its own bones, and then a missing table says nothing.
+fn whole(flags: u16, numbers: bool) -> Option<u16> {
+    (flags >> 13 == 7).then_some(flags >> 1 & 0xFFF).or((flags == NO_BONES && !numbers).then_some(0))
 }
 
 /// The bone the geometry at `g` of a vehicle follows as a whole. `write` puts nothing on another bone there.
 pub(crate) fn whole_bone(r: &R, g: usize) -> Option<u16> {
     let meshlets = r.v(g + 0x40).and_then(|o| r.v(o)).and_then(|o| r.p(o + 0x18))?;
-    r.u16(meshlets + 2).ok().and_then(whole)
+    let decl = r.v(g + 8).and_then(|vb| r.v(vb + 0x40))?;
+    whole(r.u16(meshlets + 2).ok()?, *r.d.get(decl + 0xD0 + 20)? != 0)
 }
 
 /// The number of the bone each vertex of the mesh follows. `whole` is the bone of a geometry that follows one bone
@@ -1327,19 +1326,28 @@ pub(crate) mod tests {
         }
         let error = |d: &[u8], mesh: &Mesh| format!("{:#}", write(d, JOINTED, SECOND, mesh, false).unwrap_err());
         assert_eq!(error(&d, &cuboid([0.0; 3], [0.5; 3])), "vertex 0 names no bone, and the geometry's vertices follow bones of their own");
-        // with the row it is a vehicle's
+        // with the row it is a vehicle's, and the row gets the bones of the mesh
         let mut car = d.clone();
         put(&mut car, 0x148, &(0x5000_0000u64 + 0xC00).to_le_bytes());
-        assert_eq!(error(&car, &mesh), "bone numbers of 4 bytes, format 0x1e, and weights of 4 bytes, format 0x1c, do not go with meshlet flags 0x8000");
+        let out = write(&car, JOINTED, SECOND, &mesh, false).unwrap();
+        assert_eq!(word32(&out, 0x148), 0x5000_0C00);
+        assert_ne!(out[0xC00..0xC00 + 2 * ROW], car[0xC00..0xC00 + 2 * ROW]);
     }
 
     #[test]
     fn a_new_vertex_has_all_its_weight_on_its_bone() {
-        for (bytes, format) in [(4, 0x1E), (8, 0x0C)] {
-            let d = weighted(bytes, format);
+        // also in a geometry without a bone table
+        for (bytes, format, table) in [(4, 0x1E, true), (8, 0x0C, true), (4, 0x1E, false), (8, 0x0C, false)] {
+            let (mut d, vd) = (weighted(bytes, format), JOINTED + 0x200);
             let own: Vec<u8> = (1..=4 * bytes as u8).collect();
+            if !table {
+                d[vd + 0x180..][..0x50].fill(0);
+                put(&mut d, vd + 0x180, &meshlet_block(&[meshlet(vec![[0, 1, 2]], 0), meshlet(vec![[0, 2, 3]], 0)], &SQUARE, NO_BONES).unwrap());
+            }
             let out = write(&d, JOINTED, SECOND, &two_boxes(), true).unwrap();
             let at = JOINTED + word32(&out, 0x880 + 0x18) as usize - 0x6000_0000;
+            let md = JOINTED + word32(&out, 0xAC0 + 0x18) as usize - 0x6000_0000;
+            assert_eq!(word16(&out, md + 2), if table { 0xC000 } else { NO_BONES });
             let stream = |s: usize, size: usize| &out[at + word32(&out, 0x900 + 4 * s) as usize..][..52 * size];
             assert_eq!(stream(16, 4), [[128, 127, 0, 0].repeat(4), [255, 0, 0, 0].repeat(48)].concat());
             let number = |b: u8| [vec![b], vec![0; bytes - 1]].concat();

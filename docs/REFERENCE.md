@@ -1894,7 +1894,8 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
 - `<archive folder>` is the donor's own archive in `levels.rpf/levels/americas/vehicles`, so that `mod check` and `mod
   pack` find the files. For the banshee it is `levels.rpf/levels/americas/vehicles/vehicles_cars_sport.rpf`. The zion2's is
   `vehicles_cars_convertible.rpf`, the feroci's `vehicles_cars_sedan.rpf`, the
-  boxville's `vehicles_vans.rpf` and the double's `vehicles_motorbikes.rpf`. In another
+  boxville's `vehicles_vans.rpf` and the double's `vehicles_motorbikes.rpf`. The maverick, the shamal and the duster are in
+  `vehicles_flyers.rpf`, the squalo in `vehicles_boats_speed.rpf` and the seashark in `vehicles_boats_sports.rpf`. In another
   folder, like `stream`, `mod check` gives errors.
 - A body in place of the stock car has not been tried in the game yet. The bodies driven there were on new cars, next
   to the stock ones.
@@ -1919,6 +1920,20 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   handlebars and swingarm can sit a few cm off. All of the bike's extras show at once, and its badges and decals are
   missing. Two bikes made this way have been driven in the game. An earlier build of one stood on its nose
   the first time it was spawned, and that is not fixed yet.
+- A helicopter goes on the `maverick`, a plane on the `shamal` or the `duster`, and a boat on the `squalo` or the
+  `seashark`. None of these has been tried in the game yet. They keep their own size. The seats, lights, collision and
+  sound are the donor's, badges and decals are missing, and all paint has one colour.
+- A helicopter stands on the donor's skids' height, with the pilot's seat where the donor has it. Its rotors turn at its
+  own hubs. It needs one rotor on top and one at the tail, on the bones `rotor_main` and `rotor_rear`. One with two rotors
+  on top stops with an error. A wheel under a helicopter is left out, because the donor has skids.
+- A plane with a wheel under its nose goes on the `shamal`, a jet. If it has propellers, they stand still. A plane with a
+  wheel at its tail and one propeller goes on the `duster`, and its propeller turns. One with a tail wheel and two
+  propellers stops with an error, and so does a plane on floats or skids. The donor's three wheels go where the plane has
+  its own, in their size. The rudder, ailerons, elevators, flaps and gear doors turn around the plane's own hinges where the
+  donor has the same part.
+- A jet ski, which has handlebars, goes on the `seashark`. Any other boat goes on the `squalo`. The keel is at the height of the
+  donor's. The shape that keeps the water out of a boat is the donor's, stretched to the size of the hull. The wake is the
+  donor's.
 - From far away only the tail lamp of a bike is a lamp, as on the stock `double`. Its other lamps look like glass there.
   The lamps can have 1,000 vertices there. What the tail lamp doesn't use of them goes to the glass.
 - `--name` gives the files a new name, for a car added next to the donor. That car needs metadata of its own, and this
@@ -2467,11 +2482,12 @@ vicerpf mod install <game folder> mymod
 - A mod that replaces one of GTA V's cars has the `.yft` files and no `vehicles.meta`. It becomes a new car too. Only the
   body is the mod's. The handling, seats, sound and everything else are those of the car that `--to` names, also when the
   mod has a `handling.meta`. Its name is the one of the `.yft`, so give it another with `--name`. The command goes by the
-  wheels in the `.yft`: it takes cars with four wheels and motorbikes, and stops at a truck with more than two axles, a
-  trailer or a plane. It also stops when there is a `dlc.rpf` in the folder, because the whole car can be in it. Any other
+  bones in the `.yft`: it takes cars with four wheels, motorbikes, helicopters, planes and boats, and stops at a truck with
+  more than two axles, a trailer or a quad. It also stops when there is a `dlc.rpf` in the folder, because the whole car can be in it. Any other
   `.rpf` is skipped, and the result names it. We tried three in the game: a four-door car, a two-door car and a motorbike. All three drive.
-- `--to` is the game's car to build on: `banshee` for a car, `feroci` for a car with four doors, `boxville` for a van or
-  `double` for a motorbike. The feroci's rear doors opened on the one car we tested in the game. `stanier` still works,
+- `--to` is the game's car to build on: `banshee` for a car, `feroci` for a car with four doors, `boxville` for a van,
+  `double` for a motorbike, `maverick` for a helicopter, `shamal` for a plane, `duster` for a plane with a tail wheel,
+  `squalo` for a boat or `seashark` for a jet ski. No helicopter, plane or boat has been tried in the game yet. The feroci's rear doors opened on the one car we tested in the game. `stanier` still works,
   but it isn't right yet (see `gta5 body`). With `--body` it can be any car without a folding roof. Pick the one closest in
   size then, with the same doors.
 - The body is made the same way as `gta5 body` above makes it, from `<model>.yft` and `<model>_hi.yft`. The stock car's
@@ -2507,12 +2523,15 @@ These don't:
 - on a motorbike, the `double`'s shop parts that have a model, such as mudguards and exhausts. They are made for its own
   body, so the shop doesn't offer them for the new bike.
 - on a motorbike, how it leans, wheelies and stoppies (`SubHandlingData`). Those stay the `double`'s.
+- on a helicopter or a plane, how it flies, and on a boat, how it lies in the water (`SubHandlingData`). Those stay the
+  stock one's. The shop doesn't offer the stock one's parts that have a model either.
 - a make GTA VI doesn't have. The new car has none then, and the command says so. A car without a `vehicles.meta` never has one.
 - flags that go with the stock car's parts, such as the ones for extras and liveries.
 
 A `.meta` file that is broken or over 4 MB is skipped, and the command names it. It stops when the car itself can't be
-read, when two files give the same car different values, and when the add-on is not a car or a
-motorbike. It also stops when a motorbike is given a car to build on, or a car the `double`.
+read, when two files give the same car different values, and when the add-on is not a
+car, a motorbike, a helicopter, a plane or a boat. It also stops when `--to` is another kind of vehicle than the add-on, like a
+car for a motorbike.
 
 ## New cars
 

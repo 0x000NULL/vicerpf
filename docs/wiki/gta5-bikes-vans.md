@@ -210,7 +210,7 @@ A motorbike:
 - How it leans, and its wheelies and stoppies, are the double's.
 - If the bike has no simple model for far away, it has no glass and no lamps from a distance.
 
-A truck, a trailer, a boat or an aircraft isn't covered here. [What converts and what doesn't](from-gta5.md) has the list.
+A helicopter, a plane or a boat needs the [commands](gta5-car-commands.md#gta5-body). A truck with more than two axles or a trailer doesn't work yet. [What converts and what doesn't](from-gta5.md) has the list.
 
 ## Next
 
