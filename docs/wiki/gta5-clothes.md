@@ -53,6 +53,7 @@ Wear the garment in the game to see it.
 - The skin the old garment hid stays hidden. If the new piece covers less, you see a gap. Pick a garment that covers about as much.
 - The skin on shorts and on `uppr_` tops is part of the mod's picture, so it doesn't match Jason's or Lucia's.
 - A garment has one version tucked in and one hanging out, and one for each way to wear a hood or a zip. Only the one you name is replaced.
+- A few garments have styles with a picture of their own. Those get the new shape but keep the old picture. The garments that `jason` and `lucia` stand for don't have that. [The reference](../REFERENCE.md) names the ones we found.
 - It can't add a garment beside the game's own yet.
 
 ## The command

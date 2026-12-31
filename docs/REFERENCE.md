@@ -2084,7 +2084,12 @@ one piece of clothing of a GTA V mod in the place of a stock garment: a top (`jb
   or Lucia (`_fr1_`), and one the players have a kit of. Without `--into` it is `jason`. A file that names
   its ped, like `mp_f_freemode_01^jbib_000_u.ydd`, gets a line when it is for the other body.
 - Everyone who wears that garment gets the new piece, people on the street too. Wear it in the game to see it.
-- The picture: a `.ytd` with one texture, from `--ytd` or with the name of the `.ydd`, is used for the whole piece. Else
+- A few garments have styles that only bring pictures of their own and take their shape from the garment. Those get the new shape
+  and keep the stock picture, so they look wrong, and the command doesn't say so. The ones found so far end with
+  `jacketfur_fr1_003_slim_o_hd_long`, `bootsmotorcross_fr1_000_calf_fh` and `tshirtcrewneck_fr1_000_slim_cc_un_long`. None of the garments behind `jason` and `lucia` has one.
+  It can go the other way too: `--into` with the boots that end with `bootsmotorcross_fr1_000_high_fh` also changes the picture of that `calf_fh` style.
+- The picture: a `.ytd` with one texture, from `--ytd` or with the name of the `.ydd`, is used for the whole piece. Only a texture
+  that is inside the `.ydd` can stay. With `--ytd` it is replaced when all the textures of the piece are inside. Else
   the texture with the number of the `.ydd` goes first (`jbib_005_u.ydd` gets `jbib_diff_005_a_uni`), then the one the
   model asks for. When only one of another number is there it is used, and the command says so.
 - Without `--ytd` it is the `.ytd` with the first colours of the piece. The other colours
