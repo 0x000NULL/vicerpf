@@ -3895,6 +3895,39 @@ keeps it. An animation that would get a sequence of over 0x18000 bytes is writte
 only that one, and so is one of a new length. vicerpf up to 0.18.0 wrote one sequence whatever its size. Whether the game minds was not looked up. Sequences sit 16-byte aligned. A clip that grows past its memory block, or whose new sequence would lie across two, is padded to a whole 64 KiB: one
 block more than its page map has slots for stops the game at an assert when it loads the clip.
 
+A clip added to a file (src/newclip.rs). Read from the 2,880 `.zcd` of the game on 2026-12-30, not tried in the game yet.
+
+What a file has, from its root:
+
+- The clips: the pointer at +0x48 to u32 +0x50 buckets, u32 +0x58 clips in all. A node is `{ u32 key, u32 dictionary, pointer to the clip,
+  pointer to the next }`. The key is the joaat of the clip's name, the dictionary the joaat of the file's name. The bucket is
+  (dictionary << 32 | key) mod the buckets. In the files that start with `mega_` the nodes have the hashes of other dictionaries.
+- The animations: the items at +0x70 (16 bytes each, count u16 +0x78). One of them, with a 1 at +0x0C, is the file's own dictionary, in the form of a
+  `.zad`. Nothing else has its animations but a second table at +0x80 of u32 +0x88 buckets, u32 +0x90 nodes in all: `{ u32 key, u32
+  item, pointer to the next }`, the bucket the key mod the buckets.
+- An animation has a count at +0x10 of its object (the 0x70 bytes): the entries of clips that play it, and one. It holds for all 2,873
+  animations of each fourth file.
+- A clip object is 0x90 bytes: +0x18 the root, +0x28 its name as `pack:/<name>.clip` (u16 length +0x30, the length and one u16 +0x32, u32 1 +0x34), +0x40 its
+  events, +0x48 its properties, +0x58 the key, +0x5C the dictionary. The u32 at +0x38 is not the joaat of the name: clips of one scene and length share it.
+
+The events and properties of all clips are in one block, the pointer at +0xA0 of the root and u32 +0xA8 bytes. Offsets in it are i64 and
+count from their own place; 1 is none. The part of a clip is its list of properties, its list of events and what they lead to:
+
+- A list is 0x28 bytes: +0x10 the clip, +0x18 u32 count, +0x1C the count again (its top bit says something else), +0x20 the offset of the records. A property is 0x48
+  bytes and an event 0x50.
+- A record: u32 +0x10 small values, +0x18 their offset; u32 +0x20 large values, +0x28 their offset; +0x30 the pointer to its list.
+- A small value is 8 bytes and 4 more, or 16 more for type 0x0E. The type is the u16 at +0x04. No small value has an offset.
+- A large value is 0x20 bytes with its type in the byte at +0x04. Types 6, 7, 8, 0x0E and 0x12 are numbers. These have an offset at +0x18:
+  4 (text up to a zero byte), 5 (4 bytes), 0x17, 0x18 and 0x21 (u32 +0x10 numbers of 4 bytes), 0x0B (0x30 bytes, with the bytes'
+  number at +0x18 and their offset at +0x20) and 0x0D (a record of 0x40 bytes, whose +0x30 is left over from the tool that made it).
+- An offset leads to the clip's own part or to one before it, never to a later one: equal values are stored once.
+- A few files have one more list, at +0x60 of the root, with no clip.
+
+vicerpf copies the most similar clip of the file: the clip, its list, its entries with their maps, each animation with its sequences and
+tracks, and its part of the events. The game turns the pointers of an object into addresses when it loads the file and stops when it meets one twice, so
+a copy shares nothing that has a pointer in it. The events block is written again at the end of the file with the new part last, as
+far from a multiple of 16 as the old one, and offsets to earlier parts still lead there.
+
 ### Motions (`.zpm`, type 70; src/motion.rs)
 
 A motion is a set of clips and how to blend them: a walk is one clip for each speed and turn, and a parameter

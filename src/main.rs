@@ -69,6 +69,7 @@ mod mods;
 mod natives;
 mod navmesh;
 mod newcar;
+mod newclip;
 mod newped;
 mod package;
 mod particles;

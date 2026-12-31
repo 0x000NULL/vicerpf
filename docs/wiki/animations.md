@@ -31,6 +31,19 @@ From the version after 0.18.0 on, the clip gets the length of your animation. Th
 - If the end of your animation is only the same pose held, `mod pack` can keep the clip's length. It tells you when it does. Let a bone move up to the last key.
 - An animation where nothing moves is a pose. The clip holds it and keeps its length.
 
+## Add a clip
+
+From the version after 0.18.0 on, you can add a clip under a new name and leave the game's own clips as they are. This hasn't been tried in the game yet.
+
+1. Get a clip out that is close to what you want, and edit it in Blender.
+2. Make a folder in your mod with the name of the clip's file: `mymod\anim.rpf\...\<clip>.zcd\`.
+3. Put your `.glb` in it as `new_<name>.glb`. `new_strut.glb` adds the clip `strut`.
+4. [Install the folder](how-a-mod-is-laid-out.md#build-and-install-it). `mod pack` tells you which clip yours is a copy of.
+
+The new clip has the bones, the events and the walking movement of the clip it is a copy of. It gets the length of your animation, also when the file holds more clips.
+
+Nothing in the game plays the new clip by itself. A script has to ask for it, with the file's name as the dictionary and your name as the clip.
+
 ## Cutscenes
 
 Since 0.15.0 this also works with the animations of a cutscene, which end in `.zad`. Give the `.zad` to `--clip` and name your file `<name>.zad.glb`. It hasn't been tried in the game yet.
@@ -39,6 +52,6 @@ Since 0.15.0 this also works with the animations of a cutscene, which end in `.z
 
 - The clip keeps its bones.
 - In 0.18.0 and older the clip also keeps its length. [A new length](#a-new-length) needs a newer version.
-- You change a clip the game has. A new clip from nothing isn't possible.
+- A new clip is always a copy of one the game has, with your animation in it. A clip for other bones isn't possible.
 - A changed clip gets bigger. A walk with one arm turned went from 128 KB to 320 KB.
 - A changed clip has played in the game under larp. How exactly the pose matches Blender hasn't been compared yet.

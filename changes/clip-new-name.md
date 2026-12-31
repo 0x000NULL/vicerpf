@@ -1,0 +1,1 @@
+- You can add an animation clip to a `.zcd` now. Put `new_<name>.glb` in a folder with the clip file's name, and `mod pack` adds the clip `<name>` beside the game's own. It has your animation at its own length, and the bones and events of the clip in that file that is most like it. A script has to play it by its name. It was checked on the files, not in the game yet.

@@ -73,7 +73,7 @@ fn bits(w: &dyn Fn(usize) -> u32, p: usize, n: u32) -> u64 {
 
 /// The sequences of the animation at `x`, when what is there has an animation's shape (two pointers and two
 /// matching counts each).
-fn sequences(d: &[u8], x: usize) -> Result<Option<Vec<usize>>> {
+pub(crate) fn sequences(d: &[u8], x: usize) -> Result<Option<Vec<usize>>> {
     let (Some(ps), Some(_)) = (ptr(d, x + 0x40), ptr(d, x + 0x50)) else { return Ok(None) };
     let (ns, ns2, nt, nt2) = (u16_at(d, x + 0x48)?, u16_at(d, x + 0x4A)?, u16_at(d, x + 0x58)?, u16_at(d, x + 0x5A)?);
     Ok((ns == ns2 && nt == nt2 && (1..1000).contains(&ns) && (1..5000).contains(&nt)).then(|| (0..ns as usize).map(|i| ptr(d, ps + 8 * i)).collect()).flatten())
@@ -81,7 +81,7 @@ fn sequences(d: &[u8], x: usize) -> Result<Option<Vec<usize>>> {
 
 /// Where a decoded clip's animations are, found by their shape: (the animation's offset, the offsets of its
 /// sequences).
-fn heads(d: &[u8]) -> Result<Vec<(usize, Vec<usize>)>> {
+pub(crate) fn heads(d: &[u8]) -> Result<Vec<(usize, Vec<usize>)>> {
     let mut out = Vec::new();
     let mut x = 0;
     while x + 0x60 <= d.len() {
@@ -302,18 +302,45 @@ fn write_sequences(hdrs: &[&[u8]], tracks: &[(u32, u32, u32)], rows: &[Vec<f32>]
     }
 }
 
-/// The parts of a `.zcd` that has one clip and nothing else playing its animations: what a new length needs.
-struct Whole {
+/// What a clip plays: what a new length or a copy of it needs.
+pub(crate) struct Whole {
     /// the clip object and its list, which both have the seconds
-    clip: usize,
-    list: usize,
+    pub clip: usize,
+    pub list: usize,
     /// (the clip's entry for an animation, the animation)
-    entries: Vec<(usize, usize)>,
+    pub entries: Vec<(usize, usize)>,
 }
 
-/// The one clip of `d`, or why its length can't be changed.
+const DAMAGED: &str = "clip: its table of clips";
+
+/// The clip object at `clip` and why its length can't be changed, if so, or why it can't be copied either.
+pub(crate) fn plays(d: &[u8], clip: usize) -> Result<std::result::Result<(Whole, Option<&'static str>), &'static str>> {
+    if u32_at(d, clip + 0x10)? != 1 || u16_at(d, clip + 0x70)? != 1 {
+        return Ok(Err("it is put together from more than one list of animations"));
+    }
+    let list = ptr(d, clip + 0x68).context(DAMAGED)?;
+    let first = ptr(d, list).context(DAMAGED)?;
+    let mut entries: Vec<(usize, usize)> = Vec::new();
+    let mut fixed = None;
+    for e in (0..u16_at(d, list + 8)? as usize).map(|i| first + 0x38 * i) {
+        // 16 bytes ahead of what `heads` finds
+        let Some(x) = ptr(d, e).map(|q| q + 0x10) else { return Ok(Err("it uses an animation of another file")) };
+        if entries.iter().any(|&(_, y)| y == x) {
+            return Ok(Err("it uses one animation twice"));
+        }
+        if f32_at(d, e + 0x28)?.abs() > 1e-6 || (f32_at(d, e + 0x2C)? - f32_at(d, x + 0x18)?).abs() > 1e-4 {
+            fixed = fixed.or(Some("it plays only a part of its animations"));
+        }
+        if u16_at(d, x + 0x14)? < 2 || f32_at(d, x + 0x18)? <= 0.0 {
+            fixed = fixed.or(Some("one of its animations is a single frame"));
+        }
+        entries.push((e, x));
+    }
+    Ok(Ok((Whole { clip, list, entries }, fixed)))
+}
+
+/// The one clip of `d`, when nothing else plays its animations, or why its length can't be changed.
 fn whole(d: &[u8]) -> Result<std::result::Result<Whole, &'static str>> {
-    const DAMAGED: &str = "clip: its table of clips";
     let table = ptr(d, 0x48).context(DAMAGED)?;
     let mut clips = Vec::new();
     let n = u32_at(d, 0x50)? as usize;
@@ -329,32 +356,16 @@ fn whole(d: &[u8]) -> Result<std::result::Result<Whole, &'static str>> {
         }
     }
     let Some(&clip) = clips.first() else { return Ok(Err("its file has no clip")) };
-    if u32_at(d, clip + 0x10)? != 1 || u16_at(d, clip + 0x70)? != 1 {
-        return Ok(Err("it is put together from more than one list of animations"));
-    }
-    let list = ptr(d, clip + 0x68).context(DAMAGED)?;
-    let first = ptr(d, list).context(DAMAGED)?;
-    let mut entries = Vec::new();
-    for e in (0..u16_at(d, list + 8)? as usize).map(|i| first + 0x38 * i) {
-        // 16 bytes ahead of what `heads` finds
-        let Some(x) = ptr(d, e).map(|q| q + 0x10) else { return Ok(Err("it uses an animation of another file")) };
-        if f32_at(d, e + 0x28)?.abs() > 1e-6 || (f32_at(d, e + 0x2C)? - f32_at(d, x + 0x18)?).abs() > 1e-4 {
-            return Ok(Err("it plays only a part of its animations"));
-        }
-        if entries.iter().any(|&(_, y)| y == x) {
-            return Ok(Err("it uses one animation twice"));
-        }
-        if u16_at(d, x + 0x14)? < 2 || f32_at(d, x + 0x18)? <= 0.0 {
-            return Ok(Err("one of its animations is a single frame"));
-        }
-        entries.push((e, x));
-    }
-    let mut found: Vec<usize> = entries.iter().map(|e| e.1).collect();
+    let w = match plays(d, clip)? {
+        Ok((w, None)) => w,
+        Ok((_, Some(why))) | Err(why) => return Ok(Err(why)),
+    };
+    let mut found: Vec<usize> = w.entries.iter().map(|e| e.1).collect();
     found.sort_unstable();
     if found != heads(d)?.iter().map(|h| h.0).collect::<Vec<_>>() {
         return Ok(Err("its file has animations that the clip does not use"));
     }
-    Ok(Ok(Whole { clip, list, entries }))
+    Ok(Ok(w))
 }
 
 /// The seconds of the clip in `d`, a decoded `.zcd`, when `replace` can give it a new length, else why it can't.
@@ -440,117 +451,157 @@ fn stretch(a: &mut Animation, old: f32, seconds: f32) -> Result<()> {
     Ok(())
 }
 
-/// The clip `d` (`virt` bytes of virtual block, then its physical block) with its animations' values replaced
-/// by `new` (the same animations and tracks, as `animations` gives them, values changed). A sequence
-/// whose values did not change is kept as it is, so an unedited clip gives its own bytes; a changed one is
-/// written again (`write_sequence`) at the end of the virtual block and pointed to, and its animation's largest
-/// sequence length (+0x38) set. An animation with one that would be larger than `SEQUENCE` is written again whole, in more
-/// sequences. `seconds` is the clip's new length, when `from_glb` gave `new` one: only then can its frames differ.
+/// `Block::replace` for a whole file: the clip `d` is `virt` bytes of virtual block, then its physical block.
+#[cfg(test)]
 pub fn replace(d: &[u8], virt: usize, new: &[Animation], seconds: Option<f32>) -> Result<Vec<u8>> {
-    ensure!(virt <= d.len() && virt % 16 == 0, "clip: a virtual block of {virt} bytes");
-    let heads = heads(&d[..virt])?;
-    let old = animations(&d[..virt])?;
-    ensure!(old.len() == new.len(), "the clip has {} animations, the new values {}", old.len(), new.len());
-    let mut v = d[..virt].to_vec();
-    let mut put = Vec::new();
-    // `b` at the end, where it is, 16-byte aligned
-    let mut append = |v: &mut Vec<u8>, b: &[u8]| {
-        v.resize(v.len().next_multiple_of(16), 0);
-        let at = v.len();
-        v.extend(b);
-        put.push((at, v.len()));
+    let mut b = Block::new(d, virt)?;
+    b.replace(new, seconds)?;
+    Ok(b.done())
+}
+
+/// A clip's file while it is edited: its virtual block, which only grows at its end, so every place in it stays.
+pub struct Block<'a> {
+    d: &'a [u8],
+    virt: usize,
+    pub(crate) v: Vec<u8>,
+    /// (start, end) of what was put at the end
+    put: Vec<(usize, usize)>,
+}
+
+impl<'a> Block<'a> {
+    pub fn new(d: &'a [u8], virt: usize) -> Result<Self> {
+        ensure!(virt <= d.len() && virt % 16 == 0, "clip: a virtual block of {virt} bytes");
+        Ok(Block { d, virt, v: d[..virt].to_vec(), put: Vec::new() })
+    }
+
+    /// `b` at the end, 16-byte aligned: where it is.
+    pub(crate) fn append(&mut self, b: &[u8]) -> usize {
+        self.v.resize(self.v.len().next_multiple_of(16), 0);
+        let at = self.v.len();
+        self.v.extend(b);
+        self.put.push((at, self.v.len()));
         at
-    };
-    for (((x, seqs), o), n) in heads.iter().zip(&old).zip(new) {
-        let timed = o.frames != n.frames || o.duration != n.duration;
-        ensure!(o.tracks == n.tracks && n.slots.len() == n.frames && (!timed || seconds.is_some()), "an animation's new values do not have its tracks and frames");
-        if o.frames == 0 {
-            continue;
-        }
-        let per = u16_at(d, x + 0x16)? as usize;
-        // (the sequence, its bytes) of each that changed
-        let mut changed = Vec::new();
-        for (k, &h) in seqs.iter().enumerate() {
-            let nf = u16_at(d, h + 0x16)? as usize;
-            let same = !timed && (0..nf).all(|f| {
-                let f = (k * per + f).min(n.frames - 1);
-                o.slots[f].iter().zip(&n.slots[f]).all(|(a, b)| a == b || (a - b).abs() < 1e-4 || (a.is_nan() && b.is_nan()))
-            });
-            if same {
+    }
+
+    /// Makes the pointer at `at` one to `to`.
+    pub(crate) fn point(&mut self, at: usize, to: usize) {
+        self.v[at..at + 8].copy_from_slice(&(BASE + to as u64).to_le_bytes());
+    }
+
+    /// The values of the file's animations replaced by `new` (the same animations and tracks, as `animations` gives them, values
+    /// changed). A sequence whose values did not change is kept as it is, so an unedited clip gives its own bytes; a changed
+    /// one is written again (`write_sequence`) at the end of the virtual block and pointed to, and its animation's largest
+    /// sequence length (+0x38) set. An animation with one that would be larger than `SEQUENCE` is written again whole, in more
+    /// sequences. `seconds` is the clip's new length, when `from_glb` gave `new` one: only then can its frames differ.
+    pub fn replace(&mut self, new: &[Animation], seconds: Option<f32>) -> Result<()> {
+        let d = &self.d[..self.virt];
+        let (heads, old) = (heads(d)?, animations(d)?);
+        ensure!(old.len() == new.len(), "the clip has {} animations, the new values {}", old.len(), new.len());
+        let w = match seconds {
+            Some(_) => Some(whole(d)?.map_err(|why| anyhow::anyhow!("clip: its length can't be changed: {why}"))?),
+            None => None,
+        };
+        self.values(&heads, &old, new, seconds.zip(w.as_ref()))
+    }
+
+    /// The animations at `heads`, which hold `old`, with the values of `new`. `seconds` is the new length of the clip that plays
+    /// them, and that clip.
+    pub(crate) fn values(&mut self, heads: &[(usize, Vec<usize>)], old: &[Animation], new: &[Animation], seconds: Option<(f32, &Whole)>) -> Result<()> {
+        for (((x, seqs), o), n) in heads.iter().zip(old).zip(new) {
+            let timed = o.frames != n.frames || o.duration != n.duration;
+            ensure!(o.tracks == n.tracks && n.slots.len() == n.frames && (!timed || seconds.is_some()), "an animation's new values do not have its tracks and frames");
+            if o.frames == 0 {
                 continue;
             }
-            let end = h + 0x20 + lists_end(d, h)?;
-            // what is after the lists is the index of the root motion, 6 bytes a channel, which is written again
-            let index = 6 * ((d[h + 0x1F] >> 4) + (d[h + 0x1F] & 15)) as usize;
-            ensure!(end + index == h + 0x20 + u32_at(d, h + 4)? as usize, "clip: a sequence with something after its lists that vicerpf does not know");
-            if !timed {
-                let rows: Vec<Vec<f32>> = (0..nf).map(|f| n.slots[(k * per + f).min(n.frames - 1)].clone()).collect();
-                changed.push((k, write_sequence(&d[h..h + 0x20], &n.tracks, &rows)?));
+            let per = u16_at(&self.v, x + 0x16)? as usize;
+            // (the sequence, its bytes) of each that changed
+            let mut changed = Vec::new();
+            for (k, &h) in seqs.iter().enumerate() {
+                let nf = u16_at(&self.v, h + 0x16)? as usize;
+                let same = !timed && (0..nf).all(|f| {
+                    let f = (k * per + f).min(n.frames - 1);
+                    o.slots[f].iter().zip(&n.slots[f]).all(|(a, b)| a == b || (a - b).abs() < 1e-4 || (a.is_nan() && b.is_nan()))
+                });
+                if same {
+                    continue;
+                }
+                let end = h + 0x20 + lists_end(&self.v, h)?;
+                // what is after the lists is the index of the root motion, 6 bytes a channel, which is written again
+                let index = 6 * ((self.v[h + 0x1F] >> 4) + (self.v[h + 0x1F] & 15)) as usize;
+                ensure!(end + index == h + 0x20 + u32_at(&self.v, h + 4)? as usize, "clip: a sequence with something after its lists that vicerpf does not know");
+                if !timed {
+                    let rows: Vec<Vec<f32>> = (0..nf).map(|f| n.slots[(k * per + f).min(n.frames - 1)].clone()).collect();
+                    changed.push((k, write_sequence(&self.v[h..h + 0x20], &n.tracks, &rows)?));
+                }
+            }
+            if changed.is_empty() && !timed {
+                continue;
+            }
+            let mut ps = ptr(&self.v, x + 0x40).context("clip: no sequences")?;
+            let mut count = seqs.len();
+            if timed || changed.iter().any(|(_, s)| s.len() > SEQUENCE) {
+                let (per, all) = write_sequences(&seqs.iter().map(|&h| &self.v[h..h + 0x20]).collect::<Vec<_>>(), &n.tracks, &n.slots)?;
+                if all.len() > count {
+                    ps = self.append(&vec![0; 8 * all.len()]);
+                    self.v[x + 0x40..x + 0x48].copy_from_slice(&(BASE + ps as u64).to_le_bytes());
+                } else {
+                    self.v[ps + 8 * all.len()..ps + 8 * count].fill(0);
+                }
+                count = all.len();
+                let c = u16::try_from(count)?.to_le_bytes();
+                self.v[x + 0x48..x + 0x4C].copy_from_slice(&[c, c].concat());
+                self.v[x + 0x14..x + 0x16].copy_from_slice(&u16::try_from(n.frames)?.to_le_bytes());
+                self.v[x + 0x16..x + 0x18].copy_from_slice(&u16::try_from(per)?.to_le_bytes());
+                self.v[x + 0x18..x + 0x1C].copy_from_slice(&n.duration.to_le_bytes());
+                changed = all.into_iter().enumerate().collect();
+            }
+            for (k, s) in &changed {
+                let at = self.append(s);
+                self.v[ps + 8 * k..ps + 8 * k + 8].copy_from_slice(&(BASE + at as u64).to_le_bytes());
+            }
+            // every sequence's length, the kept ones included
+            let mut longest = 0;
+            for k in 0..count {
+                let h = ptr(&self.v, ps + 8 * k).context("clip: a sequence pointer")?;
+                longest = longest.max(u32_at(&self.v, h + 4)? as usize + 0x20);
+            }
+            self.v[x + 0x38..x + 0x3C].copy_from_slice(&(longest as u32).to_le_bytes());
+            // up to 0.18.0 vicerpf put it here, where the game's own clips have 0
+            self.v[x + 0x34..x + 0x38].fill(0);
+        }
+        if let Some((s, w)) = seconds {
+            for &(e, x) in &w.entries {
+                let end = f32_at(&self.v, x + 0x18)?;
+                self.v[e + 0x2C..e + 0x30].copy_from_slice(&end.to_le_bytes());
+                self.v[e + 0x30..e + 0x34].copy_from_slice(&(end / s).to_le_bytes());
+                // the map of a part that ends after the clip: (the clip's second, the second that the rate above then takes)
+                let due = Due::new(u16_at(&self.v, x + 0x14)? as usize, end, s);
+                self.v[e + 0x10..e + 0x1C].fill(0);
+                if due.whole > 0.0 {
+                    let own = due.whole / due.fps;
+                    let points = [(0.0, 0.0), (own, own * s as f64 / end as f64), (s as f64, s as f64)];
+                    let at = self.append(&points.iter().flat_map(|p| [p.0 as f32, p.1 as f32, 0.0, 0.0]).flat_map(f32::to_le_bytes).collect::<Vec<_>>());
+                    self.v[e + 0x10..e + 0x18].copy_from_slice(&(BASE + at as u64).to_le_bytes());
+                    self.v[e + 0x18..e + 0x1C].copy_from_slice(&[3, 0, 3, 0]);
+                }
+            }
+            for at in [w.clip + 0x78, w.list + 0x10] {
+                self.v[at..at + 4].copy_from_slice(&s.to_le_bytes());
             }
         }
-        if changed.is_empty() && !timed {
-            continue;
-        }
-        let mut ps = ptr(d, x + 0x40).context("clip: no sequences")?;
-        let mut count = seqs.len();
-        if timed || changed.iter().any(|(_, s)| s.len() > SEQUENCE) {
-            let (per, all) = write_sequences(&seqs.iter().map(|&h| &d[h..h + 0x20]).collect::<Vec<_>>(), &n.tracks, &n.slots)?;
-            if all.len() > count {
-                ps = append(&mut v, &vec![0; 8 * all.len()]);
-                v[x + 0x40..x + 0x48].copy_from_slice(&(BASE + ps as u64).to_le_bytes());
-            } else {
-                v[ps + 8 * all.len()..ps + 8 * count].fill(0);
-            }
-            count = all.len();
-            let c = u16::try_from(count)?.to_le_bytes();
-            v[x + 0x48..x + 0x4C].copy_from_slice(&[c, c].concat());
-            v[x + 0x14..x + 0x16].copy_from_slice(&u16::try_from(n.frames)?.to_le_bytes());
-            v[x + 0x16..x + 0x18].copy_from_slice(&u16::try_from(per)?.to_le_bytes());
-            v[x + 0x18..x + 0x1C].copy_from_slice(&n.duration.to_le_bytes());
-            changed = all.into_iter().enumerate().collect();
-        }
-        for (k, s) in &changed {
-            let at = append(&mut v, s);
-            v[ps + 8 * k..ps + 8 * k + 8].copy_from_slice(&(BASE + at as u64).to_le_bytes());
-        }
-        // every sequence's length, the kept ones included
-        let mut longest = 0;
-        for k in 0..count {
-            let h = ptr(&v, ps + 8 * k).context("clip: a sequence pointer")?;
-            longest = longest.max(u32_at(&v, h + 4)? as usize + 0x20);
-        }
-        v[x + 0x38..x + 0x3C].copy_from_slice(&(longest as u32).to_le_bytes());
-        // up to 0.18.0 vicerpf put it here, where the game's own clips have 0
-        v[x + 0x34..x + 0x38].fill(0);
+        Ok(())
     }
-    if let Some(s) = seconds {
-        let w = whole(&d[..virt])?.map_err(|why| anyhow::anyhow!("clip: its length can't be changed: {why}"))?;
-        for (e, x) in w.entries {
-            let end = f32_at(&v, x + 0x18)?;
-            v[e + 0x2C..e + 0x30].copy_from_slice(&end.to_le_bytes());
-            v[e + 0x30..e + 0x34].copy_from_slice(&(end / s).to_le_bytes());
-            // the map of a part that ends after the clip: (the clip's second, the second that the rate above then takes)
-            let due = Due::new(u16_at(&v, x + 0x14)? as usize, end, s);
-            v[e + 0x10..e + 0x1C].fill(0);
-            if due.whole > 0.0 {
-                let own = due.whole / due.fps;
-                let points = [(0.0, 0.0), (own, own * s as f64 / end as f64), (s as f64, s as f64)];
-                let at = append(&mut v, &points.iter().flat_map(|p| [p.0 as f32, p.1 as f32, 0.0, 0.0]).flat_map(f32::to_le_bytes).collect::<Vec<_>>());
-                v[e + 0x10..e + 0x18].copy_from_slice(&(BASE + at as u64).to_le_bytes());
-                v[e + 0x18..e + 0x1C].copy_from_slice(&[3, 0, 3, 0]);
-            }
-        }
-        for at in [w.clip + 0x78, w.list + 0x10] {
-            v[at..at + 4].copy_from_slice(&s.to_le_bytes());
-        }
+
+    /// The file's bytes.
+    pub fn done(mut self) -> Vec<u8> {
+        // the page map has a slot for each memory block of the original (docs/FORMAT.md, Resources): a virtual block
+        // that would take one more is padded to a whole 64 KiB, which is one. Without it the game stops at an
+        // assert when it loads the clip (0x50046500 in a clip grown from 0x20000 to 0x46540, 2026-12-18)
+        // it is also when a sequence would lie across two blocks, which the game gives memory apart
+        self.v.resize(vicerpf_core::write::grown(self.virt, self.v.len(), &self.put), 0);
+        self.v.extend(&self.d[self.virt..]);
+        self.v
     }
-    // the page map has a slot for each memory block of the original (docs/FORMAT.md, Resources): a virtual block
-    // that would take one more is padded to a whole 64 KiB, which is one. Without it the game stops at an
-    // assert when it loads the clip (0x50046500 in a clip grown from 0x20000 to 0x46540, 2026-12-18)
-    // it is also when a sequence would lie across two blocks, which the game gives memory apart
-    v.resize(vicerpf_core::write::grown(virt, v.len(), &put), 0);
-    v.extend(&d[virt..]);
-    Ok(v)
 }
 
 /// Why the game would not read the clip `d` as it is written: a sequence across two of its memory blocks, as
@@ -765,7 +816,7 @@ pub(crate) fn takes(anims: &[Animation]) -> Result<Vec<usize>> {
 }
 
 /// The name of glTF animation `i` of the clip `name`. The number comes first, as Blender cuts a long name at its end.
-fn take_name(name: &str, i: usize) -> String {
+pub(crate) fn take_name(name: &str, i: usize) -> String {
     if i == 0 { name.to_string() } else { format!("{}#{name}", i + 1) }
 }
 

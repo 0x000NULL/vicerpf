@@ -955,6 +955,14 @@ UTF-8. A refusal names the file and says what to give instead.
   the fault stays, and nothing tells you. The fix was not tried in the game yet.
   Up to 0.18.0 a bone, or the ped itself, could also snap for one frame where it turns past half a turn. Putting your `.glb` on
   the game's own clip again repairs that too. This was not tried in the game yet either.
+- `<entry>/new_<name>.glb`, a clip added to a `.zcd`: `anim.rpf/.../walks.zcd/new_strut.glb` adds the clip `strut` to `walks`. The glb is one that
+  `convert --clip` wrote, edited, with one animation or one named `strut`. vicerpf copies the clip of the file that is most like it and
+  puts your animation in the copy: the clip that has the name of your glTF animation, else the one that `convert` gave that name, else the one that
+  moves the most of the same bones. A note says which one it took. The copy has that clip's bones, its events and the ped's own movement.
+  It gets the length of your animation, also when the file has other clips. It keeps the old length when the clip it is a copy of plays only a part of
+  its animations, and a warning says so. The file's own clips don't change. One folder can have several new clips, also beside an `<entry>.glb`.
+  A name has letters, digits, `_`, `@` and `-`, up to 100 of them, and can't be one the file has. Nothing plays the new
+  clip by itself: a script or a mod has to ask for the file's dictionary and the clip's name. A `.zad` takes no new clips. This was not tried in the game yet.
 - `<entry>.swf`, a menu (`.gfx`): the movie, edited in a Flash tool, saved uncompressed or with zlib. An unedited one gives
   back the entry's own bytes. The tool has to keep tags it does not know: the game's menus have two kinds of their own
   (1000 and 1009, which names a picture), and a movie that lost all of one kind is refused. Not tried with a Flash
