@@ -3771,6 +3771,99 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// The archives inside one are made beside its other changes: the same files and words as one after the other, and nothing
+    /// is told of the ones inside when something is wrong around them.
+    #[test]
+    fn archives_inside_are_made_beside_the_rest() {
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-beside-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (cols, stock) = ([(COL_LOC, 24), (COL_NAME, 8)], crate::pso::tests::texts());
+        archive(&ctx, &dir.join("in.rpf"), &cols, vec![("b.zmt", None, stock.clone())]);
+        archive(&ctx, &dir.join("out.rpf"), &cols, vec![("a.zmt", None, stock.clone()), ("in.rpf", Some(0), std::fs::read(dir.join("in.rpf")).unwrap())]);
+        let a = Archive::open(&ctx.exe, &dir.join("out.rpf")).unwrap();
+        let xml = crate::pso::to_xml(&stock, 0, &crate::psin::Dict(&|_| None)).unwrap().unwrap();
+        // the texts of an entry with this one for `base/a`
+        let with = |t: &str| xml.replace(">base/a<", &format!(">{t}<"));
+        let make = |files: &[(&str, &str)]| {
+            let files = files.iter().enumerate().map(|(i, (rel, text))| {
+                std::fs::write(dir.join(i.to_string()), text).unwrap();
+                (rel.split('/').map(String::from).collect(), dir.join(i.to_string()))
+            });
+            let (mut r, mut out) = (Report::default(), Vec::new());
+            rebuild(&ctx, &a, files.collect(), Some(&mut out), &mut r).unwrap();
+            // each line up to what is wrong or new, with the names its hashes stand for
+            let named = |l: &str| ["in.rpf", "a.zmt", "b.zmt", "new.txt"].iter().fold(l.to_string(), |l, n| l.replace(&format!("{:016x}", hash::name64(n)), n));
+            let short = |l: &[String]| l.iter().map(|l| named(l.split(": ").next().unwrap())).collect::<Vec<_>>();
+            (out, short(&r.errors), short(&r.warnings), short(&r.notes), (r.in_place.iter().map(|l| named(l)).collect::<Vec<_>>(), r.rebuilt))
+        };
+        let (long, bad) = (with("a text that is longer than it was"), "<");
+        let (out, errors, warnings, notes, how) = make(&[("a.zmt.xml", &with("base/x")), ("new.txt", "1"), ("in.rpf/b.zmt.xml", &long), ("in.rpf/new.txt", "2")]);
+        assert_eq!((errors, how), (vec![], (vec![], true)));
+        assert_eq!(warnings[..2], ["out.rpf/new.txt", "out.rpf/in.rpf/new.txt"], "{warnings:?}");
+        assert_eq!(notes, ["entry new.txt is not in out.rpf/in.rpf", "entry new.txt is not in out.rpf"]);
+        std::fs::write(dir.join("made.rpf"), out).unwrap();
+        let made = Archive::open(&ctx.exe, &dir.join("made.rpf")).unwrap();
+        let holds = |a: &Archive, n: &str, t: &str| {
+            let e = a.entries.iter().find(|e| e.name == hash::name64(n)).unwrap();
+            crate::pso::to_xml(&a.read(&ctx.exe, e).unwrap(), 0, &crate::psin::Dict(&|_| None)).unwrap().unwrap() == t
+        };
+        let inner = made.nested(&ctx.exe, made.entries.iter().find(|e| e.ty == Some(0)).unwrap(), "in.rpf").unwrap();
+        assert!(holds(&made, "a.zmt", &with("base/x")) && holds(&inner, "b.zmt", &long));
+        // in place, both of them
+        let (_, errors, _, notes, how) = make(&[("a.zmt.xml", &with("base/x")), ("in.rpf/b.zmt.xml", &with("base/y"))]);
+        assert_eq!((errors, notes, how), (vec![], vec![], (vec!["out.rpf/in.rpf".into(), "out.rpf".into()], false)));
+        // wrong around it, in it, and both: the outer one's first, and then the one inside is not written, so nothing is noted
+        for (a, b, wrong) in [(bad, &*long, &["out.rpf/a.zmt"][..]), (&long, bad, &["out.rpf/in.rpf/b.zmt"]), (bad, bad, &["out.rpf/a.zmt", "out.rpf/in.rpf/b.zmt"])] {
+            let (out, errors, _, notes, _) = make(&[("a.zmt.xml", a), ("in.rpf/b.zmt.xml", b)]);
+            assert_eq!((out.len(), &errors[..], &notes[..]), (0, &wrong.iter().map(|s| s.to_string()).collect::<Vec<_>>()[..], &[][..]));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// An archive is read back while the next one is made: what is wrong with it is told before what is wrong with the next,
+    /// and nothing that was written stays.
+    #[test]
+    fn an_archive_that_does_not_read_back_is_told_first() {
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-read-back-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (game, src, out) = (dir.join("game"), dir.join("mod"), dir.join("out"));
+        for (n, text) in [("x", "new"), ("y", "new")] {
+            std::fs::create_dir_all(src.join(format!("{n}.rpf"))).unwrap();
+            std::fs::create_dir_all(&game).unwrap();
+            archive(&ctx, &game.join(format!("{n}.rpf")), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("a.txt", None, b"a".to_vec()), ("a.zmt", None, crate::pso::tests::texts())]);
+            std::fs::write(src.join(format!("{n}.rpf/a.txt")), text).unwrap();
+        }
+        let pack = || pack(&ctx, &game, &src, &out);
+        let left = || std::fs::read_dir(&out).map_or(0, |d| d.count());
+        pack().unwrap();
+        assert_eq!(left(), 2);
+        std::fs::remove_dir_all(&out).unwrap();
+        let cut = || {
+            let out = out.clone();
+            WRITTEN.set(Some(Box::new(move || {
+                let f = std::fs::read_dir(&out).unwrap().next().unwrap().unwrap().path();
+                std::fs::OpenOptions::new().write(true).open(f).unwrap().set_len(0x10).unwrap();
+            })));
+        };
+        let failed = || {
+            let e = format!("{:#}", pack().unwrap_err());
+            assert_eq!(left(), 0, "{e}");
+            e
+        };
+        cut();
+        assert!(failed().contains("reading back the archive written"));
+        // and with the next one wrong too
+        std::fs::write(src.join("y.rpf/a.zmt.xml"), "<").unwrap();
+        cut();
+        let e = failed();
+        assert!(e.contains("reading back the archive written") && !e.contains("reading the XML"), "{e}");
+        let e = failed();
+        assert!(e.contains("y.rpf/") && e.contains("reading the XML"), "{e}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// A link in a mod folder is not followed: the files of the folder it names are not the mod's.
     #[cfg(unix)]
     #[test]

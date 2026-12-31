@@ -3592,7 +3592,7 @@ pub(crate) mod tests {
     #[test]
     fn the_lists_alone_are_the_same() {
         let map = |res, kt, voff| a_map_in(res, kt, 2 * voff, voff, 2, &[(0, 0, 1, 11), (1, 1, 2, 22)]);
-        for (d, virt) in [(texts(), 0), (named(), 0), (text_and_items(), 0), (records(false).0, 0), (records(true).0, 0), map(false, 21, 4), map(true, 79, 8)] {
+        for (d, virt) in [(older_lists(), 0), (texts(), 0), (named(), 0), (text_and_items(), 0), (records(false).0, 0), (records(true).0, 0), map(false, 21, 4), map(true, 79, 8)] {
             let member = |m: &Member| (m.name, m.off, m.ty, m.refi, m.extra);
             let told = |(arrays, maps): (Vec<Option<Arr>>, Vec<Pairs>)| {
                 let a: Vec<_> = arrays.iter().map(|a| a.as_ref().map(|a| (a.at, a.ty, a.count, a.refr, a.stride, member(&a.el)))).collect();
@@ -3601,9 +3601,13 @@ pub(crate) mod tests {
             };
             let same = |e: &[u8]| {
                 let Ok(Some(doc)) = Doc::parse(e, virt) else { return false };
-                let all = own_all(&doc, false).map(|(_, a, m)| told((a, m))).map_err(|x| format!("{x:#}"));
-                assert_eq!(own_lists(&doc).map(told).map_err(|x| format!("{x:#}")), all);
-                all.is_ok()
+                // as earlier builds showed the entry too
+                (0..=3).rev().all(|before| {
+                    BEFORE.set(before);
+                    let all = own_all(&doc, false).map(|(_, a, m)| told((a, m))).map_err(|x| format!("{x:#}"));
+                    assert_eq!(own_lists(&doc).map(told).map_err(|x| format!("{x:#}")), all, "{before}");
+                    before > 0 || all.is_ok()
+                })
             };
             assert!(same(&d));
             let read = (0..d.len()).flat_map(|i| [0x01, 0x10, 0x80, 0xFF].map(|x| (i, x))).filter(|&(i, x)| {
@@ -3620,7 +3624,7 @@ pub(crate) mod tests {
     #[test]
     fn the_xml_without_text_has_the_same_shape() {
         let map = |res, kt, voff| a_map_in(res, kt, 2 * voff, voff, 2, &[(0, 0, 1, 11), (1, 1, 2, 22)]);
-        for (d, virt) in [(texts(), 0), (named(), 0), (wide(), 0), (text_and_items(), 0), (records(false).0, 0), (records(true).0, 0), map(false, 21, 4), map(true, 79, 8)] {
+        for (d, virt) in [(older_lists(), 0), (texts(), 0), (named(), 0), (wide(), 0), (text_and_items(), 0), (records(false).0, 0), (records(true).0, 0), map(false, 21, 4), map(true, 79, 8)] {
             let told = |(x, arrays, maps): (String, Vec<Option<Arr>>, Vec<Pairs>)| {
                 let x = roxmltree::Document::parse(&x).map_err(|e| e.to_string())?;
                 let shape = x.descendants().filter(|n| n.is_element()).map(|n| {
@@ -3633,11 +3637,19 @@ pub(crate) mod tests {
             let own = |doc: &Doc, bare| own_all(doc, bare).map_err(|e| format!("{e:#}")).and_then(told);
             let same = |e: &[u8]| {
                 let Ok(Some(doc)) = Doc::parse(e, virt) else { return false };
-                let all = own(&doc, false);
-                assert_eq!(own(&doc, true), all);
-                all.is_ok()
+                (0..=3).rev().all(|before| {
+                    BEFORE.set(before);
+                    let all = own(&doc, false);
+                    assert_eq!(own(&doc, true), all, "{before}");
+                    before > 0 || all.is_ok()
+                })
             };
             assert!(same(&d));
+            // and it has no text
+            let doc = Doc::parse(&d, virt).unwrap().unwrap();
+            let [some, none] = [false, true].map(|bare| own_all(&doc, bare).unwrap().0);
+            let text = |x: &str| roxmltree::Document::parse(x).unwrap().descendants().any(|n| n.is_text() && !n.text().unwrap().trim().is_empty());
+            assert!(text(&some) && !text(&none), "{none}");
             let read = (0..d.len()).flat_map(|i| [0x01, 0x10, 0x80, 0xFF].map(|x| (i, x))).filter(|&(i, x)| {
                 let mut e = d.clone();
                 e[i] ^= x;
@@ -4427,18 +4439,23 @@ pub(crate) mod tests {
         p
     }
 
+    /// A file of the older form with a value of each of a few kinds, an enum's name and a list of hashes.
+    fn older_lists() -> Vec<u8> {
+        let hashes = [0xAAAA_0001u32, 0xBBBB_0002, 0xCCCC_0003].iter().flat_map(|h| h.to_be_bytes()).collect();
+        let mut root = [7u32.to_be_bytes(), 1.5f32.to_be_bytes(), 2i32.to_be_bytes(), 3f32.to_be_bytes(), 4f32.to_be_bytes(), [0; 4]].concat();
+        root.extend([(1u32 | 4 << 20).to_be_bytes(), [0; 4], [0, 2, 0, 2], [0; 4]].concat());
+        let top: &[_] = &[(0x61, 6, 0, 0, 0), (0x62, 7, 0, 4, 0), (0x63, 14, 1, 8, 0xE1), (0x64, 8, 0, 0xC, 0), (0x65, 13, 0, 0x18, 5), (0x100, 11, 7, 0, 0)];
+        // a block type below 0x100 is a member type (0x145B926C0), so the structure's name is above it
+        older(&[(6, hashes), (0xC1C1, root)], 2, &[(0xC1C1, 0x28, top)], &[(0xE1, &[(0x71, 1), (joaat("two"), 2)])])
+    }
+
     /// The older form: its numbers read big-endian, a hash array that starts 4 bytes into its block (the
     /// offset in bits 20 and up of the reference), a vector of type 8 (no type in 0x1402948A0) as hex;
     /// the same bytes back, an edit written big-endian, and the schema-only XML of earlier builds refused.
     #[test]
     fn the_older_form_reads_big_endian() {
         let two = joaat("two");
-        let hashes = [0xAAAA_0001u32, 0xBBBB_0002, 0xCCCC_0003].iter().flat_map(|h| h.to_be_bytes()).collect();
-        let mut root = [7u32.to_be_bytes(), 1.5f32.to_be_bytes(), 2i32.to_be_bytes(), 3f32.to_be_bytes(), 4f32.to_be_bytes(), [0; 4]].concat();
-        root.extend([(1u32 | 4 << 20).to_be_bytes(), [0; 4], [0, 2, 0, 2], [0; 4]].concat());
-        let top: &[_] = &[(0x61, 6, 0, 0, 0), (0x62, 7, 0, 4, 0), (0x63, 14, 1, 8, 0xE1), (0x64, 8, 0, 0xC, 0), (0x65, 13, 0, 0x18, 5), (0x100, 11, 7, 0, 0)];
-        // a block type below 0x100 is a member type (0x145B926C0), so the structure's name is above it
-        let d = older(&[(6, hashes), (0xC1C1, root)], 2, &[(0xC1C1, 0x28, top)], &[(0xE1, &[(0x71, 1), (two, 2)])]);
+        let d = older_lists();
         let names = |h: u32| (h == two).then(|| "two".to_string());
         let x = to_xml(&d, 0, &Dict(&names)).unwrap().unwrap();
         for want in ["<_0x0000C1C1 type=\"_0x0000C1C1\" block=\"2\">", ">7<", ">1.5<", ">two<", "hex=\"1\">404000004080000000000000<", "<_0x00000065 n=\"2\">", ">0xBBBB0002<", ">0xCCCC0003<"] {
