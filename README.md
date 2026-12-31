@@ -87,7 +87,8 @@ one is your launcher's mods folder:
 
 If `DARNER_HOME` is set in Windows, vicerpf 0.18.0 and older use `%DARNER_HOME%\mods`, and darner doesn't load mods from
 there. Add `--mods "%LOCALAPPDATA%\darner\mods"` to those. Later versions use the right folder and tell you which mods are
-still in the old one.
+still in the old one. If `darner.exe` is in the `DARNER_HOME` folder or one folder down, darner's code does load mods from there,
+and every version uses it.
 
 The commands here are for the `cmd` window. PowerShell doesn't fill in `%LOCALAPPDATA%`, so vicerpf 0.18.0 and older make a
 folder with that name, and later versions stop. In PowerShell, write `$env:LOCALAPPDATA` and `$env:USERPROFILE` instead, like
