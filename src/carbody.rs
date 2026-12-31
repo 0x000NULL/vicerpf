@@ -704,6 +704,10 @@ fn lighter(soup: &Soup, small: &dyn Fn(&str) -> bool, most: usize, room: [usize;
         shape: Mesh { vertices: (0..soup.positions.len()).map(vertex).collect(), triangles: soup.triangles.clone() },
         bones: soup.bones.iter().map(|&b| vec![(b as u32, 1.0)]).collect(),
     };
+    // each piece keeps a triangle however light it gets, so this many small ones never fit
+    if 3 * thin::pieces(&mesh) > room[1] {
+        return None;
+    }
     let (mut triangles, mut vertices) = (room[0].min(soup.triangles.len()), room[1]);
     loop {
         mesh = thin::thin(&mesh, triangles, vertices);
@@ -3188,6 +3192,22 @@ mod tests {
         assert!((area - 0.36).abs() < 1e-6, "{area}");
         // there is no room, or nothing would be left
         assert!(coarser(&s, &|_| true, 0).is_none() && coarser(&farthin::tests::sheet(40, 1e-6), &|_| true, 100).is_none());
+    }
+
+    /// Seven triangles that have nothing in common need 21 vertices: they fit in that many and not in one less.
+    #[test]
+    fn small_pieces_fit_in_just_the_room_they_need() {
+        let s = Soup {
+            positions: (0..7).flat_map(|i| [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]].map(|p| [p[0] + 3.0 * i as f64, p[1], 0.0])).collect(),
+            normals: vec![[0.0, 0.0, 1.0]; 21],
+            uvs: vec![[0.0; 2]; 21],
+            bones: vec![0; 21],
+            names: vec!["bodyshell".to_string()],
+            triangles: (0..7).map(|i| [3 * i, 3 * i + 1, 3 * i + 2]).collect(),
+        };
+        let cut = lighter(&s, &|_| true, 1, [7, 21]).unwrap();
+        assert_eq!((cut.triangles(), cut.vertices(), cut.rest), (7, 21, 0));
+        assert!(lighter(&s, &|_| true, 1, [7, 20]).is_none());
     }
 
     #[test]

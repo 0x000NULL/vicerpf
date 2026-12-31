@@ -276,10 +276,13 @@ fn unlike(a: &[(u32, f64)], b: &[(u32, f64)]) -> f64 {
     (1.0 - shared).clamp(0.0, 1.0)
 }
 
+/// A number as something to compare. 0 and -0 are one.
+fn bits(c: f64) -> u64 {
+    (c + 0.0).to_bits()
+}
+
 /// For each vertex the first one that is the same in all it has, then the place of each vertex, and where the places are.
 fn same(mesh: &Mesh) -> (Vec<u32>, Vec<u32>, Vec<[f64; 3]>) {
-    // 0 and -0 are one place
-    let bits = |c: f64| (c + 0.0).to_bits();
     let (mut vertices, mut places) = (HashMap::new(), HashMap::new());
     let (mut first, mut place, mut at) = (Vec::new(), Vec::new(), Vec::new());
     for (i, (v, bones)) in mesh.shape.vertices.iter().zip(&mesh.bones).enumerate() {
@@ -295,6 +298,41 @@ fn same(mesh: &Mesh) -> (Vec<u32>, Vec<u32>, Vec<[f64; 3]>) {
         }));
     }
     (first, place, at)
+}
+
+/// How many pieces the mesh is in that have no position in common. `thin` leaves at least a triangle of each, with its corners
+/// at three positions.
+pub fn pieces(mesh: &Mesh) -> usize {
+    let mut ids = HashMap::new();
+    let place: Vec<u32> = mesh.shape.vertices.iter().map(|v| {
+        let next = ids.len() as u32;
+        *ids.entry(v.position.map(bits)).or_insert(next)
+    }).collect();
+    let mut to: Vec<u32> = (0..ids.len() as u32).collect();
+    let end = |to: &mut [u32], mut p: u32| {
+        while to[p as usize] != p {
+            to[p as usize] = to[to[p as usize] as usize];
+            p = to[p as usize];
+        }
+        p
+    };
+    let mut count = 0;
+    let mut drawn = vec![false; ids.len()];
+    for t in &mesh.shape.triangles {
+        let c = t.map(|v| place[v as usize]);
+        if c[0] == c[1] || c[1] == c[2] || c[2] == c[0] {
+            continue;
+        }
+        for p in c {
+            count += !std::mem::replace(&mut drawn[p as usize], true) as usize;
+        }
+        for (a, b) in [(c[0], c[1]), (c[1], c[2])] {
+            let (a, b) = (end(&mut to, a), end(&mut to, b));
+            count -= (a != b) as usize;
+            to[a as usize] = b;
+        }
+    }
+    count
 }
 
 /// The mesh with at most so many triangles and vertices, or as few as it comes to. The same mesh always gives the same.
@@ -386,6 +424,37 @@ pub(crate) mod tests {
         let again = thin(&mesh, 3_000, usize::MAX);
         assert_eq!(again.shape.triangles, thinned.shape.triangles);
         assert!(thin(&mesh, usize::MAX, 2_000).bones.len() <= 2_000);
+    }
+
+    /// However light it gets, a mesh keeps a triangle of each piece.
+    #[test]
+    fn a_mesh_never_gets_smaller_than_its_pieces() {
+        let whole = sheet(6);
+        // the two halves have the positions of the seam in common, so they are one piece
+        assert_eq!((pieces(&whole), pieces(&Mesh::default())), (1, 0));
+        let mut many = Mesh::default();
+        for i in 0..7 {
+            let first = many.bones.len() as u32;
+            many.shape.vertices.extend(whole.shape.vertices.iter().cloned().map(|mut v| {
+                v.position[0] += 2.0 * i as f64;
+                v
+            }));
+            many.bones.extend(whole.bones.iter().cloned());
+            many.shape.triangles.extend(whole.shape.triangles.iter().map(|t| t.map(|v| v + first)));
+        }
+        assert_eq!(pieces(&many), 7);
+        let least = thin(&many, 0, 0);
+        assert_eq!(pieces(&least), 7);
+        assert!(least.bones.len() >= 3 * 7);
+        // one that draws nothing is no piece, and doesn't join two
+        many.shape.triangles.push([0, 0, whole.bones.len() as u32]);
+        many.shape.vertices.push(carwrite::Vertex { position: [99.0; 3], ..whole.shape.vertices[0].clone() });
+        many.bones.push(whole.bones[0].clone());
+        let last = many.bones.len() as u32 - 1;
+        many.shape.triangles.push([last; 3]);
+        assert_eq!(pieces(&many), 7);
+        many.shape.triangles.push([0, 1, whole.bones.len() as u32]);
+        assert_eq!(pieces(&many), 6);
     }
 
     #[test]
