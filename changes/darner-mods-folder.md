@@ -1,0 +1,1 @@
+- Docs: darner loads mods from `%LOCALAPPDATA%\darner\mods`, also when its own folder was moved. With `DARNER_HOME` set, give vicerpf `%LOCALAPPDATA%\darner\mods` with `--mods`, or `$env:LOCALAPPDATA\darner\mods` in PowerShell (#34).
