@@ -47,6 +47,7 @@ gta5-peds.md | Add a ped
 gta5-maps.md | Add a map
 gta5-props.md | Props
 gta5-weapons.md | Weapons
+gta5-clothes.md | Clothes
 gta5-handling.md | Handling
 gta5-car-commands.md | Car commands
 gta5-ped-commands.md | Ped commands

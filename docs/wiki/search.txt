@@ -44,6 +44,7 @@ gta5-ped-commands.md | gta5 addon-ped ped copy ped install donor wear pick
 gta5-map-commands.md | gta5 addon-map map place collision model prop lamp
 gta5-props.md | gta v gta 5 ydr model object map bridge replace blender glb
 gta5-weapons.md | gta v gta 5 weapon gun pistol rifle shotgun magazine replace skin ydr ytd
+gta5-clothes.md | gta v gta 5 clothes clothing outfit top shirt jacket trousers pants shoes jbib uppr lowr feet jason lucia ydd ytd
 browse-and-extract.md | list open unpack read extract mount drive webdav hex toc rpf openiv
 names.md | hash joaat murmur jenkins name64 unnamed numbers names.txt
 search.md | find grep index full text references who uses native calls

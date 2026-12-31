@@ -1017,6 +1017,49 @@
     }
    ]
   },
+  "gta5 clothes": {
+   "since": "next",
+   "about": "Puts one piece of clothing of a GTA V mod (.ydd: a top, trousers or shoes) in the place of a stock garment, as a mod folder for `mod pack`. Everyone who wears that garment gets it",
+   "usage": "vicerpf gta5 clothes [OPTIONS] --game <GAME> --out <OUT> <YDD>",
+   "arguments": [
+    {
+     "name": "<YDD>",
+     "text": "The .ydd, with its .ytd beside it"
+    }
+   ],
+   "options": [
+    {
+     "name": "--game <GAME>",
+     "text": "The game folder. It is only read",
+     "since": "next"
+    },
+    {
+     "name": "--into <INTO>",
+     "text": "jason or lucia for a garment of theirs that few others wear, or the name of the garment to replace [default: jason]",
+     "since": "next"
+    },
+    {
+     "name": "--yft <YFT>",
+     "text": "The .yft with the bones of the GTA V ped it is for (mp_m_freemode_01.yft), when the .ydd has none",
+     "since": "next"
+    },
+    {
+     "name": "--ytd <YTD>",
+     "text": "The .ytd to use, when it isn't one beside the .ydd. With one texture in it, that is the whole picture",
+     "since": "next"
+    },
+    {
+     "name": "--piece <PIECE>",
+     "text": "The piece to take when the .ydd is a whole ped, with its name in the file (jbib_003_u). Without it such a file is refused, and the message lists its tops, trousers and shoes",
+     "since": "next"
+    },
+    {
+     "name": "-o, --out <OUT>",
+     "text": "The mod folder to write, a new one",
+     "since": "next"
+    }
+   ]
+  },
   "gta5 ped": {
    "since": "0.11.0",
    "about": "A GTA V ped's body in a part of a GTA VI ped, moved onto that ped's bones and weighted to them, so that it walks with the game's animations. All of it goes in one place of the donor's part, and the rest of the part is emptied",
