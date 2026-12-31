@@ -1808,6 +1808,8 @@ pub fn target(f: &str, exts: &[String]) -> String {
         }
     }
     match f.rsplit_once('.') {
+        // a height map or a surface mask as an image
+        Some((stem, ext)) if ext.eq_ignore_ascii_case("png") && ["hdat", "msk", ".dat"].iter().any(|x| stem.to_ascii_lowercase().ends_with(x)) => stem.to_string(),
         Some((stem, ext)) if crate::unconvert::WHOLE.contains(&ext.to_ascii_lowercase().as_str()) || exts.iter().any(|x| x == ext) => stem.to_string(),
         _ => f.to_string(),
     }
@@ -4298,6 +4300,9 @@ pub(crate) mod tests {
         assert_eq!(target("audio.rpf/sfx/a.rpf/640c6721c3a9c4a4/001_ca81e8bd.opus", &[]), "audio.rpf/sfx/a.rpf/640c6721c3a9c4a4");
         assert_eq!(target("common.rpf/data/version.txt", &[]), "common.rpf/data/version.txt");
         assert_eq!(target("data/ttdb/ui/ttdb_ui.ttpf/filter_story.png", &[]), "data/ttdb/ui/ttdb_ui.ttpf");
+        for name in ["common.rpf/data/a.zhdat", "common.rpf/data/a.zmsk", "common.rpf/data/fallback_heightmap.dat"] {
+            assert_eq!(target(&format!("{name}.png"), &[]), name);
+        }
     }
 
     /// A path that names an entry itself is a whole file, whatever its extension: two mods replacing one

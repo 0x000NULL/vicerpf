@@ -33,6 +33,7 @@ mod freespace;
 mod fxdb;
 mod garment;
 mod gta5;
+mod groundback;
 mod handling;
 mod gta5files;
 mod gta5mod;
@@ -1102,7 +1103,7 @@ enum ModCmd {
     /// Rebuild the archives that a folder of loose files goes into (laid out like the package:
     /// common.rpf/data/version.txt, nested archives included) into the mods folder. Files as `convert`
     /// writes them go back into their entries: <entry>.xml (PSIN and RBF0 files, other PSO resources), <entry>.json (text tables,
-    /// audio settings, .mrf, .zdatb, .zfd, .zft, .znv, .zpt and .zmmd files), <entry>.ztd/<texture>.png or .dds, <store>.ttpf/<texture>.png or .dds (texture stores),
+    /// audio settings, .mrf, .zdatb, .zfd, .zft, .znv, .zpt and .zmmd files), <entry>.png (height maps and .zmsk), <entry>.ztd/<texture>.png or .dds, <store>.ttpf/<texture>.png or .dds (texture stores),
     /// <entry>.opus or <entry>/<NNN_hash>.opus, or .wav for a PCM sound (AWC sounds), <entry>.glb (models: the moved vertices, normals and texture coordinates of a .glb that `convert` wrote)
     Pack {
         /// The game folder

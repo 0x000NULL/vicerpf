@@ -2135,6 +2135,12 @@ the north one and the first column the west one. That fits the coast of the heig
 others use bits 1 to 7 and 9: bit 1 in 17,134, bit 2 in 345,526, bit 3 in 114,701, bit 4 in 359,105, bit 5 in
 159,922, bit 6 in 28,665, bit 7 in 30,494, bit 9 in 1,895 cells.
 
+What all 1,476 have too, which is what writing one back keeps (src/groundback.rs): A and B are a whole number / 65535, bit 1 is set
+exactly when A is larger than B, the size is 32 bytes, 16 for each line and 2 for each value, and each u16 is the value of one cell, none shared
+and none left over. 986 have no lines and A the same as B, 16 have lines without values, and 474 have 1,608,983 values. A cell with
+a value takes any number between A and B. The cells that are A are one number, and so are the ones that are B. When A or B changes,
+each q is worked out again, so that every cell not changed is the same number as before. More lines or values would make the file larger, and vicerpf does not write that.
+
 #### Type 66 (gfx)
 
 The place function 0x144033BD0 finds the entry's record in the store (0x14003B530), writes a name for
@@ -4810,4 +4816,7 @@ Three more height maps are plain files. `common.rpf/data/levels/americas/fallbac
 cells of 128 m. `pause_map_heightmap.dat` and `pause_map_heightmap_everything.dat` are `MHIU`, 2,048 x 2,048 cells of 9.77 m
 with one height a cell. Their header is u16 +0x04 1, u16 +0x06 and +0x08 the grid's width and height, the box from
 +0x0C, u32 +0x24 the bytes after the header and u32 +0x28, not known. A row's start there is an i32 and counts from cell 0, so its
-first cell is at start and first cell added up.
+first cell is at start and first cell added up. Rows can point at the same bytes there.
+
+A changed PNG goes back over the highest heights (src/groundback.rs). The lowest stay, and come down with the highest where that is now
+below them, so only the cells the game has that way keep it: 62, all in one tile.
