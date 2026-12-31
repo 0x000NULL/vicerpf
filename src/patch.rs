@@ -25,6 +25,7 @@ use crate::pso::MapKey;
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::path::Path;
 use std::rc::Rc;
 use vicerpf_core::hash::joaat;
@@ -37,58 +38,79 @@ pub fn stem(f: &str) -> Option<&str> {
     f.get(n..)?.eq_ignore_ascii_case(SUFFIX).then(|| &f[..n])
 }
 
+/// What is not changed is borrowed from the XML read: an entry of the game has hundreds of thousands of these.
 #[derive(Clone, Debug)]
-enum Node {
-    El(El),
-    Text(String),
-    Comment(String),
+enum Node<'x> {
+    El(El<'x>),
+    Text(Cow<'x, str>),
+    Comment(Cow<'x, str>),
 }
 
 #[derive(Clone, Debug, Default)]
-struct El {
-    name: String,
-    attrs: Vec<(String, String)>,
-    kids: Vec<Node>,
+struct El<'x> {
+    name: Cow<'x, str>,
+    attrs: Vec<(Cow<'x, str>, Cow<'x, str>)>,
+    kids: Vec<Node<'x>>,
     /// a PSO map with items: how its keys are read (`mark_maps`)
     map: Option<Rc<MapKey>>,
     /// an item `append` put in a map
     added: bool,
 }
 
-impl El {
-    fn read(n: roxmltree::Node) -> El {
+/// `s` as the XML has it, or a copy of what its entities stand for.
+fn lent<'x>(s: &roxmltree::StringStorage<'x>) -> Cow<'x, str> {
+    match s {
+        roxmltree::StringStorage::Borrowed(s) => Cow::Borrowed(s),
+        roxmltree::StringStorage::Owned(s) => Cow::Owned(s.to_string()),
+    }
+}
+
+impl<'x> El<'x> {
+    fn read(n: roxmltree::Node<'_, 'x>) -> El<'x> {
+        let text = |c: roxmltree::Node<'_, 'x>| c.text_storage().map(lent).unwrap_or_default();
         let kids = n
             .children()
             .filter_map(|c| {
                 if c.is_element() {
                     Some(Node::El(El::read(c)))
                 } else if c.is_text() {
-                    Some(Node::Text(c.text().unwrap_or("").to_string()))
+                    Some(Node::Text(text(c)))
                 } else if c.is_comment() {
-                    Some(Node::Comment(c.text().unwrap_or("").to_string()))
+                    Some(Node::Comment(text(c)))
                 } else {
                     None
                 }
             })
             .collect();
-        El { name: n.tag_name().name().to_string(), attrs: n.attributes().map(|a| (a.name().to_string(), a.value().to_string())).collect(), kids, ..El::default() }
+        El { name: n.tag_name().name().into(), attrs: n.attributes().map(|a| (a.name().into(), lent(a.value_storage()))).collect(), kids, ..El::default() }
+    }
+
+    /// With text of its own, for the XML a patch gives, which goes in an entry's.
+    fn owned(self) -> El<'static> {
+        let own = |s: Cow<'_, str>| -> Cow<'static, str> { Cow::Owned(s.into_owned()) };
+        let kids = self.kids.into_iter().map(|k| match k {
+            Node::El(e) => Node::El(e.owned()),
+            Node::Text(t) => Node::Text(own(t)),
+            Node::Comment(c) => Node::Comment(own(c)),
+        });
+        El { name: own(self.name), attrs: self.attrs.into_iter().map(|(k, v)| (own(k), own(v))).collect(), kids: kids.collect(), map: self.map, added: self.added }
     }
 
     /// The text as it is, the spaces around it too.
     fn whole(&self) -> String {
-        self.kids.iter().filter_map(|k| if let Node::Text(t) = k { Some(t.as_str()) } else { None }).collect()
+        self.kids.iter().filter_map(|k| if let Node::Text(t) = k { Some(&**t) } else { None }).collect()
     }
 
     fn text(&self) -> String {
         self.whole().trim().to_string()
     }
 
-    fn elements(&self) -> impl Iterator<Item = &El> {
+    fn elements(&self) -> impl Iterator<Item = &El<'x>> {
         self.kids.iter().filter_map(|k| if let Node::El(e) = k { Some(e) } else { None })
     }
 
     fn attr(&self, k: &str) -> Option<&str> {
-        self.attrs.iter().find(|a| same(k, &a.0)).map(|a| a.1.as_str())
+        self.attrs.iter().find(|a| same(k, &a.0)).map(|a| &*a.1)
     }
 
     /// `mark`: with `new="1"` on the items `append` put in maps, as `Adds::Marked` has them.
@@ -130,7 +152,7 @@ impl El {
     /// indentation its last element has. In a map whose keys are in order (a sorted map must stay
     /// sorted), an item goes at its key's place instead, and a key the map has is refused, unless the
     /// map has a key more than once already. Gives what to tell about items whose place is not known.
-    fn append(&mut self, new: &[El]) -> Result<Vec<String>> {
+    fn append(&mut self, new: &[El<'x>]) -> Result<Vec<String>> {
         let mut notes = Vec::new();
         for e in new {
             let mut e = e.clone();
@@ -167,7 +189,7 @@ impl El {
     }
 
     /// `e` put inside, last.
-    fn push(&mut self, e: El) {
+    fn push(&mut self, e: El<'x>) {
         let tail = matches!(self.kids.last(), Some(Node::Text(t)) if t.trim().is_empty()).then(|| self.kids.pop().unwrap());
         let indent = self.kids.iter().rev().skip_while(|k| !matches!(k, Node::El(_))).nth(1).and_then(|k| if let Node::Text(t) = k { t.trim().is_empty().then(|| t.clone()) } else { None });
         if let Some(i) = indent {
@@ -291,20 +313,20 @@ impl Want {
 /// An XML document: what comes before its root element (declaration, comments), the root under an
 /// unnamed node (so a path's first step finds it as a child), and what comes after.
 #[derive(Clone)]
-struct Doc {
-    head: String,
-    top: El,
-    tail: String,
+struct Doc<'x> {
+    head: &'x str,
+    top: El<'x>,
+    tail: &'x str,
     /// what `change` has to tell about the items it added
     notes: Vec<String>,
 }
 
-impl Doc {
-    fn parse(xml: &str) -> Result<Doc> {
+impl<'x> Doc<'x> {
+    fn parse(xml: &'x str) -> Result<Doc<'x>> {
         let d = roxmltree::Document::parse(xml).context("reading the XML")?;
         let root = d.root_element();
         let r = root.range();
-        Ok(Doc { head: xml[..r.start].to_string(), top: El { kids: vec![Node::El(El::read(root))], ..El::default() }, tail: xml[r.end..].to_string(), notes: Vec::new() })
+        Ok(Doc { head: &xml[..r.start], top: El { kids: vec![Node::El(El::read(root))], ..El::default() }, tail: &xml[r.end..], notes: Vec::new() })
     }
 
     fn write(&self) -> String {
@@ -313,19 +335,19 @@ impl Doc {
 
     /// `mark` as in `El::write`
     fn written(&self, mark: bool) -> String {
-        let mut s = self.head.clone();
+        let mut s = self.head.to_string();
         self.top.elements().next().unwrap().write(mark, &mut s);
-        s + &self.tail
+        s + self.tail
     }
 
-    fn at(&self, path: &[usize]) -> &El {
+    fn at(&self, path: &[usize]) -> &El<'x> {
         path.iter().fold(&self.top, |e, &i| match &e.kids[i] {
             Node::El(k) => k,
             _ => unreachable!(),
         })
     }
 
-    fn at_mut(&mut self, path: &[usize]) -> &mut El {
+    fn at_mut(&mut self, path: &[usize]) -> &mut El<'x> {
         path.iter().fold(&mut self.top, |e, &i| match &mut e.kids[i] {
             Node::El(k) => k,
             _ => unreachable!(),
@@ -334,10 +356,10 @@ impl Doc {
 }
 
 /// The elements inside `fragment` (several may be given one after the other).
-fn fragment(s: &str) -> Result<Vec<El>> {
+fn fragment(s: &str) -> Result<Vec<El<'static>>> {
     let wrapped = format!("<r>{s}</r>");
     let d = roxmltree::Document::parse(&wrapped).context("reading the XML to put in")?;
-    let v: Vec<El> = d.root_element().children().filter(|c| c.is_element()).map(El::read).collect();
+    let v: Vec<El> = d.root_element().children().filter(|c| c.is_element()).map(|c| El::read(c).owned()).collect();
     ensure!(!v.is_empty(), "no element in the XML to put in");
     Ok(v)
 }
@@ -430,7 +452,7 @@ fn parse_path(path: &str) -> Result<(Vec<Step>, Option<String>)> {
 
 /// What `s` finds inside `e` (and with `//` inside each element under it), as paths of child indices from the top; `p` is
 /// the path of `e`. A path is only made for an element that is found.
-fn find<'a>(e: &'a El, p: &mut Vec<usize>, s: &Step, out: &mut Vec<(Vec<usize>, &'a El)>) {
+fn find<'a, 'x>(e: &'a El<'x>, p: &mut Vec<usize>, s: &Step, out: &mut Vec<(Vec<usize>, &'a El<'x>)>) {
     let kids = || e.kids.iter().enumerate().filter_map(|(i, k)| if let Node::El(k) = k { Some((i, k)) } else { None });
     let mut cand: Vec<(usize, &El)> = kids().filter(|(_, k)| s.name.text == "*" || s.name.is(&k.name)).collect();
     for pr in &s.preds {
@@ -485,7 +507,7 @@ fn change(doc: &mut Doc, op: &Value, count: bool) -> Result<()> {
     let recount = |e: &mut El| {
         if count && e.attr("n").is_some() {
             let n = e.elements().count().to_string();
-            e.attrs.iter_mut().find(|a| a.0 == "n").unwrap().1 = n;
+            e.attrs.iter_mut().find(|a| a.0 == "n").unwrap().1 = n.into();
         }
     };
     ensure!(op["expect"].is_null() || op["expect"].is_string(), "{path}: expect is not text: put it in quotes");
@@ -496,11 +518,11 @@ fn change(doc: &mut Doc, op: &Value, count: bool) -> Result<()> {
                 "set" => match e.attrs.iter_mut().find(|x| same(&a, &x.0)) {
                     Some(x) => {
                         ensure!(op["expect"].as_str().is_none_or(|w| w == x.1), "{path}: the value is {:?}, not the {:?} the patch expects", x.1, op["expect"].as_str().unwrap_or_default());
-                        x.1 = text("set")?.to_string()
+                        x.1 = text("set")?.to_string().into()
                     }
                     None => {
                         ensure!(op["expect"].is_null(), "{path}: <{}> has no attribute {a}, and the patch expects one", e.name);
-                        e.attrs.push((a.clone(), text("set")?.to_string()))
+                        e.attrs.push((a.clone().into(), text("set")?.to_string().into()))
                     }
                 },
                 "remove" => {
@@ -547,7 +569,7 @@ fn change(doc: &mut Doc, op: &Value, count: bool) -> Result<()> {
                 let e = doc.at_mut(&p);
                 ensure!(e.elements().next().is_none(), "{path}: <{}> holds elements, so set cannot change its text; use replace", e.name);
                 ensure!(op["expect"].as_str().is_none_or(|w| w == e.text() || w == e.whole()), "{path}: the text is {:?}, not the {:?} the patch expects", e.whole(), op["expect"].as_str().unwrap_or_default());
-                e.kids = vec![Node::Text(text("set")?.to_string())];
+                e.kids = vec![Node::Text(text("set")?.to_string().into())];
             }
         }
     }
@@ -603,6 +625,11 @@ fn hexbytes(s: &str) -> Result<Vec<u8>> {
     (0..h.len()).step_by(2).map(|i| u8::from_str_radix(&h[i..i + 2], 16).with_context(|| format!("{s}: not hex bytes"))).collect()
 }
 
+/// `f` as a closure whose `Doc` borrows from the XML it is given.
+fn lends<F: for<'x> Fn(&'x str, std::ops::Range<usize>, Option<(&[u8], u64)>) -> Result<Doc<'x>>>(f: F) -> F {
+    f
+}
+
 /// `bytes` (the entry `name`, `virt` bytes of it virtual) with the patch file `file` applied; `original` is
 /// what its `sha256` is checked against: the game's entry, or the whole file of a mod that replaces it.
 /// Gives the bytes and their virtual size.
@@ -639,7 +666,7 @@ pub fn apply(file: &Path, original: &[u8], mut bytes: Vec<u8>, mut virt: u64, na
             let bom = form == Form::Text && bytes.starts_with(b"\xEF\xBB\xBF");
             let run = &ops[i..i + ops[i..].iter().take_while(|o| !o["xpath"].is_null()).count()];
             // `xml`, which shows the PSO `pso` (its bytes and virtual size), with the changes `part` of the run
-            let changed = |xml: &str, part: std::ops::Range<usize>, pso: Option<(&[u8], u64)>| -> Result<Doc> {
+            let changed = lends(|xml, part, pso| {
                 let mut doc = Doc::parse(xml).with_context(|| at(i))?;
                 if let Some((d, virt)) = pso.filter(|_| run[part.clone()].iter().any(|o| !o["add"].is_null())) {
                     doc.top.mark_maps(&mut crate::pso::maps(d, virt, doc.top.lists()).into_iter());
@@ -648,7 +675,7 @@ pub fn apply(file: &Path, original: &[u8], mut bytes: Vec<u8>, mut virt: u64, na
                     change(&mut doc, op, form == Form::Pso).with_context(|| at(i + k))?;
                 }
                 Ok(doc)
-            };
+            });
             let shown = |d: &[u8], virt: u64| crate::pso::to_xml(d, virt, &crate::psin::Dict(&|_: u32| None))?.with_context(|| format!("{}: {name}'s data does not convert to XML", at(i)));
             let xml = match form {
                 Form::Pso => shown(&bytes, virt)?,
@@ -690,14 +717,15 @@ pub fn apply(file: &Path, original: &[u8], mut bytes: Vec<u8>, mut virt: u64, na
                         Err(last.unwrap()).with_context(|| format!("{}: the changed XML", file.display()))
                     };
                     // the entry as earlier builds showed it, where that is not as `xml`
-                    let before = |d: &[u8], virt: u64, xml: &str| -> Vec<(String, Doc)> {
-                        (1..=3).filter_map(|b| crate::pso::to_xml_before(d, virt, b).ok().flatten()).filter(|x| x != xml).filter_map(|x| Doc::parse(&x).ok().map(|doc| (x, doc))).collect()
-                    };
+                    let before = |d: &[u8], virt: u64, xml: &str| -> Vec<String> { (1..=3).filter_map(|b| crate::pso::to_xml_before(d, virt, b).ok().flatten()).filter(|x| x != xml).collect() };
                     put(&bytes, virt, &xml, 0..run.len()).map(|x| x.0).or_else(|e| {
                         // a change made with an earlier build may name what that build showed as hex. Only those changes are
                         // made in that form, as another one's path can find something else there
                         let forms = before(&bytes, virt, &xml);
-                        let old: Vec<bool> = run.iter().map(|op| forms.iter().any(|(_, doc)| for_older(doc, op))).collect();
+                        let old: Vec<bool> = {
+                            let docs: Vec<Doc> = forms.iter().filter_map(|x| Doc::parse(x).ok()).collect();
+                            run.iter().map(|op| docs.iter().any(|doc| for_older(doc, op))).collect()
+                        };
                         if !old.contains(&true) || e.downcast_ref::<crate::pso::FifteenInPlace>().is_some() {
                             return Err(e);
                         }
@@ -708,7 +736,7 @@ pub fn apply(file: &Path, original: &[u8], mut bytes: Vec<u8>, mut virt: u64, na
                             let step = |x: &str| put(&d, v, x, r.clone());
                             let (new, lists) = step(&xml).or_else(|e: anyhow::Error| {
                                 let forms = if part[0] { before(&d, v, &xml) } else { Vec::new() };
-                                forms.iter().filter(|(_, doc)| run[r.clone()].iter().all(|op| for_older(doc, op))).find_map(|(x, _)| step(x).ok()).ok_or(e)
+                                forms.iter().filter(|x| Doc::parse(x).is_ok_and(|doc| run[r.clone()].iter().all(|op| for_older(&doc, op)))).find_map(|x| step(x).ok()).ok_or(e)
                             })?;
                             // the entry is read again for the next part, where an item taken out is gone and a new pair of a
                             // map is at its key's place: `Item[2]` would be another item than the patch means.
@@ -1119,7 +1147,7 @@ mod tests {
         let x = format!("<root><List>{}</List>{}<Other k=\"1\"> one </Other></root>", item(9, &h("two"), &list(0, &list(20, ""))), list(5, ""));
         let doc = Doc::parse(&x).unwrap();
         let mut all = Vec::new();
-        fn every<'a>(e: &'a El, p: Vec<usize>, all: &mut Vec<(Vec<usize>, &'a El)>) {
+        fn every<'a, 'x>(e: &'a El<'x>, p: Vec<usize>, all: &mut Vec<(Vec<usize>, &'a El<'x>)>) {
             all.push((p.clone(), e));
             for (i, k) in e.kids.iter().enumerate() {
                 if let Node::El(k) = k {
