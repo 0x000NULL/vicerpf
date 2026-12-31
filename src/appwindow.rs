@@ -1,16 +1,29 @@
 //! `vicerpf gui`'s window: the native app (app/, `vicerpf-app`), a program of its own that comes in the same zip. It starts
 //! `vicerpf gui <game> --serve` itself (gui.rs) and shows what that serves.
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 const APP: &str = if cfg!(windows) { "vicerpf-app.exe" } else { "vicerpf-app" };
 
+/// Opens the window for `vicerpf gui` and a double click (`start`).
+pub fn open(game: Option<&Path>, options: &[(&str, Option<OsString>)]) -> Result<()> {
+    start(&needed(&std::env::current_exe().context("looking for the window's file")?)?, game, options)
+}
+
+/// The app beside `me`, or where to get it: only one of the two files was copied, or `cargo install` made vicerpf, which can't bring it.
+fn needed(me: &Path) -> Result<PathBuf> {
+    match beside(me) {
+        Some(app) => Ok(app),
+        None => bail!("the window is a program of its own, {APP}, and it is not in {}. Download vicerpf from {}/releases and keep the two files of the zip in one folder", me.parent().unwrap_or(me).display(), env!("CARGO_PKG_REPOSITORY")),
+    }
+}
+
 /// The app in the folder of the program `me`, when it is there. Never one from the PATH or the folder vicerpf is started in: that could be
 /// anybody's.
-pub fn beside(me: &Path) -> Option<PathBuf> {
+fn beside(me: &Path) -> Option<PathBuf> {
     // a link to vicerpf can stand somewhere else than the two files (on Windows this would only put \\?\ in front)
     #[cfg(unix)]
     let me = &me.canonicalize().unwrap_or_else(|_| me.to_path_buf());
@@ -25,7 +38,7 @@ fn args(game: Option<&Path>, options: &[(&str, Option<OsString>)]) -> Vec<OsStri
 }
 
 /// Starts the app and does not wait for it: the terminal is free again, and the app goes on when the terminal closes.
-pub fn start(app: &Path, game: Option<&Path>, options: &[(&str, Option<OsString>)]) -> Result<()> {
+fn start(app: &Path, game: Option<&Path>, options: &[(&str, Option<OsString>)]) -> Result<()> {
     let mut cmd = Command::new(app);
     // not a pipe of a script that would wait for the app to close it. Without a window the app says why in a message box, on Linux here
     #[cfg(windows)]
@@ -85,7 +98,11 @@ mod tests {
         assert_eq!(beside(&me), None);
         std::fs::remove_dir(dir.join("own").join(APP)).unwrap();
         assert_eq!(beside(&me), None);
+        // without it the message has its name, the folder it goes in and where to get it
+        let why = needed(&me).unwrap_err().to_string();
+        assert!([APP, &dir.join("own").display().to_string(), "https://github.com/0x000NULL/vicerpf/releases"].iter().all(|t| why.contains(t)), "{why}");
         std::fs::write(dir.join("own").join(APP), b"").unwrap();
+        assert_eq!(needed(&me).unwrap(), beside(&me).unwrap());
         assert_eq!(beside(&me).unwrap().canonicalize().unwrap(), dir.join("own").join(APP).canonicalize().unwrap());
         // no folder told: not the one it is started in
         assert_eq!(beside(Path::new("vicerpf.exe")), None);

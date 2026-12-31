@@ -1656,13 +1656,8 @@
      "since": "0.3.0"
     },
     {
-     "name": "--browser",
-     "text": "Open the older window, in the web browser",
-     "since": "0.3.0"
-    },
-    {
      "name": "--serve",
-     "text": "Only serve it (print the address; open it in any browser)",
+     "text": "Open no window, only serve what one shows (docs/REFERENCE.md, Desktop app: prints the address and the token of its calls)",
      "since": "0.3.0"
     },
     {
