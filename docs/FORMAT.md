@@ -2261,8 +2261,8 @@ header, name and pixels byte for byte. Not tried in the game yet.
 - The new pixels go after the old ones, at a multiple of 4 KiB. In the game's own files the pixels are in the order of
   the hashes in most dictionaries (1,316 of 1,423 with two textures or more, in the 2,449 files looked at), so the order is not a rule.
 - The page map's +8 and +9 are counted again. When it has no room for one more slot, a new one goes at the end and
-  root +0x08 points at it. That happens with a dictionary that had no pixels: it has no physical block, its +0x18 to
-  +0x3F are 0, and its virtual block is 96 bytes.
+  root +0x08 points at it. That happens with a dictionary that had no pixels: it has no physical block, 1 at
+  +0x18 like the others, +0x20 to +0x3F are 0, and its virtual block is 96 bytes.
 - The virtual size is a multiple of 16 and the physical size one of 4 KiB, in every dictionary looked at.
 
 Tile mode 5 is Gfx10 with 4 KiB tiles. Inside a tile the element number's bits, lowest first, go to x

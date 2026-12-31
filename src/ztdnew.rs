@@ -79,7 +79,7 @@ pub fn add(platform: &'static Platform, d: &[u8], virt: usize, news: Vec<New>) -
     if news.is_empty() {
         return Ok(Grown { bytes: d.to_vec(), virt, notes: Vec::new() });
     }
-    ensure!(std::ptr::eq(platform, &XBOX_SERIES), "a texture can be added to an {} dictionary only, and this is one of the {}", XBOX_SERIES.name, platform.name);
+    ensure!(std::ptr::eq(platform, &XBOX_SERIES), "{} is not a texture of this dictionary. It could be added to an {} one only, and this is one of the {}", news.iter().map(|n| n.name.as_str()).collect::<Vec<_>>().join(", "), XBOX_SERIES.name, platform.name);
     let texs = texture::dictionary(platform, d, virt)?;
     ensure!(!texs.is_empty() || texture::empty_dictionary(d, virt), "a dictionary that is not laid out as the game's, so no texture can be added to it");
     let total = texs.len() + news.len();
@@ -315,7 +315,6 @@ pub(crate) mod tests {
         ensure!(new[v..].starts_with(&old[virt..]), "old pixels changed");
         ensure!(v % 16 == 0 && (new.len() - v) % PAGE == 0, "blocks of 0x{v:x} and 0x{:x} bytes", new.len() - v);
         ensure!(new[now + 8..now + 10] == [map_blocks(v) as u8, map_blocks(new.len() - v) as u8], "page map with wrong counts");
-        ensure!(now + 0x10 + 8 * (map_blocks(v) + map_blocks(new.len() - v)) <= v, "no room in the page map");
         // the lists
         let n = is.len();
         let u16s = |o: usize| u16::from_le_bytes([new[o], new[o + 1]]) as usize;
@@ -323,6 +322,14 @@ pub(crate) mod tests {
         let (hashes, heads) = (at(new, 0x20, v)?, at(new, 0x30, v)?);
         let hash = |i: usize| u32::from_le_bytes(new[hashes + 4 * i..][..4].try_into().unwrap());
         let head = |d: &[u8], list: usize, i: usize, virt: usize| at(d, list + 8 * i, virt);
+        // the page map's slots end before whatever comes after it: a list, a header, a name's record or the block's end
+        let mut next = vec![hashes, heads, v];
+        for i in 0..n {
+            let h = head(new, heads, i, v)?;
+            next.extend([Some(h), at(new, h + 0x28, v).ok(), at(new, h + 0x30, v).ok()].into_iter().flatten());
+        }
+        let next = next.into_iter().filter(|&o| o > now).min().unwrap_or(v);
+        ensure!(now + 0x10 + 8 * (map_blocks(v) + map_blocks(new.len() - v)) <= next, "the page map runs into what comes after it");
         for (i, t) in is.iter().enumerate() {
             ensure!(hash(i) == joaat(&t.name) && (i == 0 || hash(i - 1) < hash(i)), "{} is out of order", t.name);
             ensure!((t.at - v) % PAGE == 0, "{} starts at 0x{:x}", t.name, t.at - v);
@@ -466,8 +473,8 @@ pub(crate) mod tests {
         // not a power of two is fine, as in the game's own
         let g = add(&XBOX_SERIES, &d, virt, vec![png("x", 960, 540)]).unwrap();
         assert_eq!(named(&whole(&d, virt, &g.bytes, g.virt, &["x"]).unwrap(), "x").levels, 8);
-        let ps5 = format!("{:#}", add(&PS5, &d, virt, vec![png("x", 64, 64)]).map(|_| ()).unwrap_err());
-        assert!(ps5.contains("PS5"), "{ps5}");
+        let ps5 = format!("{:#}", add(&PS5, &d, virt, vec![png("bolt_typo", 64, 64)]).map(|_| ()).unwrap_err());
+        assert!(ps5.contains("PS5") && ps5.contains("bolt_typo"), "{ps5}");
     }
 
     /// With VICERPF_GAME_DIR: every dictionary of the game takes a PNG, and with it all it had is as it was and the

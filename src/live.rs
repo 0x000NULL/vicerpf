@@ -253,6 +253,9 @@ fn contents(ctx: &Ctx, game: &Path, target: &str, g: &Group) -> Result<(Vec<u8>,
         return Ok((base, (e.virt > 0).then_some(virt)));
     }
     let made = unconvert::entry_sized(&ctx.plugins, ctx.exe.platform, &base, &ctx.name(&e), virt, edits, false)?;
+    for n in &made.notes {
+        eprintln!("warning: {target}: {n}");
+    }
     Ok((made.bytes, (e.virt > 0).then_some(made.virt)))
 }
 

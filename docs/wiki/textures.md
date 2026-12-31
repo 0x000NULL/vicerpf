@@ -25,7 +25,7 @@ This writes 46 PNG files. Paint the one you want, delete the others and [install
 
 ## Add one to a dictionary
 
-Put a PNG with a new name in the same folder, for example `mymod\pausemenu_textures.ztd\my_icon.png`. vicerpf adds it and leaves the other pictures alone. You get a warning with its name, size and format, in case the name was a typo.
+Put a PNG with a new name in the folder of the dictionary, with the archive's folders in front, as `convert` writes it. For example `mymod\textures.rpf\textures\ui\ui_pausemenu.rpf\pausemenu_textures.ztd\my_icon.png`. vicerpf adds it and leaves the other pictures alone. You get a warning with its name, size and format, in case the name was a typo.
 
 - The game doesn't use a new picture by itself. A model or a menu has to name it.
 - Use letters, digits, `_`, `-` and spaces in the name.
