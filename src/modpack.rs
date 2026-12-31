@@ -594,6 +594,22 @@ fn bank_table(ctx: &Ctx, a: &Archive) -> Result<Option<Vec<u8>>> {
     inner.entries.iter().find(|e| e.name == crate::awc::BANK_TABLE).map(|t| inner.read(&ctx.exe, t)).transpose()
 }
 
+/// How many changes were made, and the archives they are in.
+type Inside = (usize, Vec<(String, write::Change)>);
+
+/// The archives in `a` that files go into (by entry), made again with them. Without `write` they are only checked.
+fn inside(ctx: &Ctx, a: &Archive, nested: &BTreeMap<usize, Vec<(Vec<String>, PathBuf)>>, write: bool, r: &mut Report) -> Result<Inside> {
+    let (mut n, mut changes) = (0, Vec::new());
+    for (&i, files) in nested {
+        let e = &a.entries[i];
+        let inner = a.nested(&ctx.exe, e, &ctx.name(e))?;
+        let mut bytes = Vec::new();
+        n += rebuild(ctx, &inner, files.clone(), write.then_some(&mut bytes as &mut dyn std::io::Write), r)?;
+        changes.push((format!("{}/{}", a.label, ctx.name(e)), write::Change { virt: None, name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: true }));
+    }
+    Ok((n, changes))
+}
+
 /// `a` with `files` (paths relative to it, in the order the mods load) put in, into `out` (none: only
 /// checked). A raw file and converted edits of one entry follow that order: edits after the raw file are
 /// applied to it, a raw file after edits replaces them. In one mod the raw file goes first, whatever the names are.
@@ -736,54 +752,76 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
     // the entries the mod has something for, and the ones among them that are a model with another shape
     let given: BTreeSet<usize> = converted.keys().chain(raws.keys()).copied().chain((0..a.entries.len()).filter(|&i| edits.delete.iter().any(|d| d.0 == a.entries[i].name && d.1.is_none_or(|t| Some(t) == a.entries[i].ty)))).collect();
     let mut models: Vec<(usize, String)> = raws.iter().map(|(&i, (path, ..))| (i, path.rsplit('/').next().unwrap_or_default().to_string())).collect();
-    for (i, files) in converted {
-        let e = &a.entries[i];
-        let name = ctx.name(e);
-        let base = match raws.remove(&i) {
-            Some((path, _, Some(_))) => {
-                r.errors.push(format!("{path}: a resource file (RSC8 or VRES) with converted files for the same entry: give one or the other"));
-                continue;
-            }
-            Some((_, bytes, None)) => bytes,
-            None => a.read(&ctx.exe, e)?,
-        };
-        let virt = match virt_of(e, base.len()) {
-            Ok(v) => v,
-            Err(err) => {
-                r.errors.push(format!("{}/{name}: {err:#}", a.label));
-                continue;
-            }
-        };
-        // a bank the game loads whole keeps its size: its sounds are made to fit the ones they replace. One that still
-        // changes is refused with the others, once this archive's level is done
-        let pack = a.label.rsplit('/').next().unwrap_or_default();
-        let keep = base.starts_with(b"ADAT") && r.table.as_ref().is_some_and(|t| crate::awc::listed(t, crate::awc::bank_hash(pack, &name), e.size as usize) > 0);
-        match unconvert::entry_sized(&ctx.plugins, ctx.exe.platform, &base, &name, virt, &files, keep) {
-            // what is written must read as what it is (verify --deep's reading)
-            Ok(bytes) => {
-                if let Some((_, f)) = files.iter().find(|f| f.0.eq_ignore_ascii_case(".glb")).filter(|_| bytes != base && models.iter().all(|m| m.0 != i)) {
-                    // without a name list the entry is its hash, and the mod's file has the name
-                    let own = f.file_stem().map(|s| s.to_string_lossy().into_owned()).filter(|_| ctx.names.get(e.name).is_none());
-                    models.push((i, own.unwrap_or_else(|| name.clone())));
+    let alone = nested.is_empty() || converted.is_empty();
+    let unconverted = || -> Result<()> {
+        for (i, files) in converted {
+            let e = &a.entries[i];
+            let name = ctx.name(e);
+            let base = match raws.remove(&i) {
+                Some((path, _, Some(_))) => {
+                    r.errors.push(format!("{path}: a resource file (RSC8 or VRES) with converted files for the same entry: give one or the other"));
+                    continue;
                 }
-                // a sound added to a pack, as an added texture: a misspelt name adds one too
-                if base.starts_with(b"ADAT") {
-                    for (m, _) in files.iter().filter(|f| f.0.starts_with("new_")) {
-                        let stem = m.rsplit_once('.').map_or(m.as_str(), |x| x.0);
-                        r.warnings.push(format!("{}/{name}/{m}: adds sound {:08x}; the game plays it only where its sound metadata names it (`banks` in the JSON of a Sounds file)", a.label, crate::awc::stream_hash(&stem["new_".len()..])));
+                Some((_, bytes, None)) => bytes,
+                None => a.read(&ctx.exe, e)?,
+            };
+            let virt = match virt_of(e, base.len()) {
+                Ok(v) => v,
+                Err(err) => {
+                    r.errors.push(format!("{}/{name}: {err:#}", a.label));
+                    continue;
+                }
+            };
+            // a bank the game loads whole keeps its size: its sounds are made to fit the ones they replace. One that still
+            // changes is refused with the others, once this archive's level is done
+            let pack = a.label.rsplit('/').next().unwrap_or_default();
+            let keep = base.starts_with(b"ADAT") && r.table.as_ref().is_some_and(|t| crate::awc::listed(t, crate::awc::bank_hash(pack, &name), e.size as usize) > 0);
+            match unconvert::entry_sized(&ctx.plugins, ctx.exe.platform, &base, &name, virt, &files, keep) {
+                // what is written must read as what it is (verify --deep's reading)
+                Ok(bytes) => {
+                    if let Some((_, f)) = files.iter().find(|f| f.0.eq_ignore_ascii_case(".glb")).filter(|_| bytes != base && models.iter().all(|m| m.0 != i)) {
+                        // without a name list the entry is its hash, and the mod's file has the name
+                        let own = f.file_stem().map(|s| s.to_string_lossy().into_owned()).filter(|_| ctx.names.get(e.name).is_none());
+                        models.push((i, own.unwrap_or_else(|| name.clone())));
+                    }
+                    // a sound added to a pack, as an added texture: a misspelt name adds one too
+                    if base.starts_with(b"ADAT") {
+                        for (m, _) in files.iter().filter(|f| f.0.starts_with("new_")) {
+                            let stem = m.rsplit_once('.').map_or(m.as_str(), |x| x.0);
+                            r.warnings.push(format!("{}/{name}/{m}: adds sound {:08x}; the game plays it only where its sound metadata names it (`banks` in the JSON of a Sounds file)", a.label, crate::awc::stream_hash(&stem["new_".len()..])));
+                        }
+                    }
+                    // a converted form keeps the physical block and may grow the virtual one (items added to a PSO resource's arrays)
+                    let virt = (e.virt > 0).then(|| (bytes.len() as u64).saturating_sub(e.size - e.virt));
+                    match unreadable(ctx.exe.platform, &bytes, &name, virt.unwrap_or(0)) {
+                        Some(p) => r.errors.push(format!("{}/{name}: as written, {p}", a.label)),
+                        None => changes.push((format!("{}/{name}", a.label), write::Change { virt, name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: r.stored })),
                     }
                 }
-                // a converted form keeps the physical block and may grow the virtual one (items added to a PSO resource's arrays)
-                let virt = (e.virt > 0).then(|| (bytes.len() as u64).saturating_sub(e.size - e.virt));
-                match unreadable(ctx.exe.platform, &bytes, &name, virt.unwrap_or(0)) {
-                    Some(p) => r.errors.push(format!("{}/{name}: as written, {p}", a.label)),
-                    None => changes.push((format!("{}/{name}", a.label), write::Change { virt, name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: r.stored })),
-                }
+                Err(err) if format!("{err:#}").contains("not a converted form") => r.errors.push(format!("{}/{err:#}; {name} takes {}", a.label, taken(ctx.exe.platform, &base, &name, virt))),
+                Err(err) => r.errors.push(format!("{}/{name}: {err:#}", a.label)),
             }
-            Err(err) if format!("{err:#}").contains("not a converted form") => r.errors.push(format!("{}/{err:#}; {name} takes {}", a.label, taken(ctx.exe.platform, &base, &name, virt))),
-            Err(err) => r.errors.push(format!("{}/{name}: {err:#}", a.label)),
         }
-    }
+        Ok(())
+    };
+    // the archives inside are made meanwhile, with a report of their own. That is what making them in their turn, further
+    // down, gives too, when nothing is wrong and no sound bank changed before it. If not, `ahead` is dropped there
+    let ahead = if alone {
+        unconverted()?;
+        None
+    } else {
+        let mut own = Report { stored: r.stored, folders: r.folders.clone(), copies: r.copies.clone(), ..Report::default() };
+        let (table, write, nested) = (r.table.clone(), out.is_some(), &nested);
+        std::thread::scope(|s| {
+            let t = s.spawn(move || {
+                own.table = bank_table(ctx, a).ok().flatten().or(table);
+                (inside(ctx, a, nested, write, &mut own), own)
+            });
+            let done = unconverted();
+            let ahead = t.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
+            done.map(|()| Some(ahead))
+        })?
+    };
     for (i, (path, bytes, given)) in raws {
         let e = &a.entries[i];
         // the nested rebuild below is built from the game's archive and would win over this file whatever the mod order
@@ -817,13 +855,21 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
     if !nested.is_empty() {
         r.table = bank_table(ctx, a).ok().flatten().or(r.table.take());
     }
-    for (i, files) in nested {
-        let e = &a.entries[i];
-        let inner = a.nested(&ctx.exe, e, &ctx.name(e))?;
-        let mut bytes = Vec::new();
-        n += rebuild(ctx, &inner, files, out.is_some().then_some(&mut bytes as &mut dyn std::io::Write), r)?;
-        changes.push((format!("{}/{}", a.label, ctx.name(e)), write::Change { virt: None, name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: true }));
-    }
+    let made = match ahead.filter(|_| r.errors.is_empty() && r.banks.is_empty()) {
+        Some((made, own)) => {
+            r.errors = own.errors;
+            r.banks = own.banks;
+            r.warnings.extend(own.warnings);
+            r.notes.extend(own.notes);
+            r.in_place.extend(own.in_place);
+            r.rebuilt |= own.rebuilt;
+            made
+        }
+        None => inside(ctx, a, &nested, out.is_some(), r),
+    };
+    let (inner, more) = made?;
+    n += inner;
+    changes.extend(more);
     r.table = outer;
     // a bank the game loads whole keeps its size (awc::listed): refused here, before this archive is written
     // (the table of an archive around this one too: a loose build has only this one)
