@@ -3810,8 +3810,8 @@ clip_male_generic.rpf). Offsets are in the decoded entry; pointers are 0x5000000
   (3 f32); 2 static float (f32); 3 raw float (no data); 4 quantized float (u32 bits, f32 scale, f32 offset); 5 indirect quantized
   float (u32 index bits, u32 value bits, u32 n, f32 scale, f32 offset, then n words of palette, value bits an
   entry); 9 and 10 linear float (a block each, below). Types 7 and 8 carry no data: 7 rebuilds a quaternion
-  from the three values its slots got (the entry is 4 x track + the missing component, sqrt(1 - the others
-  squared)), 8 normalizes four. The game has no code for type 6: its decoder steps over the list.
+  from the three values that the track's first three slots got (the entry is 4 x track + the missing component, sqrt(1 -
+  the others squared); the three are the other components in order), 8 normalizes four (the entry is 4 x track). The game has no code for type 6: its decoder steps over the list.
 - A frame is one little-endian bit string: each type 3 channel's f32 as it is, then each type 4 channel's
   bits in list order (value = n x scale + offset), then each type 5 channel's palette index, padded to a
   32-bit word.
@@ -3836,6 +3836,16 @@ channels, so it does not say which of types 9 and 10 a sequence has. No type 9 i
 
 A clip can hold two animations that move one bone: 520 of 1,562 `.zcd` and 116 of 638 `.zad` do. No animation has a
 bone's rotation or translation twice.
+
+Rotations between frames: the game blends each stored value of two frames by itself (0x144F3B580 for type 4) and
+only then rebuilds (type 7) or normalizes (type 8) the rotation. q and -q are one rotation, but the middle of them is nothing, so a
+rotation must not change sign from one frame to the next in a sequence. The component that type 7 leaves out is
+always rebuilt as 0 or more, so it can't be one that crosses 0. In the 1,271 clips of clip_female_generic.rpf no rotation changes sign
+inside a sequence. Across the frame that two sequences share it can: 1,525 of 24,970 do, and 1,413 leave out another component there.
+Of 315,000 changing rotations in 2,500 `.zcd`, type 7 leaves out w in 258,000, z in 32,000, x in 25,000 and y in 7,000, and 18,000 more
+are type 8. vicerpf leaves out the component that stays farthest from 0, and writes all four when none stays above 0.1. Up to 0.18.0 it
+gave each frame the sign with w above 0 and always left out w. A rotation that went past half a turn then changed sign, and
+the bone snapped to about its zero rotation between those two frames. That was read in the code, not seen in the game.
 
 The root motion index: the tracks `moverabsolutetranslation` and `moverabsoluterotation` have their channels listed once more
 after the slot lists. The byte at +0x1F of the sequence

@@ -25,6 +25,10 @@ pub const TRANSLATION: u32 = 0xF791_A95F;
 /// The two tracks of a clip's root motion, in the order of a sequence's index of them (docs/FORMAT.md, Clips).
 const MOVER: [u32; 2] = [0x7E58_C0A0, 0x103C_A38A];
 
+/// The least that a rotation's value may be in any frame for `write_sequence` to leave it out. The nearer it is to 0, the
+/// more the 16-bit steps of the other three move it.
+const REBUILT: f32 = 0.1;
+
 /// One animation of a clip: its frames, duration, tracks (bone, kind, format) and the decoded slots,
 /// `frames` rows of 4 x tracks values (NaN where nothing writes).
 pub struct Animation {
@@ -130,8 +134,10 @@ fn lists_end(d: &[u8], h: usize) -> Result<usize> {
 }
 
 /// A sequence written again from `rows` (its frames of 4 x tracks slots): a constant value as a static channel
-/// (0 quaternion, 1 vector, 2 float), a changing one as a 16-bit quantized float (4), a changing quaternion's w
-/// rebuilt (7). `hdr` is the old sequence's header, kept where its fields are not known (+0x00 among them). When it
+/// (0 quaternion, 1 vector, 2 float), a changing one as a 16-bit quantized float (4), a changing quaternion as three
+/// of its values (7) or all four (8). The game blends each stored value between two frames before it rebuilds the
+/// rotation, so a quaternion never changes sign from one frame to the next: q and -q are one rotation, but halfway
+/// between them is none. The value that type 7 leaves out has to stay above 0 (`REBUILT`). `hdr` is the old sequence's header, kept where its fields are not known (+0x00 among them). When it
 /// counts root motion channels (+0x1F: 4 bits for each track of `MOVER`), the index of them after the lists is made
 /// for the new channels.
 pub(crate) fn write_sequence(hdr: &[u8], tracks: &[(u32, u32, u32)], rows: &[Vec<f32>]) -> Result<Vec<u8>> {
@@ -139,27 +145,38 @@ pub(crate) fn write_sequence(hdr: &[u8], tracks: &[(u32, u32, u32)], rows: &[Vec
     ensure!(nf > 0 && hdr.len() == 0x20, "clip: a sequence of no frames");
     let col = |s: usize| -> Result<Vec<f32>> { rows.iter().enumerate().map(|(f, r)| r.get(s).copied().filter(|v| v.is_finite()).with_context(|| format!("clip: slot {s} has no value in frame {f}"))).collect() };
     let flat = |c: &[f32]| c.iter().all(|v| (v - c[0]).abs() < 1e-7);
-    let (mut st0, mut st1, mut st2, mut q4, mut t7) = (Vec::new(), Vec::new(), Vec::new(), Vec::<(usize, Vec<f32>)>::new(), Vec::new());
+    let (mut st0, mut st1, mut st2, mut q4) = (Vec::new(), Vec::new(), Vec::new(), Vec::<(usize, Vec<f32>)>::new());
+    let (mut t7, mut t8) = (Vec::new(), Vec::new());
     let mut one = |s: usize, c: Vec<f32>, st2: &mut Vec<(usize, f32)>| if flat(&c) { st2.push((s, c[0])) } else { q4.push((s, c)) };
     for (i, &(_, _, fmt)) in tracks.iter().enumerate() {
         let s = 4 * i;
         match fmt {
             0 => {
-                // unit length and w >= 0 (q and -q are one rotation), as a static or rebuilt w needs
+                // unit length, with the sign that is nearer to the frame before
                 let mut q: Vec<[f32; 4]> = (0..nf).map(|f| [0, 1, 2, 3].map(|c| rows[f].get(s + c).copied().unwrap_or(f32::NAN))).collect();
+                let mut last = [0.0, 0.0, 0.0, 1.0];
                 for (f, v) in q.iter_mut().enumerate() {
                     let l = v.iter().map(|c| c * c).sum::<f32>().sqrt();
                     ensure!(l.is_finite() && l > 0.0, "clip: track {i} has no rotation in frame {f}");
-                    let k = if v[3] < 0.0 { -l } else { l };
+                    let k = if v.iter().zip(&last).map(|(a, b)| a * b).sum::<f32>() < 0.0 { -l } else { l };
                     v.iter_mut().for_each(|c| *c /= k);
+                    last = *v;
                 }
                 if q.iter().all(|v| v.iter().zip(&q[0]).all(|(a, b)| (a - b).abs() < 1e-7)) {
                     st0.push((s, [q[0][0], q[0][1], q[0][2]]));
                 } else {
-                    for c in 0..3 {
-                        one(s + c, q.iter().map(|v| v[c]).collect(), &mut st2);
+                    // how far each component stays from 0 on the side it starts on; the farthest can be left out
+                    let least = [0, 1, 2, 3].map(|c| q.iter().map(|v| v[c] * q[0][c].signum()).fold(f32::MAX, f32::min));
+                    let out = (0..4).max_by(|&a, &b| least[a].total_cmp(&least[b])).filter(|&c| least[c] > REBUILT);
+                    let sign = out.map_or(1.0, |c| q[0][c].signum());
+                    // the three that are left are in the first three slots
+                    for (k, c) in (0..4).filter(|&c| Some(c) != out).enumerate() {
+                        one(s + k, q.iter().map(|v| v[c] * sign).collect(), &mut st2);
                     }
-                    t7.push(s + 3);
+                    match out {
+                        Some(c) => t7.push(s + c),
+                        None => t8.push(s),
+                    }
                 }
             }
             2 => {
@@ -207,7 +224,7 @@ pub(crate) fn write_sequence(hdr: &[u8], tracks: &[(u32, u32, u32)], rows: &[Vec
         words.iter().for_each(|w| data.extend(w.to_le_bytes()));
     }
     let pad = u16::try_from(4 * tracks.len()).context("clip: too many tracks")?;
-    let lists: [Vec<usize>; 11] = [st0.iter().map(|x| x.0).collect(), st1.iter().map(|x| x.0).collect(), st2.iter().map(|x| x.0).collect(), vec![], q4.iter().map(|x| x.0).collect(), vec![], vec![], t7, vec![], vec![], vec![]];
+    let lists: [Vec<usize>; 11] = [st0.iter().map(|x| x.0).collect(), st1.iter().map(|x| x.0).collect(), st2.iter().map(|x| x.0).collect(), vec![], q4.iter().map(|x| x.0).collect(), vec![], vec![], t7, t8, vec![], vec![]];
     for l in &lists {
         data.extend((l.len() as u16).to_le_bytes());
     }
@@ -227,6 +244,7 @@ pub(crate) fn write_sequence(hdr: &[u8], tracks: &[(u32, u32, u32)], rows: &[Vec
             .chain(lists[2].iter().enumerate().map(|(k, &s)| (2, s, w2 + k, 0)))
             .chain(lists[4].iter().enumerate().map(|(k, &s)| (4, s, w4 + 3 * k, 16 * k)))
             .chain(lists[7].iter().map(|&s| (7, s, foff / 4, bits)))
+            .chain(lists[8].iter().map(|&s| (8, s, foff / 4, bits)))
             .collect();
         let mut counts = [0u8; 2];
         for ((count, kind), had) in counts.iter_mut().zip(MOVER).zip([hdr[0x1F] >> 4, hdr[0x1F] & 15]) {
@@ -868,6 +886,111 @@ mod tests {
         }
     }
 
+    /// The rotation of `track` halfway between the frames `f` and `f + 1` as the game makes it: each stored value blended by
+    /// itself, then the one left out rebuilt (type 7) or all four made unit length (type 8). With the type and component.
+    fn halfway(s: &[u8], tracks: usize, track: usize, f: usize) -> ([f32; 4], (usize, usize)) {
+        let rows = sequence(s, 0, tracks).unwrap();
+        let mut q = [0, 1, 2, 3].map(|c| (rows[f][4 * track + c] + rows[f + 1][4 * track + c]) / 2.0);
+        let (t, e) = *left_out(s, 0).iter().find(|e| e.1 / 4 == track).expect("a channel of type 7 or 8");
+        if t == 7 {
+            q[e % 4] = 0.0;
+            q[e % 4] = (1.0 - q.iter().map(|c| c * c).sum::<f32>()).max(0.0).sqrt();
+        }
+        let l = q.iter().map(|c| c * c).sum::<f32>().sqrt();
+        (q.map(|c| c / l), (t, e % 4))
+    }
+
+    /// The entries of the lists 7 and 8 of the sequence at `h`, each with its type.
+    fn left_out(d: &[u8], h: usize) -> Vec<(usize, usize)> {
+        let mut o = h + 0x20 + u32_at(d, h + 12).unwrap() as usize + u16_at(d, h + 0x16).unwrap() as usize * u16_at(d, h + 0x18).unwrap() as usize;
+        let counts: Vec<usize> = (0..11).map(|t| u16_at(d, o + 2 * t).unwrap() as usize).collect();
+        o += 22 + counts[..7].iter().map(|n| 2 * n.div_ceil(4) * 4).sum::<usize>();
+        let mut out = Vec::new();
+        for t in [7, 8] {
+            out.extend((0..counts[t]).map(|k| (t, u16_at(d, o + 2 * k).unwrap() as usize)));
+            o += 2 * counts[t].div_ceil(4) * 4;
+        }
+        out
+    }
+
+    /// A rotation that goes past half a turn stays the same rotation in and between the frames, whichever value is left out
+    /// and whatever signs the frames came with. The root motion's index has the channels of each kind.
+    #[test]
+    fn a_rotation_past_half_a_turn_does_not_jump() {
+        let tracks = [(0, MOVER[1], 0)];
+        let mut hdr = vec![0u8; 0x20];
+        hdr[0x1E] = 11;
+        hdr[0x1F] = 1;
+        let norm = |v: [f32; 3]| v.map(|c| c / v.iter().map(|c| c * c).sum::<f32>().sqrt());
+        // (axis, first and last half angle in degrees, the type and component wanted, channels in the index)
+        for (axis, from, to, kind) in [
+            ([0.0, 0.0, 1.0], 0.0, 40.0, (7, 3)),
+            ([0.0, 0.0, 1.0], 80.0, 110.0, (7, 2)),
+            ([0.0, -1.0, 0.1], 60.0, 130.0, (7, 1)),
+            ([1.0, 0.2, 0.0], 230.0, 300.0, (7, 0)),
+            ([0.0, 0.0, 1.0], 0.0, 360.0, (8, 0)),
+            ([0.3, -0.2, 1.0], 50.0, 200.0, (8, 0)),
+        ] {
+            let axis = norm(axis);
+            let at = |f: f32| {
+                let a = (from + (to - from) * f / 39.0).to_radians();
+                [axis[0] * a.sin(), axis[1] * a.sin(), axis[2] * a.sin(), a.cos()]
+            };
+            let near = |q: &[f32], want: [f32; 4], what: &str| {
+                let dot: f32 = q.iter().zip(want).map(|(a, b)| a * b).sum();
+                assert!(dot.abs() > 1.0 - 2e-6, "{axis:?} {from} to {to}, {what}: {q:?} for {want:?}");
+            };
+            // the signs as they come, w never below 0 (as vicerpf wrote them up to 0.18.0), and every other frame turned
+            for signs in 0..3 {
+                let rows: Vec<Vec<f32>> = (0..40).map(|f| {
+                    let q = at(f as f32);
+                    let turn = match signs { 0 => false, 1 => q[3] < 0.0, _ => f % 2 == 1 };
+                    q.map(|c| if turn { -c } else { c }).to_vec()
+                }).collect();
+                let s = write_sequence(&hdr, &tracks, &rows).unwrap();
+                let back = sequence(&s, 0, 1).unwrap();
+                for f in 0..40 {
+                    near(&back[f], at(f as f32), &format!("frame {f}"));
+                    if f < 39 {
+                        let (q, k) = halfway(&s, 1, 0, f);
+                        assert_eq!(k, kind, "{axis:?} {from} to {to}");
+                        near(&q, at(f as f32 + 0.5), &format!("between {f} and {}", f + 1));
+                    }
+                }
+                // four values and the row of type 8, or three and the row of type 7
+                assert_eq!(s[0x1F], if kind.0 == 8 { 5 } else { 4 });
+                let e = s.len() - 6;
+                assert_eq!((s[e] as usize, s[e + 1] as usize), kind);
+                assert_eq!((4 * u16_at(&s, e + 2).unwrap() as u32, u16_at(&s, e + 4).unwrap()), (u32_at(&s, 12).unwrap(), u16_at(&s, 0x1C).unwrap()));
+                index_is_right(&s, 0, &tracks);
+            }
+        }
+        // one that stands still past half a turn is static, whatever signs its frames came with
+        let rows: Vec<Vec<f32>> = (0..4).map(|f| if f % 2 == 1 { vec![0.0, 0.0, -0.8, 0.6] } else { vec![0.0, 0.0, 0.8, -0.6] }).collect();
+        let s = write_sequence(&hdr, &tracks, &rows).unwrap();
+        assert_eq!((s[0x1F], s[s.len() - 6]), (1, 0));
+        near_all(&sequence(&s, 0, 1).unwrap(), [0.0, 0.0, -0.8, 0.6]);
+    }
+
+    fn near_all(rows: &[Vec<f32>], want: [f32; 4]) {
+        rows.iter().for_each(|r| assert!(r.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6), "{r:?} for {want:?}"));
+    }
+
+    /// The frames in the clip's sequences where a rotation is the one before with the other sign, or near it.
+    fn sign_changes(d: &[u8]) -> usize {
+        let mut n = 0;
+        for ((_, seqs), a) in heads(d).unwrap().into_iter().zip(animations(d).unwrap()) {
+            for h in seqs {
+                let rows = sequence(d, h, a.tracks.len()).unwrap();
+                for i in (0..a.tracks.len()).filter(|&i| a.tracks[i].2 == 0) {
+                    let dot = |w: &[Vec<f32>]| (0..4).map(|c| w[0][4 * i + c] * w[1][4 * i + c]).sum::<f32>();
+                    n += rows.windows(2).filter(|w| dot(w) < -0.5).count();
+                }
+            }
+        }
+        n
+    }
+
     /// The root motion of the sequence at `h`, read only through its index: (slot, value in frame `f`). The channels of
     /// types 7 and 8 hold no value and have to say where the data and a frame's bits end.
     fn by_index(d: &[u8], h: usize, tracks: &[(u32, u32, u32)], f: usize) -> Vec<(usize, f32)> {
@@ -897,7 +1020,11 @@ mod tests {
                     out.push((slot, bits(&|w| at32(o + 20 + 4 * w), i * n as usize, n) as f32 * num(o + 12) + num(o + 16)));
                     last = last.max((word + 5 + at32(o + 8) as usize, bit + at32(o) as usize));
                 }
-                t => assert!((t == 7 || t == 8) && (word, bit) >= last, "type {t} at word {word}, bit {bit}"),
+                t => {
+                    assert!((t == 7 || t == 8) && (word, bit) >= last, "type {t} at word {word}, bit {bit}");
+                    // the three values of type 7 are those of the other components, in order
+                    out.iter_mut().filter(|(s, _)| t == 7 && s / 4 == track && *s >= slot).for_each(|(s, _)| *s += 1);
+                }
             }
         }
         out
@@ -1145,13 +1272,38 @@ mod tests {
         let mut anims = animations(&d[..virt]).unwrap();
         assert_eq!(replace(&d, virt, &anims).unwrap(), d, "unchanged values give the clip's own bytes");
         // the rule `cut_sequence` checks is the game's own: no clip of this archive breaks it
-        let (mut clips, mut two) = (0, 0);
+        let (mut clips, mut two, mut flips) = (0, 0, 0);
+        let (mut shared, mut other, mut turned, mut least) = (0, 0, 0, 1f32);
         for e in a.entries.iter().filter(|e| e.virt > 0 && ctx.name(e).ends_with(".zcd")) {
             let d = a.read(&ctx.exe, e).unwrap();
             clips += 1;
             two += (e.virt > 0x1_0000 && e.virt % 0x1_0000 != 0) as usize;
             assert_eq!(cut_sequence(&d, e.virt as usize), None, "{}", ctx.name(e));
+            let d = &d[..e.virt as usize];
+            let n = sign_changes(d);
+            if n > 0 {
+                println!("{n} sign changes in {}", ctx.name(e));
+                flips += n;
+            }
+            // neighbours share a frame: its rotations are the same in both, whichever component each leaves out
+            for ((_, seqs), a) in heads(d).unwrap().into_iter().zip(animations(d).unwrap()) {
+                for w in seqs.windows(2) {
+                    let (x, y) = (sequence(d, w[0], a.tracks.len()).unwrap(), sequence(d, w[1], a.tracks.len()).unwrap());
+                    let (kx, ky) = (left_out(d, w[0]), left_out(d, w[1]));
+                    for i in (0..a.tracks.len()).filter(|&i| a.tracks[i].2 == 0) {
+                        let dot: f32 = (0..4).map(|c| x[x.len() - 1][4 * i + c] * y[0][4 * i + c]).sum();
+                        least = least.min(dot.abs());
+                        shared += 1;
+                        turned += (dot < 0.0) as usize;
+                        let of = |k: &[(usize, usize)]| k.iter().find(|k| k.1 / 4 == i).copied();
+                        other += matches!((of(&kx), of(&ky)), (Some(a), Some(b)) if a != b) as usize;
+                    }
+                }
+            }
         }
+        println!("{shared} rotations of a frame in two sequences, {other} with another component left out, {turned} with the other sign, the least alike {least}");
+        assert!(other > 0 && turned > 0 && least > 0.99);
+        assert_eq!(flips, 0, "the game's own rotations keep their sign inside a sequence");
         println!("{clips} clips read, {two} with a virtual block in two parts");
         // so are the size at +0x38 and the root motion's index, in the clip as it was and as it is written again
         let placed = |d: &[u8]| {
@@ -1181,6 +1333,7 @@ mod tests {
         // one memory block as before (a whole 64 KiB): the page map has no slot for a second
         assert!(out.len() > d.len() && nv % 0x1_0000 == 0, "a virtual block of 0x{nv:x}");
         assert_eq!(cut_sequence(&out, nv), None);
+        assert_eq!(sign_changes(&out[..nv]), 0);
         assert_eq!(placed(&out[..nv]), placed(&d[..virt]));
         let back = animations(&out[..out.len() - (e.size - e.virt) as usize]).unwrap();
         for (n, b) in anims.iter().zip(&back) {
@@ -1220,6 +1373,7 @@ mod tests {
         println!("0x{virt:x} bytes, then 0x{nv:x} with the sequence at 0x{h:x} to 0x{end:x}");
         assert!(h >= virt && h < end & !0xFFFF && !end.is_multiple_of(0x1_0000), "without padding it would not cross: 0x{h:x} to 0x{end:x}");
         assert_eq!(cut_sequence(&out, nv), None);
+        assert_eq!(sign_changes(&out[..nv]), 0);
         assert_eq!(nv, end.next_multiple_of(0x1_0000), "one block");
     }
 
