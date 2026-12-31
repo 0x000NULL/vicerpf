@@ -114,6 +114,8 @@ struct Entry {
     only: String,
     /// texture -> the exposure asked for and its picture, once read
     images: HashMap<usize, (f32, Option<Result<egui::TextureHandle, String>>)>,
+    /// how many times all of `images` was dropped to be read again: a picture asked for before the last time is an old one
+    redrawn: usize,
     ev: f32,
     ev_shown: f32,
     table: Option<Table>,
@@ -197,7 +199,8 @@ enum Got {
     /// the staged list after a stage and the bytes that were sent, what was staged (`<entry><as>`), and the entry when a file replaced it
     Staged(Result<(Vec<String>, Vec<u8>), String>, String, Option<String>),
     Saved(Result<String, String>),
-    Tex(usize, f32, Result<egui::ColorImage, String>),
+    /// a texture, the exposure it was asked for at, the entry's `redrawn` then, and its picture
+    Tex(usize, f32, usize, Result<egui::ColorImage, String>),
     Hex(Result<String, String>),
     Refs(Result<Vec<String>, String>),
     Plugin(Result<Out<egui::ColorImage>, String>),
@@ -592,6 +595,7 @@ impl BrowseView {
                 if let Some((e, rest)) = e.and_then(|e| what.strip_prefix(e.path.trim_start_matches('/')).map(str::to_string).map(|r| (e, r))) {
                     // a replaced texture is drawn again from the staged file
                     e.images.clear();
+                    e.redrawn += 1;
                     // the editor's own Stage edits: what was typed while it was on its way is not staged. A file that replaced the
                     // entry leaves typed text unstaged
                     if again.is_some() {
@@ -634,8 +638,8 @@ impl BrowseView {
                         }
                         e.info = Some(info);
                     }
-                    Got::Tex(i, ev, r) => {
-                        if let Some(slot) = e.images.get_mut(&i).filter(|s| s.0 == ev) {
+                    Got::Tex(i, ev, n, r) => {
+                        if let Some(slot) = e.images.get_mut(&i).filter(|s| s.0 == ev && n == e.redrawn) {
                             slot.1 = Some(r.map(|img| ctx.load_texture(format!("browse-tex-{i}"), img, egui::TextureOptions::LINEAR)));
                         }
                     }
@@ -675,7 +679,10 @@ impl BrowseView {
                 });
             }
             Act::Load(Pane::Preview) => {}
-            Act::Tex(i, ev, url) => self.go(b, move |api| Got::Tex(i, ev, api.get(&url).and_then(|d| picture(&d, 256)))),
+            Act::Tex(i, ev, url) => {
+                let n = e.redrawn;
+                self.go(b, move |api| Got::Tex(i, ev, n, api.get(&url).and_then(|d| picture(&d, 256))))
+            }
             Act::Save(url, name) => {
                 let Some(to) = rfd::FileDialog::new().set_file_name(&name).save_file() else { return };
                 self.go(b, move |api| Got::Saved(api.get(&url).and_then(|d| crate::put(&to, &d).map_err(|e| e.to_string())).map(|_| to.display().to_string())));
@@ -1496,6 +1503,26 @@ pub(crate) mod tests {
         w.v.removed(&w.b, "s.ttpf/Door_lod.png", &[]);
         w.until("replaced", true);
         w.shows("2 of 3 textures");
+    }
+
+    /// A replaced texture shows its new picture, whichever of the old and the new one comes last.
+    #[test]
+    fn a_picture_asked_for_before_a_replace_is_not_shown_after_it() {
+        let ctx = egui::Context::default();
+        for old_last in [false, true] {
+            let mut v = BrowseView::default();
+            v.entry = Some(Entry { path: "/s.ttpf".into(), images: HashMap::from([(0, (0.0, None))]), ..Default::default() });
+            let picture = |side: usize, n: usize| Got::Tex(0, 0.0, n, Ok(egui::ColorImage::filled([side, side], egui::Color32::RED)));
+            let shown = |v: &BrowseView| v.entry.as_ref().unwrap().images[&0].1.as_ref().map(|r| r.as_ref().unwrap().resolution()[0]);
+            v.got(&ctx, &Texts::default(), 0, Got::Staged(Ok((vec!["s.ttpf/door.png".into()], vec![1])), "s.ttpf/door.png".into(), None));
+            // the card is drawn again and asks for the new one, while the old one is still to come
+            v.entry.as_mut().unwrap().images.insert(0, (0.0, None));
+            let (old, new) = (picture(1, 0), picture(2, 1));
+            for got in if old_last { [new, old] } else { [old, new] } {
+                v.got(&ctx, &Texts::default(), 0, got);
+            }
+            assert_eq!(shown(&v), Some(2), "old last: {old_last}");
+        }
     }
 
     /// Text that is typed and not staged is still there after a search hit or another entry was opened, and the tree marks its entry.
