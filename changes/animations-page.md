@@ -1,0 +1,1 @@
+- The window has an **Animations** page. It lists the game's clips by category, and you can search them. Click one to play it on a dressed woman or man, or on the animal it was made for. You can leave out clothes or hair, or show only the skeleton.
