@@ -26,6 +26,8 @@ const MOST: usize = 1 << 20;
 
 /// The largest XML file that is read.
 pub const MOST_XML: u64 = 64 << 20;
+/// The most attributes one element of it can have. A map's have three or four.
+const MOST_ATTRIBUTES: usize = 4096;
 
 /// The most elements, texts and comments of an XML file. A map of 10000 things has about 600000.
 const MOST_NODES: u32 = 1 << 22;
@@ -721,6 +723,8 @@ pub fn read(d: &[u8]) -> Result<File> {
 pub fn read_named(d: &[u8], names: &mut HashMap<u32, String>) -> Result<File> {
     if is_xml(d) {
         let text = text_of(d)?;
+        // the parser compares each attribute of an element with all of its others
+        ensure!(text.split('<').all(|t| t.bytes().filter(|&b| b == b'=').count() <= MOST_ATTRIBUTES), "one element in it has more than {MOST_ATTRIBUTES} attributes: that is no map");
         let doc = Document::parse_with_options(&text, ParsingOptions { nodes_limit: MOST_NODES, ..Default::default() }).context("the XML in it is damaged")?;
         let root = doc.root_element();
         for n in root.descendants().filter(|n| ["archetypeName", "assetName"].contains(&n.tag_name().name())) {
@@ -856,14 +860,19 @@ fn json<W: Write>(w: &mut W, f: &Path, file: &File, name: &dyn Fn(u32) -> String
 }
 
 /// `vicerpf gta5 map`: what a `.ymap` places, or what a `.ytyp` describes. A name shows when a file beside it, or
-/// another file given, has it; the files hold only its hash.
+/// another file given, has it, or when the file is XML and spells it out; the game's own form holds only its hash.
 pub fn print(files: &[std::path::PathBuf], json: bool) -> Result<()> {
-    let names = names(files);
-    let name = |h: u32| names.get(&h).cloned().unwrap_or_else(|| format!("0x{h:08X}"));
+    let mut names = names(files);
+    let read = |f: &std::path::PathBuf, names: &mut HashMap<u32, String>| {
+        let at = || f.display().to_string();
+        read_named(&std::fs::read(f).with_context(at)?, names).with_context(at)
+    };
+    let name = |names: &HashMap<u32, String>, h: u32| names.get(&h).cloned().unwrap_or_else(|| format!("0x{h:08X}"));
     let plural = |n: usize, what: &str| match n { 1 => format!("1 {what}"), _ if what == "entity" => format!("{n} entities"), _ => format!("{n} {what}s") };
     for f in files {
         let at = || f.display().to_string();
-        let file = read(&std::fs::read(f).with_context(at)?).with_context(at)?;
+        let file = read(f, &mut names)?;
+        let name = |h: u32| name(&names, h);
         if json {
             let mut w = std::io::BufWriter::new(std::io::stdout().lock());
             self::json(&mut w, f, &file, &name)?;
@@ -1467,6 +1476,9 @@ pub mod tests {
         assert!(read(deep.as_bytes()).is_ok_and(|f| matches!(f, File::Map(_))));
         let many = format!("<CMapData>{}</CMapData>", "<a/>".repeat(MOST_NODES as usize));
         assert!(refused(many.as_bytes()).starts_with("the XML in it is damaged"));
+        let wide = |n: usize| format!("<CMapData{}/>", (0..n).map(|i| format!(" a{i}=''")).collect::<String>());
+        assert!(read(wide(MOST_ATTRIBUTES).as_bytes()).is_ok());
+        assert_eq!(refused(wide(MOST_ATTRIBUTES + 1).as_bytes()), "one element in it has more than 4096 attributes: that is no map");
         let mut large = b"<CMapData>".to_vec();
         large.resize(MOST_XML as usize + 1, b' ');
         assert_eq!(refused(&large), "it is larger than 64 MB: that is no map");
