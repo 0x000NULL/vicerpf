@@ -204,7 +204,7 @@ pub fn maps(d: &[u8], virt: u64, n: usize) -> Vec<Option<Rc<MapKey>>> {
     let read = || -> Result<Vec<Option<Rc<MapKey>>>> {
         let doc = Doc::parse(d, virt)?.context("not of the kind whose data converts")?;
         let mut keys: HashMap<u32, Option<Rc<MapKey>>> = HashMap::new();
-        Ok(own_arrays(&doc)?.1.iter().map(|a| {
+        Ok(own_lists(&doc)?.0.iter().map(|a| {
             let a = a.as_ref().filter(|a| a.ty == 113 && a.count > 0)?;
             keys.entry(a.el.extra).or_insert_with(|| doc.map_key(a.el.extra).map(|k| Rc::new(k.0))).clone()
         }).collect())
@@ -1299,6 +1299,14 @@ fn own_arrays(doc: &Doc) -> Result<(String, Vec<Option<Arr>>)> {
     own_all(doc).map(|(x, a, _)| (x, a))
 }
 
+/// The arrays and hash maps of `own_all` alone: the same walk with every check of it, but no text is made.
+fn own_lists(doc: &Doc) -> Result<(Vec<Option<Arr>>, Vec<Pairs>)> {
+    let (t, at, _) = doc.root.context("this PSIN file is not of the kind whose data converts")?;
+    let mut out = Out { xml: None, leaves: Vec::new(), cost: 0, old: false, #[cfg(test)] seen: Vec::new(), arrays: Some(Vec::new()), maps: Vec::new(), keys: Vec::new(), links: 0, texts: 0, reads: HashMap::new(), seek: None };
+    doc.walk_struct(t, at, 0, &mut out)?;
+    Ok((out.arrays.unwrap(), out.maps))
+}
+
 /// `own_arrays`, and the entry's hash maps in that XML's order.
 fn own_all(doc: &Doc) -> Result<(String, Vec<Option<Arr>>, Vec<Pairs>)> {
     let none = |_: u32| None;
@@ -1380,7 +1388,7 @@ fn grown(d: &[u8], virt: u64, x: &roxmltree::Document) -> Result<Option<(Vec<u8>
     let (mut cur, mut v) = (d.to_vec(), virt as usize);
     for (i, list, line, _) in added {
         let doc = Doc::parse(&cur, v as u64)?.context("this PSIN file is not of the kind whose data converts")?;
-        let arrays = own_arrays(&doc)?.1;
+        let arrays = own_lists(&doc)?.0;
         let a = arrays.get(i).and_then(Option::as_ref).with_context(|| format!("line {line}: a fixed array cannot get items"))?;
         ensure!(a.count > 0, "line {line}: an empty array cannot get items yet (it has no item to copy)");
         (cur, v) = grow(&doc, &cur, v, a, &arrays, i, &list).with_context(|| format!("line {line}"))?;
@@ -1446,7 +1454,7 @@ fn paired(d: &[u8], virt: u64, x: &roxmltree::Document) -> Result<Option<(Vec<u8
     copies.value(&m.value, &m.mems, src + voff, &mut new[voff..], 0)?;
     let (mut cur, v) = copies.put_in(d, virt as usize)?;
     let after = Doc::parse(&cur, v as u64)?.context("this PSIN file is not of the kind whose data converts")?;
-    let m = own_all(&after)?.2.into_iter().nth(i).context("the map, after its pair's value went in")?;
+    let m = own_lists(&after)?.1.into_iter().nth(i).context("the map, after its pair's value went in")?;
     let groups = after.num(m.at, 4)? as usize;
     ensure!(groups.is_power_of_two(), "line {line}: a map of {groups} groups cannot get pairs");
     let (_, table, _) = after.reference(after.ref_at(m.at + 8)?)?.context("a map without its groups")?;
@@ -1757,7 +1765,7 @@ fn grow(doc: &Doc, d: &[u8], virt: usize, a: &Arr, arrays: &[Option<Arr>], i: us
     }
     let (cur, v) = copies.put_in(d, virt)?;
     let doc2 = Doc::parse(&cur, v as u64)?.context("this PSIN file is not of the kind whose data converts")?;
-    let a2 = own_arrays(&doc2)?.1.into_iter().nth(i).flatten().context("the array, after its items' copies went in")?;
+    let a2 = own_lists(&doc2)?.0.into_iter().nth(i).flatten().context("the array, after its items' copies went in")?;
     ensure!(a2.count == a.count && a2.stride == a.stride, "the array changed while its items' copies went in");
     let (bi, off) = refd(a2.refr);
     let &(_, at, _) = doc2.blocks.get(bi.wrapping_sub(1)).context("an array's region is not in the resource")?;
@@ -3561,6 +3569,34 @@ pub(crate) mod tests {
             refused.push(n.count());
         }
         assert!(refused.iter().all(|&n| n > 100), "{refused:?}");
+    }
+
+    /// The arrays and maps without the XML are those with it, and a file that is refused is refused in the same words: every
+    /// byte of files of both kinds changed, one at a time.
+    #[test]
+    fn the_lists_alone_are_the_same() {
+        let map = |res, kt, voff| a_map_in(res, kt, 2 * voff, voff, 2, &[(0, 0, 1, 11), (1, 1, 2, 22)]);
+        for (d, virt) in [(texts(), 0), (named(), 0), (text_and_items(), 0), (records(false).0, 0), (records(true).0, 0), map(false, 21, 4), map(true, 79, 8)] {
+            let member = |m: &Member| (m.name, m.off, m.ty, m.refi, m.extra);
+            let told = |(arrays, maps): (Vec<Option<Arr>>, Vec<Pairs>)| {
+                let a: Vec<_> = arrays.iter().map(|a| a.as_ref().map(|a| (a.at, a.ty, a.count, a.refr, a.stride, member(&a.el)))).collect();
+                let m: Vec<_> = maps.iter().map(|m| (m.at, member(&m.key), member(&m.value), m.mems.iter().map(member).collect::<Vec<_>>(), (m.klen, m.pair, m.voff), &m.slots)).collect();
+                format!("{a:?} {m:?}")
+            };
+            let same = |e: &[u8]| {
+                let Ok(Some(doc)) = Doc::parse(e, virt) else { return false };
+                let all = own_all(&doc).map(|(_, a, m)| told((a, m))).map_err(|x| format!("{x:#}"));
+                assert_eq!(own_lists(&doc).map(told).map_err(|x| format!("{x:#}")), all);
+                all.is_ok()
+            };
+            assert!(same(&d));
+            let read = (0..d.len()).flat_map(|i| [0x01, 0x10, 0x80, 0xFF].map(|x| (i, x))).filter(|&(i, x)| {
+                let mut e = d.clone();
+                e[i] ^= x;
+                same(&e)
+            });
+            assert!(read.count() > 100);
+        }
     }
 
     /// An item of structs with a long text and a list of them: its copy's texts change, the item's do not.
