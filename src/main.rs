@@ -2615,14 +2615,22 @@ impl Ctx {
         }).collect()
     }
 
+    /// Whether an entry is a sound pack: by its name, or by its first bytes when the name isn't known.
+    fn is_sound_pack(&self, a: &Archive, e: &Entry) -> Result<bool> {
+        if self.names.get(e.name).is_some() || e.ty.is_some() {
+            return Ok(self.name(e).to_ascii_lowercase().ends_with(".awc"));
+        }
+        if e.cipher.is_none() && e.chunks.is_empty() {
+            return Ok(e.stored >= 4 && a.src.read_at(a.base + e.offset, 4)?.starts_with(b"ADAT"));
+        }
+        Ok(a.read(&self.exe, e)?.starts_with(b"ADAT"))
+    }
+
     /// `sounds` of an archive: the packs in it, in its order. One that can't be read is said and the others still come.
     fn sounds(&self, a: &Archive, recursive: bool, out: &mut dyn Write) -> Result<()> {
         for some in a.entries.chunks(64) {
             let lines: Vec<Vec<String>> = some.par_iter().map(|e| {
-                if !self.name(e).to_ascii_lowercase().ends_with(".awc") {
-                    return Vec::new();
-                }
-                self.sounds_of(a, e).unwrap_or_else(|err| {
+                self.is_sound_pack(a, e).and_then(|yes| if yes { self.sounds_of(a, e) } else { Ok(Vec::new()) }).unwrap_or_else(|err| {
                     eprintln!("{}/{}: {err:#}", a.label, self.name(e));
                     self.failed.fetch_add(1, Ordering::Relaxed);
                     Vec::new()

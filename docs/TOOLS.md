@@ -50,8 +50,9 @@ a summary is one object. Skip a line that has no field you know: a later version
 - `ls --json <archive>`: one object per entry: `path`, `hash`, `name` (null when the name list doesn't have it),
   `type`, `size`, `virtual` (a resource's virtual block, else null), `stored`, `offset`, `encrypted`, and the chunks.
 - `sounds --json <sound pack or archive>`: one object per sound: `path` (the pack), `index` and `id` (as in the name of the file
-  `convert` writes), `channel` (of a music stream, else null), `samples` (of one channel), `rate`, `seconds` and
-  `face_seconds` (the face animation, null when there is none).
+  `convert` writes; a pack with one sound is written as `<pack>.opus` or `.wav` without them), `channel` (of a music stream,
+  else null), `samples` (of one channel), `rate`, `seconds` and `face_seconds` (the face animation, null when there is none).
+  In an archive, an entry without a known name is told by its first bytes, and `path` ends in its hash.
 - `extract --json <archive>`: one `{"path": ...}` per file written, then `{"extracted": n, "failed": n}`.
 - `info --json <archive>`: one object with the header and table summary.
 - `mod list --json`, `mod check --json`, `mod install --json` and the other commands that change the mods folder: as in

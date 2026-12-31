@@ -4765,6 +4765,27 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// `sounds` lists a pack whose name isn't known too, under its hash, and leaves out another file without a name.
+    #[test]
+    fn sounds_lists_a_pack_without_a_known_name() {
+        let mut ctx = ctx();
+        ctx.names.add("bank.awc");
+        let dir = std::env::temp_dir().join(format!("vicerpf-unnamedbank-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bank = crate::sound::tests::opus_bank(1, 72_000, 60).0;
+        let hidden = format!("{:016x}", vicerpf_core::hash::name64("hidden.awc"));
+        archive(&ctx, &dir.join("p.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("bank.awc", None, bank.clone()), ("hidden.awc", None, bank), ("other.txt", None, b"some text".to_vec())]);
+        let a = Archive::open(&ctx.exe, &dir.join("p.rpf")).unwrap();
+        let mut out = Vec::new();
+        ctx.sounds(&a, false, &mut out).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        let mut packs: Vec<&str> = out.lines().map(|l| l.rsplit('/').next().unwrap()).collect();
+        packs.sort_unstable();
+        assert_eq!(packs, [hidden.as_str(), "bank.awc"], "{out}");
+        assert_eq!(ctx.failed.load(std::sync::atomic::Ordering::Relaxed), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// A bank the game loads whole takes another sound of the old one's length, or a shorter one, at its own size. An
     /// added sound, and an .opus file of another size, are refused. A bank the table doesn't list may change size.
     #[test]
