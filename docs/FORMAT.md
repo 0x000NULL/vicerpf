@@ -2522,6 +2522,16 @@ The regions of a text table (`data/lang`):
 - 0x99331089: the root, `{ u32 groups, u32 slots in use, u32 string pages, u32 0 }` (`global`: 4,096,
   36,888, 3).
 
+Timing in a text (`~sl:0.41:0.7~`): 90 of the 323,901 American texts have it, 198 tags. A tag stands before a piece
+of the text. It reads as `~sl:wait~` or `~sl:wait:show~`, both in seconds: wait this long, then show the piece this long.
+That comes from the texts only and was not checked in the game or against a sound:
+- The second number (121 tags) fits the time it takes to say the piece: 17.2 letters a second in the middle,
+  10.2 to 21.4 in the middle 80%. In 4 tags it is smaller than the first, so it is not an end time.
+- The first number is 0 in 94 tags, 0.04 in the middle and 2.36 at most. In 17 of the 59 texts with several pieces it falls
+  from one piece to a later one, so it does not count from the start of the line.
+- The last piece has no second number in 77 of the 90 texts, and every earlier piece has one.
+- Whether the tags and a sound's 0xBD markers belong together is not known.
+
 Writing (vicerpf's choice): a label the table does not have is added. Its text goes at the end of the
 last string page (as an edited text's), a value `{ 0, string word }` at the end of the values, which
 move to the end of the resource, its hash into the map's first empty slot from its home group, and the
@@ -4042,7 +4052,7 @@ count of 69,285 here did not say what it counted).
   with bit 16 got other numbers in their file names (the packets were the same). It refused the two
   files of more than 4,095 streams.
 - Tag: u64 = `type << 56 | size << 28 | offset`. 0x55 data, 0x76 sound format, 0x48 music format, 0xA3
-  seek table, 0x36 peaks, 0x5C face animation (speech), 0xBD markers (rare).
+  seek table, 0x36 peaks, 0x5C face animation (speech), 0xBD markers (648,937 of them; what they hold is not known).
 - Face animation (0x5C): the 16-byte `RSC8` header of a resource (version byte 0x41), then its body as it is, not packed or
   encrypted. Pointers are 0x50000000 + the offset after that header. The body is a dictionary with a name (pointer at
   +0x38 and u16 length at +0x40; up to 14 letters are in place at +0x38 with 0x80 + the length at +0x47), its joaat at
