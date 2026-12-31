@@ -103,8 +103,11 @@ pub fn write(data: &[u8], virt: usize, at: Place, mesh: &Mesh, keep: bool) -> Re
 
     // the entry's own meshlets
     let flags = r.u16(md + 2)?;
-    let whole = whole(flags);
-    ensure!(whole.is_some() || matches!(flags, 0xC000 | 0xC002), "meshlet flags 0x{flags:04x} are not handled");
+    // a weapon's model: each vertex has its bone, but there is no bone table and no row of bone bits. The geometries of
+    // vehicles with weights and no table all have the row, and stay refused
+    let weapon = flags == NO_BONES && data[decl + 0xD0 + 16] != 0 && r.v(model + 0x28).is_none();
+    let whole = whole(flags).filter(|_| !weapon);
+    ensure!(whole.is_some() || weapon || matches!(flags, 0xC000 | 0xC002), "meshlet flags 0x{flags:04x} are not handled");
 
     // the streams
     let word = r.u32(decl + 0x138)?;
@@ -118,6 +121,7 @@ pub fn write(data: &[u8], virt: usize, at: Place, mesh: &Mesh, keep: bool) -> Re
     let width = match (weights, number, flags) {
         ((0, _), (0, _), _) if whole.is_some() => 0,
         ((0, _), (1, 0x3E), 0xC000) | ((4, 0x1C), (4, 0x1E), 0xC000) => 1,
+        ((4, 0x1C), (4, 0x1E), NO_BONES) if weapon => 1,
         ((0, _), (2, 0x39), 0xC002) | ((4, 0x1C), (8, 0x0C), 0xC000) => 2,
         _ => bail!("bone numbers of {} bytes, format 0x{:x}, and weights of {} bytes, format 0x{:x}, do not go with meshlet flags 0x{flags:04x}", number.0, number.1, weights.0, weights.1),
     };
@@ -146,7 +150,7 @@ pub fn write(data: &[u8], virt: usize, at: Place, mesh: &Mesh, keep: bool) -> Re
     let bones = vertex_bones(&r, drawable, mesh, whole)?;
     ensure!(width != 1 || bones.iter().all(|&b| b < 256), "the geometry has 1 byte a bone number, a bone of the mesh has a number over 255");
     let unnamed = whole.is_none() && own.iter().all(|m| m.bone == MIXED);
-    let row = if whole.is_none() { Some(bone_row(&r, model, at.geometry)?) } else { None };
+    let row = if whole.is_none() && !weapon { Some(bone_row(&r, model, at.geometry)?) } else { None };
     let own = if keep { own } else { Vec::new() };
 
     // positions: the entry's grid, and on an axis where a vertex leaves it a grid of the new extent
@@ -351,7 +355,7 @@ fn whole(flags: u16) -> Option<u16> {
     (flags >> 13 == 7).then_some(flags >> 1 & 0xFFF).or((flags == NO_BONES).then_some(0))
 }
 
-/// The bone the geometry at `g` follows as a whole. `write` puts nothing on another bone there.
+/// The bone the geometry at `g` of a vehicle follows as a whole. `write` puts nothing on another bone there.
 pub(crate) fn whole_bone(r: &R, g: usize) -> Option<u16> {
     let meshlets = r.v(g + 0x40).and_then(|o| r.v(o)).and_then(|o| r.p(o + 0x18))?;
     r.u16(meshlets + 2).ok().and_then(whole)
@@ -1273,21 +1277,67 @@ pub(crate) mod tests {
         }
     }
 
+    /// `jointed` with weights: the 4 bytes a vertex after the texture coordinates. Four bone numbers follow them, of
+    /// `bytes` bytes in all, 1 and on.
+    fn weighted(bytes: usize, format: u8) -> Vec<u8> {
+        let (mut d, vd) = (jointed(1, 40), JOINTED + 0x200);
+        put(&mut d, 0x900 + 4 * 16, &0xE8u32.to_le_bytes());
+        put(&mut d, 0x900 + 4 * 20, &0xF8u32.to_le_bytes());
+        for (s, size, f) in [(16, 4, 0x1C), (20, bytes, format)] {
+            (d[0x900 + 0xD0 + s], d[0x900 + 0x104 + s]) = (size as u8, f);
+        }
+        put(&mut d, vd + 4 * 6, &(0x74u32 << 8 | 0x26).to_le_bytes());
+        put(&mut d, vd + 4 * 8, &(0x7Cu32 << 8).to_le_bytes());
+        put(&mut d, vd + 0xE8, &[128, 127, 0, 0].repeat(4));
+        put(&mut d, vd + 0xF8, &(1..=4 * bytes as u8).collect::<Vec<u8>>());
+        d
+    }
+
+    /// `weighted` as the game's weapon models are: no bone table and no row of bone bits.
+    pub(crate) fn weapon() -> Vec<u8> {
+        let mut d = weighted(4, 0x1E);
+        let block = meshlet_block(&[meshlet(vec![[0, 1, 2], [0, 2, 3]], 0)], &SQUARE, NO_BONES).unwrap();
+        d[JOINTED + 0x380..][..0x40].fill(0);
+        put(&mut d, JOINTED + 0x380, &block);
+        put(&mut d, 0x148, &0u64.to_le_bytes());
+        d
+    }
+
+    #[test]
+    fn a_weapon_takes_a_mesh_without_a_bone_table() {
+        let (d, mesh) = (weapon(), two_boxes());
+        for (keep, first) in [(true, 4), (false, 0)] {
+            let out = write(&d, JOINTED, SECOND, &mesh, keep).unwrap();
+            let physical = |at: usize| JOINTED + word32(&out, at) as usize - 0x6000_0000;
+            let (vd, md) = (physical(0x880 + 0x18), physical(0xAC0 + 0x18));
+            let (count, triangles, references) = (word16(&out, md) as usize, word32(&out, md + 4) as usize, word32(&out, md + 8) as usize);
+            assert_eq!((word16(&out, md + 2), triangles), (NO_BONES, mesh.triangles.len() + first / 2));
+            // no table after the references, only what fills the last 16 bytes
+            let end = 12 + 16 * count + 4 * triangles + 2 * references;
+            assert_eq!(4 * word32(&out, 0xAC0 + 8) as usize, end.next_multiple_of(16));
+            assert!(out[md + end..md + end.next_multiple_of(16)].iter().all(|&b| b == 0));
+            // a new vertex is on its own bone with all its weight, an old one keeps its four
+            let stream = |s: usize| out[vd + word32(&out, 0x900 + 4 * s) as usize..][..4 * (first + 48)].chunks_exact(4).collect::<Vec<_>>();
+            let (weights, numbers) = (stream(16), stream(20));
+            assert!(weights[first..].iter().all(|w| *w == [255, 0, 0, 0]));
+            assert!(numbers[first..].iter().enumerate().all(|(i, n)| *n == [if i < 24 { 2 } else { 39 }, 0, 0, 0]));
+            assert!(!keep || weights[..4].iter().all(|w| *w == [128, 127, 0, 0]) && numbers[..4].concat() == (1..=16).collect::<Vec<u8>>());
+            // the model gets no row, and the bytes that were one stay
+            assert_eq!((word32(&out, 0x148), &out[0xC00..0xC00 + 2 * ROW]), (0, &d[0xC00..0xC00 + 2 * ROW]));
+        }
+        let error = |d: &[u8], mesh: &Mesh| format!("{:#}", write(d, JOINTED, SECOND, mesh, false).unwrap_err());
+        assert_eq!(error(&d, &cuboid([0.0; 3], [0.5; 3])), "vertex 0 names no bone, and the geometry's vertices follow bones of their own");
+        // with the row it is a vehicle's
+        let mut car = d.clone();
+        put(&mut car, 0x148, &(0x5000_0000u64 + 0xC00).to_le_bytes());
+        assert_eq!(error(&car, &mesh), "bone numbers of 4 bytes, format 0x1e, and weights of 4 bytes, format 0x1c, do not go with meshlet flags 0x8000");
+    }
+
     #[test]
     fn a_new_vertex_has_all_its_weight_on_its_bone() {
         for (bytes, format) in [(4, 0x1E), (8, 0x0C)] {
-            // the weights are the 4 bytes a vertex after the texture coordinates, the numbers follow them
-            let (mut d, vd) = (jointed(1, 40), JOINTED + 0x200);
-            put(&mut d, 0x900 + 4 * 16, &0xE8u32.to_le_bytes());
-            put(&mut d, 0x900 + 4 * 20, &0xF8u32.to_le_bytes());
-            for (s, size, f) in [(16, 4, 0x1C), (20, bytes, format)] {
-                (d[0x900 + 0xD0 + s], d[0x900 + 0x104 + s]) = (size as u8, f);
-            }
-            put(&mut d, vd + 4 * 6, &(0x74u32 << 8 | 0x26).to_le_bytes());
-            put(&mut d, vd + 4 * 8, &(0x7Cu32 << 8).to_le_bytes());
-            put(&mut d, vd + 0xE8, &[128, 127, 0, 0].repeat(4));
+            let d = weighted(bytes, format);
             let own: Vec<u8> = (1..=4 * bytes as u8).collect();
-            put(&mut d, vd + 0xF8, &own);
             let out = write(&d, JOINTED, SECOND, &two_boxes(), true).unwrap();
             let at = JOINTED + word32(&out, 0x880 + 0x18) as usize - 0x6000_0000;
             let stream = |s: usize, size: usize| &out[at + word32(&out, 0x900 + 4 * s) as usize..][..52 * size];
