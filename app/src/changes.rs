@@ -872,7 +872,7 @@ impl ChangesView {
             let mut unstage = None;
             for f in &self.staged {
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(idle, egui::Button::new("✕")).on_hover_text(t.t("Remove")).accessible_name(format!("{f}: {}", t.t("Remove"))).clicked() {
+                    if ui.add_enabled(idle, egui::Button::new("×")).on_hover_text(t.t("Remove")).accessible_name(format!("{f}: {}", t.t("Remove"))).clicked() {
                         unstage = Some(f.clone());
                     }
                     if ui.link(f).on_hover_text(t.t("Show this entry in Browse")).clicked() {
