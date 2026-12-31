@@ -587,6 +587,10 @@ const WEAPON_PROPS: [&str; 7] = ["tools/am_tools", "furniture/am_kitchen_utensil
 /// The weapons' model names, so their parts are found with no name list (src/catalog_weapon_models.txt).
 const WEAPON_MODELS: &str = include_str!("catalog_weapon_models.txt");
 
+pub(crate) fn weapon_models<'a>() -> impl Iterator<Item = &'a str> {
+    WEAPON_MODELS.lines().filter(|l| !l.starts_with('#') && !l.is_empty())
+}
+
 /// The vehicles' wheel models, so their `_hi` models are taken with no name list (src/catalog_wheels.txt).
 const WHEEL_MODELS: &str = include_str!("catalog_wheels.txt");
 
@@ -888,7 +892,7 @@ fn default_parts(xml: &str, key: u32) -> Result<Vec<u32>> {
 /// device) is left empty. Each model is the `_hi` one where there is one, in data.rpf's models/weapons.rpf.
 fn weapon_parts(ctx: &Ctx, exe: &Path, game: &Path, key: u32) -> Result<Vec<String>> {
     let names = xml_names(exe)?;
-    let known: HashMap<u32, String> = ctx.names.all().chain(WEAPON_MODELS.lines().filter(|l| !l.starts_with('#') && !l.is_empty())).map(|n| (joaat(n), n.to_string())).collect();
+    let known: HashMap<u32, String> = ctx.names.all().chain(weapon_models()).map(|n| (joaat(n), n.to_string())).collect();
     let lookup = |h: u32| names.get(&h).cloned();
     let dict = crate::psin::Dict(&lookup);
     let hash = |t: &str| t.strip_prefix("0x").map_or(Some(joaat(t)), |h| u32::from_str_radix(h, 16).ok());
