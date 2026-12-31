@@ -587,7 +587,8 @@ What it writes depends on what the entry holds:
   by the game's code and one of its files. Not every name is checked in the game. An edited PNG goes back ("Writing", below); the JSON is only to look at.
 - Face shapes (`.zfid`) go to `<entry>.json`: an offset in metres for each vertex of the head model that all faces share.
   The offsets are by row. A player's head says each vertex's row in vertex stream 20, and other heads take it by their
-  texture coordinates (`docs/FORMAT.md`, "Face shapes"). There is no model of the face yet. For reading only.
+  texture coordinates (`docs/FORMAT.md`, "Face shapes"). There is no model of the face yet. An edited JSON goes back
+  ("Writing", below).
 - Face normals (`.ztsl`) go to `<entry>.json`: for each place of a face, the four places its normal follows from. For
   reading only.
 - Menus (`.gfx`) go to `<entry>.swf`, a Flash movie for Flash tools: its shapes, fonts, texts and scripts. Its pictures
@@ -1084,6 +1085,12 @@ UTF-8. A refusal names the file and says what to give instead.
   bytes. A JSON of 0.19.1 or older lacks `weight`, `mass` and `lengths` and is an error: convert the entry again.
   In the game, a flag with links 1.5 times as long hung longer than the same flag beside it. A second pair showed no clear difference. Masses, joints, shapes,
   clothes and cars were not tried.
+- `<entry>.json`, face shapes (`.zfid`): the offsets written in place, in metres. The number of rows stays as it is, and an offset goes from
+  -0.5 to 0.5. The game's furthest is 0.181. An offset that goes further than the others of its axis makes the steps of that axis
+  larger, and vicerpf says so and by how much the other rows moved. The offsets go with the vertices of the head's model: move a
+  vertex and its offset by the same amount, or the two no longer fit. The lower levels of detail are entries of their own
+  (`_lod`, `_lod2` and `_lod3`), so a change that should show at every distance goes in all four. Two mods can each change offsets of one
+  file. An unedited one gives back the entry's own bytes. Not tried in the game yet.
 - `<entry>.json`, audio settings (`.dat<number>.rel`): you can change these, and any other change is an error:
   - The `value` of an audio config item. A text can have up to 63 bytes.
   - The `name` in `uses`, so an item plays or uses another one. It has to be of the type that `in` says. vicerpf does not check

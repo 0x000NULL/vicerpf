@@ -1,0 +1,1 @@
+- `vicerpf mod pack` takes an edited `<entry>.json` of face shapes (`.zfid`) back. You can change how far each point of a face is moved, up to half a metre. The offsets go with the head's model, so change both by the same amount. Not tried in the game yet.
