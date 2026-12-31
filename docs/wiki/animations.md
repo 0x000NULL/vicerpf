@@ -35,14 +35,15 @@ From the version after 0.18.0 on, the clip gets the length of your animation. Th
 
 From the version after 0.18.0 on, you can add a clip under a new name and leave the game's own clips as they are. This hasn't been tried in the game yet.
 
-1. Get a clip out that is close to what you want, and edit it in Blender. Most files hold more than one clip. Their animations are then one long take, so cut out the piece you want and move it to start at frame 0.
+1. Get a clip out that is close to what you want, and edit it in Blender. Most files hold more than one clip. Then put the clip's name after the file: `--clip "D:\Games\GTA6\anim.rpf\...\<file>.zcd\<clip>"`. Without it you get one long take with all of them, and `convert` prints their names.
 2. Make a folder in your mod with the name of the clip's file: `mymod\anim.rpf\...\<clip>.zcd\`.
 3. Put your `.glb` in it as `new_<name>.glb`. `new_strut.glb` adds the clip `strut`.
 4. [Install the folder](how-a-mod-is-laid-out.md#build-and-install-it). `mod pack` tells you which clip yours is a copy of, and the two names a script needs.
 
 The new clip plays your animation from the first frame to the last key. The bones, the events and the walking movement come from the clip it is a copy of, spread over your animation's time. To choose that clip yourself, give your animation its name in Blender.
 
-- In a file with more than one clip, the fingers can be at another place in the take than the body. Check the hands in Blender after you cut a piece out.
+- Don't put a single clip back as `<clip>.zcd.glb` when its file holds more than one. `mod pack` refuses that, because it would go over the whole take.
+- In the long take, the fingers can be at another place than the body. If you cut a piece out of it yourself, check the hands in Blender.
 - If you leave the whole take in, the new clip plays all of it. `mod pack` usually warns you then, but not always, so look at the length it prints.
 
 Nothing in the game plays the new clip by itself. A script has to ask for it by its dictionary and its name. The dictionary is the name of the clip's file. Files that start with `mega_` hold several dictionaries, so take the one that `mod pack` prints.

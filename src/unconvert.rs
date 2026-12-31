@@ -207,6 +207,9 @@ pub fn entry_sized(plugins: &[Box<dyn Converter>], platform: &'static Platform, 
                 }
             }
             if let Some((_, p)) = files.iter().find(|f| f.0 == ".glb") {
+                if let Some(c) = crate::newclip::alone(&data[..virt as usize], stem, &read(p)?)? {
+                    bail!("{} has the clip {c} by itself, and this file holds several. To add it as a new clip, name it {name}/new_<name>.glb. To change the file's own clips, convert the file without a clip's name and edit that", p.display());
+                }
                 // the glTF animation `convert --clip` named after the clip, edited, back into the clip's values
                 let mut anims = crate::clip::animations(&data[..virt as usize]).with_context(|| name.to_string())?;
                 // a dictionary's animations are played by clips in other files, which have the length too
@@ -406,6 +409,11 @@ mod tests {
         assert_eq!(made("walks.zcd", &[later, new.clone()]).unwrap(), alone);
         let e = format!("{:#}", made("walks.zcd", &[new.clone(), new.clone()]).unwrap_err());
         assert!(e.contains("two files for the clip strut"), "{e}");
+        // one clip by itself is for a new clip, not for the whole file
+        let one = dir.join("one.glb");
+        std::fs::write(&one, crate::clip::add_to_glb(&three_bones(), &anims[..2], "wave", Some(s)).unwrap().0).unwrap();
+        let e = format!("{:#}", made("walks.zcd", &[(".glb".to_string(), one)]).unwrap_err());
+        assert!(e.contains("has the clip wave by itself") && e.contains("walks.zcd/new_<name>.glb"), "{e}");
         let e = format!("{:#}", made("walks.zad", &[new]).unwrap_err());
         assert!(e.contains("a new clip goes in a .zcd"), "{e}");
         std::fs::remove_dir_all(&dir).unwrap();

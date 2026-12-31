@@ -315,6 +315,10 @@ const DAMAGED: &str = "clip: its table of clips";
 
 /// The clip object at `clip` and why its length can't be changed, if so, or why it can't be copied either.
 pub(crate) fn plays(d: &[u8], clip: usize) -> Result<std::result::Result<(Whole, Option<&'static str>), &'static str>> {
+    // a clip of the other kind, whose animation has the place of the lists
+    if u32_at(d, clip + 0x20)? == 1 {
+        return Ok(Err("it has no list of animations"));
+    }
     if u32_at(d, clip + 0x10)? != 1 || u16_at(d, clip + 0x70)? != 1 {
         return Ok(Err("it is put together from more than one list of animations"));
     }
@@ -1007,16 +1011,7 @@ pub fn from_glb(glb: &[u8], anims: &mut [Animation], name: &str, own: Option<f32
         let more = if count > 1 { format!(", nor 2#{name} and so on up to {count}") } else { String::new() };
         bail!("the glTF file has {} animations and none is named {name}{more}", all.len());
     }
-    let floats = |acc: &Value| -> Result<Vec<f32>> {
-        let a = &j["accessors"][acc.as_u64().context("an accessor index")? as usize];
-        ensure!(a["componentType"] == 5126 && a["sparse"].is_null(), "an animation accessor that is not plain floats");
-        let n = a["count"].as_u64().context("an accessor count")? as usize * match a["type"].as_str() { Some("SCALAR") => 1, Some("VEC3") => 3, Some("VEC4") => 4, t => bail!("an animation accessor of type {t:?}") };
-        let bv = &j["bufferViews"][a["bufferView"].as_u64().context("an accessor without data")? as usize];
-        ensure!(bv["byteStride"].is_null() || bv["byteStride"] == 4 * (n / a["count"].as_u64().unwrap() as usize), "a strided animation accessor");
-        let off = bv["byteOffset"].as_u64().unwrap_or(0) as usize + a["byteOffset"].as_u64().unwrap_or(0) as usize;
-        let b = bin.get(off..off + 4 * n).context("an animation accessor past the end of the data")?;
-        Ok(b.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect())
-    };
+    let floats = |acc: &Value| floats(&j, &bin, acc);
     let nodes = j["nodes"].as_array().cloned().unwrap_or_default();
     let mut set = std::collections::HashSet::new();
     let mut channels = Vec::new();
@@ -1139,16 +1134,52 @@ pub(crate) fn header_words(d: &[u8]) -> Result<Vec<(bool, String)>> {
     }).collect()
 }
 
-/// `convert --clip`: the clip `entry` added to each `.glb` under `out` written since `since`.
+/// The values of the accessor `acc` of the glTF file `j`, whose data is `bin`.
+pub(crate) fn floats(j: &Value, bin: &[u8], acc: &Value) -> Result<Vec<f32>> {
+    let a = &j["accessors"][acc.as_u64().context("an accessor index")? as usize];
+    ensure!(a["componentType"] == 5126 && a["sparse"].is_null(), "an animation accessor that is not plain floats");
+    let n = a["count"].as_u64().context("an accessor count")? as usize * match a["type"].as_str() { Some("SCALAR") => 1, Some("VEC3") => 3, Some("VEC4") => 4, t => bail!("an animation accessor of type {t:?}") };
+    let bv = &j["bufferViews"][a["bufferView"].as_u64().context("an accessor without data")? as usize];
+    ensure!(bv["byteStride"].is_null() || bv["byteStride"] == 4 * (n / a["count"].as_u64().unwrap() as usize), "a strided animation accessor");
+    let off = bv["byteOffset"].as_u64().unwrap_or(0) as usize + a["byteOffset"].as_u64().unwrap_or(0) as usize;
+    let b = bin.get(off..off + 4 * n).context("an animation accessor past the end of the data")?;
+    Ok(b.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect())
+}
+
+/// `<file>.zcd/<clip>` in two, or `<file>.zcd` with no clip. In a `mega_` file the clip can have its dictionary before it.
+fn one_of<'a>(entry: &'a str, ext: &str) -> (&'a str, Option<&'a str>) {
+    let low = entry.to_ascii_lowercase();
+    match ["/", "\\"].iter().filter_map(|s| low.find(&format!("{ext}{s}"))).min().map(|i| i + ext.len()) {
+        Some(i) if i + 1 < entry.len() => (&entry[..i], Some(&entry[i + 1..])),
+        _ => (entry.trim_end_matches(['/', '\\']), None),
+    }
+}
+
+/// `convert --clip`: the clip `entry` added to each `.glb` under `out` written since `since`. Of a `.zcd` with several clips that is
+/// all of their animations as they are, or with `/<clip>` after it what that one plays.
 pub fn add_to_written(ctx: &crate::Ctx, entry: &str, out: &std::path::Path, since: std::time::SystemTime) -> Result<()> {
-    let (a, e) = ctx.open(entry)?;
-    let e = e.with_context(|| format!("{entry} is an archive, not a clip"))?;
-    let d = a.read(&ctx.exe, &e)?;
-    let anims = animations(&d)?;
-    ensure!(!anims.is_empty(), "{entry} holds no animation vicerpf reads");
-    let own = length(d.get(..e.virt as usize).unwrap_or(&d)).ok().and_then(|l| l.ok());
     let pf = ctx.exe.platform;
-    let name = entry.rsplit(['/', '\\']).next().unwrap_or(entry).trim_end_matches(&pf.ext("cd")).trim_end_matches(&pf.ext("ad")).to_string();
+    let (file, one) = one_of(entry, &pf.ext("cd"));
+    let (a, e) = ctx.open(file)?;
+    let e = e.with_context(|| format!("{file} is an archive, not a clip"))?;
+    let d = a.read(&ctx.exe, &e)?;
+    let block = d.get(..e.virt as usize).unwrap_or(&d);
+    let (anims, name, own) = match one {
+        Some(clip) => {
+            let (anims, name, seconds) = crate::newclip::shown(block, clip).with_context(|| file.to_string())?;
+            (anims, name, Some(seconds))
+        }
+        None => {
+            let name = file.rsplit(['/', '\\']).next().unwrap_or(file).trim_end_matches(&pf.ext("cd")).trim_end_matches(&pf.ext("ad")).to_string();
+            (animations(&d)?, name, length(block).ok().and_then(|l| l.ok()))
+        }
+    };
+    ensure!(!anims.is_empty(), "{file} holds no animation vicerpf reads");
+    if one.is_none() && file.to_ascii_lowercase().ends_with(&pf.ext("cd")) {
+        if let Some(names) = crate::newclip::clips(block).ok().filter(|c| c.len() > 1).map(|c| crate::newclip::names(&c)) {
+            println!("note: {file} holds {} clips, and most play a piece of these animations: {}. For one of them, put its name after the file: --clip <file>/{}", names.len(), listed(&names), names[0]);
+        }
+    }
     let mut n = 0;
     for (_, p) in crate::modpack::files(out)? {
         let fresh = std::fs::metadata(&p).and_then(|m| m.modified()).is_ok_and(|t| t >= since);
@@ -1164,9 +1195,29 @@ pub fn add_to_written(ctx: &crate::Ctx, entry: &str, out: &std::path::Path, sinc
     Ok(())
 }
 
+/// The names, the first 12 of them when there are more.
+pub(crate) fn listed(names: &[String]) -> String {
+    let more = names.len().saturating_sub(12);
+    names[..names.len() - more].join(", ") + &if more > 0 { format!(" and {more} more") } else { String::new() }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// `--clip <file>/<clip>`: the file and the clip, on both kinds of slash.
+    #[test]
+    fn a_clip_after_its_file() {
+        let one = |s: &'static str| one_of(s, ".zcd");
+        assert_eq!(one("anim.rpf/a/walks.zcd"), ("anim.rpf/a/walks.zcd", None));
+        assert_eq!(one("anim.rpf/a/walks.zcd/"), ("anim.rpf/a/walks.zcd", None));
+        assert_eq!(one("anim.rpf/a/walks.zcd/turn_l1"), ("anim.rpf/a/walks.zcd", Some("turn_l1")));
+        assert_eq!(one("D:\\g\\anim.rpf\\Mega.ZCD\\a@b/turn_l1"), ("D:\\g\\anim.rpf\\Mega.ZCD", Some("a@b/turn_l1")));
+        assert_eq!(one("anim.rpf/a/cut.zad"), ("anim.rpf/a/cut.zad", None));
+        let names: Vec<_> = (0..14).map(|i| format!("c{i}")).collect();
+        assert_eq!(listed(&names[..2]), "c0, c1");
+        assert!(listed(&names).ends_with("c11 and 2 more"));
+    }
 
     /// With VICERPF_GAME_DIR: a female walk clip decodes into its three parts (body 30 fps, neck, head and toes
     /// 15 fps, fingers 10 fps), every frame of every rotation a unit quaternion and no slot of a track left unset.
@@ -2069,6 +2120,7 @@ pub(crate) mod tests {
             (vec![(0x120, to(0x130 - 8)), (0x130, to(0x140))], "other clips"),
             (vec![(0x100, vec![0; 8])], "no clip"),
             (vec![(0x1B0, vec![2, 0, 2, 0])], "more than one list"),
+            (vec![(0x160, vec![1])], "no list"),
             (vec![(0x238, vec![0; 8])], "another file"),
             (vec![(0x228, 0.5f32.to_le_bytes().to_vec())], "only a part"),
             (vec![(0x22C, 1f32.to_le_bytes().to_vec())], "only a part"),

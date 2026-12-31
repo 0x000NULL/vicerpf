@@ -729,6 +729,11 @@ What it writes depends on what the entry holds:
   place. A clip can hold two animations that move the same bone (about a third of the `.zcd` do). The second one
   becomes a glTF animation of its own, `2#<clip>`. The format is in FORMAT.md, "Clips". The clip goes into the
   models that this run writes. In a `.zcd` with one clip all channels end with the clip. To add one to a model you converted before, run it again with `--overwrite`.
+  Most `.zcd` files hold several clips, and each plays a piece of the file's long animations. The entry gives you the whole animations, and a note
+  lists the clips. Put a clip's name after the file, `--clip anim.rpf/.../walks.zcd/idle_a`, and you get only what that clip shows: it starts at 0, all its
+  parts are in step, and the animation has the clip's name. In a `mega_` file two dictionaries can have a clip of the same name: put the dictionary
+  before it, `mega_x.zcd/<dictionary>/idle_a`. Such a `.glb` is for a new clip (`new_<name>.glb`, below). `mod pack` refuses it as `<entry>.glb` of a file with
+  several clips, because it would go over the whole animations.
 
   ```
   vicerpf convert ... --skeleton $m/metaped_fragments.rpf/ambient_femalebody.zft \
@@ -960,9 +965,9 @@ UTF-8. A refusal names the file and says what to give instead.
   puts your animation in the copy: the clip that has the name of your glTF animation, else one that plays what `convert` gave that name, else the one that
   moves the most of the same bones. Of two alike it takes the one nearest to your animation's length. A note says which one it took. The new clip plays your animation from its start to its
   end and is as long as it. What a glTF doesn't have, like the ped's own movement and the events, comes from the clip it is a copy of, over the new time.
-  Most of the game's clips play only a piece of a long animation. `convert --clip` writes the whole animations of a file, one take for all its clips,
-  and the fingers can be at another time than the body there. So cut out the piece you want and let it start at frame 0. If you
-  leave it as long as it was, the new clip plays all of it. `mod pack` usually warns you then, but not always. The file's own clips don't change. One folder can have several new clips, also beside an `<entry>.glb`.
+  Most of the game's clips play only a piece of a long animation. `convert --clip <file>/<clip>` gives you that piece alone. Without the clip's name you get
+  the whole animations of the file, one take for all its clips, and the fingers can be at another time than the body there. If you
+  leave that as long as it was, the new clip plays all of it. `mod pack` usually warns you then, but not always. The file's own clips don't change. One folder can have several new clips, also beside an `<entry>.glb`.
   When two mods add a clip of the same name to a file, the later one's is used, and a note says so.
   A name has letters, digits, `_`, `@`, `-` and `^`, up to 100 of them, and can't be one the dictionary has. Nothing plays the new
   clip by itself: a script or a mod has to ask for the dictionary and the clip's name, and the note has both. The dictionary is the file's name, but a file that
