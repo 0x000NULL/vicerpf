@@ -1222,6 +1222,22 @@ mod tests {
         doc.at_mut(&[0, 0, 2]).added = true;
         assert_eq!(doc.written(true), x.replace("k=\"&lt;\"", "k=\"&lt;\" new=\"1\""));
         assert_eq!(doc.write(), x);
+        // one inside another, both added
+        let mut doc = Doc::parse("<r><Item><M><Item/></M></Item></r>").unwrap();
+        doc.at_mut(&[0, 0]).added = true;
+        doc.at_mut(&[0, 0, 0, 0]).added = true;
+        assert_eq!(doc.written(true), "<r><Item new=\"1\"><M><Item new=\"1\"/></M></Item></r>");
+    }
+
+    /// What the XML has in another form comes out as one text: CDATA, and lines that end as Windows ends them.
+    #[test]
+    fn cdata_and_windows_lines_are_written_as_text() {
+        let x = "<r>\r\n  <a><![CDATA[1 < 2]]> &amp;\r\nmore</a>\r\n  <b k=\"1\">x</b>\r\n</r>";
+        let doc = Doc::parse(x).unwrap();
+        assert_eq!((doc.at(&[0, 1]).whole(), doc.at(&[0, 3]).attr("k")), ("1 < 2 &\nmore".into(), Some("1")));
+        let y = doc.write();
+        assert_eq!(y, "<r>\n  <a>1 &lt; 2 &amp;\nmore</a>\n  <b k=\"1\">x</b>\n</r>");
+        assert_eq!(Doc::parse(&y).unwrap().write(), y);
     }
 
     /// Two mods each add a colour to the UI colour table, a map sorted by joaat: both keys go in at
