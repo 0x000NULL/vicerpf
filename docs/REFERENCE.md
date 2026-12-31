@@ -934,8 +934,9 @@ UTF-8. A refusal names the file and says what to give instead.
   walk with one arm turned: 128 KiB to 320 KiB, a whole 64 KiB block, as the page map has no slot for a
   second). Bake cubic splines to linear keys first. A changed clip plays in the
   game (the twenty-ninth to thirty-third launches in [TEST-LOG.md](TEST-LOG.md)); a picture check of the pose is not done yet.
-  Up to 0.18.0 an edited clip could have the ped's own movement (its root motion) read from the wrong place. Clips made
-  with those versions keep that until you make them again from the `.glb`. The fix was not tried in the game yet.
+  Up to 0.18.0 an edited clip could have the ped's own movement (its root motion) read from the wrong place. To repair one,
+  put your `.glb` on the game's own clip again and take the old edited clip out of the mod. With the old one as the base
+  the fault stays, and nothing tells you. The fix was not tried in the game yet.
 - `<entry>.swf`, a menu (`.gfx`): the movie, edited in a Flash tool, saved uncompressed or with zlib. An unedited one gives
   back the entry's own bytes. The tool has to keep tags it does not know: the game's menus have two kinds of their own
   (1000 and 1009, which names a picture), and a movie that lost all of one kind is refused. Not tried with a Flash

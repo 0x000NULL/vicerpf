@@ -121,7 +121,7 @@ pub(crate) fn animation(d: &[u8], x: usize) -> Result<Animation> {
 }
 
 /// A sequence's length from its header to the end of its slot lists (what +0x10 holds less the header). The
-/// body part's sequences hold more after the lists (+0x04 says how much; root motion, not known).
+/// body part's sequences hold an index of their root motion after the lists, which +0x04 counts too.
 fn lists_end(d: &[u8], h: usize) -> Result<usize> {
     let (foff, nf, flen) = (u32_at(d, h + 12)? as usize, u16_at(d, h + 0x16)? as usize, u16_at(d, h + 0x18)? as usize);
     let fend = h + 0x20 + foff + nf * flen;
@@ -132,7 +132,8 @@ fn lists_end(d: &[u8], h: usize) -> Result<usize> {
 /// A sequence written again from `rows` (its frames of 4 x tracks slots): a constant value as a static channel
 /// (0 quaternion, 1 vector, 2 float), a changing one as a 16-bit quantized float (4), a changing quaternion's w
 /// rebuilt (7). `hdr` is the old sequence's header, kept where its fields are not known (+0x00 among them). When it
-/// counts root motion channels (+0x1F), the index of them after the lists is made for the new channels.
+/// counts root motion channels (+0x1F: 4 bits for each track of `MOVER`), the index of them after the lists is made
+/// for the new channels.
 pub(crate) fn write_sequence(hdr: &[u8], tracks: &[(u32, u32, u32)], rows: &[Vec<f32>]) -> Result<Vec<u8>> {
     let nf = rows.len();
     ensure!(nf > 0 && hdr.len() == 0x20, "clip: a sequence of no frames");
@@ -228,8 +229,13 @@ pub(crate) fn write_sequence(hdr: &[u8], tracks: &[(u32, u32, u32)], rows: &[Vec
             .chain(lists[7].iter().map(|&s| (7, s, foff / 4, bits)))
             .collect();
         let mut counts = [0u8; 2];
-        for (count, kind) in counts.iter_mut().zip(MOVER) {
-            let i = tracks.iter().position(|t| t.1 == kind).context("clip: a sequence with root motion and no track of it")?;
+        for ((count, kind), had) in counts.iter_mut().zip(MOVER).zip([hdr[0x1F] >> 4, hdr[0x1F] & 15]) {
+            if had == 0 {
+                continue;
+            }
+            let mut of = tracks.iter().enumerate().filter(|(_, t)| t.1 == kind);
+            let (i, _) = of.next().context("clip: a sequence with root motion and no track of it")?;
+            ensure!(of.next().is_none(), "clip: a sequence with root motion and two tracks of it (0x{kind:08x})");
             for &(t, s, word, bit) in places.iter().filter(|p| p.1 / 4 == i) {
                 data.extend([t, (s % 4) as u8]);
                 data.extend(u16::try_from(word)?.to_le_bytes());
@@ -909,12 +915,13 @@ mod tests {
     }
 
     /// Tracks and frames of a ped that turns and walks along y while a bone turns too: the mover's x and z stand still,
-    /// its rotation turns about z, and `turn` is how far the bone goes. With `still` the ped stays where it is.
+    /// its rotation turns about z, and `turn` is how far the bone goes. With `still` the ped stays where it is. Another
+    /// bone's place stands still, so there are three static floats in one before the mover's.
     fn walk(turn: f32, still: bool) -> (Vec<(u32, u32, u32)>, Vec<Vec<f32>>) {
-        let tracks = vec![(9, ROTATION, 0), (0, MOVER[0], 2), (0, MOVER[1], 0), (8, TRANSLATION, 2)];
+        let tracks = vec![(9, ROTATION, 0), (10, TRANSLATION, 2), (0, MOVER[0], 2), (0, MOVER[1], 0), (8, TRANSLATION, 2)];
         let rows = (0..40).map(|f| {
             let (a, w, y) = (turn * f as f32, if still { 0.2 } else { 0.01 * f as f32 }, if still { 0.5 } else { 0.03 * f as f32 });
-            vec![a.sin(), 0.0, 0.0, a.cos(), 0.25, y, -0.5, f32::NAN, 0.0, 0.0, w.sin(), w.cos(), 1.0, 2.0, 0.1 * f as f32, f32::NAN]
+            vec![a.sin(), 0.0, 0.0, a.cos(), 3.0, 4.0, 5.0, f32::NAN, 0.25, y, -0.5, f32::NAN, 0.0, 0.0, w.sin(), w.cos(), 1.0, 2.0, 0.1 * f as f32, f32::NAN]
         }).collect();
         (tracks, rows)
     }
@@ -947,6 +954,20 @@ mod tests {
         hdr[0x1F] = 0x11;
         let e = write_sequence(&hdr, &[(9, ROTATION, 0)], &rows).unwrap_err().to_string();
         assert!(e.contains("no track of it"), "{e}");
+        // only a track that it counts is asked for, and two of one kind can't both be found
+        let one = [tracks[0], tracks[2]];
+        hdr[0x1F] = 0x10;
+        let s = write_sequence(&hdr, &one, &rows).unwrap();
+        assert_eq!((s[0x1F], by_index(&s, 0, &one, 0).len()), (0x10, 3));
+        hdr[0x1F] = 0x01;
+        let e = write_sequence(&hdr, &one, &rows).unwrap_err().to_string();
+        assert!(e.contains("no track of it"), "{e}");
+        hdr[0x1F] = 0x11;
+        let full: Vec<Vec<f32>> = rows.iter().map(|r| r.iter().map(|v| if v.is_nan() { 0.0 } else { *v }).collect()).collect();
+        for twice in [2, 3] {
+            let e = write_sequence(&hdr, &[&tracks[..4], &tracks[twice..=twice]].concat(), &full).unwrap_err().to_string();
+            assert!(e.contains("two tracks of it"), "{e}");
+        }
     }
 
     /// An edited clip has its longest sequence's size at +0x38 and 0 at +0x34, as the game's own have, and the root motion
@@ -969,7 +990,7 @@ mod tests {
         put(0x80, &(BASE + 0xC0).to_le_bytes());
         put(0x88, &[1, 0, 1, 0]);
         put(0x90, &(BASE + 0xD0).to_le_bytes());
-        put(0x98, &[4, 0, 4, 0]);
+        put(0x98, &[5, 0, 5, 0]);
         put(0xC0, &(BASE + 0x200).to_le_bytes());
         for (i, t) in tracks.iter().enumerate() {
             put(0xD0 + 12 * i, &[t.0.to_le_bytes(), t.1.to_le_bytes(), t.2.to_le_bytes()].concat());
