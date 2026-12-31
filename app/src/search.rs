@@ -152,7 +152,7 @@ impl Search {
         let mut go = false;
         ui.horizontal(|ui| {
             let hint = if self.text { t.t("The text inside entries (words, \"a phrase\")") } else { t.t("Search entries, or a texture's hash") };
-            let r = ui.add(egui::TextEdit::singleline(&mut self.query).id_salt("search-box").hint_text(hint).desired_width(if live { 230.0 } else { 300.0 }));
+            let r = ui.add(egui::TextEdit::singleline(&mut self.query).id_salt("search-box").hint_text(hint).desired_width(if live { 230.0 } else { 300.0 })).accessible_name(hint);
             go |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             ui.selectable_value(&mut self.text, false, t.t("Names")).on_hover_text(t.t("Entries whose name contains the words"));
             ui.selectable_value(&mut self.text, true, t.t("Text")).on_hover_text(t.t("The text inside entries (words, \"a phrase\")"));

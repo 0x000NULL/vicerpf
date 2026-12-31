@@ -1,0 +1,1 @@
+- The app preview now gives screen readers a name for every button, field, list and slider. The map and the 3D view have no description yet. The names are checked in tests, nobody has tried it with a screen reader yet.

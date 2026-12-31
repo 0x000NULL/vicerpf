@@ -173,7 +173,7 @@ impl ToolsView {
                 start = Some(("diff", (!cfg!(windows)).then(|| self.other.clone())));
             }
             if !cfg!(windows) {
-                ui.add(egui::TextEdit::singleline(&mut self.other).hint_text(t.t("The other build's game folder (compared as the older one)")).desired_width(280.0));
+                ui.add(egui::TextEdit::singleline(&mut self.other).hint_text(t.t("The other build's game folder (compared as the older one)")).desired_width(280.0)).accessible_name(t.t("The other build's game folder (compared as the older one)"));
             }
         });
         ui.horizontal_wrapped(|ui| {

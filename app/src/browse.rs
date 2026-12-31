@@ -973,8 +973,8 @@ fn textures_pane(ui: &mut egui::Ui, e: &mut Entry, staged: &[String], t: &Texts,
     let hdr = |x: &Tex| HDR.contains(&x.dxgi) && !rep(x);
     if e.texs.iter().any(hdr) {
         ui.horizontal(|ui| {
-            ui.label(t.t("Exposure"));
-            let r = ui.add(egui::Slider::new(&mut e.ev, -8.0..=8.0).step_by(0.5));
+            let name = ui.label(t.t("Exposure"));
+            let r = ui.add(egui::Slider::new(&mut e.ev, -8.0..=8.0).step_by(0.5)).labelled_by(name.id);
             ui.label(t.t("stops (HDR textures)"));
             // read again once the slider is let go, not at every step
             if r.drag_stopped() || (r.changed() && !r.dragged()) {
@@ -986,7 +986,7 @@ fn textures_pane(ui: &mut egui::Ui, e: &mut Entry, staged: &[String], t: &Texts,
     let show = chosen(&e.texs, &e.only);
     if e.texs.len() > 1 {
         ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut e.only).id_salt("only").hint_text(if e.store { t.t("Filter by name or hash…") } else { t.t("Filter by name…") }));
+            ui.add(egui::TextEdit::singleline(&mut e.only).id_salt("only").hint_text(if e.store { t.t("Filter by name or hash…") } else { t.t("Filter by name…") })).accessible_name(t.t("Filter by name…"));
             if !e.only.trim().is_empty() {
                 ui.label(t.t("{n} of {m} textures").replace("{n}", &show.len().to_string()).replace("{m}", &e.texs.len().to_string()));
             }
@@ -1044,7 +1044,8 @@ fn textures_pane(ui: &mut egui::Ui, e: &mut Entry, staged: &[String], t: &Texts,
 /// A text table: its labels and texts to edit, a filter, Add a label…, and Stage edits (as the table's .json).
 fn table_pane(ui: &mut egui::Ui, tb: &mut Table, t: &Texts, acts: &mut Vec<Act>) {
     ui.horizontal(|ui| {
-        ui.add(egui::TextEdit::singleline(&mut tb.filter).hint_text(t.t("Filter {n} labels…").replace("{n}", &tb.rows.len().to_string())));
+        let hint = t.t("Filter {n} labels…").replace("{n}", &tb.rows.len().to_string());
+        ui.add(egui::TextEdit::singleline(&mut tb.filter).hint_text(&hint)).accessible_name(hint);
         if ui.button(t.t("Add a label…")).clicked() {
             tb.adding = Some(Default::default());
         }
@@ -1059,8 +1060,8 @@ fn table_pane(ui: &mut egui::Ui, tb: &mut Table, t: &Texts, acts: &mut Vec<Act>)
     if let Some((k, v)) = &mut tb.adding {
         let (mut add, mut cancel) = (false, false);
         ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(k).hint_text(t.t("Its name (for example MY_MOD_TITLE), or 0x and its 8-digit hash")));
-            ui.add(egui::TextEdit::singleline(v).hint_text(t.t("Its text")));
+            ui.add(egui::TextEdit::singleline(k).hint_text(t.t("Its name (for example MY_MOD_TITLE), or 0x and its 8-digit hash"))).accessible_name(t.t("Label"));
+            ui.add(egui::TextEdit::singleline(v).hint_text(t.t("Its text"))).accessible_name(t.t("Its text"));
             add = ui.button(t.t("Add")).clicked();
             cancel = ui.button(t.t("Cancel")).clicked();
         });
@@ -1091,12 +1092,12 @@ fn table_pane(ui: &mut egui::Ui, tb: &mut Table, t: &Texts, acts: &mut Vec<Act>)
             ui.end_row();
             // as the old window: the first 400 that match the filter
             for row in tb.rows.iter_mut().filter(|r| f.is_empty() || r.0.to_lowercase().contains(&f) || r.1.to_lowercase().contains(&f)).take(400) {
-                ui.monospace(&row.0);
+                let name = ui.monospace(&row.0);
                 let mut edit = egui::TextEdit::singleline(&mut row.1).desired_width(640.0);
                 if row.2 {
                     edit = edit.text_color(WARN);
                 }
-                if ui.add(edit).changed() {
+                if ui.add(edit).labelled_by(name.id).changed() {
                     row.2 = true;
                     tb.dirty = true;
                 }
@@ -1127,7 +1128,7 @@ fn xml_pane(ui: &mut egui::Ui, x: &mut Xml, t: &Texts, acts: &mut Vec<Act>) {
         ui.input_mut(|i| i.events.iter_mut().filter(|e| matches!(e, egui::Event::Key { key: egui::Key::Tab, pressed: true, modifiers, .. } if modifiers.is_none())).for_each(|e| *e = egui::Event::Text("  ".into())));
     }
     egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
-        if ui.add(egui::TextEdit::multiline(&mut x.text).id(id).code_editor().desired_width(f32::INFINITY)).changed() {
+        if ui.add(egui::TextEdit::multiline(&mut x.text).id(id).code_editor().desired_width(f32::INFINITY)).accessible_name("XML").changed() {
             x.dirty = true;
         }
     });
@@ -1349,7 +1350,7 @@ pub(crate) mod tests {
             let dropped_files = self.dropped.drain(..).map(|p| std::sync::Arc::new(crate::tests::File(p)) as _).collect();
             let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), events, hovered_files: std::mem::take(&mut self.over), dropped_files, ..Default::default() };
             let (v, b, build) = (&mut self.v, &self.b, &mut self.build);
-            let mut o = self.ctx.run_ui(raw, |ui| {
+            let mut o = crate::tests::run(&self.ctx, raw, |ui| {
                 v.replies(&ui.ctx().clone(), b, &Texts::default());
                 *build |= v.ui(ui, b, &Texts::default());
             });
@@ -1769,7 +1770,7 @@ pub(crate) mod tests {
                     1 => vec![egui::Event::PointerMoved(at.unwrap())],
                     _ => vec![button(step == 2)],
                 };
-                let mut o = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| sounds_pane(ui, "/p.awc", &info, &[], &t, &mut acts, &mut Drag { at: None, file: None }));
+                let mut o = crate::tests::run(&ctx, egui::RawInput { events, ..Default::default() }, |ui| sounds_pane(ui, "/p.awc", &info, &[], &t, &mut acts, &mut Drag { at: None, file: None }));
                 o.textures_delta.clear();
                 let mut now = vec![];
                 o.shapes.iter().for_each(|s| texts_of(&s.shape, &mut now));

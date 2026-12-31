@@ -507,7 +507,7 @@ impl Gta5View {
                     ui.radio_value(&mut i.elsewhere, true, t.t("Another spot"));
                     if i.elsewhere {
                         let line = if is_spot(&i.spot) { None } else { Some(How::Bad.color()) };
-                        ui.add(egui::TextEdit::singleline(&mut i.spot).id_salt(("gta5-spot", i.n)).hint_text("x y z").text_color_opt(line).desired_width(220.0));
+                        ui.add(egui::TextEdit::singleline(&mut i.spot).id_salt(("gta5-spot", i.n)).hint_text("x y z").text_color_opt(line).desired_width(220.0)).accessible_name(t.t("Another spot"));
                     }
                 });
             }
@@ -524,14 +524,14 @@ impl Gta5View {
             // its id is the thing's own: ticking another one doesn't move the keyboard to other fields
             egui::Grid::new(("gta5-options", i.n)).num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
                 if !i.is("handling") {
-                    ui.label(t.t("Name in the game"));
-                    ui.add(egui::TextEdit::singleline(&mut i.typed).id_salt("name").hint_text(&i.name).desired_width(220.0));
+                    let name = ui.label(t.t("Name in the game"));
+                    ui.add(egui::TextEdit::singleline(&mut i.typed).id_salt("name").hint_text(&i.name).desired_width(220.0)).labelled_by(name.id);
                     ui.end_row();
                 }
                 if car {
-                    ui.label(t.t("Shown name"));
+                    let name = ui.label(t.t("Shown name"));
                     ui.vertical(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut i.shown).id_salt("shown").char_limit(60).desired_width(220.0));
+                        ui.add(egui::TextEdit::singleline(&mut i.shown).id_salt("shown").char_limit(60).desired_width(220.0)).labelled_by(name.id);
                         ui.weak(t.t("A game in another language shows the car without it."));
                     });
                     ui.end_row();
@@ -542,16 +542,16 @@ impl Gta5View {
                     ui.end_row();
                 }
                 if let Some(c) = &mut i.colour {
-                    ui.label(t.t("Color"));
+                    let name = ui.label(t.t("Color"));
                     ui.horizontal(|ui| {
-                        ui.add_enabled_ui(!i.as_it_is, |ui| ui.color_edit_button_srgb(c));
+                        ui.add_enabled_ui(!i.as_it_is, |ui| ui.color_edit_button_srgb(c).labelled_by(name.id));
                         ui.checkbox(&mut i.as_it_is, t.t("Keep the color of the game's car"));
                     });
                     ui.end_row();
                 }
                 if i.is("map") {
-                    ui.label(t.t("Turn (degrees)"));
-                    ui.add(egui::DragValue::new(&mut i.turn).range(0..=359));
+                    let name = ui.label(t.t("Turn (degrees)"));
+                    ui.add(egui::DragValue::new(&mut i.turn).range(0..=359)).labelled_by(name.id);
                     ui.end_row();
                     ui.label("");
                     ui.checkbox(&mut i.lamps, t.t("Add lamps under the ceilings"));
@@ -648,7 +648,7 @@ fn base_ui(ui: &mut egui::Ui, i: &mut Item, t: &Texts) {
         for b in &i.bases {
             ui.selectable_value(&mut i.base, b.clone(), own(b, t));
         }
-    });
+    }).response.accessible_name(t.t("Build on"));
 }
 
 impl ChangesView {

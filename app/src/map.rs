@@ -304,12 +304,12 @@ impl MapView {
         let mut show_all = false;
         let mut jump_coordinates = false;
         ui.horizontal_wrapped(|ui| {
-            ui.label(t.t("Jump to map file"));
+            let name = ui.label(t.t("Jump to map file"));
             let response = ui.add(
                 egui::TextEdit::singleline(&mut self.file_query)
                     .desired_width(360.0)
                     .hint_text(t.t("Full path or filename fragment")),
-            );
+            ).labelled_by(name.id);
             if response.changed() {
                 self.file_matches.clear();
                 self.file_match_count = 0;
@@ -323,12 +323,12 @@ impl MapView {
             }
         });
         ui.horizontal_wrapped(|ui| {
-            ui.label(t.t("Jump to coordinates"));
+            let name = ui.label(t.t("Jump to coordinates"));
             let response = ui.add(
                 egui::TextEdit::singleline(&mut self.coordinate_query)
                     .desired_width(280.0)
                     .hint_text(t.t("Game X, Y or X, Y, Z")),
-            );
+            ).labelled_by(name.id);
             jump_coordinates = ui.button(t.t("Go")).clicked()
                 || (response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
         });
@@ -482,8 +482,8 @@ impl MapView {
             // an edit goes into the map file's staged XML, which Changes builds into a mod
             ui.horizontal(|ui| {
                 ui.label(t.t("New place"));
-                for v in &mut p.to {
-                    ui.add(egui::DragValue::new(v).speed(0.1).max_decimals(3));
+                for (v, axis) in p.to.iter_mut().zip(["X", "Y", "Z"]) {
+                    ui.add(egui::DragValue::new(v).speed(0.1).max_decimals(3)).accessible_name(format!("{} {axis}", t.t("New place")));
                 }
                 for (l, w) in [("Move here", "move"), ("Copy here", "copy"), ("Delete", "delete")] {
                     if ui.button(t.t(l)).clicked() {
@@ -943,7 +943,7 @@ mod tests {
                 }
             }
             let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), events, ..Default::default() };
-            let o = ctx.run_ui(raw, |ui| view.ui(ui, &backend, &texts));
+            let o = crate::tests::run(&ctx, raw, |ui| view.ui(ui, &backend, &texts));
             let mut out = Vec::new();
             o.shapes.iter().for_each(|s| texts_of(&s.shape, &mut out));
             out

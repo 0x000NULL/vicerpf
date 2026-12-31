@@ -531,7 +531,7 @@ pub(crate) mod tests {
         if x {
             raw.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
         }
-        let mut o = ctx.run_ui(raw, |ui| {
+        let mut o = crate::tests::run(ctx, raw, |ui| {
             app.closes(ui.ctx());
             app.draw(ui);
         });

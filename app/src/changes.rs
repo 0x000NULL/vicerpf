@@ -857,7 +857,7 @@ impl ChangesView {
             let mut unstage = None;
             for f in &self.staged {
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(idle, egui::Button::new("✕")).on_hover_text(t.t("Remove")).clicked() {
+                    if ui.add_enabled(idle, egui::Button::new("✕")).on_hover_text(t.t("Remove")).accessible_name(format!("{f}: {}", t.t("Remove"))).clicked() {
                         unstage = Some(f.clone());
                     }
                     if ui.link(f).on_hover_text(t.t("Show this entry in Browse")).clicked() {
@@ -878,8 +878,8 @@ impl ChangesView {
             ui.add_space(6.0);
             egui::Grid::new("fields").num_columns(2).show(ui, |ui| {
                 for (label, hint, val) in [(t.t("Mod name"), t.t("A plain folder name"), &mut self.name), (t.t("Version"), "1.0", &mut self.version), (t.t("Author"), "", &mut self.author), (t.t("Description"), "", &mut self.description)] {
-                    ui.label(label);
-                    ui.add(egui::TextEdit::singleline(val).hint_text(hint).desired_width(320.0));
+                    let name = ui.label(label);
+                    ui.add(egui::TextEdit::singleline(val).hint_text(hint).desired_width(320.0)).labelled_by(name.id);
                     ui.end_row();
                 }
             });
@@ -923,10 +923,10 @@ impl ChangesView {
             let mut act = None;
             for (i, m) in self.mods.mods.iter().enumerate() {
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(idle && i > 0, egui::Button::new("↑")).on_hover_text(t.t("Earlier in the load order (a later mod wins where two change the same thing)")).clicked() {
+                    if ui.add_enabled(idle && i > 0, egui::Button::new("↑")).on_hover_text(t.t("Earlier in the load order (a later mod wins where two change the same thing)")).accessible_name(format!("{}: {}", m.name, t.t("Earlier in the load order (a later mod wins where two change the same thing)"))).clicked() {
                         act = Some(Act::Order(m.name.clone(), i, n));
                     }
-                    if ui.add_enabled(idle && i + 1 < n, egui::Button::new("↓")).on_hover_text(t.t("Later in the load order")).clicked() {
+                    if ui.add_enabled(idle && i + 1 < n, egui::Button::new("↓")).on_hover_text(t.t("Later in the load order")).accessible_name(format!("{}: {}", m.name, t.t("Later in the load order"))).clicked() {
                         act = Some(Act::Order(m.name.clone(), i + 2, n));
                     }
                     let by = if m.author.is_empty() { String::new() } else { format!(" {} {}", t.t("by"), m.author) };
@@ -1359,7 +1359,7 @@ mod tests {
 
         pub(super) fn frame(&mut self, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
             let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 1400.0))), events, ..Default::default() };
-            let mut o = self.ctx.run_ui(raw, |ui| {
+            let mut o = crate::tests::run(&self.ctx, raw, |ui| {
                 self.view.install_next(ui.ctx(), &self.backend, &self.texts);
                 if self.player {
                     self.view.player_ui(ui, &self.backend, &self.texts);
@@ -1823,7 +1823,7 @@ mod tests {
         assert_eq!(frame(&mut app, &ctx, false).1, [Close]);
         // the frame that gets the drop
         let raw = egui::RawInput { dropped_files: vec![std::sync::Arc::new(crate::tests::File(f[1].clone())) as _], ..Default::default() };
-        let _ = ctx.run_ui(raw, |ui| app.draw(ui));
+        let _ = crate::tests::run(&ctx, raw, |ui| app.draw(ui));
         let (shown, _) = frame(&mut app, &ctx, false);
         assert!(shown.iter().any(|t| t == "b.zip was not installed."), "{shown:?}");
         assert_eq!(fake.lock().unwrap().zips.len(), 1, "a zip was sent after the X");
@@ -1956,7 +1956,7 @@ mod tests {
         let mut drawn = Vec::new();
         for _ in 0..150 {
             let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 1400.0))), ..Default::default() };
-            let mut o = ctx.run_ui(raw, |ui| v.ui(ui, &b, &texts, &mut None));
+            let mut o = crate::tests::run(&ctx, raw, |ui| v.ui(ui, &b, &texts, &mut None));
             o.textures_delta.clear(); // nothing draws them here
             let mut now = Vec::new();
             o.shapes.iter().for_each(|s| texts_of(&s.shape, &mut now));
@@ -2295,7 +2295,7 @@ mod tests {
         };
         let draw = |app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>, dropped: Vec<PathBuf>| {
             let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), events, dropped_files: dropped.into_iter().map(|p| std::sync::Arc::new(crate::tests::File(p)) as _).collect(), ..Default::default() };
-            let mut o = ctx.run_ui(raw, |ui| app.draw(ui));
+            let mut o = crate::tests::run(ctx, raw, |ui| app.draw(ui));
             o.textures_delta.clear(); // nothing draws them here
             let mut now = Vec::new();
             o.shapes.iter().for_each(|s| texts_of(&s.shape, &mut now));

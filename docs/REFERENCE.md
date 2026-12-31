@@ -271,6 +271,9 @@ These are there since 0.19.0, 0.18.0 doesn't have them: the search box over the 
 for the textures of one entry, finding a texture by its hash, saving or replacing one sound, and dropping a file on one texture or
 one sound. The window that `vicerpf gui` opens has them in 0.18.0 too.
 
+Since 0.20.0 the app gives screen readers a name for every button, field, list and slider. The map and the 3D view have no description.
+It hasn't been tried with a screen reader yet.
+
 Keep both files from one zip in one folder. The app starts only the `vicerpf` beside it, and only when it's the same version. If it isn't,
 the app says so and changes nothing. It starts `vicerpf gui <game folder>
 --serve --stop-on-stdin-close --ask-launcher` as its backend and calls the same local API, so vicerpf reads the package and the app only

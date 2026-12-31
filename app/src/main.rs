@@ -155,7 +155,7 @@ impl App {
         ui.heading(self.texts.t("Choose the game folder"));
         ui.label(self.texts.t("The folder that holds the game's archives (common.rpf, data.rpf and the rest)."));
         ui.horizontal(|ui| {
-            ui.text_edit_singleline(&mut self.game);
+            ui.text_edit_singleline(&mut self.game).accessible_name(self.texts.t("Choose the game folder"));
             if ui.button(self.texts.t("Browse…")).clicked() {
                 if let Some(d) = rfd::FileDialog::new().set_title(self.texts.t("Choose the game folder")).pick_folder() {
                     self.game = d.display().to_string();
@@ -298,7 +298,7 @@ impl App {
                                 lang = Some(code.clone());
                             }
                         }
-                    });
+                    }).response.accessible_name(self.texts.t("Language"));
                     ui.label(self.texts.t("Language"));
                 });
             });
@@ -464,6 +464,20 @@ pub(crate) mod tests {
         // nothing else is left beside it
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// One frame of a page, as `run_ui` draws it. What a screen reader gets of it has a name for everything that can be clicked or typed in.
+    pub fn run(ctx: &eframe::egui::Context, raw: eframe::egui::RawInput, page: impl FnMut(&mut eframe::egui::Ui)) -> eframe::egui::FullOutput {
+        use eframe::egui::accesskit::Role::*;
+        ctx.enable_accesskit();
+        let o = ctx.run_ui(raw, page);
+        let nodes = &o.platform_output.accesskit_update.as_ref().expect("nothing for a screen reader").nodes;
+        let named = |s: Option<&str>| s.is_some_and(|s| s.chars().any(char::is_alphanumeric));
+        for (id, n) in nodes.iter().filter(|(_, n)| matches!(n.role(), Button | CheckBox | ColorWell | ComboBox | Link | MultilineTextInput | RadioButton | Slider | SpinButton | Switch | TextInput)) {
+            let by = n.labelled_by().iter().any(|l| nodes.iter().any(|(i, n)| i == l && named(n.value().or(n.label()))));
+            assert!(by || named(n.label()), "a screen reader has no name for {id:?}: {n:?}");
+        }
+        o
     }
 
     #[derive(Debug)]

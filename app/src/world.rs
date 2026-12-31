@@ -55,12 +55,12 @@ impl WorldView {
             None => return,
         };
         ui.horizontal(|ui| {
-            ui.label(t.t("Tile"));
+            let name = ui.label(t.t("Tile"));
             egui::ComboBox::from_id_salt("world-tile").selected_text(self.tile.as_str()).height(400.0).show_ui(ui, |ui| {
                 for tile in tiles {
                     ui.selectable_value(&mut self.tile, tile.clone(), tile.as_str());
                 }
-            });
+            }).response.labelled_by(name.id);
             ui.separator();
             for (i, (_, text)) in KINDS.iter().enumerate() {
                 ui.selectable_value(&mut self.kind, i, t.t(text));

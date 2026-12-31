@@ -245,7 +245,7 @@ mod tests {
             self.app.names.asked = None;
             let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), events, ..Default::default() };
             let app = &mut self.app;
-            let mut o = self.ctx.run_ui(raw, |ui| app.draw(ui));
+            let mut o = crate::tests::run(&self.ctx, raw, |ui| app.draw(ui));
             o.textures_delta.clear(); // nothing draws them here
             let mut now = Vec::new();
             o.shapes.iter().for_each(|s| texts_of(&s.shape, &mut now));
@@ -452,7 +452,7 @@ mod tests {
         let drop_one = |w: &mut Win, name: &str| {
             let raw = egui::RawInput { dropped_files: vec![Arc::new(crate::tests::File(dir.join(name)))], ..Default::default() };
             let app = &mut w.app;
-            w.ctx.run_ui(raw, |ui| app.draw(ui)).textures_delta.clear();
+            crate::tests::run(&w.ctx, raw, |ui| app.draw(ui)).textures_delta.clear();
         };
         drop_one(&mut w, "a.zip");
         w.shows("Choose the game folder");
@@ -501,7 +501,7 @@ mod tests {
             let (mut line, ctx) = (NamesLine::default(), egui::Context::default());
             let mut frame = |events| {
                 let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), events, ..Default::default() };
-                let mut o = ctx.run_ui(raw, |ui| {
+                let mut o = crate::tests::run(&ctx, raw, |ui| {
                     line.ui(ui, b, &t, typed, idle);
                 });
                 o.textures_delta.clear();

@@ -375,7 +375,7 @@ impl SoundView {
             first = open.is_some();
         }
         egui::Panel::left("sound-packs").resizable(true).default_size(380.0).show(ui, |ui| {
-            let r = ui.add(egui::TextEdit::singleline(&mut self.query).hint_text(t.t("Search entries (name contains)…").to_string()).desired_width(f32::INFINITY));
+            let r = ui.add(egui::TextEdit::singleline(&mut self.query).hint_text(t.t("Search entries (name contains)…").to_string()).desired_width(f32::INFINITY)).accessible_name(t.t("Search entries (name contains)…"));
             if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.query.trim().is_empty() {
                 match b.json(&format!("/api/find?q={}", enc(self.query.trim()))) {
                     Ok(v) => {
@@ -598,7 +598,7 @@ mod tests {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 600.0));
         let mut shown = Vec::new();
         for _ in 0..3 {
-            let mut o = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| v.ui(ui, &b, &t, &mut vec![]));
+            let mut o = crate::tests::run(&ctx, egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| v.ui(ui, &b, &t, &mut vec![]));
             o.textures_delta.clear();
             shown = o.shapes.iter().filter_map(|c| if let egui::Shape::Text(x) = &c.shape { Some((x.galley.text().to_string(), x.visual_bounding_rect())) } else { None }).collect();
         }
@@ -627,7 +627,7 @@ mod tests {
                     _ => vec![button(step == 2)],
                 };
                 let mut got = None;
-                let mut o = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| got = got.take().or(line(ui, "/p.awc", &s, &[], &t)));
+                let mut o = crate::tests::run(&ctx, egui::RawInput { events, ..Default::default() }, |ui| got = got.take().or(line(ui, "/p.awc", &s, &[], &t)));
                 o.textures_delta.clear();
                 at = at.or_else(|| o.shapes.iter().find_map(|c| if let egui::Shape::Text(x) = &c.shape { (x.galley.text() == label).then(|| x.visual_bounding_rect().center()) } else { None }));
                 if got.is_some() {
