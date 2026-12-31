@@ -295,8 +295,14 @@ impl Api {
     }
 
     pub fn get(&self, path: &str) -> Result<Vec<u8>, String> {
-        let r = agent().get(self.url(path)).call().map_err(|e| e.to_string())?;
-        reply(r)
+        self.answer(path).map_err(|e| e.1)
+    }
+
+    /// As `get`, with the status of a reply that says no (None: there was no reply).
+    pub fn answer(&self, path: &str) -> Result<Vec<u8>, (Option<u16>, String)> {
+        let r = agent().get(self.url(path)).call().map_err(|e| (None, e.to_string()))?;
+        let status = r.status().as_u16();
+        reply(r).map_err(|why| (Some(status), why))
     }
 
     pub fn post(&self, path: &str, body: &[u8]) -> Result<serde_json::Value, String> {

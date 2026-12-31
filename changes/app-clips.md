@@ -1,0 +1,1 @@
+- The native window has an **Animations** tab too. It lists the game's clips by category, with a filter, and plays the one you click on a dressed woman or man, or on the animal it was made for. You can pause it, change its speed, and leave out clothes or hair. A clip in Browse plays the same way.

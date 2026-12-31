@@ -302,6 +302,12 @@ and each tab starts from the new paths. On Windows neither the app nor its backe
   file `convert` writes) and, for PCM and Ogg Opus, Replace…. A file dropped on the window replaces the entry. On Windows, dropped on one
   texture or sound, it replaces that one, which has a frame while the file is over it. Tab puts two spaces into the XML editor. Text you typed and did not stage stays when you open
   another entry. The tree marks its entry with a `*` until you stage it.
+- **Animations**: the game's clips by category, which are the parts of a clip's own name, with a filter by words. A click on one plays it, and
+  so does a clip in Browse: **Pause** and **Play**, a bar for the moment, the speed from 0.1 to 2, and which animation when the clip has several. A list
+  says who it is shown on: a woman, a man, or an animal that moves in it. **What is shown** leaves out clothes, accessories, hair or beard and
+  body hair, or shows the skeleton alone. Who was picked and what was left out stay for the next clip. **Export glTF** saves the clip with everybody's
+  animations, as `convert` takes it back. The first person takes about 10 seconds to put together, the next clip
+  on the same one is there at once. The link over the picture opens the clip in Browse, where you can extract or replace it.
 - **Changes**: the staged files, the mod's name, version, author and description, Check, Build and install, Live,
   the installed mods with their load order and Uninstall, Redeploy all, and the mod loader (Download or Choose).
   **Install a mod...** installs downloaded .zip mods, and so does dropping them anywhere on the window, one after another.

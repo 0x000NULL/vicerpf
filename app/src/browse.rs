@@ -4,6 +4,7 @@
 //! Everything but the tree's folders is read on a worker thread, so the window never waits on the backend.
 
 use crate::backend::{enc, Api, Backend};
+use crate::clip::ClipView;
 use crate::model::ModelView;
 use crate::search::{Click, Goto, Search};
 use crate::Texts;
@@ -38,6 +39,7 @@ pub(crate) enum Kind {
     Table,
     Xml,
     Model,
+    Clip,
     Audio,
     Text,
     #[default]
@@ -233,6 +235,7 @@ pub struct BrowseView {
     /// the staged files (`<entry path><as>`, without the leading /)
     pub staged: Vec<String>,
     model: ModelView,
+    clip: ClipView,
     note: Option<Result<String, String>>,
     tx: Sender<(u64, Got)>,
     rx: Receiver<(u64, Got)>,
@@ -246,7 +249,7 @@ pub struct BrowseView {
 impl Default for BrowseView {
     fn default() -> Self {
         let (tx, rx) = channel();
-        BrowseView { folders: HashMap::new(), open: HashSet::new(), entry: None, kept: HashMap::new(), search: Search::default(), staged: Vec::new(), model: ModelView::default(), note: None, tx, rx, gen: 0, busy: 0, pointer }
+        BrowseView { folders: HashMap::new(), open: HashSet::new(), entry: None, kept: HashMap::new(), search: Search::default(), staged: Vec::new(), model: ModelView::default(), clip: ClipView::default(), note: None, tx, rx, gen: 0, busy: 0, pointer }
     }
 }
 
@@ -271,6 +274,7 @@ fn kind(info: &Value) -> Kind {
         Some("table") => Kind::Table,
         Some("xml") => Kind::Xml,
         Some("model") => Kind::Model,
+        Some("clip") => Kind::Clip,
         Some("audio") => Kind::Audio,
         Some("text") => Kind::Text,
         _ => Kind::Binary,
@@ -285,6 +289,7 @@ pub(crate) fn kind_name(k: Kind) -> &'static str {
         Kind::Textures => "texture dictionary",
         Kind::Audio => "audio (AWC)",
         Kind::Model => "model",
+        Kind::Clip => "animation clip",
         Kind::Text => "text",
         Kind::Binary => "binary",
     }
@@ -928,6 +933,7 @@ impl BrowseView {
                 Kind::Table if e.table.is_some() => table_pane(ui, e.table.as_mut().unwrap(), t, acts),
                 Kind::Xml if e.xml.is_some() => xml_pane(ui, e.xml.as_mut().unwrap(), t, acts),
                 Kind::Model => self.model.ui(ui, b, t, &path),
+                Kind::Clip => self.clip.ui(ui, b, t, &path, Some(info)),
                 Kind::Audio => sounds_pane(ui, &path, info, &self.staged, t, acts, drag),
                 _ => match &e.text {
                     Some(Ok(s)) => {
@@ -1148,12 +1154,12 @@ pub(crate) mod tests {
     use super::*;
 
     /// A server for the view: the replies by address (status, body), changed as a test goes on.
-    pub(crate) type Replies = std::sync::Arc<std::sync::Mutex<HashMap<String, (u16, String)>>>;
+    pub(crate) type Replies = std::sync::Arc<std::sync::Mutex<HashMap<String, (u16, Vec<u8>)>>>;
 
     pub(crate) fn server(replies: &[(&str, u16, &str)]) -> (Backend, Replies) {
         use std::io::{BufRead, BufReader, Read, Write};
         let all: Replies = Default::default();
-        all.lock().unwrap().extend(replies.iter().map(|(p, s, b)| (p.to_string(), (*s, b.to_string()))));
+        all.lock().unwrap().extend(replies.iter().map(|(p, s, b)| (p.to_string(), (*s, b.as_bytes().to_vec()))));
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let b = Backend::at(format!("http://{}", l.local_addr().unwrap()));
         let shown = all.clone();
@@ -1173,9 +1179,10 @@ pub(crate) mod tests {
                 }
                 c.read_exact(&mut vec![0; len]).unwrap();
                 let path = first.split(' ').nth(1).unwrap().rsplit_once("t=").unwrap().0.trim_end_matches(['?', '&']).to_string();
-                let (status, body) = shown.lock().unwrap().get(&path).cloned().unwrap_or((404, format!("no {path}")));
-                shown.lock().unwrap().insert(format!("asked {path}"), (0, String::new()));
-                write!(c.get_mut(), "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                let (status, body) = shown.lock().unwrap().get(&path).cloned().unwrap_or((404, format!("no {path}").into_bytes()));
+                shown.lock().unwrap().insert(format!("asked {path}"), (0, Vec::new()));
+                write!(c.get_mut(), "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+                let _ = c.get_mut().write_all(&body);
             }
         });
         (b, all)
@@ -1318,7 +1325,7 @@ pub(crate) mod tests {
         assert!(!tb.dirty && tb.mine);
     }
 
-    fn texts_of(s: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+    pub(crate) fn texts_of(s: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
         match s {
             egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.visual_bounding_rect())),
             egui::Shape::Vec(v) => v.iter().for_each(|s| texts_of(s, out)),
@@ -1647,7 +1654,7 @@ pub(crate) mod tests {
         let (mut w, all) = typed_page();
         w.click("b.ymt  1.0 KB");
         w.shows("<b/>");
-        all.lock().unwrap().extend([("/api/staged".to_string(), (200, r#"["a.ymt.xml","b.ymt.xml"]"#.to_string())), ("/api/staged-file?f=b.ymt.xml".to_string(), (200, "<dropped/>".to_string()))]);
+        all.lock().unwrap().extend([("/api/staged".to_string(), (200, r#"["a.ymt.xml","b.ymt.xml"]"#.into())), ("/api/staged-file?f=b.ymt.xml".to_string(), (200, "<dropped/>".into()))]);
         w.v.stage(&w.b, ".xml".into(), true, || Ok(b"<dropped/>".to_vec()));
         assert!(!has(&w.shows("<dropped/>"), "The staged file changed."));
         assert!(w.v.kept.contains_key("/a.ymt"));
@@ -1818,12 +1825,23 @@ pub(crate) mod tests {
         let v = serde_json::json!({ "kind": "textures", "what": "texture store", "textures": [{ "i": 0, "name": "a", "file": "a", "w": 64, "h": 32, "dxgi": 95, "levels": 7 }] });
         let tx = textures(&v);
         assert_eq!((kind(&v), tx.len(), tx[0].w, tx[0].dxgi, tx[0].levels), (Kind::Textures, 1, 64, 95, 7));
-        assert_eq!([kind(&serde_json::json!({ "kind": "xml" })), kind(&serde_json::json!({ "kind": "table" })), kind(&serde_json::json!({}))], [Kind::Xml, Kind::Table, Kind::Binary]);
+        assert_eq!([kind(&serde_json::json!({ "kind": "xml" })), kind(&serde_json::json!({ "kind": "table" })), kind(&serde_json::json!({ "kind": "clip" })), kind(&serde_json::json!({}))], [Kind::Xml, Kind::Table, Kind::Clip, Kind::Binary]);
         assert_eq!(replace_as(Kind::Table, "x.JSON", false), ".json");
         assert_eq!(replace_as(Kind::Xml, "x.pso.xml", false), ".xml");
         assert_eq!(replace_as(Kind::Audio, "song.wav", true), ".wav");
         assert_eq!(replace_as(Kind::Audio, "song.wav", false), "");
         assert_eq!(replace_as(Kind::Xml, "x.ymt", false), "");
+    }
+
+    /// A clip plays where another file has its text, with what its /api/info said.
+    #[test]
+    fn a_clip_is_played_in_browse() {
+        let (b, all) = server(&[("/api/folder?p=", 200, r#"["a.zcd"]"#), ("/api/info?p=/a.zcd", 200, r#"{"kind":"clip","clip":{"ped":"man","animals":[],"unknown":[]}}"#), ("/api/staged", 200, "[]")]);
+        crate::clip::tests::plays(&all, "/a.zcd", "");
+        let mut p = Page::new(b);
+        p.v.select(&p.b, "/a.zcd".into());
+        let now = p.shows("Pause");
+        assert!(now.iter().any(|t| t == "wave") && now.iter().any(|t| t.starts_with("animation clip")), "{now:?}");
     }
 
     #[test]
