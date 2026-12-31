@@ -2178,23 +2178,27 @@ fn same_shape(x: &roxmltree::Document, given: roxmltree::Node, own: roxmltree::N
     }
     for a in ["n", "null"] {
         let (ga, oa) = (given.attribute(a), own.attribute(a));
+        if ga == oa {
+            continue;
+        }
         // items added to an array (`grown`) with `n` left as it was
         let items = given.children().filter(|n| n.is_element()).count().to_string();
-        ensure!(a != "n" || ga == oa || ga.is_none() || oa != Some(items.as_str()), "{}: n=\"{}\", but it holds {items} items: n is the number of items", at(), ga.unwrap_or(""));
-        ensure!(ga == oa, "{}: {a}=\"{}\", the entry's is {}; {ONLY}", at(), ga.unwrap_or(""), oa.map_or("none".into(), |v| format!("\"{v}\"")));
+        ensure!(a != "n" || ga.is_none() || oa != Some(items.as_str()), "{}: n=\"{}\", but it holds {items} items: n is the number of items", at(), ga.unwrap_or(""));
+        bail!("{}: {a}=\"{}\", the entry's is {}; {ONLY}", at(), ga.unwrap_or(""), oa.map_or("none".into(), |v| format!("\"{v}\"")));
     }
-    let (gk, ok): (Vec<_>, Vec<_>) = (given.children().filter(|n| n.is_element()).collect(), own.children().filter(|n| n.is_element()).collect());
-    ensure!(gk.len() == ok.len(), "{} holds {} elements, the entry {}; {ONLY}", at(), gk.len(), ok.len());
-    gk.into_iter().zip(ok).try_for_each(|(g, o)| same_shape(x, g, o))
+    let (gk, ok) = (given.children().filter(|n| n.is_element()), own.children().filter(|n| n.is_element()));
+    let (gn, on) = (gk.clone().count(), ok.clone().count());
+    ensure!(gn == on, "{} holds {gn} elements, the entry {on}; {ONLY}", at());
+    gk.zip(ok).try_for_each(|(g, o)| same_shape(x, g, o))
 }
 
 /// Whether `given` has the shape `same_shape` checks of `own`, without its report (it is tried on many items).
 fn like(given: roxmltree::Node, own: roxmltree::Node) -> bool {
-    let (gk, ok): (Vec<_>, Vec<_>) = (given.children().filter(|n| n.is_element()).collect(), own.children().filter(|n| n.is_element()).collect());
+    let (gk, ok) = (given.children().filter(|n| n.is_element()), own.children().filter(|n| n.is_element()));
     alike(given, own)
         && ["n", "null"].iter().all(|a| given.attribute(*a) == own.attribute(*a))
-        && gk.len() == ok.len()
-        && gk.into_iter().zip(ok).all(|(g, o)| like(g, o))
+        && gk.clone().count() == ok.clone().count()
+        && gk.zip(ok).all(|(g, o)| like(g, o))
 }
 
 /// Whether two elements that are `like` each other have the same keys in their hash maps, in the same order.
