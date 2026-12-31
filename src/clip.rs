@@ -121,12 +121,15 @@ pub fn measure(d: &[u8]) -> Result<(usize, usize, f32)> {
     })
 }
 
-/// The name of each animation of a decoded clip and the bones it turns or shifts, from their heads alone.
+/// The name of each animation of a decoded clip and the bones it turns or shifts, from their heads alone. The heads of a broken file can
+/// share one long name or list of tracks, so all of them together may have 16 MiB of these.
 pub fn moves(d: &[u8]) -> Result<Vec<(String, std::collections::HashSet<u32>)>> {
-    let mut out = Vec::new();
+    let (mut out, mut size) = (Vec::new(), 0);
     for (x, _) in heads(d)? {
         let name = d.get(ptr(d, x + 0x20).context("an animation without a name")?..).context("an animation's name past the end")?;
         let name = name.split(|b| *b == 0).next().unwrap_or_default();
+        size += name.len() + 12 * u16_at(d, x + 0x58)? as usize;
+        ensure!(size <= 1 << 24, "the names and tracks of its animations are over 16 MiB");
         let mut of = std::collections::HashSet::new();
         let at = ptr(d, x + 0x50).context("no tracks")?;
         for t in (0..u16_at(d, x + 0x58)? as usize).map(|i| at + 12 * i) {
@@ -1685,6 +1688,31 @@ pub(crate) mod tests {
             back[0].slots.iter().map(|r| r[4].round() as i32).collect::<Vec<_>>()
         };
         assert_eq!((half(false), half(true)), (vec![1, 2, 3, 4, 5], vec![1, 1, 3, 3, 5]));
+    }
+
+    /// A broken clip whose heads all share one long name, or one long list of tracks, is refused before it fills the memory.
+    #[test]
+    fn heads_that_share_a_name_or_tracks_are_counted_together() {
+        let whole = crate::player::tests::walk();
+        let (name, bones) = moves(&whole).unwrap().remove(0);
+        assert_eq!((name.as_str(), bones.len()), ("pack:/cinematic@biped@60_0.anim", 9));
+        // the head at 0xC0 again and again, then 64 KiB that are all of their names, or of their 4,900 tracks
+        let many = |n: usize, field: usize, tracks: u16| {
+            let mut d = whole.clone();
+            d.resize(d.len().next_multiple_of(16), 0);
+            let mut head = whole[0xC0..0xC0 + 0x70].to_vec();
+            let long = 0x5000_0000 + (d.len() + n * head.len()) as u64;
+            head[field..field + 8].copy_from_slice(&long.to_le_bytes());
+            head[0x68..0x6C].copy_from_slice(&[tracks.to_le_bytes(); 2].concat());
+            d.extend(head.repeat(n));
+            d.extend([b'a'; 1 << 16]);
+            d.push(0);
+            d
+        };
+        for (field, tracks) in [(0x30, 9), (0x60, 4900)] {
+            assert_eq!(moves(&many(3, field, tracks)).unwrap().len(), 4, "{field:x}");
+            assert!(moves(&many(300, field, tracks)).unwrap_err().to_string().contains("16 MiB"), "{field:x}");
+        }
     }
 
     /// The root moves a model's hips only when asked for, and the mover never does. The hips read back as any bone does.
