@@ -14,6 +14,18 @@ vicerpf convert "D:\Games\GTA6\pack\story000\story000.rpf\audio\sfx\story000.spe
 
 You get files like `000_00919f1e.opus`. The first number is the sound's place in the pack and the second is its ID. VLC and most players open them. Add `--wav` if your sound editor can't.
 
+## See how long each sound is
+
+| Command | What it does |
+|---|---|
+| `vicerpf sounds` | Lists the sounds of a pack with their length, and the length of the face animation of a spoken line. `-r` also goes into the archives in an archive. It only reads. Since next. |
+
+```bat
+vicerpf sounds "D:\Games\GTA6\pack\story000\story000.rpf\audio\sfx\story000.speech.player.rpf\jason_ai_main_jl.awc"
+```
+
+Each line has the seconds of the sound, the seconds of its face animation, the sound's place and ID as in the file name, and the pack. A `-` means the sound has no face animation. For a script, put `--json` behind it. That gives the exact length in samples too.
+
 ## Put yours in
 
 Save your sound under the same name in the same folder. It can be a `.wav`, `.ogg`, `.flac`, `.mp3` or `.opus` file. vicerpf turns it into what the pack needs. It also measures the loudness again, so your sound plays at its own level.

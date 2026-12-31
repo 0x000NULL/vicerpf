@@ -492,6 +492,10 @@ What it writes depends on what the entry holds:
   loop is not written in either file. A sound of another codec would be named and left out; the game has
   none.
   core.ambience.bankloaded.rpf: 8,600 sounds in 12 s.
+- `vicerpf sounds <pack or archive>` lists how long each sound is without writing a file: the length is the one of the
+  file `convert` writes, and beside it is the length of the sound's face animation (tag 0x5C). `-r` goes into nested
+  archives, `--json` gives samples, rate and seconds (docs/TOOLS.md). A pack or a face animation that can't be read is named, the others still
+  come, and the exit code is 1.
 - Animation dictionaries (`.zad`, the cutscenes' animations) and clips (`.zcd`) go to `<entry>.json`: each
   animation's name, frames and seconds, and a line for each track with its bone, its kind and its values. A track
   that never changes has one `value`, any other has `values`, one for each frame. A rotation is x, y, z, w. A bone

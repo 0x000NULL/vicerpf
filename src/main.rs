@@ -617,6 +617,14 @@ enum Cmd {
         #[arg(short, long)]
         long: bool,
     },
+    /// How long each sound of a sound pack (.awc) is, and the face animation of a spoken line. It only reads
+    Sounds {
+        /// A sound pack, or an archive (all its sound packs)
+        path: String,
+        /// Also inside nested archives
+        #[arg(short, long)]
+        recursive: bool,
+    },
     /// Convert entries to formats other tools read: PSIN and RBF0 files (menu and HUD layouts) and other PSO resources to XML, text tables to JSON, textures to PNG/DDS (also loose .ttpf stores), AWC audio to Ogg Opus (PCM sounds and impulse responses to WAV, XMA2 sounds to XMA), models to glTF, menus to SWF
     Convert {
         /// An entry, or an archive (all its entries)
@@ -1751,7 +1759,7 @@ fn run(cli: Cli) -> Result<()> {
         return Ok(());
     }
     let start = match &cli.cmd {
-        Cmd::Info { path } | Cmd::Toc { path } | Cmd::Script { path, .. } | Cmd::Convert { path, .. } | Cmd::Ls { path, .. } | Cmd::Cat { path, .. } | Cmd::Extract { path, .. } => split(path)?.0,
+        Cmd::Info { path } | Cmd::Toc { path } | Cmd::Script { path, .. } | Cmd::Convert { path, .. } | Cmd::Ls { path, .. } | Cmd::Sounds { path, .. } | Cmd::Cat { path, .. } | Cmd::Extract { path, .. } => split(path)?.0,
         Cmd::Catalog { dir, .. } | Cmd::Map { dir, .. } | Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Refs { dir, .. } | Cmd::RefsNative { dir, .. } | Cmd::Search { dir, .. } | Cmd::Gui { dir, .. } | Cmd::Mount { dir, .. } | Cmd::Mcp { dir, .. } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Textures { dir } | NamesCmd::Stats { dir, .. } } => dir.clone(),
         Cmd::Mod { cmd: ModCmd::Pack { game, .. } | ModCmd::Install { game, .. } | ModCmd::Uninstall { game, .. } | ModCmd::Off { game, .. } | ModCmd::On { game, .. } | ModCmd::Order { game, .. } | ModCmd::Redeploy { game, .. } | ModCmd::Check { game, .. } | ModCmd::Reads { game, .. } | ModCmd::Live { game, .. } } => game.clone(),
         Cmd::Gta5 { cmd: Gta5Cmd::Prop { game, .. } } => game.clone(),
@@ -1799,6 +1807,17 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Ls { path, recursive, long } => {
             let (a, _) = ctx.open(&path)?;
             ctx.ls(&a, recursive, long, &mut std::io::stdout().lock())
+        }
+        Cmd::Sounds { path, recursive } => {
+            let (a, e) = ctx.open(&path)?;
+            let out = &mut std::io::stdout().lock();
+            match e {
+                Some(e) => ctx.sounds_of(&a, &e)?.iter().try_for_each(|l| Ok(writeln!(out, "{l}")?)),
+                None => ctx.sounds(&a, recursive, out),
+            }?;
+            let failed = ctx.failed.load(Ordering::Relaxed);
+            ensure!(failed == 0, "{failed} could not be read");
+            Ok(())
         }
         Cmd::Script { path, function } => {
             let only = match function {
@@ -2553,6 +2572,67 @@ impl Ctx {
             }
             if recursive && a.is_archive(e) {
                 self.ls(&a.nested(&self.exe, e, &self.name(e))?, recursive, long, out)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The lines of `sounds` for one sound pack: a sound's length is the one of the file `convert` writes of it.
+    fn sounds_of(&self, a: &Archive, e: &Entry) -> Result<Vec<String>> {
+        let path = format!("{}/{}", a.label, self.name(e));
+        let data = a.read(&self.exe, e)?;
+        ensure!(data.starts_with(b"ADAT"), "{path} is not a sound pack (.awc)");
+        let faces = awc::faces(&data)?;
+        awc::streams(&data)?.iter().enumerate().map(|(i, s)| {
+            let (samples, rate) = awc::length(s).with_context(|| format!("sound {i:03}_{:08x}", s.hash))?;
+            let seconds = samples as f64 / rate.max(1) as f64;
+            // one face that can't be read is said, and the pack's other sounds still come
+            let face = s.src.and_then(|k| faces[k].as_ref()).and_then(|f| match f {
+                Ok(v) => Some(*v),
+                Err(err) => {
+                    eprintln!("{path}: sound {i:03}_{:08x}: {err:#}", s.hash);
+                    self.failed.fetch_add(1, Ordering::Relaxed);
+                    None
+                }
+            });
+            Ok(if self.json {
+                // the shortest digits that are this number, not those of its f64
+                let face = face.and_then(|v| v.to_string().parse::<f64>().ok());
+                serde_json::json!({
+                    "path": path,
+                    "index": i,
+                    "id": format!("{:08x}", s.hash),
+                    "channel": s.music.map(|(_, c)| c),
+                    "samples": samples,
+                    "rate": rate,
+                    "seconds": seconds,
+                    "face_seconds": face,
+                }).to_string()
+            } else {
+                let face = face.map_or("-".into(), |v| format!("{v:.3}"));
+                format!("{seconds:>10.3} {face:>8} {i:03}_{:08x} {path}", s.hash)
+            })
+        }).collect()
+    }
+
+    /// `sounds` of an archive: the packs in it, in its order. One that can't be read is said and the others still come.
+    fn sounds(&self, a: &Archive, recursive: bool, out: &mut dyn Write) -> Result<()> {
+        for some in a.entries.chunks(64) {
+            let lines: Vec<Vec<String>> = some.par_iter().map(|e| {
+                if !self.name(e).to_ascii_lowercase().ends_with(".awc") {
+                    return Vec::new();
+                }
+                self.sounds_of(a, e).unwrap_or_else(|err| {
+                    eprintln!("{}/{}: {err:#}", a.label, self.name(e));
+                    self.failed.fetch_add(1, Ordering::Relaxed);
+                    Vec::new()
+                })
+            }).collect();
+            for l in lines.iter().flatten() {
+                writeln!(out, "{l}")?;
+            }
+            for e in some.iter().filter(|e| recursive && a.is_archive(e)) {
+                self.sounds(&a.nested(&self.exe, e, &self.name(e))?, recursive, out)?;
             }
         }
         Ok(())

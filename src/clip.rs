@@ -93,6 +93,15 @@ pub(crate) fn heads(d: &[u8]) -> Result<Vec<(usize, Vec<usize>)>> {
     Ok(out)
 }
 
+/// The length in seconds of the one animation of a sound's face resource, without reading its tracks.
+pub(crate) fn only_duration(d: &[u8]) -> Result<f32> {
+    let all = heads(d)?;
+    ensure!(all.len() == 1, "{} animations in a face resource, which has one", all.len());
+    let v = f32_at(d, all[0].0 + 0x18)?;
+    ensure!(v.is_finite() && v >= 0.0, "a face animation of {v} seconds");
+    Ok(v)
+}
+
 /// The animations of a decoded clip.
 pub fn animations(d: &[u8]) -> Result<Vec<Animation>> {
     let mut size = 0;

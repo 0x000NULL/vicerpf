@@ -221,6 +221,33 @@ fn packet_samples(p: &[u8]) -> Option<u64> {
     Some(frame * frames)
 }
 
+/// Samples at 48 kHz that play of an Opus stream: the header's count when the packets hold as many, else all of theirs.
+fn opus_length(s: &Stream) -> Result<u64> {
+    let total = s.packets.iter().map(|p| packet_samples(p).context("malformed Opus packet")).sum::<Result<u64>>()?;
+    Ok(s.samples.filter(|&n| n + PRE_SKIP as u64 <= total).unwrap_or(total.saturating_sub(PRE_SKIP as u64)))
+}
+
+/// The length of a stream that `streams` read, as the file `convert` writes of it has it: (samples of one channel,
+/// samples a second).
+pub fn length(s: &Stream) -> Result<(u64, u32)> {
+    match s.codec {
+        0x0B => Ok((opus_length(s)?, 48_000)),
+        0x00 => Ok((s.pcm.len() as u64 / 2, s.rate as u32)),
+        0x02 | 0x05 => Ok((s.samples.context("a sound without a sample count")?, s.rate as u32)),
+        c => bail!("AWC codec 0x{c:02X} is not read"),
+    }
+}
+
+/// The length in seconds of each stream's face animation (tag 0x5C), in the order of `tags`; None for a stream without one.
+pub fn faces(d: &[u8]) -> Result<Vec<Option<Result<f32>>>> {
+    let one = |size: usize, at: usize| {
+        let b = d.get(at..at + size).context("face animation out of range")?;
+        ensure!(b.len() > 16 && b.starts_with(b"RSC8"), "a face animation that is not a resource");
+        crate::clip::only_duration(&b[16..])
+    };
+    Ok(tags(d)?.iter().map(|(_, l)| l.iter().find(|t| t.0 == 0x5C).map(|t| one(t.1, t.2))).collect())
+}
+
 /// One stream as an Ogg Opus file.
 pub fn ogg_opus(s: &Stream) -> Result<Vec<u8>> {
     let first = s.packets.first().context("no Opus packets")?;
@@ -243,9 +270,8 @@ pub fn ogg_opus(s: &Stream) -> Result<Vec<u8>> {
         let serial = s.hash;
         w.write_packet(head, serial, End::EndPage, 0)?;
         w.write_packet(tags, serial, End::EndPage, 0)?;
-        let total: u64 = s.packets.iter().map(|p| packet_samples(p).unwrap_or(0)).sum();
         // the header's count, when it fits, trims the end
-        let end = PRE_SKIP as u64 + s.samples.filter(|&n| n + PRE_SKIP as u64 <= total).unwrap_or(total.saturating_sub(PRE_SKIP as u64));
+        let end = PRE_SKIP as u64 + opus_length(s)?;
         let mut pos = 0u64;
         for (i, p) in s.packets.iter().enumerate() {
             pos += packet_samples(p).context("malformed Opus packet")?;
@@ -953,6 +979,62 @@ fn pcm_peaks(data: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A sound's length is the one in the file `convert` writes, for each codec, and the face animation's is the one in its
+    /// resource. The numbers are read from the written file's own bytes.
+    #[test]
+    fn a_sounds_length_is_the_written_files_and_its_face_has_its_own() {
+        let word = |b: &[u8], o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap()) as u64;
+        // four packets of 20 ms: 3,840 samples, 312 of them ahead of the sound
+        let opus: Vec<u8> = (0..4).flat_map(|_| [3, 0, 0xF8, 1, 2]).collect();
+        let mut impulse = vec![0; 2 * 4 * BLOCK + TABLE];
+        impulse[2 * 4 * BLOCK..][..4].copy_from_slice(&TABLE_WORD.to_le_bytes());
+        let d = pack(&[(0x0B, 3000, 48_000, opus.clone()), (0x0B, 3529, 48_000, opus.clone()), (0x00, 5, 32_000, vec![1; 10]), (0x02, 1500, 44_100, impulse), (0x05, 700, 24_000, vec![0; PAGE])]);
+        let all = streams(&d).unwrap();
+        let got: Vec<_> = all.iter().map(|s| length(s).unwrap()).collect();
+        // the second one's header counts one sample more than its packets hold
+        assert_eq!(got, [(3000, 48_000), (3528, 48_000), (5, 32_000), (1500, 44_100), (700, 24_000)]);
+        for (s, (n, rate)) in all.iter().zip(got) {
+            let (samples, per_second) = match s.codec {
+                0x0B => {
+                    let f = ogg_opus(s).unwrap();
+                    let last = (0..f.len() - 4).rev().find(|&o| &f[o..o + 4] == b"OggS").unwrap();
+                    (word(&f, last + 6) - PRE_SKIP as u64, 48_000)
+                }
+                0x00 => wav(s).map(|f| (word(&f, 40) / 2, word(&f, 24))).unwrap(),
+                0x02 => kept(s).map(|(_, f)| (word(&f, 46), word(&f, 24))).unwrap(),
+                _ => kept(s).map(|(_, f)| (word(&f, 56), word(&f, 24))).unwrap(),
+            };
+            assert_eq!((samples, per_second), (n, rate as u64), "codec {:02X}", s.codec);
+        }
+        assert!(faces(&d).unwrap().iter().all(Option::is_none));
+
+        // a sound with a face animation of 2.5 seconds, longer than the sound, and one whose animation is not there
+        let mut body = vec![0u8; 0x100];
+        for (at, to) in [(0x50, 0x80u64), (0x60, 0x90), (0x80, 0xA0)] {
+            body[at..at + 8].copy_from_slice(&(0x5000_0000 + to).to_le_bytes());
+        }
+        for at in [0x58, 0x5A, 0x68, 0x6A] {
+            body[at] = 1;
+        }
+        body[0x28..0x2C].copy_from_slice(&2.5f32.to_le_bytes());
+        let mut face = b"RSC8".to_vec();
+        face.resize(16, 0);
+        let empty = [&face[..], &[0; 0x100]].concat();
+        face.extend_from_slice(&body);
+        let mut d = b"ADAT".to_vec();
+        for v in [0xFF02_0001u32, 2, 0x28, 0x1000 | 1 << 29, 0x1001 | 1 << 29] {
+            d.extend_from_slice(&v.to_le_bytes());
+        }
+        for (at, b) in [(0x28, &face), (0x28 + face.len(), &empty)] {
+            d.extend_from_slice(&(0x5Cu64 << 56 | (b.len() as u64) << 28 | at as u64).to_le_bytes());
+        }
+        d.extend_from_slice(&face);
+        d.extend_from_slice(&empty);
+        let got = faces(&d).unwrap();
+        assert_eq!(got[0].as_ref().unwrap().as_ref().unwrap(), &2.5);
+        assert!(got[1].as_ref().unwrap().is_err());
+    }
 
     /// With VICERPF_AWC_FILES (AWC files, separated by ;): each Opus sound's loudness records, measured again
     /// from its own samples, land near the game's own (the median difference per sound under 3 dB).

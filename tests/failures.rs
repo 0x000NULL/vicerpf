@@ -30,6 +30,7 @@ fn every_command_fails_with_one_error_line_and_exit_code_1() {
     let cases: Vec<Vec<&str>> = vec![
         vec!["info", &rpf],
         vec!["ls", &rpf],
+        vec!["sounds", &rpf],
         vec!["convert", &rpf],
         vec!["toc", &rpf],
         vec!["cat", &entry],
