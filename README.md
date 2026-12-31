@@ -82,7 +82,7 @@ one is your launcher's mods folder:
 |---|---|
 | VIctory | `%LOCALAPPDATA%\victory\mods`, or `%VICTORY_HOME%\mods` if you set `VICTORY_HOME` |
 | larp | `%LOCALAPPDATA%\larp\mods` |
-| darner | `%LOCALAPPDATA%\darner\mods`, or `%DARNER_HOME%\mods` if you set `DARNER_HOME` |
+| darner | `%LOCALAPPDATA%\darner\mods`, or `%DARNER_HOME%\mods` if you set `DARNER_HOME`. If you moved its folder on its F1 page, `mods` in the folder you picked |
 | VODKA | the `mods` folder next to `vodka.exe` |
 
 Get the mod loader once, then install the mod. `--yes` downloads the loader without asking first:

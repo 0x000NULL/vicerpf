@@ -76,6 +76,7 @@
   #changes h4 { margin: 14px 0 0; }
   #modsroot, #launcher { word-break: break-all; }
   #launcher { margin: 8px 0; }
+  #launcher-warning { color: #e6b446; margin-top: 6px; }
   #launcher.ask { border: 1px solid var(--accent2); border-radius: 8px; padding: 10px; }
   #changes li .go { margin-left: auto; flex: none; }
   #toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: #252a35; border: 1px solid var(--line);
@@ -460,6 +461,7 @@ function showLauncher() {
   if (!asking) {
     el.append(l.fixed ? `Launcher: ${l.name || 'the folder given with --mods'}. Set when vicerpf was started.` : `Launcher: ${l.name} `);
     if (!l.fixed) { const b = button('Change', 'Pick another launcher', () => { launcherPick = true; showLauncher(); }); b.id = 'launcher-change'; el.append(b); }
+    if (l.warning) { const w = document.createElement('div'); w.id = 'launcher-warning'; w.append('Warning: ' + l.warning); el.append(w); }
     return;
   }
   const say = (tag, text, cls) => { const e = document.createElement(tag); e.textContent = text; e.className = cls || ''; el.append(e); };

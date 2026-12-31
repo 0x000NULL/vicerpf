@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use crate::mods::{layer_root, Layer};
+use crate::mods::{layer_root, root_word, Layer};
 
 /// The environment, or a test's.
 pub type Env<'a> = &'a dyn Fn(&str) -> Option<OsString>;
@@ -135,7 +135,9 @@ impl Launcher {
                 json!({ "id": l.id(), "name": l.name(), "root": root.as_ref().map(crate::shown), "found": root.as_deref().is_some_and(there) })
             })
             .collect();
-        json!({ "id": self.layer.map(Layer::id), "name": self.layer.map(Layer::name), "root": self.root.as_ref().map(crate::shown), "chosen": self.chosen(), "fixed": self.fixed, "choices": choices })
+        // of the folder in use: a list of folders changed since is for the next start or pick
+        let warning = self.layer.filter(|&l| self.root == layer_root(l, env).ok()).and_then(|l| root_word(l, env));
+        json!({ "id": self.layer.map(Layer::id), "name": self.layer.map(Layer::name), "root": self.root.as_ref().map(crate::shown), "chosen": self.chosen(), "fixed": self.fixed, "choices": choices, "warning": warning })
     }
 }
 
@@ -191,6 +193,30 @@ pub(crate) mod tests {
         let m = open(Some(d.join("mine")), Some(Layer::Larp));
         assert_eq!((m.root.clone(), m.layer, m.chosen(), m.fixed), (Some(d.join("mine")), None, true, true));
         assert_eq!(open(None, Some(Layer::Vodka)).root, Some(vodka));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// darner's folder moved on its F1 page: with --layer, picked now and picked before, and said when it can't be used.
+    #[test]
+    fn darners_moved_folder_is_the_windows_too() {
+        let (d, env) = world("darner");
+        let (file, list, moved) = (d.join("vicerpf/gui-launcher.txt"), d.join("darner/folders.txt"), d.join("moved"));
+        let open = |layer| Launcher::open(None, layer, Some(file.clone()), &env).unwrap();
+        std::fs::create_dir_all(&moved).unwrap();
+        std::fs::write(&list, format!("DARNER_HOME={}\n", moved.display())).unwrap();
+        let mut l = open(None);
+        assert!(l.json(&env)["warning"].is_null());
+        l.pick(Layer::Darner, None, &env).unwrap();
+        for l in [l, open(None), open(Some(Layer::Darner))] {
+            assert_eq!(l.root, Some(moved.join("mods")));
+            let j = l.json(&env);
+            assert_eq!((j["choices"][2]["root"].as_str(), j["choices"][2]["found"].as_bool()), (Some(&*crate::shown(&moved.join("mods"))), Some(true)));
+            assert!(j["warning"].is_null(), "{j}");
+        }
+        std::fs::write(&list, "DARNER_HOME=\"E:\\x\"\n").unwrap();
+        let l = open(None);
+        assert_eq!(l.root, Some(d.join("darner").join("mods")));
+        assert!(l.json(&env)["warning"].as_str().unwrap().contains("quotes"));
         std::fs::remove_dir_all(&d).unwrap();
     }
 

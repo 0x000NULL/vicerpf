@@ -2718,8 +2718,14 @@ VIctory's mods folder is `mods` in the folder `VICTORY_HOME` names when that is 
 rule, for its data on another drive), else `%LOCALAPPDATA%\victory\mods`. Every `mod` command takes it.
 The window uses the launcher picked in it instead (see [Desktop app](#desktop-app)). `--mods` goes first, then `--layer`.
  `--layer` takes another layer's, by the rules ViceHook's installer uses: `larp`
-`%LOCALAPPDATA%\larp\mods`, `darner` `DARNER_HOME\mods` else `%LOCALAPPDATA%\darner\mods`, `vodka`
-`LARP_MODS_DIR` (VODKA's other folder is beside `vodka.exe`: give it with `--mods`. `vicerpf gui --layer vodka` also uses the VODKA folder you picked in the window earlier). `--mods` names any folder. The load order is kept there, in `vicerpf\mods.json`: a new
+`%LOCALAPPDATA%\larp\mods`, `darner` `DARNER_HOME\mods`, else `mods` in the folder that `%LOCALAPPDATA%\darner\folders.txt` names, else
+`%LOCALAPPDATA%\darner\mods` (see below), `vodka`
+`LARP_MODS_DIR` (VODKA's other folder is beside `vodka.exe`: give it with `--mods`. `vicerpf gui --layer vodka` also uses the VODKA folder you picked in the window earlier). `--mods` names any folder.
+darner writes `folders.txt` when you pick a folder on its F1 page. vicerpf reads its `DARNER_HOME=` line and never writes to it. (0.18.0
+doesn't read it, the next release does.) The line has to be a full path without quotes to a folder that is there. If it isn't, vicerpf
+says why and uses `%LOCALAPPDATA%\darner\mods`. The mods you installed before you moved the folder stay in the old one: vicerpf tells you, and
+you install them again.
+The load order is kept in the mods folder, in `vicerpf\mods.json`: a new
 mod goes to the place its manifest asks for, else last; an upgrade keeps its place; `mod order` moves it.
 The files of a mod are the ones its manifest lists (a file in the folder it does not list is left out, and
 `check`, `pack` and `install` say so); a file in no folder named as an archive or texture store of the

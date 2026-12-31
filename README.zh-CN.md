@@ -75,7 +75,7 @@ GitHub 上有几个仓库排在真正的 GTA VI 工具旁边，看起来像恶�
 |---|---|
 | VIctory | `%LOCALAPPDATA%\victory\mods`；如果设置了 `VICTORY_HOME`，则是 `%VICTORY_HOME%\mods` |
 | larp | `%LOCALAPPDATA%\larp\mods` |
-| darner | `%LOCALAPPDATA%\darner\mods`；如果设置了 `DARNER_HOME`，则是 `%DARNER_HOME%\mods` |
+| darner | `%LOCALAPPDATA%\darner\mods`；如果设置了 `DARNER_HOME`，则是 `%DARNER_HOME%\mods`；如果在它的 F1 页面里换过文件夹，则是所选文件夹里的 `mods` |
 | VODKA | `vodka.exe` 旁边的 `mods` 文件夹 |
 
 模组加载器只需下载一次，然后安装模组。`--yes` 表示不询问，直接下载加载器：

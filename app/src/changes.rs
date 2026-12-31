@@ -109,6 +109,8 @@ pub(crate) struct LauncherInfo {
     /// set when vicerpf was started: not changed here
     fixed: bool,
     choices: Vec<Choice>,
+    /// what there is to say of its folder
+    warning: Option<String>,
 }
 
 /// A change of a mods folder: nothing of it is sent before a launcher is chosen.
@@ -266,7 +268,7 @@ fn parse_loader(v: &Value) -> LoaderInfo {
 /// /api/launcher: the launcher, and the ones to pick from.
 fn parse_launcher(v: &Value) -> LauncherInfo {
     let choices = v["choices"].as_array().into_iter().flatten().map(|c| Choice { id: text(c, "id"), name: text(c, "name"), root: c["root"].as_str().map(String::from), found: c["found"].as_bool().unwrap_or(false) }).collect();
-    LauncherInfo { id: text(v, "id"), name: text(v, "name"), root: text(v, "root"), chosen: v["chosen"].as_bool().unwrap_or(false), fixed: v["fixed"].as_bool().unwrap_or(false), choices }
+    LauncherInfo { id: text(v, "id"), name: text(v, "name"), root: text(v, "root"), chosen: v["chosen"].as_bool().unwrap_or(false), fixed: v["fixed"].as_bool().unwrap_or(false), choices, warning: v["warning"].as_str().map(String::from) }
 }
 
 /// The entry a staged file belongs to, as Browse names it: a text edit is `entry.xml`, a texture `entry/name.png`.
@@ -968,6 +970,9 @@ impl ChangesView {
                     self.asking = true;
                 }
             });
+            if let Some(w) = &l.warning {
+                ui.colored_label(How::Warned.color(), w);
+            }
             return;
         }
         let mut picked = None;
@@ -1424,6 +1429,12 @@ mod tests {
         let mut tab = Tab::new(launcher(Some("larp"), LARP));
         let shown = tab.settle();
         assert!(has(&shown, "Launcher: larp") && shown.contains(&LARP.to_string()) && has(&shown, "no loader") && !has(&shown, ASKS), "{shown:?}");
+        // what there is to say of its folder, while it is not asked for
+        assert!(!has(&shown, "darner's folder was moved"), "{shown:?}");
+        let mut moved = launcher(Some("darner"), "E:/d/mods");
+        moved["warning"] = json!("darner's folder was moved");
+        let shown = Tab::new(moved).settle();
+        assert!(has(&shown, "Launcher: darner") && has(&shown, "darner's folder was moved"), "{shown:?}");
         // none, or one whose folder is gone, which the server gives in the same words
         let mut tab = Tab::new(launcher(None, VICTORY));
         let shown = tab.settle();

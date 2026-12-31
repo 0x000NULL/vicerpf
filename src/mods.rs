@@ -85,10 +85,16 @@ pub fn layer() -> Option<Layer> {
 /// The mods folder the loader reads, by each layer's own rule (as ViceHook's install.ps1 finds them).
 /// VIctory (the default): `mods` in the folder `VICTORY_HOME` names when it is set (VIctory's home moved, as
 /// its README tells people with a full C: drive), else %LOCALAPPDATA%\victory\mods. larp:
-/// %LOCALAPPDATA%\larp\mods. darner: DARNER_HOME\mods, else %LOCALAPPDATA%\darner\mods. VODKA: LARP_MODS_DIR
-/// (its other folder is beside vodka.exe: give --mods).
+/// %LOCALAPPDATA%\larp\mods. darner: DARNER_HOME\mods, else `mods` in the home its folders.txt names (`darner_home`), else
+/// %LOCALAPPDATA%\darner\mods. VODKA: LARP_MODS_DIR (its other folder is beside vodka.exe: give --mods).
+/// Prints what there is to say of it (`root_word`).
 pub fn default_root() -> Result<PathBuf> {
-    layer_root(*LAYER.get().unwrap_or(&Layer::Victory), |k| std::env::var_os(k))
+    let (layer, env) = (*LAYER.get().unwrap_or(&Layer::Victory), |k: &str| std::env::var_os(k));
+    let root = layer_root(layer, env)?;
+    if let Some(w) = root_word(layer, env) {
+        eprintln!("warning: {w}");
+    }
+    Ok(root)
 }
 
 pub(crate) fn layer_root(layer: Layer, env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<PathBuf> {
@@ -97,8 +103,55 @@ pub(crate) fn layer_root(layer: Layer, env: impl Fn(&str) -> Option<std::ffi::Os
     match layer {
         Layer::Victory => root_from(env("VICTORY_HOME"), env("LOCALAPPDATA")),
         Layer::Larp => local("larp"),
-        Layer::Darner => set("DARNER_HOME").map_or_else(|| local("darner"), |h| Ok(h.join("mods"))),
+        Layer::Darner => {
+            let moved = || darner_home(&set("LOCALAPPDATA")?.join("darner").join(FOLDERS)).ok()?;
+            set("DARNER_HOME").or_else(moved).map_or_else(|| local("darner"), |h| Ok(h.join("mods")))
+        }
         Layer::Vodka => set("LARP_MODS_DIR").context("VODKA's mods folder is beside vodka.exe: give --mods (or set LARP_MODS_DIR)"),
+    }
+}
+
+/// darner's own list of its folders, in %LOCALAPPDATA%\darner: its F1 page writes the ones picked there.
+const FOLDERS: &str = "folders.txt";
+
+/// The home folder that darner's list of folders names: its `DARNER_HOME=` line. None with no such file or line, or an empty
+/// one, which is the default. An error says why the folder it names is not used. Nothing in the line is expanded.
+fn darner_home(list: &Path) -> Result<Option<PathBuf>> {
+    let bytes = match std::fs::read(list) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        b => b.context("it can't be read")?,
+    };
+    let text = std::str::from_utf8(&bytes).ok().context("it is not UTF-8 text")?;
+    let lines = text.trim_start_matches('\u{feff}').lines().map(str::trim).filter(|l| !l.starts_with('#'));
+    let mut homes = lines.filter_map(|l| l.split_once('=')).filter(|(k, _)| k.trim().eq_ignore_ascii_case("DARNER_HOME")).map(|(_, v)| v.trim()).filter(|v| !v.is_empty());
+    let Some(home) = homes.next() else { return Ok(None) };
+    let plain = |h: &str| h.replace('/', "\\").trim_end_matches('\\').to_lowercase();
+    if let Some(other) = homes.find(|h| plain(h) != plain(home)) {
+        bail!("it names two homes, {home} and {other}");
+    }
+    ensure!(!home.contains('"'), "its DARNER_HOME has quotes in it: {home}");
+    let dir = PathBuf::from(home);
+    ensure!(dir.is_absolute(), "its DARNER_HOME is not a full path: {home}");
+    ensure!(dir.is_dir(), "its DARNER_HOME is not there: {home}");
+    Ok(Some(dir))
+}
+
+/// What to say of the mods folder `layer_root` gives for darner: that the home its list of folders names is not used, and
+/// why, or that mods installed before it was moved are still in the old one (until there is a mod in the new one).
+pub(crate) fn root_word(layer: Layer, env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<String> {
+    let set = |k: &str| env(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if layer != Layer::Darner || set("DARNER_HOME").is_some() {
+        return None;
+    }
+    let dir = set("LOCALAPPDATA")?.join("darner");
+    let (list, old) = (dir.join(FOLDERS), dir.join("mods"));
+    match darner_home(&list) {
+        Err(e) => Some(format!("{} is not used: {e:#}. So the mods folder is {}. If that's the wrong one, give yours with --mods.", list.display(), old.display())),
+        Ok(home) => {
+            let new = home?.join("mods");
+            let has = |d: &Path| manifests(d).is_ok_and(|m| !m.is_empty());
+            (has(&old) && !has(&new)).then(|| format!("darner's folder was moved, so the mods folder is {} now. The mods you installed before are still in {}: install them again to use them.", new.display(), old.display()))
+        }
     }
 }
 
@@ -4268,6 +4321,94 @@ pub(crate) mod tests {
         let h = hit_by(&st, &d, &[]);
         let got: Vec<_> = h.iter().map(|h| h.1.as_str()).collect();
         assert_eq!(got, ["common.rpf/data/dlclist.xml", "a.rpf/t"]);
+    }
+
+    /// darner's folder moved on its F1 page: the home its folders.txt names, after the one Windows has set. A list that names
+    /// none is as before, and one that can't be used is said.
+    #[test]
+    fn darners_mods_folder_follows_its_list_of_folders() {
+        let d = std::env::temp_dir().join(format!("vicerpf-darner-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let (list, moved, set) = (d.join("darner").join(FOLDERS), d.join("moved to"), d.join("set"));
+        for f in [&d.join("darner"), &moved, &set] {
+            std::fs::create_dir_all(f).unwrap();
+        }
+        let env = |home: &'static str| {
+            let (d, set) = (d.clone(), set.clone());
+            move |k: &str| match k {
+                "LOCALAPPDATA" => Some(d.clone().into_os_string()),
+                "DARNER_HOME" => (home == "set").then(|| set.clone().into_os_string()).or_else(|| (home == "empty").then(Default::default)),
+                _ => None,
+            }
+        };
+        let at = |home| (layer_root(Layer::Darner, env(home)).unwrap(), root_word(Layer::Darner, env(home)));
+        let old = d.join("darner").join("mods");
+        assert_eq!(at(""), (old.clone(), None), "no list");
+        let (m, o) = (moved.display().to_string(), set.display().to_string());
+        let named = format!("# The folders picked in F1 (TOOLS). Empty: the default.\nDARNER_HOME={m}\nDARNER_CACHE_DIR={o}\n");
+        let good = [named.clone(), named.replace('\n', "\r\n"), format!("\u{feff}DARNER_HOME={m}"), format!("\n  darner_home = {m}  \nDARNER_HOME={m}\nDARNER_HOME=\n")];
+        for text in &good {
+            std::fs::write(&list, text).unwrap();
+            assert_eq!(at(""), (moved.join("mods"), None), "{text:?}");
+            assert_eq!(at("empty").0, moved.join("mods"), "{text:?}");
+            // the one from Windows goes first, and nobody else's folder changes
+            assert_eq!(at("set"), (set.join("mods"), None), "{text:?}");
+            assert_eq!(layer_root(Layer::Larp, env("")).unwrap(), d.join("larp").join("mods"));
+            assert_eq!(root_word(Layer::Larp, env("")), None);
+        }
+        for text in ["", "DARNER_HOME=\n", "DARNER_HOME=  \r\n", "# DARNER_HOME=E:\\x\n", "DARNER_HOME\n", "OTHER=E:\\x\n"] {
+            std::fs::write(&list, text).unwrap();
+            assert_eq!(at(""), (old.clone(), None), "{text:?}");
+        }
+        let bad = [
+            (format!("DARNER_HOME=\"{m}\"\n").into_bytes(), "quotes"),
+            (format!("DARNER_HOME={}\n", d.join("gone").display()).into_bytes(), "not there"),
+            (b"DARNER_HOME=darner\n".to_vec(), "full path"),
+            (b"DARNER_HOME=E:darner\n".to_vec(), "full path"),
+            (b"DARNER_HOME=%USERPROFILE%\\darner\n".to_vec(), "full path"),
+            (format!("DARNER_HOME={m}\nDARNER_HOME={o}\n").into_bytes(), "two homes"),
+            (b"\xff\xfeD\0A\0".to_vec(), "UTF-8"),
+        ];
+        for (text, why) in bad {
+            std::fs::write(&list, &text).unwrap();
+            let (root, word) = at("");
+            assert_eq!(root, old, "{why}");
+            let word = word.unwrap();
+            assert!(word.contains(why) && word.contains(&*list.to_string_lossy()) && word.contains(&*old.to_string_lossy()), "{why}: {word}");
+            assert_eq!(at("set"), (set.join("mods"), None), "{why}: not looked at");
+        }
+        std::fs::remove_file(&list).unwrap();
+        std::fs::create_dir(&list).unwrap();
+        assert!(at("").1.unwrap().contains("can't be read"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The mods installed before darner's folder was moved stay where they are: said until there is one in the new folder.
+    #[test]
+    fn mods_in_darners_old_folder_are_told_of() {
+        let _one = one_temp();
+        let ctx = crate::modpack::tests::ctx();
+        let d = std::env::temp_dir().join(format!("vicerpf-darner-old-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let g = game(&ctx, &d);
+        let (moved, m) = (d.join("moved"), a_mod(&d, "one", &[("a.rpf/hello.txt", b"new")]));
+        std::fs::create_dir_all(&moved).unwrap();
+        let env = |k: &str| (k == "LOCALAPPDATA").then(|| d.clone().into_os_string());
+        let root = || layer_root(Layer::Darner, env).unwrap();
+        let old = root();
+        install(&ctx, &g, &old, &m, false).unwrap();
+        assert_eq!(root_word(Layer::Darner, env), None);
+        std::fs::write(d.join("darner").join(FOLDERS), format!("DARNER_HOME={}\n", moved.display())).unwrap();
+        let word = root_word(Layer::Darner, env).unwrap();
+        assert!(word.contains(&*old.to_string_lossy()) && word.contains(&*moved.join("mods").to_string_lossy()), "{word}");
+        // the loader is asked for in the new folder, also when the old one has it
+        std::fs::write(old.join(LOADER), "x").unwrap();
+        assert!(loader_missing(&root()).unwrap().contains(&*moved.join("mods").to_string_lossy()));
+        install(&ctx, &g, &root(), &m, false).unwrap();
+        assert!(moved.join("mods/rpf/a.rpf").is_file());
+        assert_eq!((manifests(&root()).unwrap().len(), root_word(Layer::Darner, env)), (1, None));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// VIctory's rule for its home: VICTORY_HOME when set, else %LOCALAPPDATA%\victory.

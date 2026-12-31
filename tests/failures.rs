@@ -358,6 +358,44 @@ fn a_finished_change_is_words_or_one_json_line() {
     std::fs::remove_dir_all(&d).unwrap();
 }
 
+/// `--layer darner` works in the home its list of folders names, after `--mods` and the one Windows has set.
+#[test]
+fn darners_moved_folder_is_the_commands_too() {
+    let d = scratch("darner");
+    a_loader(&d.join("x.dll"));
+    let (list, moved, set, given) = (d.join("darner").join("folders.txt"), d.join("moved"), d.join("set"), d.join("given"));
+    for f in [&d.join("darner"), &moved] {
+        std::fs::create_dir_all(f).unwrap();
+    }
+    std::fs::write(&list, format!("DARNER_HOME={}\n", moved.display())).unwrap();
+    // what `args` with --layer darner said on both streams
+    let run = |args: &[&str], home: Option<&Path>, mods: Option<&Path>| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_vicerpf"));
+        c.args(args).args(["--layer", "darner"]).env("LOCALAPPDATA", &d).env_remove("DARNER_HOME").env_remove("VICERPF_NAMES");
+        c.envs(home.map(|h| ("DARNER_HOME", h))).args(mods.map(|m| [Path::new("--mods"), m]).into_iter().flatten());
+        let out = c.output().unwrap();
+        let said = [out.stdout, out.stderr].map(|b| String::from_utf8(b).unwrap()).concat();
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {said}");
+        said
+    };
+    let file = d.join("x.dll");
+    let put = ["mod", "loader", "--from", file.to_str().unwrap()];
+    for (home, mods, at) in [(None, None, moved.join("mods")), (Some(&*set), None, set.join("mods")), (Some(&*set), Some(&*given), given.clone())] {
+        let said = run(&put, home, mods);
+        assert!(at.join("vicerpf_mods.dll").is_file() && !said.contains("warning"), "{said}");
+        let _ = std::fs::remove_dir_all(&at);
+    }
+    assert!(!d.join("darner").join("mods").exists());
+    // a list that can't be used is said once, and the mods folder is the one it was before
+    std::fs::write(&list, "DARNER_HOME=E:darner\n").unwrap();
+    for args in [&["mod", "list"][..], &put] {
+        let said = run(args, None, None);
+        assert_eq!(said.matches("folders.txt is not used: its DARNER_HOME is not a full path: E:darner").count(), 1, "{said}");
+    }
+    assert!(d.join("darner/mods/vicerpf_mods.dll").is_file());
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
 /// A program that closes our stdout early does not stop a change half way.
 #[test]
 fn a_closed_stdout_is_no_error_of_a_change() {

@@ -1,0 +1,1 @@
+- If you moved darner's folder on its F1 page, `--layer darner` and the window now use the `mods` folder there. If they can't use the folder you picked, they say why. Mods you installed before the move stay in the old folder, so install them again. (#34)

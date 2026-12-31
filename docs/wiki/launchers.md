@@ -8,8 +8,10 @@ Where mods go for each launcher, and how to tell vicerpf which one you use.
 |---|---|
 | VIctory | `%LOCALAPPDATA%\victory\mods`, or `%VICTORY_HOME%\mods` if you set `VICTORY_HOME` |
 | larp | `%LOCALAPPDATA%\larp\mods` |
-| darner | `%LOCALAPPDATA%\darner\mods`, or `%DARNER_HOME%\mods` if you set `DARNER_HOME` |
+| darner | `%LOCALAPPDATA%\darner\mods`, or `%DARNER_HOME%\mods` if you set `DARNER_HOME`. If you moved its folder on its F1 page, it is `mods` in the folder you picked |
 | VODKA | the `mods` folder next to `vodka.exe` |
+
+For darner, vicerpf looks up the folder you picked on the F1 page from the next release on. 0.18.0 doesn't: give it with `--mods`.
 
 You can paste a path like `%LOCALAPPDATA%\larp\mods` into the address bar of File Explorer.
 
