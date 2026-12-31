@@ -118,7 +118,9 @@ impl Presets {
                 self.values(weave, WEAVE.2, &mut all)?;
             }
             self.values(fabric, FABRIC.2, &mut all)?;
-            all.extend(own.iter().copied().filter(|v| v.2 == place as u8 || v.2 == 255));
+            all.extend(&own);
+            // each of the three can say something of one kind of place only
+            all.retain(|v| v.2 == place as u8 || v.2 == 255);
             Some(Look::of(&all))
         }))
     }
@@ -439,21 +441,22 @@ mod tests {
 
     const RED: u32 = 0xFF00_00FF;
     const BLUE: u32 = 0xFFFF_0000;
+    const GREEN: u32 = 0xFF00_FF00;
 
     /// One garment (77) of one fabric (8) but for its third kind of place, which has none. The fabric is red, blue where it is faded, with
-    /// a pattern; the garment makes it white on its second kind of place.
+    /// a pattern, and green on the fourth kind of place; the garment makes it white on its second.
     fn presets() -> Vec<u8> {
         let map = |n: u64| [&1u32.to_le_bytes()[..], &1u32.to_le_bytes(), &to(n, 0)].concat();
         let root = [map(2), map(3), vec![0; 16], map(4)].concat();
         let weave = [vec![0; 8], list(1, 5, 0), list(1, 7, 0), list(0, 0, 0)].concat();
-        let fabric = [&[0; 4][..], &6u32.to_le_bytes(), &list(3, 5, 12), &list(3, 6, 0), &list(0, 0, 0), &list(1, 7, 24), &[0; 8]].concat();
+        let fabric = [&[0; 4][..], &6u32.to_le_bytes(), &list(3, 5, 12), &list(4, 6, 0), &list(0, 0, 0), &list(1, 7, 24), &[0; 8]].concat();
         let mut garment = [0u32, 0, 8, 8, 9, 8, 8, 8, 8, 8].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
         garment.resize(0x68, 0);
-        garment.extend([list(0, 0, 0), list(1, 6, 36), list(0, 0, 0), list(0, 0, 0)].concat());
+        garment.extend([list(0, 0, 0), list(1, 6, 48), list(0, 0, 0), list(0, 0, 0)].concat());
         let f = |what, v: f32, which| four(what, v.to_bits(), which, 255);
         // the weave says how often it repeats, and the fabric something else, which counts
         let floats = [f(0x01AE_45D3, 3.0, 255), f(0x01AE_45D3, 20.0, 255), f(0x8DFF_D2CD, 0.5, 0), f(0x8DFF_D2CD, 0.9, 1)].concat();
-        let colours = [four(0xF574_261B, RED, 0, 255), four(0xF574_261B, BLUE, 2, 255), four(0x587B_7F6D, BLUE, 0, 255), four(0xF574_261B, u32::MAX, 0, 1)].concat();
+        let colours = [four(0xF574_261B, RED, 0, 255), four(0xF574_261B, BLUE, 2, 255), four(0x587B_7F6D, BLUE, 0, 255), four(0xF574_261B, GREEN, 0, 3), four(0xF574_261B, u32::MAX, 0, 1)].concat();
         let pictures = [picture_of(0xC380_E141, 101, 255), picture_of(0xD2B5_98E5, 102, 0)].concat();
         let blocks = [(1, root), (2, group(WEAVE.1, &[(6, weave)])), (3, group(FABRIC.1, &[(8, fabric)])), (4, group(GARMENT.1, &[(5, vec![0; GARMENT.1]), (77, garment)])), (FLOAT, floats), (COLOUR, colours), (PICTURE, pictures)];
         let structs: Vec<_> = [WEAVE, FABRIC, GARMENT].iter().map(|s| (s.0, s.1 as u32)).chain([(FLOAT, 0xC), (COLOUR, 0xC), (NUMBER, 0xC), (PICTURE, 0x18)]).map(|(n, s)| (n, s, &[][..])).collect();
@@ -471,6 +474,7 @@ mod tests {
         assert_eq!(look.patterns.len(), 1);
         assert_eq!((look.patterns[0].picture, look.patterns[0].much, look.patterns[0].colours), (102, 1.0, [Shades::new(BLUE), Shades::default()]));
         assert_eq!(looks[1].as_ref().unwrap().colours, [Shades::new(u32::MAX), Shades::new(BLUE)]);
+        assert_eq!(looks[3].as_ref().unwrap().colours, [Shades::new(GREEN), Shades::new(BLUE)]);
         assert!(looks[2].is_none() && looks[7].is_some());
         assert!(p.garment(78).is_none());
         // cut short, or laid out another way, it is refused or has nothing, and nothing panics
