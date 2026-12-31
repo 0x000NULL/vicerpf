@@ -2157,7 +2157,7 @@ vicerpf gta5 addon-map "C:\Mods\my place" --game "C:\Games\GTA6" --name my_place
   command uses neither and tells you.
 - A picture of GTA V only goes on a model whose `.ytyp` or gtxd files lead to it, or that has the name of its `.ytd`.
   Without those files more parts are grey.
-- What is still missing is listed by the joaat of its name, and `--json` has the whole list, and the files it used. If
+- What is still missing is listed by its name when the map is XML, else by the joaat of that, and `--json` has the whole list, and the files it used. If
   the maps place nothing else, it stops with an error that names them all. CodeWalker shows the names when you open the
   `.ymap`.
 - A map made with `--gta5` has GTA V's own models and pictures in it. That is for your own game, so don't share it.

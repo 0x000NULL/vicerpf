@@ -842,6 +842,12 @@ pub(crate) mod tests {
         (v, p)
     }
 
+    /// A `.ydr` of `made`, for the tests of maps.
+    pub(crate) fn a_ydr() -> Vec<u8> {
+        let (v, p) = made();
+        ytd::resource(YDR, v, p)
+    }
+
     /// The model, both textures' names and the collision come out where the file has them.
     #[test]
     fn a_ydr_gives_its_model_and_collision() {

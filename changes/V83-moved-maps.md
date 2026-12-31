@@ -1,0 +1,1 @@
+- `gta5 addon-map` says which models of GTA V you have to export from your own game, by name when the map is a `.ymap.xml`, and says so too when your `--gta5` folder lacks them. The window's server takes such a folder for a map that only moves GTA V's own objects. The window has no button for it yet. Not tried in the game yet.

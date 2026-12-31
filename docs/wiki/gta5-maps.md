@@ -153,7 +153,7 @@ Many map mods are built with walls, chairs and lamps that are already in GTA V. 
 
 If you want them, take them from your own copy of GTA V:
 
-1. The command prints them as numbers, such as `0x008BE856`. Those are made from the names. CodeWalker, a map viewer for GTA V, shows the names when you open the `.ymap`.
+1. The command prints them as numbers, such as `0x008BE856`. Those are made from the names. CodeWalker, a map viewer for GTA V, shows the names when you open the `.ymap`. For a `.ymap.xml` the command prints the names.
 2. To check a name, run `vicerpf hash some_name`. The number after `joaat` has to be the same.
 3. Make a new folder called `my-gta5` next to `my-map`, not inside it.
 4. Export the model's `.ydr` from your GTA V to `my-gta5` with a tool such as OpenIV. Take its `.ytd`, `.ytyp` and `.ybn` too, and GTA V's `gtxd.meta` or `gtxd.ymt`. The `.ytyp` and gtxd files say which pictures and collision go with the model.

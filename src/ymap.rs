@@ -714,10 +714,22 @@ fn is_xml(d: &[u8]) -> bool {
 
 /// Reads a `.ymap` or a `.ytyp`, the game's own form or XML.
 pub fn read(d: &[u8]) -> Result<File> {
+    read_named(d, &mut HashMap::new())
+}
+
+/// As `read`. The names of models that XML spells out go into `names`, in lower case: the game's own form has only their joaat.
+pub fn read_named(d: &[u8], names: &mut HashMap<u32, String>) -> Result<File> {
     if is_xml(d) {
         let text = text_of(d)?;
         let doc = Document::parse_with_options(&text, ParsingOptions { nodes_limit: MOST_NODES, ..Default::default() }).context("the XML in it is damaged")?;
         let root = doc.root_element();
+        for n in root.descendants().filter(|n| ["archetypeName", "assetName"].contains(&n.tag_name().name())) {
+            let name = text_in(n).to_lowercase();
+            let hash = hash_of(&name);
+            if (1..=64).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_graphic()) && hash == vicerpf_core::hash::joaat(&name) {
+                names.insert(hash, name);
+            }
+        }
         return file(&&doc, root);
     }
     let (v, _) = ytd::blocks(d)?;

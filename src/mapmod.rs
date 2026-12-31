@@ -202,18 +202,28 @@ impl Refuse {
 
 /// Close up, the maps place only models of GTA V.
 #[derive(Debug)]
-pub struct OnlyStock(String);
+pub struct OnlyStock {
+    why: String,
+    /// the models, by name where a map has it, else by the joaat of it
+    pub models: Vec<String>,
+}
 
 impl std::fmt::Display for OnlyStock {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.why)
     }
 }
 impl std::error::Error for OnlyStock {}
 
+// What the window says about the folder with GTA V's files.
+pub const FOLDER_GONE: &str = "The folder with GTA V's files can't be found.";
+pub const FOLDER_APART: &str = "Give GTA V's files a folder of their own, outside the game and the mods folder.";
+pub const FOLDER_EMPTY: &str = "The folder has no files that were exported from GTA V.";
+pub const FOLDER_LACKS: &str = "The folder has none of GTA V's models that this map places.";
+
 #[cfg(test)]
 pub(crate) fn only_stock() -> anyhow::Error {
-    OnlyStock("the maps place nothing that can be built".into()).into()
+    OnlyStock { why: "the maps place nothing that can be built".into(), models: Vec::new() }.into()
 }
 
 /// What was left out, by why, and how many.
@@ -233,6 +243,8 @@ struct Mod {
     others: HashMap<u32, String>,
     maps: Vec<Map>,
     types: HashMap<u32, Archetype>,
+    /// names of models, where a map in XML has them
+    names: HashMap<u32, String>,
     /// files that do not read, with why
     broken: Vec<(String, String)>,
     /// the collision files that `--skip` leaves out
@@ -241,10 +253,10 @@ struct Mod {
 }
 
 /// Reads a `.ymap` or a `.ytyp`. One in XML is looked at for its size first.
-fn read_map(p: &Path) -> Result<ymap::File> {
+fn read_map(p: &Path, names: &mut HashMap<u32, String>) -> Result<ymap::File> {
     let xml = p.extension().is_some_and(|e| e.eq_ignore_ascii_case("xml"));
     ensure!(!xml || std::fs::metadata(p)?.len() <= ymap::MOST_XML, "it is larger than {} MB: that is no map", ymap::MOST_XML >> 20);
-    ymap::read(&std::fs::read(p)?)
+    ymap::read_named(&std::fs::read(p)?, names)
 }
 
 impl Mod {
@@ -304,7 +316,7 @@ impl Mod {
                     continue;
                 }
                 "ymap" | "ytyp" => {
-                    match read_map(&path) {
+                    match read_map(&path, &mut m.names) {
                         Ok(ymap::File::Map(x)) => m.maps.push(x),
                         Ok(ymap::File::Types(t)) => t.archetypes.into_iter().for_each(|a| {
                             m.types.entry(a.name).or_insert(a);
@@ -466,14 +478,19 @@ impl Mod {
     }
 }
 
+/// Whether neither of two folders is in the other.
+pub fn separate(a: &Path, b: &Path) -> Result<bool> {
+    let (a, b) = match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => (a, b),
+        _ => (std::path::absolute(a)?, std::path::absolute(b)?),
+    };
+    Ok(!a.starts_with(&b) && !b.starts_with(&a))
+}
+
 /// Stops when one of the folders is in the other, or they are the same: GTA V's files would then count as the mod's own,
 /// and nothing would say that the map has them in it.
 fn keep_apart(folder: &Path, gta5: &Path) -> Result<()> {
-    let (a, b) = match (folder.canonicalize(), gta5.canonicalize()) {
-        (Ok(a), Ok(b)) => (a, b),
-        _ => (std::path::absolute(folder)?, std::path::absolute(gta5)?),
-    };
-    ensure!(!a.starts_with(&b) && !b.starts_with(&a), "the mod's folder {} and the --gta5 folder {} are the same, or one is inside the other. Give GTA V's files a folder of their own, outside the mod's", folder.display(), gta5.display());
+    ensure!(separate(folder, gta5)?, "the mod's folder {} and the --gta5 folder {} are the same, or one is inside the other. Give GTA V's files a folder of their own, outside the mod's", folder.display(), gta5.display());
     Ok(())
 }
 
@@ -596,9 +613,14 @@ fn idle(m: &Mod) -> Vec<&str> {
     m.models.iter().filter(|(h, (stem, _))| !shown.contains(*h) && !again(stem)).map(|(_, x)| x.0.as_str()).collect()
 }
 
-const STOCK: &str = "GTA V's own models that it places, by the joaat of their names";
-
-const EXPORT: &str = "Export them from your own GTA V into a folder and give that with --gta5";
+/// What to do about the models of GTA V that the maps place and nobody has. `given` is whether there was a --gta5 folder.
+fn export(models: &str, given: bool) -> String {
+    let number = if models.contains("0x") { " (a number is the joaat of a name)" } else { "" };
+    match given {
+        true => format!("The --gta5 folder lacks these models of GTA V, so export them into it from your own game{number}: {models}"),
+        false => format!("Export these models of GTA V from your own game into a folder and give that with --gta5{number}: {models}"),
+    }
+}
 
 /// The files that are not converted yet, the one that is placed most first.
 fn later_note(later: &BTreeMap<String, usize>) -> Option<String> {
@@ -1314,17 +1336,18 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Added> {
     let (stands, rooms, missing, later) = stands(&m, &mut left)?;
     notes.extend(later_note(&later));
     let idle: Vec<String> = idle(&m).into_iter().map(String::from).collect();
+    let lacking: Vec<String> = missing.iter().map(|h| m.names.get(h).cloned().unwrap_or_else(|| format!("0x{h:08X}"))).collect();
     let missing: Vec<String> = missing.into_iter().map(|h| format!("0x{h:08X}")).collect();
     let idle_note = (!idle.is_empty()).then(|| {
         format!("no map of the mod places {}, so that is left out. If it takes the place of a model of GTA V, export the .ymap of GTA V that has it into the mod's folder and run this again", some(&idle))
     });
     notes.extend(idle_note);
     if stands.is_empty() {
-        let why = nothing(&left, &notes, &missing);
-        return Err(if missing.is_empty() { anyhow::anyhow!(why) } else { OnlyStock(why).into() });
+        let why = nothing(&left, &notes, &lacking, ask.gta5.is_some());
+        return Err(if lacking.is_empty() { anyhow::anyhow!(why) } else { OnlyStock { why, models: lacking }.into() });
     }
     if !missing.is_empty() {
-        notes.push(format!("{STOCK}: {}. {EXPORT} to have them too", some(&missing)));
+        notes.push(export(&some(&lacking), ask.gta5.is_some()));
     }
 
     // the pictures the models name, then the props
@@ -1671,8 +1694,8 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Added> {
 }
 
 /// Why there is no map to build. A map of GTA V's props alone ends here, so all of them are named.
-fn nothing(left: &Left, notes: &[String], missing: &[String]) -> String {
-    let stock = (!missing.is_empty()).then(|| format!("{STOCK}: {}. {EXPORT}", missing.join(", ")));
+fn nothing(left: &Left, notes: &[String], missing: &[String], given: bool) -> String {
+    let stock = (!missing.is_empty()).then(|| export(&missing.join(", "), given));
     let more: String = notes.iter().cloned().chain(stock).map(|n| format!(" {n}.")).collect();
     format!("the maps place nothing that can be built. {}{more}", listed(left))
 }
@@ -1827,9 +1850,9 @@ mod tests {
         assert!(l.iter().any(|s| s.model == joaat("shell") && s.position == [7.0, 8.0, 9.0]));
         let l: Vec<String> = (0..10).map(|i| i.to_string()).collect();
         assert_eq!([some(&l), some(&l[..2])], ["0, 1, 2, 3, 4, 5, 6, 7 and 2 more", "0, 1"]);
-        let end = nothing(&Left::new(), &["no map".into()], &l);
-        assert!(end.contains(" no map. GTA V's own models") && end.contains(": 0, 1, 2, 3, 4, 5, 6, 7, 8, 9. Export"), "{end}");
-        assert!(!nothing(&Left::new(), &[], &[]).contains("GTA V"));
+        let end = nothing(&Left::new(), &["no map".into()], &l, false);
+        assert!(end.ends_with(" no map. Export these models of GTA V from your own game into a folder and give that with --gta5: 0, 1, 2, 3, 4, 5, 6, 7, 8, 9."), "{end}");
+        assert!(!nothing(&Left::new(), &[], &[], false).contains("GTA V"));
     }
 
     /// The names of these files, in order.
@@ -2345,6 +2368,31 @@ mod tests {
         // one that is too large is not read, and says so
         std::fs::File::create(d.join("large.ymap.xml")).unwrap().set_len(ymap::MOST_XML + 1).unwrap();
         assert_eq!(Mod::read(&d, &[]).unwrap().broken, [("large.ymap.xml".to_string(), "it is larger than 64 MB: that is no map".to_string())]);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn what_to_export_is_said_by_name() {
+        let d = std::env::temp_dir().join(format!("vicerpf-mapmod-names-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let thing = |n: &str| format!("<Item type=\"CEntityDef\"><archetypeName>{n}</archetypeName><position x=\"0\" y=\"0\" z=\"0\" /><rotation x=\"0\" y=\"0\" z=\"0\" w=\"1\" /></Item>");
+        std::fs::write(d.join("a.ymap.xml"), format!("<CMapData><entities>{}{}{}</entities></CMapData>", thing("V_Wall"), thing("hash_0012ABCD"), thing(&"x".repeat(65)))).unwrap();
+        let m = Mod::read(&d, &[]).unwrap();
+        assert_eq!(m.names, HashMap::from([(joaat("v_wall"), "v_wall".to_string())]));
+        assert_eq!(export("v_wall", false), "Export these models of GTA V from your own game into a folder and give that with --gta5: v_wall");
+        assert_eq!(export("v_wall, 0x0012ABCD", true), "The --gta5 folder lacks these models of GTA V, so export them into it from your own game (a number is the joaat of a name): v_wall, 0x0012ABCD");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn folders_are_apart_or_not() {
+        let d = std::env::temp_dir().join(format!("vicerpf-mapmod-apart-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("a/b")).unwrap();
+        std::fs::create_dir_all(d.join("ab")).unwrap();
+        for (a, b, apart_) in [("a", "ab", true), ("a", "a/b", false), ("a/b", "a", false), ("a", "a/b/..", false)] {
+            assert_eq!(separate(&d.join(a), &d.join(b)).unwrap(), apart_, "{a} {b}");
+        }
         std::fs::remove_dir_all(&d).unwrap();
     }
 }
