@@ -156,6 +156,8 @@ struct Leaf {
 
 struct Out<'a> {
     xml: Option<(String, &'a Dict<'a>)>,
+    /// `xml` has the elements and their attributes alone, for a reader of the entry's shape: no value's text is made
+    bare: bool,
     leaves: Vec<Leaf>,
     /// values and containers walked, plus the values' bytes: arrays and references that repeat one
     /// another (or elements of no size) could otherwise make an XML of any size from a small file
@@ -188,6 +190,20 @@ struct Seek<'a> {
     dict: &'a Dict<'a>,
     tags: Vec<(u32, &'a str)>,
     found: Vec<[Option<String>; 2]>,
+}
+
+impl Out<'_> {
+    /// A line of the XML, when there is one.
+    fn line(&mut self, depth: usize, text: std::fmt::Arguments) {
+        let Some((x, _)) = &mut self.xml else { return };
+        if self.bare {
+            let _ = x.write_fmt(text);
+            return;
+        }
+        (0..depth).for_each(|_| x.push_str("  "));
+        let _ = x.write_fmt(text);
+        x.push('\n');
+    }
 }
 
 impl Seek<'_> {
@@ -607,7 +623,7 @@ impl<'a> Doc<'a> {
     #[cfg(test)]
     fn walk(&self, old: bool) -> Result<Out<'static>> {
         let (t, at) = if old { self.first() } else { self.root.map(|r| (r.0, r.1)) }.context("this PSIN file is not of the kind whose data converts")?;
-        let mut out = Out { xml: None, leaves: Vec::new(), cost: 0, old, #[cfg(test)] seen: Vec::new(), arrays: None, maps: Vec::new(), keys: Vec::new(), links: 0, texts: 0, reads: HashMap::new(), seek: None };
+        let mut out = Out { xml: None, bare: false, leaves: Vec::new(), cost: 0, old, #[cfg(test)] seen: Vec::new(), arrays: None, maps: Vec::new(), keys: Vec::new(), links: 0, texts: 0, reads: HashMap::new(), seek: None };
         self.walk_struct(t, at, 0, &mut out)?;
         Ok(out)
     }
@@ -790,9 +806,7 @@ impl<'a> Doc<'a> {
     }
 
     fn open(&self, out: &mut Out, depth: usize, tag: &str, attrs: &str) {
-        if let Some((x, _)) = &mut out.xml {
-            let _ = writeln!(x, "{}<{tag}{attrs}>", "  ".repeat(depth));
-        }
+        out.line(depth, format_args!("<{tag}{attrs}>"));
         if let Some(s) = &mut out.seek {
             if tag == "Item" && attrs.starts_with(" type=") {
                 s.found.push([None, None]);
@@ -803,14 +817,10 @@ impl<'a> Doc<'a> {
         }
     }
     fn close(&self, out: &mut Out, depth: usize, tag: &str) {
-        if let Some((x, _)) = &mut out.xml {
-            let _ = writeln!(x, "{}</{tag}>", "  ".repeat(depth));
-        }
+        out.line(depth, format_args!("</{tag}>"));
     }
     fn empty(&self, out: &mut Out, depth: usize, tag: &str, attrs: &str) {
-        if let Some((x, _)) = &mut out.xml {
-            let _ = writeln!(x, "{}<{tag}{attrs} />", "  ".repeat(depth));
-        }
+        out.line(depth, format_args!("<{tag}{attrs} />"));
     }
 
     /// A file's values each have bytes of their own, so 8 walks and value bytes per byte of the file means repeats;
@@ -848,11 +858,13 @@ impl<'a> Doc<'a> {
                 out.texts += read;
             }
         }
-        if let Some((x, dict)) = &mut out.xml {
+        if out.bare {
+            out.line(depth, format_args!("<{tag}/>"));
+        } else if let Some((_, dict)) = &out.xml {
             // `show` has the text, also where it is over the limit
             let text = if ty == 66 && hex { self.d[at..at + len].iter().map(|b| format!("{b:02x}")).collect() } else { self.show(at, ty, len, extra, Some(dict)) };
             let hex = if hex { " hex=\"1\"" } else { "" };
-            let _ = writeln!(x, "{}<{tag}{hex}>{}</{tag}>", "  ".repeat(depth), esc(&text));
+            out.line(depth, format_args!("<{tag}{hex}>{}</{tag}>", esc(&text)));
         }
         if let Some(s) = &mut out.seek {
             let dict = s.dict;
@@ -1204,7 +1216,7 @@ pub fn to_xml_before(d: &[u8], virt: u64, level: u8) -> Result<Option<String>> {
 pub fn to_xml(d: &[u8], virt: u64, dict: &Dict) -> Result<Option<String>> {
     let Some(doc) = Doc::parse(d, virt)? else { return Ok(None) };
     let Some((root, at, block)) = doc.root else { return Ok(None) };
-    let mut out = Out { xml: Some((String::new(), dict)), leaves: Vec::new(), cost: 0, old: false, #[cfg(test)] seen: Vec::new(), arrays: None, maps: Vec::new(), keys: Vec::new(), links: 0, texts: 0, reads: HashMap::new(), seek: None };
+    let mut out = Out { xml: Some((String::new(), dict)), bare: false, leaves: Vec::new(), cost: 0, old: false, #[cfg(test)] seen: Vec::new(), arrays: None, maps: Vec::new(), keys: Vec::new(), links: 0, texts: 0, reads: HashMap::new(), seek: None };
     let t = xml_name(dict, root);
     if let Some((x, _)) = &mut out.xml {
         let kind = if d.starts_with(b"PSIN") { "PSIN" } else { "PSO resource" };
@@ -1228,7 +1240,7 @@ pub fn items(d: &[u8], virt: u64, dict: &Dict, tags: [&str; 2]) -> Result<Option
     let hash = |t: &str| t.strip_prefix("_0x").and_then(|h| u32::from_str_radix(h, 16).ok()).unwrap_or_else(|| joaat(t));
     let tags = [tags[0], tags[1], "Item"].map(|t| (hash(t), if xml_name(dict, hash(t)) == t { t } else { "" })).to_vec();
     let seek = Some(Seek { dict, tags, found: Vec::new() });
-    let mut out = Out { xml: None, leaves: Vec::new(), cost: 0, old: false, #[cfg(test)] seen: Vec::new(), arrays: None, maps: Vec::new(), keys: Vec::new(), links: 0, texts: 0, reads: HashMap::new(), seek };
+    let mut out = Out { xml: None, bare: false, leaves: Vec::new(), cost: 0, old: false, #[cfg(test)] seen: Vec::new(), arrays: None, maps: Vec::new(), keys: Vec::new(), links: 0, texts: 0, reads: HashMap::new(), seek };
     doc.walk_struct(root, at, 0, &mut out)?;
     Ok(out.seek.map(|s| s.found))
 }
@@ -1237,7 +1249,7 @@ pub fn items(d: &[u8], virt: u64, dict: &Dict, tags: [&str; 2]) -> Result<Option
 fn reads(d: &[u8], virt: u64) -> Result<()> {
     let Some(doc) = Doc::parse(d, virt)? else { return Ok(()) };
     let Some((root, at, _)) = doc.root else { return Ok(()) };
-    let mut out = Out { xml: None, leaves: Vec::new(), cost: 0, old: false, #[cfg(test)] seen: Vec::new(), arrays: None, maps: Vec::new(), keys: Vec::new(), links: 0, texts: 0, reads: HashMap::new(), seek: None };
+    let mut out = Out { xml: None, bare: false, leaves: Vec::new(), cost: 0, old: false, #[cfg(test)] seen: Vec::new(), arrays: None, maps: Vec::new(), keys: Vec::new(), links: 0, texts: 0, reads: HashMap::new(), seek: None };
     doc.walk_struct(root, at, 0, &mut out)
 }
 
@@ -1296,24 +1308,24 @@ fn edited(d: &[u8], virt: u64, xml: &str) -> Result<(Vec<u8>, u64)> {
 
 /// The entry's own XML without names, and its arrays in that XML's order.
 fn own_arrays(doc: &Doc) -> Result<(String, Vec<Option<Arr>>)> {
-    own_all(doc).map(|(x, a, _)| (x, a))
+    own_all(doc, false).map(|(x, a, _)| (x, a))
 }
 
 /// The arrays and hash maps of `own_all` alone: the same walk with every check of it, but no text is made.
 fn own_lists(doc: &Doc) -> Result<(Vec<Option<Arr>>, Vec<Pairs>)> {
     let (t, at, _) = doc.root.context("this PSIN file is not of the kind whose data converts")?;
-    let mut out = Out { xml: None, leaves: Vec::new(), cost: 0, old: false, #[cfg(test)] seen: Vec::new(), arrays: Some(Vec::new()), maps: Vec::new(), keys: Vec::new(), links: 0, texts: 0, reads: HashMap::new(), seek: None };
+    let mut out = Out { xml: None, bare: false, leaves: Vec::new(), cost: 0, old: false, #[cfg(test)] seen: Vec::new(), arrays: Some(Vec::new()), maps: Vec::new(), keys: Vec::new(), links: 0, texts: 0, reads: HashMap::new(), seek: None };
     doc.walk_struct(t, at, 0, &mut out)?;
     Ok((out.arrays.unwrap(), out.maps))
 }
 
-/// `own_arrays`, and the entry's hash maps in that XML's order.
-fn own_all(doc: &Doc) -> Result<(String, Vec<Option<Arr>>, Vec<Pairs>)> {
+/// `own_arrays`, and the entry's hash maps in that XML's order. `bare`: the XML has no value's text (`Out::bare`).
+fn own_all(doc: &Doc, bare: bool) -> Result<(String, Vec<Option<Arr>>, Vec<Pairs>)> {
     let none = |_: u32| None;
     let dict = Dict(&none);
     let (t, at, _) = doc.root.context("this PSIN file is not of the kind whose data converts")?;
     let tn = xml_name(&dict, t);
-    let mut out = Out { xml: Some((format!("<{tn} type=\"{tn}\">\n"), &dict)), leaves: Vec::new(), cost: 0, old: false, #[cfg(test)] seen: Vec::new(), arrays: Some(Vec::new()), maps: Vec::new(), keys: Vec::new(), links: 0, texts: 0, reads: HashMap::new(), seek: None };
+    let mut out = Out { xml: Some((format!("<{tn} type=\"{tn}\">\n"), &dict)), bare, leaves: Vec::new(), cost: 0, old: false, #[cfg(test)] seen: Vec::new(), arrays: Some(Vec::new()), maps: Vec::new(), keys: Vec::new(), links: 0, texts: 0, reads: HashMap::new(), seek: None };
     doc.walk_struct(t, at, 0, &mut out)?;
     let (mut own, _) = out.xml.unwrap();
     own.push_str(&format!("</{tn}>\n"));
@@ -1333,7 +1345,7 @@ fn grown(d: &[u8], virt: u64, x: &roxmltree::Document) -> Result<Option<(Vec<u8>
         return Ok(None);
     }
     let doc = Doc::parse(d, virt)?.context("this PSIN file is not of the kind whose data converts")?;
-    let (own, arrays) = own_arrays(&doc)?;
+    let (own, arrays, _) = own_all(&doc, true)?;
     let own = roxmltree::Document::parse(&own).context("the entry's own XML")?;
     let index: HashMap<roxmltree::NodeId, usize> = own.descendants().filter(|n| n.has_attribute("n")).enumerate().map(|(i, n)| (n.id(), i)).collect();
     ensure!(index.len() == arrays.len(), "{} arrays in the XML, {} walked", index.len(), arrays.len());
@@ -1410,7 +1422,7 @@ fn paired(d: &[u8], virt: u64, x: &roxmltree::Document) -> Result<Option<(Vec<u8
     let Some(item) = x.descendants().find(marked) else { return Ok(None) };
     let line = x.text_pos_at(item.range().start).row;
     let doc = Doc::parse(d, virt)?.context("this PSIN file is not of the kind whose data converts")?;
-    let (own, _, maps) = own_all(&doc)?;
+    let (own, _, maps) = own_all(&doc, true)?;
     let own = roxmltree::Document::parse(&own).context("the entry's own XML")?;
     // the same map in the entry's own XML: the place of each of its parents among the items not added
     let kids = |n: roxmltree::Node<'_, '_>| n.children().filter(|c| c.is_element() && !matches!(c.attribute("new"), Some("1" | "true"))).map(|c| c.id()).collect::<Vec<_>>();
@@ -2047,7 +2059,7 @@ fn values(d: &[u8], virt: u64, x: &roxmltree::Document) -> Result<Vec<u8>> {
     let dict = Dict(&none);
     let (t, at) = if block.is_none() { doc.first() } else { doc.root.map(|r| (r.0, r.1)) }.context("this PSIN file is not of the kind whose data converts")?;
     let tn = xml_name(&dict, t);
-    let mut out = Out { xml: Some((format!("<{tn} type=\"{tn}\">\n"), &dict)), leaves: Vec::new(), cost: 0, old: block.is_none(), #[cfg(test)] seen: Vec::new(), arrays: None, maps: Vec::new(), keys: Vec::new(), links: 0, texts: 0, reads: HashMap::new(), seek: None };
+    let mut out = Out { xml: Some((format!("<{tn} type=\"{tn}\">\n"), &dict)), bare: true, leaves: Vec::new(), cost: 0, old: block.is_none(), #[cfg(test)] seen: Vec::new(), arrays: None, maps: Vec::new(), keys: Vec::new(), links: 0, texts: 0, reads: HashMap::new(), seek: None };
     doc.walk_struct(t, at, 0, &mut out)?;
     let (mut own, _) = out.xml.unwrap();
     own.push_str(&format!("</{tn}>\n"));
@@ -2547,7 +2559,7 @@ pub(crate) mod tests {
             }
             // every pair is in the group its key puts it in, or a later one with room; the XML is the file's own
             let doc = Doc::parse(&g, 0).unwrap().unwrap();
-            let m = own_all(&doc).unwrap().2.remove(0);
+            let m = own_all(&doc, false).unwrap().2.remove(0);
             let groups = doc.num(m.at, 4).unwrap() as usize;
             assert!(groups.is_power_of_two() && (16 + n as usize) * 8 <= groups * 16 * 7 && (16 + n as usize) * 16 > groups * 16 * 7, "{groups}");
             assert_eq!(doc.num(m.at + 4, 4).unwrap() as usize, 16 + n as usize);
@@ -2738,7 +2750,7 @@ pub(crate) mod tests {
                 want.sort();
                 assert_eq!(items(&z), want, "{kt} {res}");
                 let doc = Doc::parse(&g, gv).unwrap().unwrap();
-                assert_eq!(doc.num(own_all(&doc).unwrap().2[0].at, 4).unwrap(), 2, "{kt} {res}: two groups");
+                assert_eq!(doc.num(own_all(&doc, false).unwrap().2[0].at, 4).unwrap(), 2, "{kt} {res}: two groups");
                 assert_eq!(apply(&g, gv, &z).unwrap(), g);
                 // the lines are the file's own where the key is wrong, and the key is named where a value is
                 let line = x[..i].matches('\n').count() + 1;
@@ -2822,7 +2834,7 @@ pub(crate) mod tests {
                 let b = a.read(&ctx.exe, e).ok()?;
                 let doc = Doc::parse(&b, e.virt).ok()??;
                 let mut n = [0; 6];
-                for m in own_all(&doc).ok()?.2 {
+                for m in own_all(&doc, false).ok()?.2 {
                     let groups = doc.num(m.at, 4).unwrap() as usize;
                     let (_, t, _) = doc.reference(doc.ref_at(m.at + 8).unwrap()).unwrap().unwrap();
                     let step = 16 + 16 * m.pair;
@@ -3585,8 +3597,40 @@ pub(crate) mod tests {
             };
             let same = |e: &[u8]| {
                 let Ok(Some(doc)) = Doc::parse(e, virt) else { return false };
-                let all = own_all(&doc).map(|(_, a, m)| told((a, m))).map_err(|x| format!("{x:#}"));
+                let all = own_all(&doc, false).map(|(_, a, m)| told((a, m))).map_err(|x| format!("{x:#}"));
                 assert_eq!(own_lists(&doc).map(told).map_err(|x| format!("{x:#}")), all);
+                all.is_ok()
+            };
+            assert!(same(&d));
+            let read = (0..d.len()).flat_map(|i| [0x01, 0x10, 0x80, 0xFF].map(|x| (i, x))).filter(|&(i, x)| {
+                let mut e = d.clone();
+                e[i] ^= x;
+                same(&e)
+            });
+            assert!(read.count() > 100);
+        }
+    }
+
+    /// The entry's own XML without its values' text has the elements and attributes of the one with it, but for `hex`, and
+    /// the same lists, and is refused in the same words: every byte of files of both kinds changed, one at a time.
+    #[test]
+    fn the_xml_without_text_has_the_same_shape() {
+        let map = |res, kt, voff| a_map_in(res, kt, 2 * voff, voff, 2, &[(0, 0, 1, 11), (1, 1, 2, 22)]);
+        for (d, virt) in [(texts(), 0), (named(), 0), (wide(), 0), (text_and_items(), 0), (records(false).0, 0), (records(true).0, 0), map(false, 21, 4), map(true, 79, 8)] {
+            let told = |(x, arrays, maps): (String, Vec<Option<Arr>>, Vec<Pairs>)| {
+                let x = roxmltree::Document::parse(&x).map_err(|e| e.to_string())?;
+                let shape = x.descendants().filter(|n| n.is_element()).map(|n| {
+                    let attrs: Vec<_> = n.attributes().filter(|a| a.name() != "hex").map(|a| (a.name(), a.value())).collect();
+                    format!("{} {} {attrs:?}", n.ancestors().count(), n.tag_name().name())
+                });
+                let lists: Vec<_> = arrays.iter().map(|a| a.as_ref().map(|a| (a.at, a.count))).collect();
+                Ok((shape.collect::<Vec<_>>(), lists, maps.iter().map(|m| m.slots.clone()).collect::<Vec<_>>()))
+            };
+            let own = |doc: &Doc, bare| own_all(doc, bare).map_err(|e| format!("{e:#}")).and_then(told);
+            let same = |e: &[u8]| {
+                let Ok(Some(doc)) = Doc::parse(e, virt) else { return false };
+                let all = own(&doc, false);
+                assert_eq!(own(&doc, true), all);
                 all.is_ok()
             };
             assert!(same(&d));
