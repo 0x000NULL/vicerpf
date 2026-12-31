@@ -40,7 +40,7 @@ program: close whatever has it open and run this again`. Warnings and notes go t
 as `warning: ` and `note: ` lines.
 
 With `--json`, a `mod` command also prints the error as its last line on stdout (not for a mistake in the command line, exit code 2), with a short code that stays the same when
-the words change (from the next release on): [LAUNCHERS.md](LAUNCHERS.md#errors) has the codes.
+the words change (from 0.18.0 on): [LAUNCHERS.md](LAUNCHERS.md#errors) has the codes.
 
 ## JSON
 

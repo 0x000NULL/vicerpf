@@ -243,12 +243,16 @@ loader is refused). `vicerpf mod loader [--mods <folder>]` does the same from a 
 downloads (`--yes` doesn't ask), and `--from <file>` takes a loader you have, and refuses any other file. From 0.4.0 the release zips do not
 carry the loader; it is built and released, with its proof of origin, in its own repository.
 
-**Native app (a preview, since next).** `vicerpf-app [<game folder>]` (app/, on egui) is a second window, in the same zip. The WebView
+**Native app (a preview, since 0.18.0).** `vicerpf-app [<game folder>]` (app/, on egui) is a second window, in the same zip. The WebView
 window above stays the one that `vicerpf gui` and a double click on `vicerpf.exe` open, and `vicerpf-app.exe` opens this one. It can do
 most of what the other window can. What it can't do yet:
 
 - dragging a file out of the window (use **Extract**)
 - on Linux and Mac, dropping a file on one texture or one sound: there it counts for the whole entry (use that one's **Replace…**)
+
+These come with the next release, 0.18.0 doesn't have them: the search box over the tree (search is under **Tools** there), the filter
+for the textures of one entry, finding a texture by its hash, saving or replacing one sound, and dropping a file on one texture or
+one sound. The window that `vicerpf gui` opens has them in 0.18.0 too.
 
 Keep both files from one zip in one folder. The app starts only the `vicerpf` beside it, and only when it's the same version. If it isn't,
 the app says so and changes nothing. It starts `vicerpf gui <game folder>
