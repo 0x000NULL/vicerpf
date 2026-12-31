@@ -1280,6 +1280,8 @@ fn print_warnings(r: &Report) {
         eprintln!("warning: {w}");
     }
     for n in &r.notes {
+        #[cfg(test)]
+        crate::mods::tests::said(n);
         eprintln!("note: {n}");
     }
 }
@@ -1742,6 +1744,8 @@ fn copy_with(ctx: &Ctx, a: &Archive, e: &rpf::Entry, files: Vec<(Vec<String>, Pa
     let mut r = Report { stored, folders: folders.to_vec(), ..Report::default() };
     let mut bytes = Vec::new();
     let n = rebuild(ctx, &inner, files, Some(&mut bytes), &mut r);
+    // (a note would say that the game's archive is rebuilt: only this copy is, and `SCRIPT` around it has a note of its own)
+    r.notes.clear();
     print_warnings(&r);
     if n.is_ok() && !r.errors.is_empty() {
         bail!("{}", r.errors.join("\n"));

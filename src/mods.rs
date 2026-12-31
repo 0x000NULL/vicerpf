@@ -3804,7 +3804,7 @@ pub(crate) mod tests {
         static SAID: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     }
 
-    pub(super) fn said(text: &str) {
+    pub(crate) fn said(text: &str) {
         SAID.with_borrow_mut(|s| s.push(text.to_string()));
     }
 
@@ -8902,7 +8902,11 @@ pub(crate) mod tests {
             let src = a_mod(&dir, &format!("m{i}"), &[(&format!("levels.rpf/{x}/hello.txt"), b"new"), (&format!("levels.rpf/{x}/added.txt"), b"added"), (&format!("levels.rpf/{x}/w.xml.patch.json"), br#"{"patches":[{"xpath":"/w/a","set":"2"}]}"#)]);
             SAID.take();
             install(&ctx, &g, &root, &src, false).unwrap();
-            assert!(!SAID.take().iter().any(|s| s.contains("more room")), "{x}");
+            let said = SAID.take();
+            assert!(!said.iter().any(|s| s.contains("more room")), "{x}");
+            // the archives that are written are named as rebuilt, the game's `levels.rpf` is not
+            let rebuilt: Vec<_> = said.iter().filter(|s| s.contains("is rebuilt")).collect();
+            assert!(rebuilt.iter().any(|s| s.contains("so script.rpf is rebuilt")) && !rebuilt.iter().any(|s| s.contains("levels.rpf")), "{x}: {rebuilt:?}");
             assert_eq!(archives_there(&root), TWO, "{x}");
             for (name, text) in [("hello.txt", "new"), ("added.txt", "added"), ("keep.txt", &format!("stock keep of {x}"))] {
                 assert_eq!(level_file(&ctx, &g, &root, x, name), (text.to_string(), true), "{x}");
