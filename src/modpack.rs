@@ -780,7 +780,7 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
             let keep = base.starts_with(b"ADAT") && r.table.as_ref().is_some_and(|t| crate::awc::listed(t, crate::awc::bank_hash(pack, &name), e.size as usize) > 0);
             match unconvert::entry_sized(&ctx.plugins, ctx.exe.platform, &base, &name, virt, &files, keep) {
                 // what is written must read as what it is (verify --deep's reading)
-                Ok(bytes) => {
+                Ok((bytes, virt)) => {
                     if let Some((_, f)) = files.iter().find(|f| f.0.eq_ignore_ascii_case(".glb")).filter(|_| bytes != base && models.iter().all(|m| m.0 != i)) {
                         // without a name list the entry is its hash, and the mod's file has the name
                         let own = f.file_stem().map(|s| s.to_string_lossy().into_owned()).filter(|_| ctx.names.get(e.name).is_none());
@@ -793,8 +793,7 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
                             r.warnings.push(format!("{}/{name}/{m}: adds sound {:08x}; the game plays it only where its sound metadata names it (`banks` in the JSON of a Sounds file)", a.label, crate::awc::stream_hash(&stem["new_".len()..])));
                         }
                     }
-                    // a converted form keeps the physical block and may grow the virtual one (items added to a PSO resource's arrays)
-                    let virt = (e.virt > 0).then(|| (bytes.len() as u64).saturating_sub(e.size - e.virt));
+                    let virt = (e.virt > 0).then_some(virt);
                     match unreadable(ctx.exe.platform, &bytes, &name, virt.unwrap_or(0)) {
                         Some(p) => r.errors.push(format!("{}/{name}: as written, {p}", a.label)),
                         None => changes.push((format!("{}/{name}", a.label), write::Change { virt, name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: r.stored })),
@@ -1264,9 +1263,7 @@ fn loose_streamed(ctx: &Ctx, game: &Path, list: &[(String, PathBuf)]) -> Result<
                         }
                         None => a.read(&ctx.exe, &e)?,
                     };
-                    let bytes = unconvert::entry(&ctx.plugins, ctx.exe.platform, &base, &name, virt_of(&e, base.len())?, edits)?;
-                    // a converted form keeps the physical block and may grow the virtual one, as `pack` writes it
-                    let virt = (bytes.len() as u64).saturating_sub(e.size - e.virt);
+                    let (bytes, virt) = unconvert::entry_sized(&ctx.plugins, ctx.exe.platform, &base, &name, virt_of(&e, base.len())?, edits, false)?;
                     if let Some(p) = unreadable(ctx.exe.platform, &bytes, &name, virt) {
                         bail!("as written, {p}");
                     }

@@ -3275,8 +3275,8 @@ dictionary's or a fragment's drawables without their own roots.
   (import, no change, export) the triangles of every primitive came back in the same order, the vertices
   not always: one primitive of that barrel had 241 vertices for the entry's 239, and some normals were 0.006 off.
   The extras of a glTF primitive do not survive Blender, a material's name does.
-- What a change of topology needs, which `modeledit` does not do (a different number of triangles or
-  vertices is refused). (1) The writer keeps the physical block's length, unless the
+- What a change of topology needs. `modeledit` does it for a `.zdr` without bones (`newshape`, which writes with
+  `carwrite`) and refuses a different number of triangles in a `.zdd` or a `.zft`. (1) The writer keeps the physical block's length, unless the
   file is stored with its own sizes in front (`VRES`): a resource with a physical block
   takes new contents of its old length unless `Change::virt` says the virtual block moved (core/src/write.rs
   `new_item`), and nothing sets the physical size word (u32[1] of the location). (2) Every buffer in the

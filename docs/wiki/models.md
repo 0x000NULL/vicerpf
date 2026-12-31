@@ -24,13 +24,35 @@ It writes `mint_sign_biohazard_01a.zdr.glb`, in the same folders as in the game.
 3. Click **File**, **Export**, **glTF 2.0**. Save it as a glTF Binary under the same name in the same folder.
 4. [Install the folder](how-a-mod-is-laid-out.md#build-and-install-it).
 
-Keep the same triangles in the same order. So don't use loop cuts, extrude, delete or merge. Don't add or remove a mesh, a material or a bone, and don't move the bones. vicerpf refuses a model like that and says what's wrong.
+Don't add or remove a mesh, a material or a bone, and don't move the bones. vicerpf refuses a model like that and says what's wrong.
+
+- **Props (`.zdr`):** since 0.20.0, a mesh can have any triangles you like. So you can use loop cuts, extrude, delete and merge, or [put in another model](#use-a-new-shape). We haven't tried this in the game yet.
+- **Ped parts (`.zdd`) and cars (`.zft`):** keep the same triangles in the same order. So don't use loop cuts, extrude, delete or merge. In 0.19.0 and older that goes for props too.
 
 To change its textures, use the PNG files from [Textures](textures.md). The pictures inside the `.glb` don't go back in.
 
 ## Use a new shape
 
-`vicerpf fit` puts your own model in the place of one in the game. The game's model is the donor. It needs at least as many triangles as yours, so pick one with plenty.
+Since 0.20.0, a prop (`.zdr`) takes your own model as it is, with any number of triangles up to the limits below.
+
+1. [Get the prop out](#get-a-model-out) and import its `.glb` in Blender.
+2. Import your own model too, and put it where the prop is.
+3. Give your model the material of the prop's mesh. Its name starts with `drawable0_shader`.
+4. Delete the prop's mesh and keep yours. A prop with more than one mesh needs one for each: leave the others as they are, or replace them the same way.
+5. Export it under the same name in the same folder. [Install the folder](how-a-mod-is-laid-out.md#build-and-install-it).
+
+`mod pack` says how many triangles went in, and how many the game's own mesh had.
+
+- A mesh can have up to 65,536 vertices and 65,535 triangles, and reach up to 127 m from the model's origin each way.
+- Your model gets the prop's texture, laid out by your model's UVs. To change the picture, see [Textures](textures.md).
+- The lower levels of detail in the same file get a simpler version of your model, with no more triangles than the game's own. `mod pack` names a level that can't take it. That one stays the game's own.
+- You still bump into the old shape, because the prop's collision stays.
+- A prop with bones doesn't take a new shape.
+- We haven't tried this in the game yet.
+
+### Use fit
+
+`vicerpf fit` does it without Blender, and it's the way in 0.19.0 and older. It puts your own model in the place of one in the game. The game's model is the donor. It needs at least as many triangles as yours, so pick one with plenty.
 
 ```bat
 vicerpf convert "D:\Games\GTA6\levels.rpf\levels\americas\props\roadside\am_billboards.rpf\prefab_am_billboard_l_18a.zdr" -o donor
@@ -80,6 +102,6 @@ The Blender add-on in `tools/blender/vicerpf_import.py` finds and imports models
 
 ## Limits
 
-- Bone weights, tangents and vertex colours stay as they were. Every UV set the part has goes back in: keep all of its UV maps in their order, or only the first. If you change the UVs of a part with a normal map, its light can look wrong.
+- Bone weights, tangents and vertex colours stay as they were. In a prop's mesh with other triangles, the tangents are made from your UVs, and each vertex gets the colours of the closest old one. Every UV set the part has goes back in: keep all of its UV maps in their order, or only the first. If you change the UVs of a part with a normal map, its light can look wrong.
 - A car's collision doesn't change. For the low-detail versions, see [From farther away](#from-farther-away).
 - A part you pull far out can disappear early at the edge of the screen.

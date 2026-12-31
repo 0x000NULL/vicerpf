@@ -13,8 +13,10 @@
 //! - the lower levels of detail, which the file doesn't have: they go along with the nearest one (`levels`), and one
 //!   that the edit doesn't fit stays as the entry has it.
 //!
-//! What is refused, with what to do: a changed number of vertices or triangles (the topology), a missing
-//! or an added mesh, another material, another skeleton. Bone numbers and weights, tangents and
+//! A mesh of a prop (`.zdr`) with other triangles is a new shape: it goes in the place of the stock one, in every level
+//! (`newshape`). In a `.zdd` or a `.zft` it is refused.
+//!
+//! What is refused, with what to do: a missing or an added mesh, another material, another skeleton. Bone numbers and weights, tangents and
 //! colours are left as the entry has them. Only a tangent in the normal's own word turns
 //! with the normal.
 //!
@@ -298,7 +300,7 @@ fn identify(p: &Prim, ds: &[Drawable], taken: &BTreeSet<(usize, usize)>) -> Resu
 fn order(p: &Prim, old: &model::Geometry, what: &str) -> Result<Vec<Option<usize>>> {
     ensure!(
         p.indices.len() == old.indices.len(),
-        "{what}: it has {} triangles, and the entry's has {}. Changing the number of triangles is not handled yet: move, sculpt and paint vertices, but do not add or delete faces (in Blender: no loop cuts, no extrude, no deleting faces, no remove doubles)",
+        "{what}: it has {} triangles, and the entry's has {}. Only a prop (.zdr) takes another number of triangles for now: move, sculpt and paint vertices, but do not add or delete faces (in Blender: no loop cuts, no extrude, no deleting faces, no remove doubles)",
         p.indices.len() / 3,
         old.indices.len() / 3
     );
@@ -735,12 +737,22 @@ pub fn apply_noted(data: &[u8], virt: usize, glb: &[u8]) -> Result<(Vec<u8>, Vec
     let r = R { d: data, virt };
     let mut out = data.to_vec();
     let (mut written, mut edited): (BTreeSet<usize>, BTreeMap<usize, BTreeMap<usize, Box3>>) = (BTreeSet::new(), BTreeMap::new());
+    let (mut shapes, mut notes) = (Vec::new(), Vec::new());
     for (&(di, gi), &k) in &claimed {
         let (p, geo) = (&prims[k], &ds[di].geometries[gi]);
         let (model_at, g) = places[di].1[gi];
         let vb = r.v(g + 8).context("no vertex buffer")?;
         let (vd, decl) = (r.p(vb + 0x18).context("vertex data not in the physical block")?, r.v(vb + 0x40).context("no vertex declaration")?);
-        let from_old = order(p, geo, &p.mesh)?;
+        let from_old = match order(p, geo, &p.mesh) {
+            Ok(o) => o,
+            // the root of a .zdr is its drawable: that one takes any shape
+            Err(_) if places[di].0 == 0 => {
+                shapes.push((gi, k));
+                notes.push(format!("{}: {} triangles, in the place of the game's {}", p.mesh, p.indices.len() / 3, geo.indices.len() / 3));
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
         let n = geo.positions.len();
         // the entry's own value stays for a vertex no triangle uses
         let pick = |new: &[[f32; 3]], keep: &[[f32; 3]]| -> Vec<[f32; 3]> { (0..n).map(|i| from_old[i].map_or(keep[i], |j| new[j])).collect() };
@@ -775,9 +787,30 @@ pub fn apply_noted(data: &[u8], virt: usize, glb: &[u8]) -> Result<(Vec<u8>, Vec
             edited.entry(model_at).or_default().insert(local, bounds(&now));
         }
     }
-    let notes = carry_down(&mut out, data, virt, &ds, &places, &mut edited)?;
+    notes.extend(carry_down(&mut out, data, virt, &ds, &places, &mut edited)?);
     update_bounds(&mut out, data, virt, &places, &edited)?;
+    for (gi, k) in shapes {
+        let p = &prims[k];
+        let (b, more) = crate::newshape::put(&out, virt, 0, gi, &shape(p, ds[0].geometries[gi].shader)).with_context(|| format!("{}: its shape can't take the place of the game's", p.mesh))?;
+        out = b;
+        notes.extend(more.into_iter().map(|n| format!("{}: {n}", p.mesh)));
+    }
     Ok((out, notes))
+}
+
+/// The primitive as a geometry, for one that is not the entry's own with other values.
+fn shape(p: &Prim, shader: usize) -> model::Geometry {
+    let set = |s: &Vec<[f32; 2]>| (s.len() == p.positions.len()).then(|| s.clone());
+    model::Geometry {
+        positions: p.positions.clone(),
+        uvs: set(&p.uvs),
+        more_uvs: p.more_uvs.iter().map(set).collect(),
+        normals: if p.normals.len() == p.positions.len() { p.normals.clone() } else { Vec::new() },
+        indices: p.indices.clone(),
+        shader,
+        joints: Vec::new(),
+        weights: Vec::new(),
+    }
 }
 
 /// Takes the lower levels of detail along with the nearest one, so that the edit shows from far away too. A level the
@@ -1620,6 +1653,52 @@ pub(crate) mod tests {
         assert!(diff.iter().all(|&i| (0x20..0x50).contains(&i) || (0x400..0x440).contains(&i) || (virt..virt + 0x100).contains(&i) || (md..md + 2).contains(&i)), "{diff:x?}");
     }
 
+    /// A sheet of `side` x `side` squares, as a geometry of shader `shader`.
+    fn sheet(side: usize, shader: usize) -> model::Geometry {
+        let corners = || (0..=side).flat_map(|y| (0..=side).map(move |x| [x as f32 / side as f32, y as f32 / side as f32]));
+        let row = side as u32 + 1;
+        model::Geometry {
+            positions: corners().map(|[x, y]| [3.0 * x - 1.0, 2.0 * y - 1.0, 0.25 * (6.0 * x).sin()]).collect(),
+            uvs: Some(corners().collect()),
+            more_uvs: Vec::new(),
+            normals: vec![[0.0, 0.0, 1.0]; (side + 1) * (side + 1)],
+            indices: (0..side as u32 * row).filter(|i| i % row != row - 1).flat_map(|i| [i, i + 1, i + row + 1, i, i + row + 1, i + row]).collect(),
+            shader,
+            joints: Vec::new(),
+            weights: Vec::new(),
+        }
+    }
+
+    /// A prop's mesh with other triangles goes in whole, and in the lower level with no more than that one had. The
+    /// virtual block keeps its length, and the other length is what the packer is told.
+    #[test]
+    fn a_prop_takes_a_shape_with_any_number_of_triangles() {
+        let (d, virt) = own_buffers();
+        let levels = |d: &[u8]| {
+            let r = R { d, virt };
+            let of = |l| r.v(r.v(crate::carwrite::model_list(&r, 0, l).unwrap().unwrap()[0] + 8).unwrap()).unwrap();
+            [0, 1].map(|l| model::geometry(&r, of(l), 0).unwrap())
+        };
+        let was = levels(&d);
+        let new = sheet(20, was[0].shader);
+        let glb = glb_of(&d, virt, |ds| ds[0].geometries[0] = new.clone());
+        let (out, notes) = apply_noted(&d, virt, &glb).unwrap();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("800 triangles, in the place of the game's 2"), "{notes:?}");
+        let now = levels(&out);
+        assert_eq!((now[0].positions.len(), now[0].indices.len() / 3), (441, 800));
+        assert!(now[1].indices.len() <= was[1].indices.len() && !now[1].indices.is_empty());
+        let (lo, hi) = bounds(&now[0].positions);
+        assert!((lo[0] + 1.0).abs() < 1e-3 && (hi[0] - 2.0).abs() < 1e-3, "{lo:?} {hi:?}");
+        assert!(out.len() > d.len() && (out.len() - virt) % 16 == 0);
+
+        let p = std::env::temp_dir().join(format!("vicerpf_shape_{}.glb", std::process::id()));
+        std::fs::write(&p, &glb).unwrap();
+        let (bytes, v) = crate::unconvert::entry_sized(&[], &vicerpf_core::platform::XBOX_SERIES, &d, "x.zdr", virt as u64, &[(".glb".into(), p.clone())], false).unwrap();
+        std::fs::remove_file(&p).unwrap();
+        assert_eq!((v, bytes == out), (virt as u64, true));
+    }
+
     /// `fixture` with a second level of detail: the same mesh again, with vertices and boxes of its own.
     fn two_levels() -> (Vec<u8>, usize) {
         const MORE: usize = 0x1C0;
@@ -1644,6 +1723,27 @@ pub(crate) mod tests {
         put(&mut d, 0x238 + by, &(0x6000_0000 + phys + 0x100).to_le_bytes());
         put(&mut d, 0x58, &v(virt));
         (d, virt + MORE)
+    }
+
+    /// `two_levels` with what a mesh of another size needs, as the game's files have it: a declaration for each level,
+    /// the number of vertices in it, the unit both buffers are counted in, and meshlets that name no bone.
+    fn own_buffers() -> (Vec<u8>, usize) {
+        let (mut d, virt) = two_levels();
+        put(&mut d, 0x240 + 0x138, &(4u32 << 10).to_le_bytes());
+        let decl = d[0x240..0x380].to_vec();
+        let (by, second) = (0x340, virt);
+        d.splice(virt..virt, decl);
+        let virt = virt + 0x140;
+        put(&mut d, 0x200 + by, &(0x5000_0000 + second as u64).to_le_bytes());
+        for vb in [0x1C0, 0x1C0 + by] {
+            put(&mut d, vb + 0xC, &4u16.to_le_bytes());
+        }
+        let r = R { d: &d, virt };
+        let flags = [0x220, 0x220 + by].map(|mb| r.p(mb + 0x18).unwrap() + 2);
+        for at in flags {
+            put(&mut d, at, &crate::carwrite::NO_BONES.to_le_bytes());
+        }
+        (d, virt)
     }
 
     /// An edit of the nearest level goes into the second one too, with its box; an unedited file changes neither.
@@ -1890,7 +1990,7 @@ pub(crate) mod tests {
     fn what_is_not_handled_is_refused_with_what_to_do() {
         let (d, virt) = fixture();
         let err = |glb: Vec<u8>| apply(&d, virt, &glb).err().map_or("it was taken".to_string(), |e| format!("{e:#}"));
-        // a vertex and a triangle added
+        // a vertex and a triangle added, or the faces changed: a new shape. This prop's buffers don't take one
         let e = err(glb_of(&d, virt, |ds| {
             let g = &mut ds[0].geometries[0];
             g.positions.push([0.0; 3]);
@@ -1898,10 +1998,8 @@ pub(crate) mod tests {
             g.uvs.as_mut().unwrap().push([0.0; 2]);
             g.indices.extend([0, 1, 4]);
         }));
-        assert!(e.contains("3 triangles, and the entry's has 2") && e.contains("do not add or delete faces"), "{e}");
-        // the faces changed
-        let e = err(glb_of(&d, virt, |ds| ds[0].geometries[0].indices = vec![0, 1, 2, 0, 1, 3]));
-        assert!(e.contains("its faces"), "{e}");
+        assert!(e.contains("its shape can't take the place of the game's: the geometry's buffers"), "{e}");
+        assert_eq!(err(glb_of(&d, virt, |ds| ds[0].geometries[0].indices = vec![0, 1, 2, 0, 1, 3])), e);
         // another material
         let e = err(rewrite(&glb_of(&d, virt, |_| {}), |doc| doc["materials"][0]["name"] = "paint".into()));
         assert!(e.contains("a material change is not handled"), "{e}");
@@ -1949,7 +2047,8 @@ pub(crate) mod tests {
         assert!(order(&two, old, "t").unwrap_err().to_string().contains("its triangles are not the entry's"));
         two.positions[4][0] -= 1.0;
         two.indices.extend([0, 1, 2]);
-        assert!(order(&two, old, "t").unwrap_err().to_string().contains("3 triangles, and the entry's has 2"));
+        let e = order(&two, old, "t").unwrap_err().to_string();
+        assert!(e.contains("3 triangles, and the entry's has 2") && e.contains("do not add or delete faces"), "{e}");
     }
 
     /// Every `VICERPF_STEP`th model entry of the package under 8 MB (VICERPF_GAME_DIR, default 40), and the entries
@@ -1964,9 +2063,19 @@ pub(crate) mod tests {
         let step: usize = std::env::var("VICERPF_STEP").ok().and_then(|s| s.parse().ok()).unwrap_or(40);
         let named = std::env::var("VICERPF_MODELS").unwrap_or_default();
         let (mut seen, mut same, mut refused, mut empty) = (0, 0, BTreeMap::<String, usize>::new(), 0);
+        let (mut locked, mut large, mut unread) = (0, 0, 0);
         let mut by_ext = BTreeMap::<String, [usize; 2]>::new();
         for a in ctx.archives(&dir).unwrap() {
-            for e in a.entries.iter().filter(|e| e.ty.is_some_and(|t| [2, 3, 4].contains(&t)) && e.virt > 0 && e.size < 8 << 20 && e.cipher.is_none()) {
+            for e in a.entries.iter().filter(|e| e.ty.is_some_and(|t| [2, 3, 4].contains(&t)) && e.virt > 0) {
+                if e.cipher.is_some() {
+                    locked += 1;
+                    continue;
+                }
+                // a run over every model (VICERPF_STEP=1) takes the large ones too
+                if step > 1 && e.size >= 8 << 20 {
+                    large += 1;
+                    continue;
+                }
                 let name = ctx.name(e);
                 let pick = named.split(',').any(|n| !n.is_empty() && name.contains(n));
                 seen += 1;
@@ -1974,7 +2083,11 @@ pub(crate) mod tests {
                     continue;
                 }
                 let d = a.read(&ctx.exe, e).unwrap();
-                let Ok(ds) = model::drawables(&d, e.virt as usize) else { continue };
+                let Ok(ds) = model::drawables(&d, e.virt as usize) else {
+                    unread += 1;
+                    println!("{}/{name}: does not read", a.label);
+                    continue;
+                };
                 let Ok(glb) = model::glb("t", &ds, &mut |_| None) else {
                     empty += 1;
                     continue;
@@ -1996,7 +2109,7 @@ pub(crate) mod tests {
                 }
             }
         }
-        println!("{same} of {} models came back as their own bytes ({empty} without geometry); by type {by_ext:?}; refused: {refused:#?}", by_ext.values().map(|c| c[0]).sum::<usize>());
+        println!("{same} of {} models came back as their own bytes ({empty} without geometry, {unread} that don't read, {locked} encrypted and {large} of 8 MB or more left out); by type {by_ext:?}; refused: {refused:#?}", by_ext.values().map(|c| c[0]).sum::<usize>());
         assert!(same > 0);
         assert!(refused.is_empty(), "{refused:#?}");
     }
@@ -2239,6 +2352,68 @@ pub(crate) mod tests {
         println!("the slowest: {slow:?}; not as they should be: {} {:#?}", wrong.len(), &wrong[..wrong.len().min(30)]);
         assert!(wrong.is_empty());
         assert!(tally.keys().any(|k| k.1 == "a level with the model"));
+    }
+
+    /// A sheet of 3,200 triangles and one of 2 in the place of the largest mesh of every `VICERPF_STEP`th prop (.zdr) of the
+    /// game: how many take it, and why others don't. Read back, the sheet is there, the other meshes and the virtual
+    /// block's length are as they were, and no lower level has more triangles than before.
+    #[test]
+    #[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
+    fn a_new_shape_goes_in_the_games_props() {
+        use rayon::prelude::*;
+        let Some((dir, mut ctx)) = crate::tests::game() else { return };
+        ctx.names = vicerpf_core::names::Names::load(vicerpf_core::names::Names::default_path()).unwrap();
+        let step: usize = std::env::var("VICERPF_STEP").ok().and_then(|s| s.parse().ok()).unwrap_or(40);
+        let (seen, tally, wrong) = (std::sync::atomic::AtomicUsize::new(0), std::sync::Mutex::new(BTreeMap::<(usize, String), (usize, String)>::new()), std::sync::Mutex::new(Vec::new()));
+        for a in ctx.archives(&dir).unwrap() {
+            a.entries.par_iter().filter(|e| e.ty.is_some_and(|t| [2, 3, 4].contains(&t)) && e.virt > 0 && e.cipher.is_none()).for_each(|e| {
+                let name = ctx.name(e);
+                if !name.ends_with(".zdr") || (seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1) % step != 0 {
+                    return;
+                }
+                let (d, virt) = (a.read(&ctx.exe, e).unwrap(), e.virt as usize);
+                let (Ok(ds), Ok(places)) = (model::drawables(&d, virt), model::locate(&d, virt)) else { return };
+                if places.first().is_none_or(|p| p.0 != 0) || ds[0].geometries.is_empty() {
+                    return;
+                }
+                let n = (0..ds[0].geometries.len()).max_by_key(|&i| ds[0].geometries[i].indices.len()).unwrap();
+                let lower = |d: &[u8]| -> Vec<usize> {
+                    let r = R { d, virt };
+                    (1..4).map(|l| crate::carwrite::model_list(&r, 0, l).unwrap().unwrap_or_default().iter().flat_map(|&m| (0..r.u16(m + 0x36).unwrap() as usize).map(move |g| (m, g))).map(|(m, g)| r.u16(r.v(r.v(r.v(m + 8).unwrap() + 8 * g).unwrap() + 0x40).unwrap() + 0xA).unwrap() as usize).sum()).collect()
+                };
+                for side in [40, 1] {
+                    let new = sheet(side, ds[0].geometries[n].shader);
+                    let count = |what: String| tally.lock().unwrap().entry((side * side * 2, what)).or_insert((0, name.clone())).0 += 1;
+                    let mut changed = model::drawables(&d, virt).unwrap();
+                    changed[0].geometries[n] = new.clone();
+                    let glb = model::glb("t", &changed, &mut |_| None).unwrap();
+                    let (out, notes) = match apply_noted(&d, virt, &glb) {
+                        Ok(o) => o,
+                        Err(why) => { count(format!("- {}", format!("{why:#}").split_once(": ").unwrap().1.chars().filter(|c| !c.is_ascii_digit()).collect::<String>())); continue }
+                    };
+                    notes.iter().skip(1).for_each(|n| count(format!("note: {}", n.rsplit(": ").next().unwrap().chars().filter(|c| !c.is_ascii_digit()).collect::<String>())));
+                    count("goes in".into());
+                    let now = model::drawables(&out, virt).unwrap();
+                    let g = &now[0].geometries[n];
+                    // half a step of the game's coarsest grid is 2.5 mm, that of a cliff
+                    let far = |x: &([f32; 3], [f32; 3]), y: &([f32; 3], [f32; 3])| (0..3).any(|k| (x.0[k] - y.0[k]).abs() > 4e-3 || (x.1[k] - y.1[k]).abs() > 4e-3);
+                    let others = |ds: &[Drawable]| -> Vec<Vec<[f32; 3]>> { ds[0].geometries.iter().enumerate().filter(|(i, _)| *i != n).map(|(_, g)| g.positions.clone()).collect() };
+                    if g.indices.len() != new.indices.len() || far(&bounds(&g.positions), &bounds(&new.positions)) {
+                        wrong.lock().unwrap().push(format!("{name}: {} triangles of {}, bounds {:?} of {:?}", g.indices.len() / 3, new.indices.len() / 3, bounds(&g.positions), bounds(&new.positions)));
+                    }
+                    if now[0].geometries.len() != ds[0].geometries.len() || others(&now) != others(&ds) {
+                        wrong.lock().unwrap().push(format!("{name}: another mesh changed"));
+                    }
+                    if lower(&out).iter().zip(&lower(&d)).any(|(new, was)| new > was) {
+                        wrong.lock().unwrap().push(format!("{name}: a lower level has more triangles than it had"));
+                    }
+                }
+            });
+        }
+        let (tally, wrong) = (tally.into_inner().unwrap(), wrong.into_inner().unwrap());
+        tally.iter().for_each(|((t, what), (n, at))| println!("{t:5} triangles: {n:6} {what} ({at})"));
+        println!("{} props, every {step}; not as they should be: {} {:#?}", seen.into_inner(), wrong.len(), &wrong[..wrong.len().min(30)]);
+        assert!(wrong.is_empty() && tally.keys().any(|k| k.1 == "goes in"));
     }
 
     /// How well the lower levels follow some edits, by entry: the numbers behind `levels::Fit::good`.

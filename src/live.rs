@@ -252,10 +252,8 @@ fn contents(ctx: &Ctx, game: &Path, target: &str, g: &Group) -> Result<(Vec<u8>,
     if edits.is_empty() {
         return Ok((base, (e.virt > 0).then_some(virt)));
     }
-    let bytes = unconvert::entry(&ctx.plugins, ctx.exe.platform, &base, &ctx.name(&e), virt, edits)?;
-    // a converted form keeps the physical block
-    let virt = (e.virt > 0).then(|| (bytes.len() as u64).saturating_sub(e.size - e.virt));
-    Ok((bytes, virt))
+    let (bytes, virt) = unconvert::entry_sized(&ctx.plugins, ctx.exe.platform, &base, &ctx.name(&e), virt, edits, false)?;
+    Ok((bytes, (e.virt > 0).then_some(virt)))
 }
 
 /// The archive under `out` was rebuilt by something else since `mod live` packed it.

@@ -58,23 +58,31 @@ pub(crate) fn utf8(b: &[u8], p: &Path) -> Result<String> {
 /// `data` (the entry `name`, `virt` bytes of virtual block) rebuilt from `files`: (the file's path
 /// under the entry's folder, or `.<ext>` for `<entry>.<ext>`, and where it is).
 pub fn entry(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: &[u8], name: &str, virt: u64, files: &[(String, PathBuf)]) -> Result<Vec<u8>> {
-    entry_sized(plugins, platform, data, name, virt, files, false)
+    entry_sized(plugins, platform, data, name, virt, files, false).map(|x| x.0)
 }
 
-/// `entry`, and with `keep` a replaced sound keeps its size where it can (`sound::for_stream`), for a bank the game
-/// loads whole.
-pub fn entry_sized(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: &[u8], name: &str, virt: u64, files: &[(String, PathBuf)], keep: bool) -> Result<Vec<u8>> {
+/// `entry` and the length of its virtual block after the edit. With `keep` a replaced sound keeps its size where it can
+/// (`sound::for_stream`), for a bank the game loads whole.
+pub fn entry_sized(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: &[u8], name: &str, virt: u64, files: &[(String, PathBuf)], keep: bool) -> Result<(Vec<u8>, u64)> {
     // patches (`.patch.json`) go last, in load order, on what the other files made of the entry
     let (patches, files): (Vec<_>, Vec<_>) = files.iter().cloned().partition(|f| f.0.eq_ignore_ascii_case(crate::patch::SUFFIX));
     if !patches.is_empty() {
-        let mut bytes = if files.is_empty() { data.to_vec() } else { entry_sized(plugins, platform, data, name, virt, &files, keep)? };
-        let mut v = if virt > 0 { (virt + bytes.len() as u64).saturating_sub(data.len() as u64) } else { 0 };
+        let (mut bytes, mut v) = if files.is_empty() { (data.to_vec(), virt) } else { entry_sized(plugins, platform, data, name, virt, &files, keep)? };
         for (_, p) in &patches {
             (bytes, v) = crate::patch::apply(p, data, bytes, v, name)?;
         }
-        return Ok(bytes);
+        return Ok((bytes, v));
     }
-    let files = &files[..];
+    let bytes = converted(plugins, platform, data, name, virt, &files, keep)?;
+    // a .glb's new vertices and triangles go in the physical block. All other forms, and a plugin's, keep that one and can
+    // only make the virtual one longer
+    let glb = files.iter().any(|f| f.0.eq_ignore_ascii_case(".glb")) && !plugins.iter().any(|p| p.ext() == "glb" && p.handles(name, data));
+    let model = glb && ["dr", "dd", "ft"].iter().any(|x| name.ends_with(&platform.ext(x)));
+    let v = if virt == 0 || model { virt } else { (virt + bytes.len() as u64).saturating_sub(data.len() as u64) };
+    Ok((bytes, v))
+}
+
+fn converted(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: &[u8], name: &str, virt: u64, files: &[(String, PathBuf)], keep: bool) -> Result<Vec<u8>> {
     let read = |p: &PathBuf| std::fs::read(p).with_context(|| format!("reading {}", p.display()));
     // a plugin that makes this extension of this entry, and converts back
     if let [(m, p)] = files {

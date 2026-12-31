@@ -170,7 +170,7 @@ The main limits:
 - It's tested on Xbox Series 1.0.2.1. The PS5 build 01.002.001 reads too (archives and textures), but mods for PS5 aren't tried.
 - The game only takes rebuilt archives through the mod loader, which turns its signature check off. A mod whose
   changes keep each entry's size is written in place, and the check stays on.
-- A model goes back in from glTF only with the same triangles. A clip goes back in with the same bones and frames.
+- A prop (`.zdr`) goes back in from glTF with any triangles, a ped part or a car only with the same ones. A clip goes back in with the same bones and frames.
 
 The whole list is in [Limits](docs/REFERENCE.md#limits).
 

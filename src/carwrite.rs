@@ -24,7 +24,7 @@ pub(crate) const BLOCK: usize = 0x10000;
 /// The bone table's entry of a meshlet whose vertices follow different bones.
 const MIXED: u16 = 0xFFFF;
 /// The meshlet flags of a geometry without bones, and the bit that says a bone table follows the references.
-const NO_BONES: u16 = 0x8000;
+pub(crate) const NO_BONES: u16 = 0x8000;
 const TABLE: u16 = 0x4000;
 /// A geometry's row of bone bits, in bytes.
 const ROW: usize = 144;

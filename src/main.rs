@@ -73,6 +73,7 @@ mod navmesh;
 mod newcar;
 mod newclip;
 mod newped;
+mod newshape;
 mod package;
 mod particles;
 mod patch;
