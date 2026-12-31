@@ -178,22 +178,22 @@ fn rig(name: &str) -> &str {
     SHORT.iter().find(|s| s.0 == rig).map_or(rig, |s| s.1)
 }
 
-/// Who moves in the clip at `path`, whose animations have the names and turn the bones `turns` (`clip::turns`). `skeleton` gives the
+/// Who moves in the clip at `path`, whose animations have the names and move the bones `moves` (`clip::moves`). `skeleton` gives the
 /// skeleton of a name (as `skeleton` does).
-pub fn cast(path: &str, turns: &[(String, HashSet<u32>)], skeleton: impl Fn(&str) -> Result<Option<Arc<Vec<Bone>>>>) -> Result<Cast> {
-    // not the root, which many a prop's animation turns too
-    let moved = |of: &[Bone], turns: &HashSet<u32>| of.iter().any(|b| drawn(b) && !b.name.eq_ignore_ascii_case("SKEL_ROOT") && turns.contains(&b.hash));
-    let who = turns.iter().map(|(name, turns)| {
+pub fn cast(path: &str, moves: &[(String, HashSet<u32>)], skeleton: impl Fn(&str) -> Result<Option<Arc<Vec<Bone>>>>) -> Result<Cast> {
+    // not the root, which many a prop's animation moves too
+    let moved = |of: &[Bone], moves: &HashSet<u32>| of.iter().any(|b| drawn(b) && !b.name.eq_ignore_ascii_case("SKEL_ROOT") && moves.contains(&b.hash));
+    let who = moves.iter().map(|(name, moves)| {
         let rig = rig(name);
         Ok(match skeleton(rig)? {
-            Some(own) if !moved(&own, turns) => Who::Nobody,
+            Some(own) if !moved(&own, moves) => Who::Nobody,
             Some(_) if PEOPLE.iter().any(|p| p.0 == rig) => Who::Person,
             Some(_) => Who::Animal(rig.into()),
-            None if skeleton("biped")?.is_some_and(|b| moved(&b, turns)) => Who::Unknown(rig.into()),
+            None if skeleton("biped")?.is_some_and(|b| moved(&b, moves)) => Who::Unknown(rig.into()),
             None => Who::Nobody,
         })
     }).collect::<Result<Vec<_>>>()?;
-    let people: Vec<_> = turns.iter().zip(&who).filter(|x| *x.1 == Who::Person).filter_map(|x| PEOPLE.iter().find(|p| p.0 == rig(&x.0 .0))).collect();
+    let people: Vec<_> = moves.iter().zip(&who).filter(|x| *x.1 == Who::Person).filter_map(|x| PEOPLE.iter().find(|p| p.0 == rig(&x.0 .0))).collect();
     // a man and a woman can be in one clip: its name says whose it is
     let named = if path.to_ascii_lowercase().contains("female") { "woman" } else { "man" };
     let of = people.iter().find(|p| p.2 == named).filter(|_| people.iter().any(|p| p.2 != people[0].2)).or(people.first());
@@ -568,9 +568,13 @@ pub(crate) mod tests {
         // a face, whoever's it is, an ear, and a clip where only the root turns
         assert_eq!(of("/a/smile.zcd", &[("biped", &["FACIAL_jaw"]), (rat, &["MH_Ear"]), (cat, &[]), (fox, &["SKEL_ROOT"]), ("biped", &["SKEL_ROOT"])]), (vec![Who::Nobody; 5], None, String::new(), String::new()));
         // the same from a clip's own bytes
-        let turns = clip::turns(&walk()).unwrap();
+        let turns = clip::moves(&walk()).unwrap();
         assert_eq!((turns[0].0.as_str(), turns[0].1.len(), cast("walk", &turns, kept).unwrap().who), ("pack:/cinematic@biped@60_0.anim", 9, vec![Who::Person]));
         assert!(cast("walk", &turns, |_| anyhow::bail!("no skeletons")).is_err());
+        // a part of the body that only shifts moves too, but not the root
+        let shift = |bone: &str| crate::animdict::tests::of_body("biped", &[(joaat(bone), TRANSLATION, 2)], &[vec![0.0; 4], vec![0.0, 0.0, 0.1, 0.0]], 1.0);
+        let who = |d: &[u8]| cast("shift", &clip::moves(d).unwrap(), kept).unwrap().who;
+        assert_eq!((who(&shift("skel_pelvis")), who(&shift("skel_root"))), (vec![Who::Person], vec![Who::Nobody]));
     }
 
     /// An animal without a left and a right side is drawn too, and a clip of its bones moves it.
@@ -630,7 +634,7 @@ pub(crate) mod tests {
             if n == 0 || values > MOST {
                 return (if n == 0 { "nothing in it" } else { "too long" }.into(), name, Vec::new());
             }
-            let cast = cast(&name, &clip::turns(&d).unwrap(), &skeletons).unwrap();
+            let cast = cast(&name, &clip::moves(&d).unwrap(), &skeletons).unwrap();
             let anims = clip::animations(&d).unwrap();
             let on = |rig: &str, who: Who| {
                 let bones = skeletons(rig).unwrap().unwrap();

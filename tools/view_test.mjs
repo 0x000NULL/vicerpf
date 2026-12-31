@@ -71,4 +71,38 @@ const fast = top.kids.get('run').kids.get('fast');
 assert.deepEqual([top.n, [...top.kids.keys()].join(), top.kids.get('run').n, fast.n], [4, 'run,data.rpf', 3, 2]);
 assert.equal(JSON.stringify([top.kids.get('run').own, fast.own, fast.kids.get('base').own, top.kids.get('data.rpf').own]),
   JSON.stringify([[['slow', dir + 'run@slow.zcd']], [['base', dir + 'run@fast@base.zcd']], [['lod', dir + 'run@fast@base@lod.zcd']], [['cs_1', '/data.rpf/cs_1.zad']]]));
+
+// who a clip is asked for on, when the ped does not come: `says` is what the server says to each request, in turn
+const player = says => {
+  const asked = [], pane = { innerHTML: '', firstChild: { isConnected: true }, querySelector: () => ({}) };
+  const api = async url => {
+    const [status, what] = says.shift() ?? [200];
+    asked.push(new URLSearchParams(url.split('?')[1]).get('ped'));
+    if (status !== 200) throw Object.assign(new Error(what), status && { status });
+    return { arrayBuffer: async () => 0 };
+  };
+  const start = page.indexOf("\nlet clipPed = '';"), state = page.slice(start, page.indexOf('\nconst clipEye', start));
+  const { play, pick } = vm.runInNewContext(page.match(/^const esc = .*$/m)[0] + state + part('async function playClip(') + '\n;({ play: playClip, pick: who => clipPed = who })',
+    { api, enc: encodeURIComponent, u: x => x, $: () => ({}), clipEye: {}, document: { addEventListener() {} }, viewModel: async () => { throw new Error('no view here'); } });
+  // `left` ends it once the ped has come, before anything is drawn
+  const on = (clip, left = () => true) => play('/a.zcd', { clip }, pane, left).then(() => 'came', e => e.message);
+  return { asked, pane, pick, on };
+};
+const [woman, man] = ['woman', 'man'].map(ped => () => ({ ped }));
+// no answer says nothing of the ped: it is asked for again
+let p = player([[0, 'Failed to fetch']]);
+assert.deepEqual([await p.on(woman()), await p.on(woman()), await p.on(woman()), p.asked.join()], ['Failed to fetch', 'came', 'came', ',,']);
+// a folder without a woman: her skeleton from then on, and a man as before. Who was picked stays picked
+p = player([[500, 'no kit']]);
+assert.deepEqual([await p.on(woman()), await p.on(woman()), await p.on(man()), p.asked.join()], ['came', 'came', 'came', ',skeleton,skeleton,']);
+p = player([[500, 'no kit']]);
+p.pick('man');
+assert.deepEqual([await p.on(woman()), await p.on(woman()), p.pick('woman'), await p.on(man()), p.asked.join()], ['came', 'came', 'woman', 'came', 'man,skeleton,skeleton,woman']);
+// a clip that cannot be shown on the skeleton either says nothing of the ped
+p = player([[500, 'cut short'], [500, 'cut short']]);
+assert.deepEqual([await p.on(woman()), await p.on(woman()), p.asked.join()], ['cut short', 'came', ',skeleton,']);
+// a name from the game's files stays text in the page
+p = player([]);
+assert.equal(await p.on({ animals: ['a"><img src=x>'] }, () => false), 'no view here');
+assert(p.pane.innerHTML.includes('<option value="a&quot;&gt;&lt;img src=x&gt;" selected>a&quot;&gt;&lt;img src=x&gt;</option>') && !p.pane.innerHTML.includes('<img'));
 console.log('the 3D view and the clip player: ok');

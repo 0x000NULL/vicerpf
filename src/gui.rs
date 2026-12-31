@@ -1038,7 +1038,7 @@ impl App<'_> {
 
     /// Who moves in the clip `p`, whose bytes are `d`.
     fn cast(&self, p: &str, d: &[u8]) -> Result<player::Cast> {
-        player::cast(p, &crate::clip::turns(d)?, |rig| self.skeleton(rig))
+        player::cast(p, &crate::clip::moves(d)?, |rig| self.skeleton(rig))
     }
 
     /// The clip `p` on a ped, as glTF binary. `ped` is who it is shown on: `woman` or `man`, or an animal that moves in it by the game's
@@ -3217,8 +3217,8 @@ mod tests {
     }
 
     /// Not a test: the window's page with a made-up ped and a made-up walk, to see the clip player without the game. It prints
-    /// the address and ends after VICERPF_SHOW seconds. With VICERPF_GAME_DIR it has the game's own clips (anim.rpf alone is
-    /// read), and with VICERPF_SHOW_PED that .glb is the ped.
+    /// the address and ends after VICERPF_SHOW seconds. With VICERPF_GAME_DIR it has the game's own clips (only anim.rpf
+    /// and packs.rpf are read), and with VICERPF_SHOW_PED that .glb is the ped.
     #[test]
     #[ignore = "to look at: VICERPF_SHOW=600 cargo test --release show_a_clip -- --ignored --nocapture"]
     fn show_a_clip() {
@@ -3230,10 +3230,14 @@ mod tests {
         let dir = vicerpf_core::temp::folder("show-a-clip").unwrap();
         let mut app = match &game {
             Some(g) => {
-                let mut a = vicerpf_core::rpf::Archive::open(&ctx.exe, &g.join("anim.rpf")).unwrap();
-                a.label = "anim.rpf".into();
+                // the clips, and the skeletons of those who move in them
+                let archives = ["anim.rpf", "packs.rpf"].map(|name| {
+                    let mut a = vicerpf_core::rpf::Archive::open(&ctx.exe, &g.join(name)).unwrap();
+                    a.label = name.into();
+                    a
+                });
                 let mut app = window(&ctx, &dir, false, &|_| None);
-                app.tree = Tree::from_archives(&ctx, ctx.with_nested(vec![a]));
+                app.tree = Tree::from_archives(&ctx, ctx.with_nested(archives.into()));
                 app.game = g.clone();
                 app
             }
