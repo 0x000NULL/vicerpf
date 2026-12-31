@@ -1,0 +1,1 @@
+`vicerpf gta5 body` and `gta5 addon --to` now take the `mule` as the donor for a GTA V truck with two axles. A truck only goes on the mule when you ask for it. The wheels go to the truck's own places. The cargo doors stay shut and the collision is the mule's. Not tried in the game yet.

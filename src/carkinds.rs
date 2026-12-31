@@ -12,6 +12,9 @@ pub(crate) enum Kind {
     Helicopter,
     Plane,
     Boat,
+    Quad,
+    Truck,
+    Trailer,
 }
 
 /// What is known of one kind.
@@ -125,6 +128,56 @@ const ROWS: &[Row] = &[
         none: "liveries, wraps and tuning parts with a model",
         stays: Some("how it lies in the water (SubHandlingData)"),
     },
+    Row {
+        kind: Kind::Quad,
+        word: "quad",
+        one: "a quad",
+        many: "quads",
+        gta5: "VEHICLE_TYPE_QUADBIKE",
+        gta6: "2",
+        bones: &QUAD,
+        never: &["wheel_lm", "wheel_rm", "rotor_main", "prop_1", "elevator_l"],
+        only: &["blazer4"],
+        to: "blazer4",
+        bare: true,
+        lent: "collision, textures, tuning parts without a model, colours and sound",
+        none: "liveries, wraps and tuning parts with a model",
+        stays: None,
+    },
+    // one that pulls a trailer. Those with two axles are cars
+    Row {
+        kind: Kind::Truck,
+        word: "truck",
+        one: "a semi truck",
+        many: "semi trucks",
+        gta5: "VEHICLE_TYPE_CAR",
+        gta6: "0",
+        bones: &["wheel_lf", "wheel_rf", "wheel_lm1", "wheel_rm1", "wheel_lr", "wheel_rr", "attach_female"],
+        never: &["wheel_lm2", "wheel_rm2", "handlebars", "rotor_main", "prop_1", "elevator_l"],
+        only: &["hauler"],
+        to: "hauler",
+        bare: true,
+        lent: "collision, textures, tuning parts without a model, colours and sound",
+        none: "liveries, wraps and tuning parts with a model",
+        stays: None,
+    },
+    // one or two axles at the rear, and none at the front
+    Row {
+        kind: Kind::Trailer,
+        word: "trailer",
+        one: "a trailer",
+        many: "trailers",
+        gta5: "VEHICLE_TYPE_TRAILER",
+        gta6: "0",
+        bones: &["attach_male", "wheel_lr", "wheel_rr"],
+        never: &["wheel_lf", "wheel_rf", "wheel_lm2", "wheel_rm2", "handlebars", "rotor_main", "prop_1", "elevator_l"],
+        only: &["trailers", "trailerboats2"],
+        to: "trailers or trailerboats2",
+        bare: true,
+        lent: "collision, textures, tuning parts without a model, colours and sound",
+        none: "liveries, wraps and tuning parts with a model",
+        stays: None,
+    },
 ];
 
 /// How the bones start that no car has. A boat comes before a plane, as both have a rudder.
@@ -138,7 +191,7 @@ impl Kind {
 
     /// Whether it is fitted by its axles. The others keep their own size, and their lights and collision are the donor's.
     pub(crate) fn rolls(self) -> bool {
-        matches!(self, Kind::Car | Kind::Bike)
+        matches!(self, Kind::Car | Kind::Bike | Kind::Quad | Kind::Truck | Kind::Trailer)
     }
 
     /// Whether the donor's wheels go to the places of the original's.
@@ -207,7 +260,7 @@ pub(crate) fn and<S: AsRef<str>>(all: &[S]) -> String {
 
 /// Every donor there is.
 pub(crate) fn donors() -> impl Iterator<Item = &'static Donor> {
-    CARS.iter().chain(&FLYERS).chain(&BOATS)
+    CARS.iter().chain(&FLYERS).chain(&BOATS).chain(&crate::bigcars::BIG)
 }
 
 /// The left one of each axle, and the right one after it.
@@ -215,6 +268,7 @@ pub(crate) const WHEELS: [&str; 4] = ["wheel_lf", "wheel_rf", "wheel_lr", "wheel
 /// A bike's wheels are on the left ones' bones, in both games.
 pub(crate) const TWO_WHEELS: [&str; 2] = ["wheel_lf", "wheel_lr"];
 /// The wheels of a plane with one under its nose, and of one with one at its tail.
+const QUAD: [&str; 5] = ["wheel_lf", "wheel_rf", "wheel_lr", "wheel_rr", "handlebars"];
 pub(crate) const NOSE: [&str; 3] = ["wheel_lf", "wheel_lr", "wheel_rr"];
 pub(crate) const TAIL: [&str; 3] = ["wheel_lf", "wheel_rf", "wheel_lr"];
 
@@ -267,7 +321,7 @@ pub(crate) const LOW: [u32; 4] = [0x476A_C73A, 0x476A_C73A, 0xFA9C_C069, 0x476A_
 pub(crate) const FAR: [u32; 4] = [0x476A_C73A, 0x476A_C73A, 0xFA9C_C069, COVERS];
 
 /// The far file has its paint, trim and wheels in one geometry.
-const fn far(glass: &'static [At], lamps: &'static [At]) -> Slot {
+pub(crate) const fn far(glass: &'static [At], lamps: &'static [At]) -> Slot {
     Slot { file: 2, level: 0, jobs: [&[(0, 0)], &[], glass, lamps], covers: &[], keep: &[], shaders: FAR }
 }
 
@@ -446,7 +500,7 @@ mod tests {
 
     #[test]
     fn each_kind_has_a_row_and_a_donor() {
-        for k in [Kind::Car, Kind::Bike, Kind::Helicopter, Kind::Plane, Kind::Boat] {
+        for k in [Kind::Car, Kind::Bike, Kind::Helicopter, Kind::Plane, Kind::Boat, Kind::Quad, Kind::Truck, Kind::Trailer] {
             let r = k.row();
             assert_eq!(ROWS.iter().filter(|r| r.kind == k).count(), 1, "{k:?}");
             assert_eq!(Kind::of_bones(r.bones.iter().copied()), Some(k));
@@ -479,7 +533,19 @@ mod tests {
         }
         assert!(Kind::almost(["wheel_lf", "rudder"].into_iter()).is_some_and(|w| w.contains("no bone elevator_l")));
         assert_eq!((Kind::one_of("7"), Kind::one_of("12")), (Some("a motorbike"), None));
-        assert_eq!(listed(|r| r.many.into()), "cars, motorbikes, helicopters, planes and boats");
+        assert_eq!(listed(|r| r.many.into()), "cars, motorbikes, helicopters, planes, boats, quads, semi trucks and trailers");
         assert_eq!([and(&["a"]), and(&["a", "b", "c"]), and::<&str>(&[])], ["a", "a, b and c", ""]);
+    }
+
+    #[test]
+    fn a_boat_and_its_trailer_are_two_kinds() {
+        // a trailer that carries a boat, also when a bone of the boat came along
+        let trailer = ["chassis", "attach_male", "wheel_lr", "wheel_rr", "static_prop"];
+        for bones in [&trailer[..4], &trailer] {
+            assert_eq!((Kind::of_bones(bones.iter().copied()), Kind::almost(bones.iter().copied())), (Some(Kind::Trailer), None), "{bones:?}");
+        }
+        // a boat that can be put on one has no wheels
+        assert_eq!(Kind::of_bones(["chassis", "static_prop", "rudder", "attach_male"].into_iter()), Some(Kind::Boat));
+        assert_ne!(Kind::of_bones(["chassis", "static_prop", "rudder", "wheel_lr", "wheel_rr"].into_iter()), Some(Kind::Boat));
     }
 }
