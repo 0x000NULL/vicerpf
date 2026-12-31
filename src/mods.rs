@@ -86,7 +86,7 @@ pub fn layer() -> Option<Layer> {
 /// VIctory (the default): `mods` in the folder `VICTORY_HOME` names when it is set (VIctory's home moved, as
 /// its README tells people with a full C: drive), else %LOCALAPPDATA%\victory\mods. larp:
 /// %LOCALAPPDATA%\larp\mods. darner: %LOCALAPPDATA%\darner\mods, also with DARNER_HOME set: that moves its data, and it loads no
-/// mods from there. VODKA: LARP_MODS_DIR (its other folder is beside vodka.exe: give --mods).
+/// mods from there, unless darner itself is in it (`darners_own`). VODKA: LARP_MODS_DIR (its other folder is beside vodka.exe: give --mods).
 /// For darner it prints, once, which mods are still where 0.18.0 put them (`left_behind`).
 pub fn default_root() -> Result<PathBuf> {
     let (layer, env) = (*LAYER.get().unwrap_or(&Layer::Victory), |k: &str| std::env::var_os(k));
@@ -103,18 +103,38 @@ pub fn default_root() -> Result<PathBuf> {
 }
 
 /// `--mods`: refused with %LOCALAPPDATA% (or another variable that is set) still in it. Only Command Prompt fills those in, and a
-/// folder with that very name would be made here, which no launcher loads mods from.
+/// folder with that very name would be made here, which no launcher loads mods from. An empty one is refused too: it would be the
+/// folder vicerpf runs in.
 pub fn folder_arg() -> impl clap::builder::TypedValueParser<Value = PathBuf> {
     use clap::builder::TypedValueParser;
-    clap::builder::OsStringValueParser::new().try_map(|v| match unfilled(&v.to_string_lossy(), |k| std::env::var_os(k).is_some()) {
-        Some(why) => Err(why),
-        None => Ok(PathBuf::from(v)),
-    })
+    clap::builder::PathBufValueParser::new().try_map(filled)
+}
+
+/// The same for `diff --mods`, where an empty one is the launcher's own folder.
+pub fn folder_or_usual() -> impl clap::builder::TypedValueParser<Value = PathBuf> {
+    use clap::builder::TypedValueParser;
+    clap::builder::OsStringValueParser::new().try_map(|v| filled(v.into()))
+}
+
+fn filled(path: PathBuf) -> Result<PathBuf, String> {
+    unfilled(&path.to_string_lossy(), |k| std::env::var_os(k).is_some()).map_or(Ok(path), Err)
 }
 
 fn unfilled(path: &str, set: impl Fn(&str) -> bool) -> Option<String> {
     let name = path.split('%').find(|n| !n.is_empty() && !n.contains(['/', '\\']) && path.contains(&format!("%{n}%")) && set(n))?;
-    Some(format!("only Command Prompt fills in %{name}%. In PowerShell, write \"{}\"", path.replace(&format!("%{name}%"), &format!("$env:{name}"))))
+    let (left, word) = (format!("%{name}%"), |c: char| c.is_alphanumeric() || c == '_');
+    // PowerShell takes a name up to the first character that is no letter, digit or _, unless it is in braces
+    let braces = !name.chars().all(word) || path.split(&left).skip(1).any(|after| after.starts_with(word));
+    let put = if braces { format!("${{env:{name}}}") } else { format!("$env:{name}") };
+    Some(format!("only Command Prompt fills in {left}. In PowerShell, write \"{}\"", path.replace(&left, &put)))
+}
+
+/// DARNER_HOME\mods, when darner loads mods from it. By its code it looks beside darner.exe and one folder up, before its usual folder,
+/// so that is when darner.exe is in DARNER_HOME or in a folder right in it.
+fn darners_own(home: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let home = PathBuf::from(home.filter(|v| !v.is_empty())?);
+    let has = |d: &Path| d.join("darner.exe").is_file();
+    (has(&home) || std::fs::read_dir(&home).is_ok_and(|d| d.flatten().any(|e| has(&e.path())))).then(|| home.join("mods"))
 }
 
 /// vicerpf 0.18.0 and older took DARNER_HOME\mods for darner's mods folder. What to say when it holds mods that are not in `root`,
@@ -122,7 +142,7 @@ fn unfilled(path: &str, set: impl Fn(&str) -> bool) -> Option<String> {
 pub(crate) fn left_behind(root: &Path, env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<String> {
     let old = PathBuf::from(env("DARNER_HOME").filter(|v| !v.is_empty())?).join("mods");
     let same = |a: &Path, b: &Path| a == b || a.canonicalize().is_ok_and(|a| b.canonicalize().is_ok_and(|b| a == b));
-    if same(&old, root) {
+    if same(&old, root) || darners_own(env("DARNER_HOME")).is_some() {
         return None;
     }
     // a list that can't be read has nothing to name
@@ -142,7 +162,7 @@ pub(crate) fn layer_root(layer: Layer, env: impl Fn(&str) -> Option<std::ffi::Os
     match layer {
         Layer::Victory => root_from(env("VICTORY_HOME"), env("LOCALAPPDATA")),
         Layer::Larp => local("larp"),
-        Layer::Darner => local("darner"),
+        Layer::Darner => darners_own(env("DARNER_HOME")).map_or_else(|| local("darner"), Ok),
         Layer::Vodka => set("LARP_MODS_DIR").context("VODKA's mods folder is beside vodka.exe: give --mods (or set LARP_MODS_DIR)"),
     }
 }
@@ -4348,10 +4368,12 @@ pub(crate) mod tests {
     #[test]
     fn a_mods_folder_with_a_variable_left_in_it_is_refused() {
         let set = |k: &str| ["LOCALAPPDATA", "ProgramFiles(x86)"].contains(&k);
-        for (path, want) in [(r"%LOCALAPPDATA%\larp\mods", r#""$env:LOCALAPPDATA\larp\mods""#), (r"D:\%LOCALAPPDATA%", r#""D:\$env:LOCALAPPDATA""#), (r"D:\5% off\%LOCALAPPDATA%", r#""D:\5% off\$env:LOCALAPPDATA""#)] {
+        for (path, want) in [(r"%LOCALAPPDATA%\larp\mods", r#""$env:LOCALAPPDATA\larp\mods""#), (r"D:\%LOCALAPPDATA%", r#""D:\$env:LOCALAPPDATA""#), (r"D:\5% off\%LOCALAPPDATA%", r#""D:\5% off\$env:LOCALAPPDATA""#), (r"%LOCALAPPDATA%_2\mods", r#""${env:LOCALAPPDATA}_2\mods""#)] {
             let why = unfilled(path, set).unwrap();
             assert!(why.contains(want) && why.contains("%LOCALAPPDATA%"), "{why}");
         }
+        let why = unfilled(r"%ProgramFiles(x86)%\darner\mods", set).unwrap();
+        assert!(why.contains("fills in %ProgramFiles(x86)%.") && why.contains(r#""${env:ProgramFiles(x86)}\darner\mods""#), "{why}");
         for path in [r"C:\Users\x\AppData\Local\larp\mods", r"D:\100%\mods", r"D:\50% off\20% on", r"%NOT_SET%\mods", "D:/%/LOCALAPPDATA/%", "%%", ""] {
             assert_eq!(unfilled(path, set), None, "{path}");
         }
@@ -4392,6 +4414,16 @@ pub(crate) mod tests {
         let said = left_behind(&root, env).unwrap();
         assert!(said.contains(": two. "), "{said}");
         assert_eq!(std::fs::read(old.join("vicerpf/mods.json")).unwrap(), before);
+        // darner loads mods beside darner.exe and one folder up: with DARNER_HOME there, its mods folder is the right one
+        for at in ["home/darner.exe", "home/bin/darner.exe"] {
+            std::fs::create_dir_all(d.join(at).parent().unwrap()).unwrap();
+            std::fs::write(d.join(at), "x").unwrap();
+            assert_eq!((layer_root(Layer::Darner, env).unwrap(), left_behind(&root, env)), (old.clone(), None), "{at}");
+            std::fs::remove_file(d.join(at)).unwrap();
+        }
+        std::fs::create_dir_all(d.join("home/a/b")).unwrap();
+        std::fs::write(d.join("home/a/b/darner.exe"), "x").unwrap();
+        assert_eq!(layer_root(Layer::Darner, env).unwrap(), root, "two folders down is not one of its places");
         uninstall(&ctx, &g, &old, "two").unwrap();
         assert_eq!(left_behind(&root, env), None);
         std::fs::remove_dir_all(&d).unwrap();

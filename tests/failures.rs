@@ -390,6 +390,14 @@ fn darners_mods_folder_is_not_in_darner_home() {
     let (code, said) = run(&put, Some(Path::new("%LOCALAPPDATA%/darner/mods")));
     assert!(code == Some(2) && said.contains("only Command Prompt fills in %LOCALAPPDATA%"), "{said}");
     assert!(!d.join("%LOCALAPPDATA%").exists());
+    let (code, said) = run(&put, Some(Path::new("")));
+    assert!(code == Some(2) && said.contains("a value is required"), "{said}");
+    assert!(!d.join("vicerpf_mods.dll").exists(), "nothing was put where vicerpf ran");
+    // for `diff` an empty one is the usual folder: it gets past the arguments, to the game folders that are not there
+    for mods in [&["--mods"][..], &["--mods", ""]] {
+        let (code, said) = run(&[&["diff", "no-old", "no-new"], mods].concat(), None);
+        assert!(code != Some(2) && said.contains("no-old"), "{code:?} {said}");
+    }
     std::fs::remove_dir_all(&d).unwrap();
 }
 

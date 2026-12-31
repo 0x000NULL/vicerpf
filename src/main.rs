@@ -760,7 +760,7 @@ enum Cmd {
         overwrite: bool,
         /// Also name the installed mods (in this mods folder, or the default one with an empty value)
         /// that change entries the new build changed or removed: they need checking and `mod redeploy`
-        #[arg(long, num_args = 0..=1, default_missing_value = "", value_parser = mods::folder_arg())]
+        #[arg(long, num_args = 0..=1, default_missing_value = "", value_parser = mods::folder_or_usual())]
         mods: Option<PathBuf>,
         /// Compare what the builds hold instead of their entries: vehicles, weapons, clothing and other items,
         /// text labels and natives (two game folders; Xbox against PS5 works)

@@ -514,12 +514,14 @@ async function pickLauncher(c, typed = '', folder = '') {
     toast('Not changed: ' + e.message, 9000);
     await loadLauncher().catch(showLauncher);
     // the folder picked before is gone, so the path is asked for
-    if (c.id === 'vodka' && types && !launcher.choices.find(x => x.id === 'vodka').root) { launcherPath ??= ''; launcherPathFor = 'vodka'; showLauncher(); }
+    if ((c.id === 'vodka' || c.id === 'darner') && types && !launcher.choices.find(x => x.id === c.id).root) { launcherPath ??= ''; launcherPathFor = c.id; showLauncher(); }
   }
 }
 // the installed mods, each with an Uninstall (the manager's `mod list` and `mod uninstall`)
 const installed = () => api('/api/mods').then(r => r.json()).then(l => {
   modsShown = l.root;
+  // it names mods that may be installed again by now
+  if (launcher?.warning) loadLauncher().catch(() => {});
   // no folder is the player's before the pick: only named when mods are in it already
   $('#modsroot').textContent = l.mods.length || launcher?.chosen ? 'In ' + l.root : '';
   const ul = $('#mods'); ul.innerHTML = '';

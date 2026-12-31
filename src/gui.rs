@@ -1242,10 +1242,13 @@ impl App<'_> {
         let jobs = self.jobs.lock().unwrap();
         busy(&jobs)?;
         let mut l = self.launcher.write().unwrap_or_else(|e| e.into_inner());
-        if usual && !l.fixed {
-            l.usual();
+        // (a pick that fails changes nothing)
+        let mut to = l.clone();
+        if usual && !to.fixed {
+            to.usual();
         }
-        let unsaved = l.pick(layer, beside, &env).map_err(refuse)?;
+        let unsaved = to.pick(layer, beside, &env).map_err(refuse)?;
+        *l = to;
         drop(l);
         let mut v = self.launcher();
         v["unsaved"] = json!(unsaved);
