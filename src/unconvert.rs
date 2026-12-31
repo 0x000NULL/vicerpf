@@ -9,6 +9,7 @@
 //! - `<entry>.json` (particle effects, `.zpt`): numbers and hashes, written in place, and the curves baked again from
 //!   them, `particles::apply`.
 //! - `<entry>.json` (motion matchers, `.zmmd`): weights and flags, written in place, `matcher::apply`.
+//! - `<entry>.json` (face shapes, `.zfid`): the offsets, written in place, `faceshape::apply`.
 //! - `<entry>.json` (audio settings, `.dat<number>.rel`): values, bytes, names and groups, `audiosettings::apply`.
 //! - `<entry>.json` (data tables, `.zdatb`): texts, places, scripts and bytes, written in place, `tables::datb_apply`.
 //! - `<entry>.json` (navmesh, `.znv`): the kinds and distances of polygons and the heights of links, written in place,
@@ -200,6 +201,15 @@ fn converted(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
             }
             let mut out = crate::matcher::apply(block, &edits).with_context(|| name.to_string())?;
             out.extend_from_slice(rest);
+            Ok(out)
+        }
+        _ if virt > 0 && name.ends_with(&platform.ext("fid")) && !files.is_empty() && files.iter().all(|f| f.0 == ".json") => {
+            let mut edits = Vec::new();
+            for (_, p) in &files {
+                edits.extend(crate::faceshape::edits(data, virt as usize, &utf8(&read(p)?, p)?).with_context(|| format!("{name}: {}", p.display()))?);
+            }
+            let (out, notes) = crate::faceshape::apply(data, virt as usize, &edits).with_context(|| name.to_string())?;
+            notes.iter().for_each(|n| eprintln!("note: {name}: {n}"));
             Ok(out)
         }
         [(m, p)] if m == ".swf" && crate::menu::is_menu(data) => {
@@ -401,6 +411,27 @@ fn new_length(name: &str, p: &Path, s: f32, own: std::result::Result<f32, &str>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The JSON of a `.zfid` goes back into the entry, and what is wrong with one comes with the entry and the file.
+    #[test]
+    fn a_face_shape_goes_back() {
+        let (d, pf) = (crate::faceshape::tests::small(), &vicerpf_core::platform::XBOX_SERIES);
+        let dir = std::env::temp_dir().join(format!("vicerpf-face-shape-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = crate::faceshape::to_json(&crate::faceshape::read(&d, 0xF0).unwrap());
+        let made = |text: String| {
+            let p = dir.join("face.zfid.json");
+            std::fs::write(&p, text).unwrap();
+            entry(&[], pf, &d, "x/face.zfid", 0xF0, &[(".json".to_string(), p)])
+        };
+        assert!(made(text.clone()).unwrap() == d);
+        let new = made(text.replacen("-0.1000000", "0.0123", 1)).unwrap();
+        let o = crate::faceshape::read(&new, 0xF0).unwrap();
+        assert!(new.len() == d.len() && (o[0][0] - 0.0123).abs() < 1e-8 && o[1..] == crate::faceshape::read(&d, 0xF0).unwrap()[1..]);
+        let err = format!("{:#}", made(text.replacen("-0.1000000", "7", 1)).unwrap_err());
+        assert!(err.starts_with("x/face.zfid: ") && err.ends_with("row 1 of `offsets` has 7: an offset is in metres and can be 0.5 at most"), "{err}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// `new_<name>.glb` in a `.zcd`'s folder adds a clip, also beside the file's own `.glb`; a `.zad` takes none.
     #[test]

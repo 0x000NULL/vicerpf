@@ -60,6 +60,16 @@ You can add items to the audio settings too. Since next. Put them at the end of 
 
 Any other change stops `mod pack` with an error. What most of the bytes mean isn't known.
 
+## One more kind, after 0.19.0
+
+This one goes back in too. It hasn't been tried in the game yet.
+
+| In the game | You get | What you can change |
+|---|---|---|
+| Face shape, `.zfid` | JSON | How far each point of the face is moved, in metres, up to 0.5. You can't add or take out rows. |
+
+The numbers go with the head's model. If you move a point of the head, change its row by the same amount, or the two no longer fit. Each head has four of these files: the plain one, `_lod`, `_lod2` and `_lod3`. The last three are for the face seen from further away, so change all four.
+
 ## Only to look at
 
 These can't go back in:
@@ -69,7 +79,7 @@ These can't go back in:
 | Clips as numbers, `.zcd` | JSON. It's about 20 times as big as the clip. |
 | Motions and pose sets, `.zpm`, `.zpmd` | JSON |
 | Rigs and joint limits, `.zrd`, `.zjd` | JSON |
-| Face shapes and what moves them, `.zfid`, `.ztsl`, `.zcg`, `.zcps` | JSON |
+| What moves faces, `.ztsl`, `.zcg`, `.zcps` | JSON |
 | Cloth, ropes and hair, `.zsm`, `.zsmam` | JSON, and `.glb` when there is something to draw |
 | Air, ground and water, `.zsp` | JSON |
 | Ray tracing, `.zbdr`, `.zbft`, `.zbdd` | JSON |

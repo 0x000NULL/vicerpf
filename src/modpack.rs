@@ -237,6 +237,7 @@ fn contents(pf: &'static Platform, d: &[u8], name: &str, virt: u64, table: bool)
         _ if crate::audiosettings::is(d) => ("an audio settings file", "items", crate::audiosettings::read(d).map(|s| s.items.len())),
         _ if name.ends_with(&pf.ext("datb")) => ("a data table", "rows", crate::tables::datb(d).map(|t| t.rows())),
         _ if name.ends_with(&pf.ext("mmd")) && virt > 0 => ("a motion matcher file", "matchers", d.get(..v).context("shorter than its virtual block").and_then(crate::matcher::count)),
+        _ if name.ends_with(&pf.ext("fid")) && virt > 0 => ("a face shape", "offsets", crate::faceshape::read(d, v).map(|o| o.len())),
         _ if name.ends_with(&pf.ext("pmd")) && virt > 0 => ("a pose set file", "poses", d.get(..v).context("shorter than its virtual block").and_then(crate::matcher::pose_count)),
         _ if name.ends_with(&pf.ext("ft")) && virt > 0 => ("a fragment", "drawables", crate::fragment::read(d, v).and_then(|_| crate::model::drawables(d, v)).map(|m| m.len())),
         _ if ["dr", "dd"].iter().any(|x| name.ends_with(&pf.ext(x))) && virt > 0 => ("a model", "drawables", crate::model::drawables(d, v).map(|m| m.len())),
@@ -250,7 +251,7 @@ fn contents(pf: &'static Platform, d: &[u8], name: &str, virt: u64, table: bool)
 fn taken(pf: &'static Platform, d: &[u8], name: &str, virt: u64) -> String {
     match () {
         _ if d.starts_with(b"PSIN") || d.starts_with(crate::rbf::MAGIC) || crate::convert::pso_resource(d) => format!("{name}.xml"),
-        _ if texttable::is_table(d) || crate::movenet::is_network(d) || crate::audiosettings::is(d) || name.ends_with(&pf.ext("datb")) || ["fd", "pt", "mmd", "nv"].iter().any(|x| name.ends_with(&pf.ext(x))) && virt > 0 => format!("{name}.json"),
+        _ if texttable::is_table(d) || crate::movenet::is_network(d) || crate::audiosettings::is(d) || name.ends_with(&pf.ext("datb")) || ["fd", "pt", "mmd", "nv", "fid"].iter().any(|x| name.ends_with(&pf.ext(x))) && virt > 0 => format!("{name}.json"),
         _ if crate::menu::is_menu(d) => format!("{name}.swf"),
         _ if name.ends_with(&pf.ext("td")) && virt > 0 => format!("{name}/<texture>.png or .dds"),
         _ if name.ends_with(&pf.ext("ft")) && virt > 0 => format!("{name}.glb or .json"),

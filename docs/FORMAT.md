@@ -1613,6 +1613,12 @@ faces without a head of the same name, about 250, most of them in `facial_identi
 So a head with a changed shape no longer fits its `.zfid`: the offset of a vertex has to change by as much as the vertex
 moved. Not tested in the game.
 
+Writing: `mod pack` keeps the number of rows and the size of the file. An offset inside the range of its axis takes the
+nearest step. One outside it gives that axis a new lowest offset and a new step, and every row of the axis is written
+again, at most half a step from where it was. The third axis has 16 bits, so its steps are the coarse ones: with a range twice as
+large in the game's own files, a step is at most 0.0000056 m and the largest error 0.0000028 m. In 45 of the 6,762
+files every row has the same offset and the step is 0.
+
 #### Face normals (type 101) (ztsl; src/faceshape.rs)
 
 How the game makes the normals of a face again after it moved the vertices. All five entries of build 1.0.2.1 read. The
