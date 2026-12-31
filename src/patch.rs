@@ -91,7 +91,8 @@ impl El {
         self.attrs.iter().find(|a| same(k, &a.0)).map(|a| a.1.as_str())
     }
 
-    fn write(&self, out: &mut String) {
+    /// `mark`: with `new="1"` on the items `append` put in maps, as `Adds::Marked` has them.
+    fn write(&self, mark: bool, out: &mut String) {
         out.push('<');
         out.push_str(&self.name);
         for (k, v) in &self.attrs {
@@ -101,6 +102,9 @@ impl El {
             esc(v, true, out);
             out.push('"');
         }
+        if mark && self.added && self.attr("new").is_none() {
+            out.push_str(" new=\"1\"");
+        }
         if self.kids.is_empty() {
             out.push_str("/>");
             return;
@@ -108,7 +112,7 @@ impl El {
         out.push('>');
         for k in &self.kids {
             match k {
-                Node::El(e) => e.write(out),
+                Node::El(e) => e.write(mark, out),
                 Node::Text(t) => esc(t, false, out),
                 Node::Comment(c) => {
                     out.push_str("<!--");
@@ -182,10 +186,10 @@ impl El {
         matches!(self.attr("delete"), Some("1" | "true"))
     }
 
-    /// The items `append` put in maps, as `adds` has them for the writer. Gives what to tell about those that
+    /// The items `append` put in maps, as `Adds::Last` has them for the writer. Gives what to tell about those that
     /// are not at their key's place.
-    fn settle(&mut self, adds: Adds, notes: &mut Vec<String>) {
-        if self.map.is_some() && adds == Adds::Last {
+    fn settle(&mut self, notes: &mut Vec<String>) {
+        if self.map.is_some() {
             let last = self.elements().filter(|e| !e.added).count();
             let out: Vec<usize> = self.elements().enumerate().filter(|(i, e)| e.added && *i < last).map(|x| x.0).collect();
             if !out.is_empty() {
@@ -205,10 +209,7 @@ impl El {
         }
         for k in &mut self.kids {
             if let Node::El(e) = k {
-                if e.added && adds == Adds::Marked && e.attr("new").is_none() {
-                    e.attrs.push(("new".into(), "1".into()));
-                }
-                e.settle(adds, notes);
+                e.settle(notes);
             }
         }
     }
@@ -233,7 +234,7 @@ impl El {
 
 /// How the writer is given the items added to maps. It takes an array's added items to be the last ones, or those with
 /// `new="1"`, and only when the array has more items than before.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy)]
 enum Adds {
     /// at their places, with `new="1"`
     Marked,
@@ -307,8 +308,13 @@ impl Doc {
     }
 
     fn write(&self) -> String {
+        self.written(false)
+    }
+
+    /// `mark` as in `El::write`
+    fn written(&self, mark: bool) -> String {
         let mut s = self.head.clone();
-        self.top.elements().next().unwrap().write(&mut s);
+        self.top.elements().next().unwrap().write(mark, &mut s);
         s + &self.tail
     }
 
@@ -652,23 +658,30 @@ pub fn apply(file: &Path, original: &[u8], mut bytes: Vec<u8>, mut virt: u64, na
             let new = match form {
                 Form::Pso => {
                     // the new bytes, and the lists that lost or got items where the patch itself says so (`moved`). The changes
-                    // are made once, so a path finds the same item whichever way the writer then takes the added ones
-                    let put = |d: &[u8], virt: u64, xml: &str, part| -> Result<(Vec<u8>, Vec<Vec<String>>)> {
+                    // are made once, so a path finds the same item whichever way the writer then takes the added ones.
+                    // Only a run with changes after `part` asks for the lists
+                    let put = |d: &[u8], virt: u64, xml: &str, part: std::ops::Range<usize>| -> Result<(Vec<u8>, Vec<Vec<String>>)> {
+                        let more = part.end < run.len();
                         let doc = changed(xml, part, Some((d, virt)))?;
-                        let placed = doc.write();
                         let (mut tried, mut last) = (Vec::new(), None);
                         for adds in [Adds::Marked, Adds::Placed, Adds::Last] {
-                            let mut doc = doc.clone();
-                            let mut notes = std::mem::take(&mut doc.notes);
-                            doc.top.settle(adds, &mut notes);
-                            let x = doc.write();
+                            let mut notes = doc.notes.clone();
+                            let x = match adds {
+                                Adds::Marked => doc.written(true),
+                                Adds::Placed => doc.write(),
+                                Adds::Last => {
+                                    let mut doc = doc.clone();
+                                    doc.top.settle(&mut notes);
+                                    doc.write()
+                                }
+                            };
                             if tried.contains(&x) {
                                 continue;
                             }
                             match crate::pso::apply(d, virt, &x) {
                                 Ok(new) => {
                                     notes.iter().for_each(|n| eprintln!("note: {}: {n}", file.display()));
-                                    return Ok((new, moved(&placed)));
+                                    return Ok((new, if more { moved(&doc.write()) } else { Vec::new() }));
                                 }
                                 Err(e) => last = Some(e),
                             }
@@ -1086,7 +1099,7 @@ mod tests {
         let doc = Doc::parse(&xml).unwrap();
         let (steps, _) = parse_path("/*/_0xCCAB9307/Item[1]").unwrap();
         let mut item = String::new();
-        doc.at(&select(&doc, &steps)[0]).write(&mut item);
+        doc.at(&select(&doc, &steps)[0]).write(false, &mut item);
         let d = tmp("pso");
         let p = patch(&d, "a", serde_json::json!({"patches": [{"xpath": "/*/_0xCCAB9307", "add": item}]}));
         let out = crate::unconvert::entry(&[], &vicerpf_core::platform::XBOX_SERIES, &data, "ss_07_hd_11_104_154.zmap", e.virt, &[(SUFFIX.to_string(), p)]).unwrap();
@@ -1172,6 +1185,17 @@ mod tests {
         assert_eq!(s, "a\"&amp;a&quot;&amp;");
     }
 
+    /// The items put in maps are marked as they are written, one that is marked already once, and the document stays unmarked.
+    #[test]
+    fn added_items_are_marked_as_they_are_written() {
+        let x = "<r><M n=\"3\"><Item>1</Item><Item new=\"1\">2</Item><Item k=\"&lt;\"><V/></Item></M></r>";
+        let mut doc = Doc::parse(x).unwrap();
+        doc.at_mut(&[0, 0, 1]).added = true;
+        doc.at_mut(&[0, 0, 2]).added = true;
+        assert_eq!(doc.written(true), x.replace("k=\"&lt;\"", "k=\"&lt;\" new=\"1\""));
+        assert_eq!(doc.write(), x);
+    }
+
     /// Two mods each add a colour to the UI colour table, a map sorted by joaat: both keys go in at
     /// their places and the table reads back sorted, with 1,012 colours.
     #[test]
@@ -1185,7 +1209,7 @@ mod tests {
         let doc = Doc::parse(&xml).unwrap();
         let (steps, _) = parse_path("/*/_0x2B020DDD/Item[1]").unwrap();
         let mut item = String::new();
-        doc.at(&select(&doc, &steps)[0]).write(&mut item);
+        doc.at(&select(&doc, &steps)[0]).write(false, &mut item);
         let first = item.lines().nth(1).unwrap().trim().to_string();
         let d = tmp("colours");
         let ps: Vec<_> = [0x8000_0001u32, 0x0000_0002].iter().enumerate().map(|(i, k)| {
