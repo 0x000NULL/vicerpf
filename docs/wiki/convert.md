@@ -62,11 +62,12 @@ Any other change stops `mod pack` with an error. What most of the bytes mean isn
 
 ## More kinds, after 0.19.1
 
-These go back in too. We tried them in the game on Jan 1. What we saw is under the table.
+These go back in too. We tried all but the motions in the game on Jan 1. What we saw is under the table.
 
 | In the game | You get | What you can change |
 |---|---|---|
 | Face shape, `.zfid` | JSON | How far each point of the face is moved, in metres. There's a limit to what the game can draw, see below. You can't add or take out rows. |
+| Motions, `.zpm` | JSON | Which clip a motion plays and how long it is, how a point is shared between clips, and the `places` where each clip plays in full. You can't add or take out anything. |
 | Cloth, ropes, small rigs and the shapes cloth bumps into, `.zsm` | JSON, and `.glb` to look at | How heavy it is (`weight`, or `mass` point by point), how long the links between points are (`lengths`), how far a joint turns (`min` and `max`), and where a shape is and how big. You can't add or take out anything. |
 | Height map, `.zhdat` and the three `*heightmap*.dat` | PNG, 8-bit grey | The highest height of each cell. Lighter is higher. |
 | Surface mask, `.zmsk` | PNG, 16-bit grey, and JSON to look at | Which kinds of deep surface each cell has. The bits are snow (1), quicksand (2), mud (4), scree (8), sand (16), dirt (32), algae (64), plastic (128), pom (256), gravel trap (512) and wet sand (1024). Add them up for more than one kind. |
@@ -83,6 +84,8 @@ Face shapes: the numbers go with the head's model. If you move a point of the he
 
 The game can only draw a face a little past the plain head it's made from. For a grown man that's about 2 cm to the sides, front and back, and 3 cm up and down. A nose that goes further comes out with a flat end. `mod pack` and `mod check` tell you how many points go too far, and by how much. We saw that on one face, standing still: a nose we made 5 cm longer came out about 2 cm longer.
 
+Motions: the new clip has to be in the dictionary you name, and that dictionary has to be in the file's `dictionaries` list. Write the new clip's length in `seconds`. `mod pack` doesn't check either in the clip itself. We haven't tried motions in the game yet.
+
 ## Only to look at
 
 These can't go back in:
@@ -90,7 +93,7 @@ These can't go back in:
 | In the game | You get |
 |---|---|
 | Clips as numbers, `.zcd` | JSON. It's about 20 times as big as the clip. |
-| Motions and pose sets, `.zpm`, `.zpmd` | JSON |
+| Pose sets, `.zpmd` | JSON |
 | Rigs and joint limits, `.zrd`, `.zjd` | JSON |
 | What moves faces, `.ztsl`, `.zcg`, `.zcps` | JSON |
 | Which cloth goes with which model, `.zsmam` | JSON |

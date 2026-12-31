@@ -1,0 +1,1 @@
+- `vicerpf mod pack` takes an edited `<entry>.json` of motions (`.zpm`) back. You can change which clip a motion plays and its `seconds`, how a point is shared between clips, and the `places` of a part with one parameter. The new clip has to be in one of the file's `dictionaries`. Not tried in the game yet.

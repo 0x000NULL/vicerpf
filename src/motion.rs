@@ -1,7 +1,9 @@
 //! Named motions (`.zpm`, type 70) to JSON: which clips a motion blends, by which parameters, and where on them each
-//! clip has its full weight. The format is in docs/FORMAT.md, "Motions (type 70)". Reading only.
+//! clip has its full weight. The format is in docs/FORMAT.md, "Motions (type 70)". Writing back
+//! changes numbers and names in place.
 
 use crate::clip::{f32_at, ptr, u16_at, u32_at};
+use crate::matcher::{changed, way, Step};
 use crate::psin::Dict;
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
@@ -183,30 +185,194 @@ pub fn to_json(d: &[u8], names: &Dict) -> Result<String> {
     let name = crate::animdict::text(d, 0x38)?;
     ensure!(u32_at(d, 0x68)? == joaat(&name), "{name} has another name's hash");
     let dicts: Vec<String> = list(d, 0x70, 16)?.into_iter().map(|a| u32_at(d, a + 8).map(named)).collect::<Result<_>>()?;
-    let (buckets, count) = (u32_at(d, 0x50)? as usize, u32_at(d, 0x58)? as usize);
-    ensure!(buckets <= d.len() / 8 && count <= d.len() / 24, "{name}: {buckets} buckets, {count} motions");
     let (mut motions, mut size) = (Vec::new(), 0);
+    for o in objects(d).with_context(|| name.clone())? {
+        let m = motion(d, o, &named).with_context(|| format!("{name}: {}", text(d, o + 0x30).unwrap_or("a motion")))?;
+        size += m.len();
+        ensure!(size <= 1 << 28, "{name}: more than {size} bytes of JSON");
+        motions.push(m);
+    }
+    Ok(format!("{{\n  \"name\": {},\n  \"dictionaries\": {},\n  \"motions\": [\n{}\n  ]\n}}\n", Value::from(name), json!(dicts), motions.join(",\n")))
+}
+
+/// Where the motions of the block `d` are, in the order of their table.
+fn objects(d: &[u8]) -> Result<Vec<usize>> {
+    let (buckets, count) = (u32_at(d, 0x50)? as usize, u32_at(d, 0x58)? as usize);
+    ensure!(buckets <= d.len() / 8 && count <= d.len() / 24, "{buckets} buckets, {count} motions");
+    let mut out = Vec::new();
     if buckets > 0 {
         let pb = ptr(d, 0x48).context("motions without their buckets")?;
         for b in 0..buckets {
             let mut next = ptr(d, pb + 8 * b);
             while let Some(n) = next {
-                ensure!(motions.len() < count, "{name} has more motions than its count, {count}");
-                let o = ptr(d, n + 8).context("a motion that points nowhere")?;
-                let m = motion(d, o, &named).with_context(|| format!("{name}: {}", text(d, o + 0x30).unwrap_or("a motion")))?;
-                size += m.len();
-                ensure!(size <= 1 << 28, "{name}: more than {size} bytes of JSON");
-                motions.push(m);
+                ensure!(out.len() < count, "more motions than its count, {count}");
+                out.push(ptr(d, n + 8).context("a motion that points nowhere")?);
                 next = ptr(d, n + 16);
             }
         }
     }
-    ensure!(motions.len() == count, "{name} has {} motions, its count says {count}", motions.len());
-    Ok(format!("{{\n  \"name\": {},\n  \"dictionaries\": {},\n  \"motions\": [\n{}\n  ]\n}}\n", Value::from(name), json!(dicts), motions.join(",\n")))
+    ensure!(out.len() == count, "{} motions, its count says {count}", out.len());
+    Ok(out)
+}
+
+/// The number of motions of a `.zpm`.
+pub fn count(d: &[u8]) -> Result<usize> {
+    Ok(objects(d)?.len())
+}
+
+/// Where a part has its time and its weights, and its first clip.
+struct Part {
+    time: usize,
+    weights: usize,
+    clip: usize,
+}
+
+/// The parts of the motion at `o`, of a file that `to_json` has read.
+fn parts(d: &[u8], o: usize) -> Result<Vec<Part>> {
+    let at = |i: usize| ptr(d, i).context("a part that points nowhere");
+    if u32_at(d, o + 0x58)? == 1 {
+        return Ok(vec![Part { time: at(o + 0x130)?, weights: at(o + 0x138)?, clip: 0 }]);
+    }
+    list(d, o + 0x120, 0x38)?.into_iter().map(|e| Ok(Part { time: at(e + 0x10)?, weights: at(e + 0x18)?, clip: u32_at(d, e + 0x20)? as usize })).collect()
+}
+
+/// Four bytes that are to be changed: where, and what they are then.
+pub type Edit = (usize, u32);
+
+fn float(v: &Value) -> Result<f32> {
+    v.as_f64().map(|x| x as f32).filter(|x| x.is_finite()).with_context(|| format!("{v} is not a number"))
+}
+
+/// The hash of a name as the JSON has it: the name, or `0x` and the hash.
+fn hash(v: &Value) -> Result<u32> {
+    let s = v.as_str().filter(|s| !s.is_empty()).with_context(|| format!("{v} is not a name"))?;
+    match s.strip_prefix("0x") {
+        Some(h) => u32::from_str_radix(h, 16).with_context(|| format!("{v} is not a hash")),
+        None => Ok(joaat(s)),
+    }
+}
+
+/// Where the length of clip `c` of the motion at `o` stands: with its curve, twice, and in the time of its part. An error when the
+/// clip's time is not a straight line from 0 to its end, as then there is more to change.
+fn lengths(d: &[u8], o: usize, c: usize) -> Result<[usize; 4]> {
+    let info = list(d, o + 0x70, 0x28)?[c];
+    let (curve, parts) = (list(d, info + 8, 8)?, parts(d, o)?);
+    let part = parts.iter().rfind(|p| p.clip <= c).context("a clip of no part")?;
+    let bits = |at: usize| u32_at(d, at);
+    if let (&[a, b], 1) = (&curve[..], u32_at(d, part.time + 8)?) {
+        let time = *list(d, part.time + 0x10, 4)?.get(c - part.clip).context("a clip of no part")?;
+        let s = bits(info)?;
+        if [bits(a)?, bits(a + 4)?] == [0, 0] && [b, b + 4, time].iter().all(|&x| bits(x).is_ok_and(|x| x == s)) {
+            return Ok([info, b, b + 4, time]);
+        }
+    }
+    bail!("the length of this clip cannot be changed, as its time is not one straight line")
+}
+
+/// What the JSON of a `.zpm` changes in the file with the virtual block `d`: which clips it plays and how long they are, how a point
+/// is shared, and the places of the points.
+pub fn edits(d: &[u8], text: &str) -> Result<Vec<Edit>> {
+    let old: Value = serde_json::from_str(&to_json(d, &Dict(&|_| None))?)?;
+    let new: Value = serde_json::from_str(text).context("not JSON")?;
+    ensure!(new.is_object(), "not the JSON of a motion file");
+    let (all, mut found, mut out) = (objects(d)?, Vec::new(), Vec::new());
+    changed(&mut Vec::new(), &old, &new, &mut found)?;
+    for (path, v) in found {
+        let keys: Vec<&str> = path.iter().map(|s| match s { Step::Key(k) => k.as_str(), Step::At(_) => "" }).collect();
+        let n: Vec<usize> = path.iter().filter_map(|s| match s { Step::At(i) => Some(*i), _ => None }).collect();
+        let seconds = |c: usize| float(&new["motions"][n[0]]["clips"][c]["seconds"]);
+        let edit = || -> Result<Vec<Edit>> {
+            match (&keys[..], &n[..]) {
+                (["motions", "", "clips", "", "clip"], &[m, c]) => {
+                    let at = list(d, all[m] + 0x60, 16)?[c] + 8;
+                    let was = u32_at(d, at)?;
+                    if let Some(g) = ptr(d, 0xA0) {
+                        let words = d[g..].chunks_exact(4).take(u32_at(d, 0xA8)? as usize / 4);
+                        ensure!(!words.into_iter().any(|w| w == was.to_le_bytes()), "this clip cannot be changed, as the graph of the file has its name too");
+                    }
+                    Ok(vec![(at, hash(v)?)])
+                }
+                (["motions", "", "clips", "", "dictionary"], &[m, c]) => {
+                    let to = hash(v)?;
+                    let listed = list(d, 0x70, 16)?.into_iter().any(|a| u32_at(d, a + 8).is_ok_and(|h| h == to));
+                    ensure!(listed, "{v} is not one of the file's `dictionaries`, and none can be added");
+                    Ok(vec![(list(d, all[m] + 0x60, 16)?[c] + 12, to)])
+                }
+                (["motions", "", "clips", "", "seconds"], &[m, c]) => {
+                    let at = lengths(d, all[m], c)?;
+                    let to = float(v).ok().filter(|x| *x > 0.0).with_context(|| format!("{v} is not a length in seconds, which is a number above 0"))?;
+                    Ok(at.map(|at| (at, to.to_bits())).to_vec())
+                }
+                // the length again: it goes with `seconds`, also when the JSON has it in all of its places
+                (["motions", "", "clips", "", "times", "", ""], &[m, c, 1, _]) => {
+                    lengths(d, all[m], c)?;
+                    ensure!(float(v)? == seconds(c)?, "{v} is not the clip's `seconds`: change that one, and the times go with it");
+                    Ok(Vec::new())
+                }
+                (["motions", "", "parts", "", "times", ""], &[m, p, i]) => {
+                    let c = parts(d, all[m])?[p].clip + i;
+                    lengths(d, all[m], c)?;
+                    ensure!(float(v)? == seconds(c)?, "{v} is not the `seconds` of clip {c}: change that one, and the times go with it");
+                    Ok(Vec::new())
+                }
+                (["motions", "", "points", "", "", ""], &[m, p, i, 1]) => {
+                    let to = float(v).ok().filter(|x| (0.0..=1.0).contains(x)).with_context(|| format!("{v} is not a share, which is a number from 0 to 1"))?;
+                    Ok(vec![(list(d, list(d, all[m] + 0x90, 16)?[p], 12)?[i] + 4, to.to_bits())])
+                }
+                (["motions", "", "parts", "", "weights", "places", "", ""], &[m, p, i, 1]) => {
+                    Ok(vec![(list(d, parts(d, all[m])?[p].weights + 0x20, 8)?[i] + 4, float(v)?.to_bits())])
+                }
+                (["motions", "", "parts", "", "weights", "ranges", "", ""], &[m, p, 0, e]) if u32_at(d, parts(d, all[m])?[p].weights + 8)? == 3 => {
+                    let places = new["motions"][m]["parts"][p]["weights"]["places"].as_array().context("no places")?;
+                    let end = if e == 0 { places.first() } else { places.last() }.context("a range without places")?;
+                    ensure!(float(v)? == float(&end[1])?, "{v} is not the {} of the `places`: change that one, and the range goes with it", if e == 0 { "first" } else { "last" });
+                    Ok(Vec::new())
+                }
+                _ => bail!("this cannot be changed: only the clip, dictionary and seconds of `clips`, the shares of `points` and the `places` go back"),
+            }
+        };
+        out.extend(edit().with_context(|| way(&path).trim_end_matches(": ").to_string())?);
+    }
+    Ok(out)
+}
+
+/// The file with the virtual block `d` and these edits. A range goes with its first and last place, as in all of the game's files.
+pub fn apply(d: &[u8], edits: &[Edit]) -> Result<Vec<u8>> {
+    let mut out = d.to_vec();
+    for (at, to) in edits {
+        out[*at..at + 4].copy_from_slice(&to.to_le_bytes());
+    }
+    for o in objects(d)? {
+        let name = text(d, o + 0x30)?;
+        for (i, p) in list(d, o + 0x90, 16)?.into_iter().enumerate() {
+            let shares = list(d, p, 12)?;
+            if shares.iter().any(|a| out[a + 4..a + 8] != d[a + 4..a + 8]) {
+                let sum: f64 = shares.iter().map(|a| f32_at(&out, a + 4).map(f64::from)).sum::<Result<_>>()?;
+                ensure!((sum - 1.0).abs() < 1e-4, "{name}: the shares of point {i} add up to {sum:.4}, not to 1");
+            }
+        }
+        for (i, w) in parts(d, o)?.into_iter().map(|p| p.weights).enumerate() {
+            if u32_at(d, w + 8)? != 3 {
+                continue;
+            }
+            let places = list(d, w + 0x20, 8)?;
+            if places.iter().all(|a| out[a + 4..a + 8] == d[a + 4..a + 8]) {
+                continue;
+            }
+            for a in places.windows(2) {
+                let (x, y) = (f32_at(&out, a[0] + 4)?, f32_at(&out, a[1] + 4)?);
+                ensure!(x <= y, "{name}: part {i} has the place {y} after {x}, and places never go down");
+            }
+            for (end, a) in [(0x30, places[0]), (0x34, places[places.len() - 1])] {
+                out.copy_within(a + 4..a + 8, w + end);
+            }
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const B: u64 = 0x5000_0000;
@@ -313,7 +479,7 @@ mod tests {
     }
 
     /// A made-up file of one motion over two clips: of one part, or (`parts`) of two parts and a layer.
-    fn made_up(kind: u32, parts: bool) -> Vec<u8> {
+    pub(crate) fn made_up(kind: u32, parts: bool) -> Vec<u8> {
         let mut b = Block(vec![0; 0xB0]);
         let name = "move_made_up";
         let at = b.add(name.as_bytes());
@@ -414,6 +580,96 @@ mod tests {
         assert_eq!(p["times"], json!([{"curve": [], "from": 0.0, "to": 0.25, "seconds": 0.25}]));
     }
 
+    fn json_of(d: &[u8]) -> Value {
+        serde_json::from_str(&to_json(d, &Dict(&|_| None)).unwrap()).unwrap()
+    }
+
+    /// The file after its JSON is changed by `f`.
+    fn with(d: &[u8], f: impl Fn(&mut Value)) -> Result<Vec<u8>> {
+        let mut v = json_of(d);
+        f(&mut v["motions"][0]);
+        apply(d, &edits(d, &v.to_string())?)
+    }
+
+    /// A made-up file whose first clip has a straight time, with a second dictionary and a graph that names one clip.
+    fn made_up_to_change(kind: u32, parts: bool) -> Vec<u8> {
+        let mut b = Block(made_up(kind, parts));
+        b.list(0x70, &["clip_made_up", "clip_other"].map(|n| [&[0u8; 8][..], &joaat(n).to_le_bytes(), &[0; 4]].concat()));
+        let g = b.add(&[&[0u8; 12][..], &joaat("run").to_le_bytes()].concat());
+        b.point(0xA0, g);
+        b.put(0xA8, &16u32.to_le_bytes());
+        b.0
+    }
+
+    #[test]
+    fn a_changed_motion_goes_back() {
+        let d = made_up_to_change(3, false);
+        assert!(with(&d, |_| ()).unwrap() == d);
+        // names in place of the hashes are no change
+        let named = to_json(&d, &Dict(&|h| ["walk", "run", "speed", "clip_other"].iter().find(|n| joaat(n) == h).map(|n| n.to_string()))).unwrap();
+        assert!(named.contains("walk") && edits(&d, &named).unwrap().is_empty());
+        let new = with(&d, |m| {
+            m["clips"][0]["clip"] = "jog".into();
+            m["clips"][0]["dictionary"] = "clip_other".into();
+            m["clips"][0]["seconds"] = 0.8.into();
+            m["parts"][0]["weights"]["places"][0][1] = (-1.5).into();
+            m["parts"][0]["weights"]["places"][1][1] = 3.into();
+        }).unwrap();
+        // the times go with the seconds, the range with the places, and nothing else changes
+        let mut want = json_of(&d);
+        let m = &mut want["motions"][0];
+        m["clips"][0] = json!({"clip": format!("0x{:08X}", joaat("jog")), "dictionary": format!("0x{:08X}", joaat("clip_other")), "seconds": 0.8, "times": [[0.0, 0.0], [0.8, 0.8]]});
+        m["parts"][0]["times"][0] = 0.8.into();
+        m["parts"][0]["weights"]["places"] = json!([[0, -1.5], [1, 3.0]]);
+        m["parts"][0]["weights"]["ranges"] = json!([[-1.5, 3.0]]);
+        assert_eq!((json_of(&new), new.len()), (want.clone(), d.len()));
+        // the same with the times and the range changed by hand
+        assert!(apply(&d, &edits(&d, &want.to_string()).unwrap()).unwrap() == new);
+    }
+
+    #[test]
+    fn a_point_of_two_clips_can_be_shared_anew() {
+        let mut b = Block(made_up_to_change(3, true));
+        let o = objects(&b.0).unwrap()[0];
+        let p = list(&b.0, o + 0x90, 16).unwrap()[0];
+        b.list(p, &[(0u32, 0.75f32), (1, 0.25)].map(|(c, x)| [&c.to_le_bytes()[..], &floats_of(&[x, 1.0])].concat()));
+        let new = with(&b.0, |m| (m["points"][0][0][1], m["points"][0][1][1]) = (0.5.into(), 0.5.into())).unwrap();
+        assert_eq!(json_of(&new)["motions"][0]["points"][0], json!([[0, 0.5, 1.0], [1, 0.5, 1.0]]));
+        let err = with(&b.0, |m| m["points"][0][0][1] = 0.5.into()).unwrap_err();
+        assert_eq!(format!("{err:#}"), "pack:/walk.motion: the shares of point 0 add up to 0.7500, not to 1");
+    }
+
+    #[test]
+    fn a_motion_that_cannot_go_back_says_why() {
+        let (d, two) = (made_up_to_change(3, false), made_up_to_change(4, true));
+        let says = |d: &[u8], f: &dyn Fn(&mut Value), want: &str| {
+            let err = format!("{:#}", with(d, f).expect_err(want));
+            assert!(err.ends_with(want) && !err.contains('\n'), "{err}");
+        };
+        let only = "this cannot be changed: only the clip, dictionary and seconds of `clips`, the shares of `points` and the `places` go back";
+        says(&d, &|m| m["clips"][1]["clip"] = "jog".into(), "motions/0/clips/1/clip: this clip cannot be changed, as the graph of the file has its name too");
+        says(&d, &|m| m["clips"][0]["clip"] = 5.into(), "motions/0/clips/0/clip: 5 is not a name");
+        says(&d, &|m| m["clips"][0]["clip"] = "0xjog".into(), "motions/0/clips/0/clip: \"0xjog\" is not a hash: invalid digit found in string");
+        says(&d, &|m| m["clips"][0]["dictionary"] = "clip_new".into(), "\"clip_new\" is not one of the file's `dictionaries`, and none can be added");
+        says(&d, &|m| m["clips"][0]["seconds"] = 0.into(), "motions/0/clips/0/seconds: 0 is not a length in seconds, which is a number above 0");
+        says(&d, &|m| m["clips"][1]["seconds"] = 2.into(), "motions/0/clips/1/seconds: the length of this clip cannot be changed, as its time is not one straight line");
+        says(&d, &|m| m["clips"][0]["times"][1][0] = 2.into(), "times/1/0: 2 is not the clip's `seconds`: change that one, and the times go with it");
+        says(&d, &|m| m["parts"][0]["times"][0] = 2.into(), "times/0: 2 is not the `seconds` of clip 0: change that one, and the times go with it");
+        says(&d, &|m| m["points"][0][0][1] = 2.into(), "points/0/0/1: 2 is not a share, which is a number from 0 to 1");
+        says(&d, &|m| m["points"][0][0][2] = 2.into(), only);
+        says(&d, &|m| m["points"][0][0][0] = 1.into(), only);
+        says(&d, &|m| m["parts"][0]["weights"]["places"][0][1] = 3.into(), "pack:/walk.motion: part 0 has the place 2.5 after 3, and places never go down");
+        says(&d, &|m| m["parts"][0]["weights"]["places"][0][1] = "far".into(), "places/0/1: \"far\" is not a number");
+        says(&d, &|m| m["parts"][0]["weights"]["places"][0][1] = 1e300.into(), "places/0/1: 1e+300 is not a number");
+        says(&d, &|m| m["parts"][0]["weights"]["ranges"][0][1] = 9.into(), "ranges/0/1: 9 is not the last of the `places`: change that one, and the range goes with it");
+        says(&two, &|m| m["parts"][0]["weights"]["ranges"][0][1] = 9.into(), only);
+        says(&two, &|m| m["parts"][1]["times"][0]["seconds"] = 9.into(), only);
+        says(&d, &|m| m["name"] = "pack:/run.motion".into(), only);
+        says(&d, &|m| m["clips"].as_array_mut().unwrap().truncate(1), "a list of 1 where the game's file has 2: nothing can be added or taken out");
+        says(&d, &|m| _ = m["clips"][0].as_object_mut().unwrap().remove("seconds"), "seconds is missing");
+        assert_eq!(format!("{:#}", edits(&d, "[]").unwrap_err()), "not the JSON of a motion file");
+    }
+
     #[test]
     fn a_broken_file_is_an_error() {
         // a cut file, a wrong count, a cell of a point that is not there, a chain that comes back to itself: an
@@ -449,5 +705,82 @@ mod tests {
             serde_json::from_str::<Value>(&to_json(d, &Dict(&|_| None))?)?;
             Ok(())
         });
+    }
+
+    /// Every motion file comes back the same from its JSON, and one with all that can be changed changed reads back so.
+    #[test]
+    #[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
+    fn every_motion_file_goes_back() {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        let seen: [AtomicUsize; 9] = Default::default();
+        crate::tests::every(&["pm"], |_, d, virt| {
+            let d = d.get(..virt).context("shorter than its virtual block")?;
+            let text = to_json(d, &Dict(&|_| None))?;
+            ensure!(edits(d, &text)?.is_empty() && apply(d, &[])? == d, "it does not come back the same");
+            let old: Value = serde_json::from_str(&text)?;
+            // `ask` has one number of each thing changed, `want` also what goes with it
+            let (mut ask, mut want, mut n) = (old.clone(), old.clone(), [0; 9]);
+            let dictionaries = old["dictionaries"].as_array().context("no dictionaries")?;
+            let graph = ptr(d, 0xA0).map_or(&d[..0], |g| &d[g..g + u32_at(d, 0xA8).unwrap() as usize]);
+            for (m, o) in objects(d)?.into_iter().enumerate() {
+                n[0] += 1;
+                for (c, clip) in old["motions"][m]["clips"].as_array().context("no clips")?.iter().enumerate() {
+                    let h = hash(&clip["clip"])?;
+                    if graph.chunks_exact(4).any(|w| w == h.to_le_bytes()) {
+                        n[1] += 1;
+                    } else {
+                        n[2] += 1;
+                        for v in [&mut ask, &mut want] {
+                            v["motions"][m]["clips"][c]["clip"] = format!("0x{:08X}", h ^ 1).into();
+                        }
+                    }
+                    let i = dictionaries.iter().position(|x| *x == clip["dictionary"]).context("a dictionary that is not listed")?;
+                    if dictionaries.len() > 1 {
+                        n[3] += 1;
+                        for v in [&mut ask, &mut want] {
+                            v["motions"][m]["clips"][c]["dictionary"] = dictionaries[(i + 1) % dictionaries.len()].clone();
+                        }
+                    }
+                    if lengths(d, o, c).is_err() {
+                        n[4] += 1;
+                        continue;
+                    }
+                    n[5] += 1;
+                    let s = num(float(&clip["seconds"])? * 1.5);
+                    ask["motions"][m]["clips"][c]["seconds"] = s.clone();
+                    let (p, first) = parts(d, o)?.iter().map(|p| p.clip).enumerate().rfind(|p| p.1 <= c).context("a clip of no part")?;
+                    want["motions"][m]["clips"][c]["seconds"] = s.clone();
+                    want["motions"][m]["clips"][c]["times"][1] = json!([s, s]);
+                    want["motions"][m]["parts"][p]["times"][c - first] = s;
+                }
+                for (i, p) in old["motions"][m]["points"].as_array().context("no points")?.iter().enumerate().filter(|p| p.1.as_array().is_some_and(|l| l.len() == 2)) {
+                    n[6] += 1;
+                    for v in [&mut ask, &mut want] {
+                        (v["motions"][m]["points"][i][0][1], v["motions"][m]["points"][i][1][1]) = (p[1][1].clone(), p[0][1].clone());
+                    }
+                }
+                for (i, w) in parts(d, o)?.into_iter().map(|p| p.weights).enumerate() {
+                    if u32_at(d, w + 8)? != 3 {
+                        n[7] += 1;
+                        continue;
+                    }
+                    n[8] += 1;
+                    let places: Vec<Value> = old["motions"][m]["parts"][i]["weights"]["places"].as_array().context("no places")?.iter()
+                        .map(|p| Ok(json!([p[0], num(float(&p[1])? + 0.75)]))).collect::<Result<_>>()?;
+                    want["motions"][m]["parts"][i]["weights"]["ranges"] = json!([[places[0][1], places[places.len() - 1][1]]]);
+                    for v in [&mut ask, &mut want] {
+                        v["motions"][m]["parts"][i]["weights"]["places"] = places.clone().into();
+                    }
+                }
+            }
+            let new = apply(d, &edits(d, &ask.to_string())?)?;
+            ensure!(new.len() == d.len() && serde_json::from_str::<Value>(&to_json(&new, &Dict(&|_| None))?)? == want, "the changes do not read back");
+            ensure!(apply(d, &edits(d, &want.to_string())?)? == new, "the same changes in all of their places give another file");
+            // and back again: what is not in the JSON has not changed either
+            ensure!(apply(&new, &edits(&new, &text)?)? == d, "the old JSON does not give the old file");
+            seen.iter().zip(n).for_each(|(s, n)| _ = s.fetch_add(n, Relaxed));
+            Ok(())
+        });
+        println!("[motions, clips the graph names, clips, dictionaries, lengths not changed, lengths, shared points, other weights, weights with places]: {seen:?}");
     }
 }
