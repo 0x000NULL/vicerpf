@@ -1155,9 +1155,9 @@ fn one_of<'a>(entry: &'a str, ext: &str) -> (&'a str, Option<&'a str>) {
     }
 }
 
-/// `convert --clip`: the clip `entry` added to each `.glb` under `out` written since `since`. Of a `.zcd` with several clips that is
+/// `convert --clip`: the clip `entry` added to each `.glb` the run wrote (`Ctx::models`). Of a `.zcd` with several clips that is
 /// all of their animations as they are, or with `/<clip>` after it what that one plays.
-pub fn add_to_written(ctx: &crate::Ctx, entry: &str, out: &std::path::Path, since: std::time::SystemTime) -> Result<()> {
+pub fn add_to_written(ctx: &crate::Ctx, entry: &str) -> Result<()> {
     let pf = ctx.exe.platform;
     let (file, one) = one_of(entry, &pf.ext("cd"));
     let (a, e) = ctx.open(file)?;
@@ -1180,18 +1180,13 @@ pub fn add_to_written(ctx: &crate::Ctx, entry: &str, out: &std::path::Path, sinc
             println!("note: {file} holds {} clips, and most play a piece of these animations: {}. For one of them, put its name after the file: --clip <file>/{}", names.len(), listed(&names), names[0]);
         }
     }
-    let mut n = 0;
-    for (_, p) in crate::modpack::files(out)? {
-        let fresh = std::fs::metadata(&p).and_then(|m| m.modified()).is_ok_and(|t| t >= since);
-        if !fresh || !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("glb")) {
-            continue;
-        }
+    let models = std::mem::take(&mut *ctx.models.lock().unwrap());
+    ensure!(!models.is_empty(), "no model was written to add {name} to (one that is there is written again with --overwrite)");
+    for p in models {
         let (glb, channels) = add_to_glb(&std::fs::read(&p)?, &anims, &name, own).with_context(|| p.display().to_string())?;
         crate::put_new(&p, &glb, true)?;
         println!("{}: animation {name}, {channels} channels ({} parts, {:.2} s)", p.display(), anims.len(), own.unwrap_or_else(|| anims.iter().map(|a| a.duration).fold(0.0, f32::max)));
-        n += 1;
     }
-    ensure!(n > 0, "no model was written to add {name} to (one that is there is written again with --overwrite)");
     Ok(())
 }
 

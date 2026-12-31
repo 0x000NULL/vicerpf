@@ -313,7 +313,7 @@ impl App<'_> {
         let path = self.list_path();
         let names = Names::load(path)?;
         ensure!(names.len() > 0, Refused("there is no name list yet".into()));
-        let ctx = Ctx { exe: self.ctx.exe.clone(), names, failed: Default::default(), json: false, plugins: crate::plugins()?, overwrite: Default::default() };
+        let ctx = Ctx { exe: self.ctx.exe.clone(), names, failed: Default::default(), json: false, plugins: crate::plugins()?, overwrite: Default::default(), models: Default::default() };
         let (mut tree, dict) = tree_and_names(&ctx, &self.game, &self.exe)?;
         ensure!(same_entries(&self.tree.archives, &tree.archives), Refused("the game's files changed since the window opened. Close vicerpf and open it again".into()));
         add_stores(&mut tree, &self.game, &self.stores)?;
@@ -3190,7 +3190,7 @@ mod tests {
     const NOT_PICKED: &str = "no launcher is picked yet";
 
     fn no_game() -> Ctx {
-        Ctx { exe: vicerpf_core::exe::Exe::empty(), names: Default::default(), failed: Default::default(), json: false, plugins: Vec::new(), overwrite: Default::default() }
+        Ctx { exe: vicerpf_core::exe::Exe::empty(), names: Default::default(), failed: Default::default(), json: false, plugins: Vec::new(), overwrite: Default::default(), models: Default::default() }
     }
 
     /// A zip that `mod install` refuses is refused by the window's install too, also when the person says to install it anyway:

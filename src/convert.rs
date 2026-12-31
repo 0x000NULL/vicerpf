@@ -171,8 +171,15 @@ impl Count {
 }
 
 /// A file of the output folder; one that is there with other contents stays, unless `--overwrite` (`crate::put_new`).
+/// A `.glb` goes on the list for `--clip`, but not one that was there when the run may not change it.
 fn write(ctx: &Ctx, p: &Path, bytes: &[u8]) -> Result<()> {
-    crate::put_new(p, bytes, ctx.overwrite.load(std::sync::atomic::Ordering::Relaxed))
+    let overwrite = ctx.overwrite.load(std::sync::atomic::Ordering::Relaxed);
+    let ours = p.extension().is_some_and(|x| x.eq_ignore_ascii_case("glb")) && (overwrite || !p.exists());
+    crate::put_new(p, bytes, overwrite)?;
+    if ours {
+        ctx.models.lock().unwrap().insert(p.to_path_buf());
+    }
+    Ok(())
 }
 
 /// `base` with `ext` added to its file name.
@@ -1029,6 +1036,42 @@ fn report(ctx: &Ctx, n: &Count) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `--clip` goes into the models of this run, also into one that was in the folder with the same bytes, and into no other file.
+    #[test]
+    fn a_clip_goes_into_the_models_of_this_run() {
+        use crate::clip::{add_to_written, split_glb, tests::{body_and_fingers, one_clip, three_bones}};
+        use vicerpf_core::rpf::{COL_LOC, COL_NAME};
+        let made = |overwrite: bool| Ctx { exe: vicerpf_core::exe::Exe::with_exts(&["rpf", "zcd"]), overwrite: overwrite.into(), ..crate::modpack::tests::ctx() };
+        let dir = std::env::temp_dir().join(format!("vicerpf-clip-into-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("out")).unwrap();
+        let (pack, model, other) = (dir.join("a.rpf"), dir.join("out/ped.glb"), dir.join("out/other.glb"));
+        let (s, parts) = body_and_fingers();
+        crate::modpack::tests::archive(&made(false), &pack, &[(COL_LOC, 24), (COL_NAME, 8)], vec![("walk", Some(1), one_clip(s, &parts))]);
+        let clip = format!("{}/walk.zcd", pack.display());
+        let plain = three_bones();
+        std::fs::write(&other, &plain).unwrap();
+        let animations = |p: &Path| split_glb(&std::fs::read(p).unwrap()).unwrap().0["animations"].as_array().map_or(0, Vec::len);
+        let run = |overwrite: bool| {
+            let mut ctx = made(overwrite);
+            ctx.names.add("walk");
+            write(&ctx, &model, &plain).and_then(|()| write(&ctx, &dir.join("out/ped.json"), b"{}")).and_then(|()| add_to_written(&ctx, &clip)).map_err(|e| format!("{e:#}"))
+        };
+        run(false).unwrap();
+        assert_eq!((animations(&model), animations(&other)), (1, 0));
+        // it has the clip already, so this run leaves it as it is
+        assert!(run(false).unwrap_err().contains("other contents"));
+        run(true).unwrap();
+        assert_eq!(animations(&model), 1, "once, not twice");
+        // converted before without the clip: with --overwrite it goes in, without it the file stays
+        std::fs::write(&model, &plain).unwrap();
+        assert!(run(false).unwrap_err().contains("no model was written to add walk to"));
+        assert_eq!(std::fs::read(&model).unwrap(), plain);
+        run(true).unwrap();
+        assert_eq!((animations(&model), animations(&other)), (1, 0));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// Two script programs whose names differ only after the first dot, in a made-up archive: each `.c` holds its own.
     #[test]

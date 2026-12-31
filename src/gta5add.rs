@@ -837,7 +837,7 @@ impl App<'_> {
             names = load()?;
             ensure!(names.len() > 0, "the names of the game's files could not be made: {}", held(&job.log).last().map_or("", String::as_str));
         }
-        Ok(Some(Ctx { exe: self.ctx().exe.clone(), names, failed: Default::default(), json: false, plugins: Vec::new(), overwrite: Default::default() }))
+        Ok(Some(Ctx { exe: self.ctx().exe.clone(), names, failed: Default::default(), json: false, plugins: Vec::new(), overwrite: Default::default(), models: Default::default() }))
     }
 
     /// Converts, checks and installs one thing. Gives its line for the last screen and the folder with what was made.

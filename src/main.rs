@@ -1314,6 +1314,8 @@ struct Ctx {
     plugins: Vec<Box<dyn vicerpf_core::plugin::Converter>>,
     /// `--overwrite`: what `extract` and `convert` write goes over files that are there with other contents (`put_new`)
     overwrite: AtomicBool,
+    /// the `.glb` files `convert` wrote, or found the same: the ones `--clip` goes into
+    models: std::sync::Mutex<std::collections::BTreeSet<PathBuf>>,
 }
 
 /// The plugins: they are programs, so they come only from `VICERPF_PLUGINS` or the data folder, never from
@@ -1723,7 +1725,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Gta5 { cmd: Gta5Cmd::Place { files, game, name, at, from, turn, out } } => {
             let exe = Exe::load(&match &cli.exe { Some(p) => p.clone(), None => Exe::find(game)? })?;
             let names = Names::load(cli.names.clone().or_else(Names::default_path))?;
-            let ctx = Ctx { exe, names, failed: AtomicUsize::new(0), json: cli.json, plugins: Vec::new(), overwrite: Default::default() };
+            let ctx = Ctx { exe, names, failed: AtomicUsize::new(0), json: cli.json, plugins: Vec::new(), overwrite: Default::default(), models: Default::default() };
             return place::print(&ctx, &place::Ask { files, game, name, from: *from, at: *at, turn: *turn, out });
         }
         Cmd::Gta5 { cmd: Gta5Cmd::Car { yft, hi, out } } => return yft::print(yft, hi.as_deref(), out, cli.json),
@@ -1775,7 +1777,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Catalog { .. } => true,
         _ => false,
     };
-    let mut ctx = Ctx { exe: if exe_path.as_os_str().is_empty() { Exe::empty() } else { Exe::load(&exe_path)? }, plugins: plugins()?, names, failed: AtomicUsize::new(0), json: cli.json, overwrite: AtomicBool::new(overwrite) };
+    let mut ctx = Ctx { exe: if exe_path.as_os_str().is_empty() { Exe::empty() } else { Exe::load(&exe_path)? }, plugins: plugins()?, names, failed: AtomicUsize::new(0), json: cli.json, overwrite: AtomicBool::new(overwrite), models: Default::default() };
     match cli.cmd {
         Cmd::Gta5 { cmd: Gta5Cmd::Prop { ydr, game, into, out } } => gta5prop::print(&ctx, &ydr, &game, &into, &out),
         Cmd::Info { path } => info(&ctx, &ctx.open(&path)?.0),
@@ -1815,11 +1817,10 @@ fn run(cli: Cli) -> Result<()> {
             if face {
                 let _ = face::ON.set(());
             }
-            let started = std::time::SystemTime::now();
             let done = convert::run(&ctx, &exe_path, &path, &out, recursive, dds, wav, skeleton.as_deref().map(|s| (&join[..], s)));
             // the models that were written get the clip, also when another entry failed
             let added = match clip {
-                Some(c) => clip::add_to_written(&ctx, &c, &out, started),
+                Some(c) => clip::add_to_written(&ctx, &c),
                 None => Ok(()),
             };
             done.and(added)
@@ -1994,7 +1995,7 @@ fn run(cli: Cli) -> Result<()> {
             let json = ctx.json;
             // each side's keys come from its own executable
             let new_exe = Exe::find(&new).unwrap_or(exe_path.clone());
-            let other = Ctx { exe: Exe::load(&new_exe)?, names: Names::load(cli.names.clone().or_else(Names::default_path))?, failed: AtomicUsize::new(0), json, plugins: Vec::new(), overwrite: Default::default() };
+            let other = Ctx { exe: Exe::load(&new_exe)?, names: Names::load(cli.names.clone().or_else(Names::default_path))?, failed: AtomicUsize::new(0), json, plugins: Vec::new(), overwrite: Default::default(), models: Default::default() };
             if things {
                 return things::run(&ctx, &exe_path, &old, &other, &new_exe, &new);
             }
@@ -2930,7 +2931,7 @@ fn names_quick_first(ctx: Ctx, dir: &Path, max_mb: u64) -> Result<()> {
     }
     let mut names = Names::default();
     names.path = Some(path.clone());
-    let next = Ctx { exe: ctx.exe.clone(), names, failed: Default::default(), json: ctx.json, plugins: Vec::new(), overwrite: Default::default() };
+    let next = Ctx { exe: ctx.exe.clone(), names, failed: Default::default(), json: ctx.json, plugins: Vec::new(), overwrite: Default::default(), models: Default::default() };
     names_build(ctx, dir, max_mb, &[], false, true, Pass::Quick, None)?;
     let Some(part) = Names::part(&path) else { return Ok(()) };
     eprintln!("the list can be used. Going on with the names that are written in the archives");
@@ -4449,7 +4450,7 @@ mod tests {
     pub(crate) fn game() -> Option<(PathBuf, Ctx)> {
         let dir = PathBuf::from(std::env::var("VICERPF_GAME_DIR").ok()?);
         let exe = Exe::load(&dir.join("game_scarlett_master.exe")).unwrap();
-        Some((dir, Ctx { exe, names: Names::default(), failed: AtomicUsize::new(0), json: false, plugins: Vec::new(), overwrite: Default::default() }))
+        Some((dir, Ctx { exe, names: Names::default(), failed: AtomicUsize::new(0), json: false, plugins: Vec::new(), overwrite: Default::default(), models: Default::default() }))
     }
 
     /// With VICERPF_GAME_DIR: every entry of the package whose kind is one of `kinds` ("pm" for `.zpm`, ".gfx" as it is) goes through
@@ -4494,7 +4495,7 @@ mod tests {
         let Some(dir) = std::env::var_os("VICERPF_PS5_DIR").map(PathBuf::from) else { return };
         let exe = Exe::load(&dir.join("eboot.bin")).unwrap();
         assert_eq!(exe.platform.name, "PS5");
-        let ctx = Ctx { exe, names: Names::default(), failed: AtomicUsize::new(0), json: false, plugins: Vec::new(), overwrite: Default::default() };
+        let ctx = Ctx { exe, names: Names::default(), failed: AtomicUsize::new(0), json: false, plugins: Vec::new(), overwrite: Default::default(), models: Default::default() };
         let archives = ctx.archives(&dir).unwrap();
         let entries: usize = archives.iter().map(|a| a.entries.len()).sum();
         assert!(archives.iter().all(|a| !a.entries.is_empty() || a.label.contains("appdata")), "an archive with no entries");
