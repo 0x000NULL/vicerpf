@@ -39,7 +39,7 @@ Don't mix them up. PowerShell doesn't fill in `%LOCALAPPDATA%`, so vicerpf 0.18.
 
 The other commands take `--mods` too.
 
-**If C: is too small for your mods:** darner's code also looks for a `mods` folder next to `darner.exe`, before the one above. We haven't tried that in the game. To try it, make that folder. In 0.19.0 and newer, click **Another folder...** in the window and pick the folder with `darner.exe` in it. **Usual folder** goes back. In a command, give the `mods` folder with `--mods`. Do it first for [the mod loader](mod-loader.md) and then for your mods. Leave the old folder as it is until the new one has a `vicerpf_mods.log` in it.
+**If C: is too small for your mods:** darner's code also looks for a `mods` folder one level above the folder with `darner.exe`, then for one next to `darner.exe`, and only then for the one above. So if `darner.exe` is in the game folder or in a folder right inside it, the `mods` folder can be in the game folder. One person told us their mods load from there. We haven't tried it ourselves. To use it, make that folder. In 0.19.0 and newer, click **Another folder...** in the window and pick the folder with `darner.exe` in it. That uses the `mods` folder next to it. **Usual folder** goes back. For the one a level higher, or in a command, give the `mods` folder with `--mods`, like `vicerpf gui "D:\Games\GTA6" --mods "D:\Games\GTA6\mods"`. Do it first for [the mod loader](mod-loader.md) and then for your mods. Leave the old folder as it is until the new one has a `vicerpf_mods.log` in it.
 
 ## In the window
 

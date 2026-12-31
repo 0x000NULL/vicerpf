@@ -50,7 +50,7 @@ If there's no log at all, the loader didn't start. Check that the DLL is in the 
 
 ## Where it has been tried
 
-It has run in the game under larp, VODKA and VIctory. It should work the same under darner, but nobody on this project has run it in the game there yet.
+It has run in the game under larp, VODKA and VIctory. Under darner, one person told us it loads their mods. Nobody on this project has run it in the game there yet.
 
 Under Coroq 1.5.1 it has loaded one loose file in the game, and a test build has loaded one rebuilt archive. You need mod loader 0.2.7 or newer there. [Launchers](launchers.md#coroq) has the steps and what hasn't been tried.
 

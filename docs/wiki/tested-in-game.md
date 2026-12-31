@@ -81,7 +81,7 @@ For 0.16.0 this was a test build of that version. The game's pause menu and thre
 ## Not tried yet
 
 - Any mod under foxhound, GIMZZY's, Nerr or Kelvaroq.
-- A mod under darner, by us. One person told us their replaced speech plays there.
+- A mod under darner, by us. Players told us that replaced speech plays there, and that mods load from a `mods` folder in the game folder.
 - Mods on a PS5.
 - Whether a sound you add plays. Replaced ones do.
 - What's new in 0.18.0: a mod's own pack that goes in with the mod, added files and edited map data with the small install, the make of a car from GTA V, and the edge of a new picture for a leaf or a fence.
