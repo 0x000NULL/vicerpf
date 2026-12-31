@@ -2,7 +2,7 @@
 //! strips that face the eye. It goes into a texture of its own with a depth buffer (egui's pass has none), four samples a pixel, which is
 //! then copied into the window, as the map does.
 
-use crate::scene::{Follows, Scene, Shown, Vertex, View, M4};
+use crate::scene::{Follows, Part, Scene, Shown, Vertex, View, M4};
 use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu, wgpu::util::DeviceExt};
 use std::sync::Arc;
@@ -121,6 +121,8 @@ pub struct Draw {
     pub shown: Vec<Shown>,
     /// what each bone does to a vertex. None: the scene has no animations
     pub bones: Vec<M4>,
+    /// the vertices of the parts with shapes, as the shapes have them (`Scene::shaped`)
+    pub shaped: Vec<Vertex>,
     pub view: View,
     /// the size in pixels
     pub px: [u32; 2],
@@ -178,6 +180,13 @@ fn bytes(f: impl IntoIterator<Item = f32>) -> Vec<u8> {
     f.into_iter().flat_map(f32::to_le_bytes).collect()
 }
 
+/// How many bytes a vertex has in the buffers, and what it follows as many again.
+const VERTEX: usize = 48;
+
+fn vertices(v: &[Vertex]) -> Vec<u8> {
+    bytes(v.iter().flat_map(|&Vertex { pos: p, uv, normal: n, right: r }| [p[0], p[1], p[2], uv[0], uv[1], n[0], n[1], n[2], r[0], r[1], r[2], r[3]]))
+}
+
 impl Gpu {
     fn new(device: &wgpu::Device) -> Gpu {
         // the window's format, as the map finds it
@@ -212,8 +221,8 @@ impl Gpu {
         let of_follows = wgpu::vertex_attr_array![4 => Uint16x4, 5 => Uint16x4, 6 => Float32x4, 7 => Float32x4];
         let draw = [(false, true), (false, false), (true, true), (true, false)].map(|(moving, solid)| {
             let buffers = [
-                Some(wgpu::VertexBufferLayout { array_stride: 48, step_mode: wgpu::VertexStepMode::Vertex, attributes: &of_vertex }),
-                Some(wgpu::VertexBufferLayout { array_stride: 48, step_mode: wgpu::VertexStepMode::Vertex, attributes: &of_follows }),
+                Some(wgpu::VertexBufferLayout { array_stride: VERTEX as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &of_vertex }),
+                Some(wgpu::VertexBufferLayout { array_stride: VERTEX as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &of_follows }),
             ];
             let depth = wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(solid), depth_compare: Some(wgpu::CompareFunction::LessEqual), stencil: Default::default(), bias: Default::default() };
             let target = wgpu::ColorTargetState { format: COLOUR, blend: (!solid).then_some(wgpu::BlendState::ALPHA_BLENDING), write_mask: Default::default() };
@@ -265,9 +274,16 @@ impl Gpu {
             })
             .collect();
         let buf = |contents: &[u8], usage| device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("scene"), contents, usage });
-        let verts = bytes(s.verts.iter().flat_map(|&Vertex { pos: p, uv, normal: n, right: r }| [p[0], p[1], p[2], uv[0], uv[1], n[0], n[1], n[2], r[0], r[1], r[2], r[3]]));
+        let verts = vertices(&s.verts);
         let follows: Vec<u8> = s.follows.iter().flat_map(|Follows { bones, weights }| bones.iter().flat_map(|b| b.to_le_bytes()).chain(weights.iter().flat_map(|w| w.to_le_bytes())).collect::<Vec<u8>>()).collect();
-        let idx: Vec<u8> = s.idx.iter().flat_map(|i| i.to_le_bytes()).collect();
+        let mut idx = s.idx.clone();
+        for p in &s.parts {
+            // one with shapes is drawn from its own first vertex on
+            if let Some(k) = p.shaped {
+                idx[p.start as usize..][..p.count as usize].iter_mut().for_each(|i| *i -= k.first as u32);
+            }
+        }
+        let idx: Vec<u8> = idx.iter().flat_map(|i| i.to_le_bytes()).collect();
         let parts = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (s.parts.len() * STRIDE) as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let one = wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &parts, offset: 0, size: std::num::NonZeroU64::new(32) });
         let parts_bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.part_layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: one }] });
@@ -313,6 +329,8 @@ impl Gpu {
         let size = wgpu::Extent3d { width: LINE as u32, height: lines as u32, depth_or_array_layers: 1 };
         let desc = wgpu::TextureDescriptor { label: Some("bones"), size, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba32Float, usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, view_formats: &[] };
         let bones = device.create_texture_with_data(queue, &desc, wgpu::util::TextureDataOrder::LayerMajor, &bones).create_view(&Default::default());
+        // (and so for the vertices that the shapes move)
+        let shaped = (!d.shaped.is_empty()).then(|| device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("shapes"), contents: &vertices(&d.shaped), usage: wgpu::BufferUsages::VERTEX }));
         let frame = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &self.frame_layout,
@@ -330,13 +348,18 @@ impl Gpu {
             ..Default::default()
         });
         pass.set_bind_group(0, &frame, &[]);
-        pass.set_vertex_buffer(0, m.verts.slice(..));
-        if let Some(f) = &m.follows {
-            pass.set_vertex_buffer(1, f.slice(..));
-        }
         pass.set_index_buffer(m.idx.slice(..), wgpu::IndexFormat::Uint32);
         for s in &d.shown {
-            let start = d.scene.parts[s.part].start;
+            let Part { start, shaped: own, .. } = d.scene.parts[s.part];
+            let from = |i: usize| (i * VERTEX) as u64..;
+            match (own, &shaped) {
+                (Some(k), Some(moved)) => pass.set_vertex_buffer(0, moved.slice(from(k.at))),
+                (Some(k), None) => pass.set_vertex_buffer(0, m.verts.slice(from(k.first))),
+                (None, _) => pass.set_vertex_buffer(0, m.verts.slice(..)),
+            }
+            if let Some(f) = &m.follows {
+                pass.set_vertex_buffer(1, f.slice(from(own.map_or(0, |k| k.first))));
+            }
             pass.set_pipeline(&self.draw[2 * usize::from(m.follows.is_some()) + usize::from(!s.solid)]);
             pass.set_bind_group(1, &m.parts_bind, &[(s.part * STRIDE) as u32]);
             pass.set_bind_group(2, &m.looks[s.part], &[]);
@@ -366,8 +389,11 @@ impl egui_wgpu::CallbackTrait for Draw {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::model::picture;
     use crate::scene::{read, tests as made, Eye};
     use crate::tests::device;
+
+    const FRONT: Eye = Eye { yaw: 0.0, pitch: 0.0, zoom: 1.0 };
 
     /// The picture that `d` is, as RGBA, kept as the PNG `name` in the folder VICERPF_APP_PICTURES.
     fn drawn(gpu: &mut Gpu, device: &wgpu::Device, queue: &wgpu::Queue, d: &Draw, name: &str) -> Vec<u8> {
@@ -407,15 +433,28 @@ pub(crate) mod tests {
         let Some((device, queue)) = device() else { return eprintln!("not tested: nothing here can draw") };
         let (mut gpu, s, px) = (Gpu::new(&device), Arc::new(read(made::moving()).unwrap()), [256, 256]);
         let mut at = |t: f32, off: &[&str], name: &str| {
-            let (bones, view) = (s.pose(0, t), Eye { yaw: 0.0, pitch: 0.0, zoom: 1.0 }.view([0.0, 1.0, 0.0], 1.5, px));
-            let shown = s.shown(&off.iter().copied().collect(), &bones, &view.vp, view.pixel);
-            let p = drawn(&mut gpu, &device, &queue, &Draw { scene: s.clone(), shown, bones, view, px, bg: [0.0; 3] }, name);
+            let p = drawn(&mut gpu, &device, &queue, &picture(&s, &FRONT, ([0.0, 1.0, 0.0], 1.5), (0, t), &off.iter().copied().collect(), px, [0.0; 3]), name);
             // the body, the hat above it, and where the hat gets to
             [(0.0, 0.3), (0.0, 1.4), (-0.4, 1.0)].map(|(x, y)| colour(&p, px, x, y)).iter().collect::<String>()
         };
         assert_eq!(at(0.0, &[], "start"), "rg.");
         assert_eq!(at(2.0, &[], "end"), "r.g");
         assert_eq!(at(0.0, &["clothes"], "bare"), "b..");
+    }
+
+    /// Every part is drawn with its own vertices: the one without shapes as it was made, the two with shapes as the shapes have them.
+    #[test]
+    fn a_picture_has_the_shapes_of_its_moment() {
+        let Some((device, queue)) = device() else { return eprintln!("not tested: nothing here can draw") };
+        let (mut gpu, s, px) = (Gpu::new(&device), Arc::new(read(made::talking("LINEAR")).unwrap()), [256, 256]);
+        let mut at = |t: f32, name: &str| {
+            let p = drawn(&mut gpu, &device, &queue, &picture(&s, &FRONT, ([0.0, 1.0, 0.0], 1.5), (0, t), &Default::default(), px, [0.0; 3]), name);
+            // low and high on each of the three
+            [(-1.0, 0.3), (-1.0, 1.4), (0.0, 0.3), (0.0, 1.4), (1.0, 0.3), (1.0, 1.4)].map(|(x, y)| colour(&p, px, x, y)).iter().collect::<String>()
+        };
+        assert_eq!(at(0.0, "closed"), "g.r.bb");
+        assert_eq!(at(1.0, "open"), "g.rrbb");
+        assert_eq!(at(0.0, "closed again"), "g.r.bb");
     }
 
     /// A model without animations is drawn with its picture.
@@ -425,7 +464,7 @@ pub(crate) mod tests {
         let (mut gpu, s, px) = (Gpu::new(&device), Arc::new(read(made::still()).unwrap()), [256, 256]);
         let view = Eye { yaw: 0.0, pitch: 0.0, zoom: 1.0 }.view([0.0, 1.0, 0.0], 1.5, px);
         let shown = s.shown(&Default::default(), &[], &view.vp, view.pixel);
-        let p = drawn(&mut gpu, &device, &queue, &Draw { scene: s, shown, bones: vec![], view, px, bg: [0.0; 3] }, "texture");
+        let p = drawn(&mut gpu, &device, &queue, &Draw { scene: s, shown, bones: vec![], shaped: vec![], view, px, bg: [0.0; 3] }, "texture");
         // the picture's left half is red, its right half green
         assert_eq!([(0.3, 0.1), (0.7, 0.1), (-0.3, 0.1)].map(|(x, y)| colour(&p, px, x, y)), ['r', 'g', '.']);
     }
@@ -447,10 +486,11 @@ pub(crate) mod tests {
         let mut gpu = Gpu::new(&device);
         for (i, part) in [0.0, 0.5, 0.5, 1.0].into_iter().enumerate() {
             let t = std::time::Instant::now();
-            let bones = s.pose(0, part * s.takes.first().map_or(0.0, |t| t.seconds));
+            let at = part * s.takes.first().map_or(0.0, |t| t.seconds);
+            let (bones, shaped) = (s.pose(0, at), s.shaped(0, at));
             let posed = t.elapsed();
             let shown = s.shown(&Default::default(), &bones, &view.vp, view.pixel);
-            let drawn = drawn(&mut gpu, &device, &queue, &Draw { scene: s.clone(), shown, bones, view, px, bg: [0.02; 3] }, &format!("game{i}"));
+            let drawn = drawn(&mut gpu, &device, &queue, &Draw { scene: s.clone(), shown, bones, shaped, view, px, bg: [0.02; 3] }, &format!("game{i}"));
             assert!(drawn.iter().any(|&b| b != drawn[0] && b != 255));
             eprintln!("{part}: posed in {posed:?}, drawn and read back in {:?}", t.elapsed() - posed);
         }

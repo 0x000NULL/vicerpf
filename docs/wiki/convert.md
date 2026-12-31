@@ -94,7 +94,7 @@ That takes the game's version again, so your changes in that file are gone.
 - `--dds` writes textures as DDS with all their sizes.
 - `--wav` writes sounds as WAV.
 - `--join`, `--skeleton` and `--clip` are for people and animations. [Models](models.md) and [Animations](animations.md) show how to use them. To add a clip to a model you converted before, also add `--overwrite`.
-- `--face` adds the expressions of a head to its model, as shape keys. Only 201 heads have them, and changed expressions can't go back in. Since 0.15.0.
+- `--face` adds the expressions of a head to its model, as shape keys. Only 201 heads have them, and changed expressions can't go back in. Since 0.15.0. The window can [play such a file](window.md#play-a-file-of-your-own) after you animate it in Blender.
 
 For one texture of a store, put its name after the store:
 
