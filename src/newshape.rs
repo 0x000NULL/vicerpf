@@ -49,18 +49,19 @@ fn stands_for<'a>(near: &[Stock], n: usize, level: &'a [Stock]) -> Option<&'a St
     (on(near) == on(level)).then(|| level.iter().filter(|s| s.shader == shader).nth(on(&near[..n]))).flatten()
 }
 
-/// `shape` as `carwrite` takes it. `tangents`: whether the stock geometry has them in a stream of their own.
-fn mesh(shape: &Geometry, tangents: bool) -> Result<Mesh> {
+/// `shape` as `carwrite` takes it, and how many of its normals pointed into it and were turned. `tangents`: whether the
+/// stock geometry has them in a stream of their own.
+fn mesh(shape: &Geometry, tangents: bool) -> Result<(Mesh, usize)> {
     let set = |k: usize| if k == 0 { shape.uvs.as_ref() } else { shape.more_uvs.get(k - 1).and_then(Option::as_ref) };
     // the tangents follow this one, and a shape without it gets the first in its place
     let second = set(1).or(set(0)).filter(|_| tangents);
     let along = Geometry { uvs: second.or(set(0)).cloned(), more_uvs: Vec::new(), joints: Vec::new(), weights: Vec::new(), positions: shape.positions.clone(), normals: shape.normals.clone(), indices: shape.indices.clone(), shader: shape.shader };
-    let (mut out, ..) = gta5prop::join(std::slice::from_ref(&along))?;
+    let (mut out, _, turned) = gta5prop::join(std::slice::from_ref(&along))?;
     for (i, v) in out.vertices.iter_mut().enumerate() {
         v.uv = [0, 1, 2, 3].map(|k| if k == 1 && tangents { second } else { set(k) }.map(|s| s[i].map(f64::from)));
     }
     ensure!(!out.triangles.is_empty(), "it has no triangle with an area");
-    Ok(out)
+    Ok((out, turned))
 }
 
 /// The model `data` with `shape` in the place of geometry `n` of the nearest level, and what to say about the lower ones.
@@ -69,7 +70,10 @@ pub(crate) fn put(data: &[u8], virt: usize, drawable: usize, n: usize, shape: &G
     let (r, mut notes) = (R { d: data, virt }, Vec::new());
     let near = stock(&r, drawable, 0)?;
     let own = near.get(n).with_context(|| format!("the model has {} meshes, no mesh {n}", near.len()))?;
-    let whole = mesh(shape, own.tangents)?;
+    let (whole, turned) = mesh(shape, own.tangents)?;
+    if turned > 0 {
+        notes.push(format!("{turned} normals pointed into the shape, so they were turned"));
+    }
     let mut out = carwrite::write(data, virt, own.place, &whole, false)?;
     for level in 1..4 {
         let stock = stock(&r, drawable, level)?;
@@ -82,9 +86,14 @@ pub(crate) fn put(data: &[u8], virt: usize, drawable: usize, n: usize, shape: &G
             continue;
         };
         // no more triangles than the game draws there, and a shape that has fewer stays whole
-        let full = if to.tangents == own.tangents { whole.clone() } else { mesh(shape, to.tangents)? };
+        let full = if to.tangents == own.tangents { whole.clone() } else { mesh(shape, to.tangents)?.0 };
         let full = pedwrite::Mesh { bones: vec![vec![(0, 1.0)]; full.vertices.len()], shape: full };
         let less = thin::thin(&full, to.triangles, usize::MAX).shape;
+        // each loose piece keeps a triangle
+        if less.triangles.len() > to.triangles {
+            notes.push(left(&format!("the shape has many loose pieces and doesn't get below {} triangles, and the game has {} there", less.triangles.len(), to.triangles)));
+            continue;
+        }
         match carwrite::write(&out, virt, to.place, &less, false) {
             Ok(b) => out = b,
             Err(e) => notes.push(left(&format!("{e:#}"))),
@@ -126,15 +135,15 @@ mod tests {
             joints: Vec::new(),
             weights: Vec::new(),
         };
-        let uv = |g: &Geometry, tangents| mesh(g, tangents).unwrap().vertices[1].uv;
+        let uv = |g: &Geometry, tangents| mesh(g, tangents).unwrap().0.vertices[1].uv;
         assert_eq!(uv(&g, true), [Some([1.0, 0.0]), Some([1.0, 0.0]), None, None]);
         assert_eq!(uv(&g, false), [Some([1.0, 0.0]), None, None, None]);
         g.more_uvs = vec![Some(vec![[0.0, 0.0], [0.0, 2.0], [2.0, 0.0]])];
         assert_eq!(uv(&g, true), [Some([1.0, 0.0]), Some([0.0, 2.0]), None, None]);
         // and the tangents turn with it
-        let along = |g: &Geometry, tangents| mesh(g, tangents).unwrap().vertices[0].tangent.map(|c| c.round());
+        let along = |g: &Geometry, tangents| mesh(g, tangents).unwrap().0.vertices[0].tangent.map(|c| c.round());
         assert_eq!((along(&g, false)[..3].to_vec(), along(&g, true)[..3].to_vec()), (vec![1.0, 0.0, 0.0], vec![0.0, 1.0, 0.0]));
         g.indices = vec![0, 0, 1];
-        assert!(mesh(&g, true).unwrap_err().to_string().contains("no triangle"));
+        assert!(mesh(&g, true).err().unwrap().to_string().contains("no triangle"));
     }
 }

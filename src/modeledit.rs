@@ -24,7 +24,7 @@
 //! "Meshlets"), so they stay; a vertex moved far from its meshlet's old sphere may be culled early.
 
 use crate::model::{self, Drawable, R};
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -47,6 +47,8 @@ struct Prim {
     /// `TEXCOORD_1` and on, each empty where the file has none.
     more_uvs: Vec<Vec<[f32; 2]>>,
     indices: Vec<u32>,
+    /// Its node mirrors it, so the triangles run the other way round than the file has them.
+    mirrored: bool,
 }
 
 impl Gltf {
@@ -193,6 +195,7 @@ impl Gltf {
                     uvs,
                     more_uvs,
                     indices: indices.into_iter().map(|i| i as u32).collect(),
+                    mirrored: !ident && determinant3(&world) < 0.0,
                 });
             }
         }
@@ -201,6 +204,11 @@ impl Gltf {
 }
 
 const IDENTITY: [f64; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+
+/// The determinant of the matrix without its move: less than 0 where it mirrors.
+fn determinant3(m: &[f64; 16]) -> f64 {
+    m[0] * (m[5] * m[10] - m[6] * m[9]) - m[4] * (m[1] * m[10] - m[2] * m[9]) + m[8] * (m[1] * m[6] - m[2] * m[5])
+}
 
 /// `a` after `b`, 4x4 matrices by columns.
 fn mul(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
@@ -743,15 +751,20 @@ pub fn apply_noted(data: &[u8], virt: usize, glb: &[u8]) -> Result<(Vec<u8>, Vec
         let (model_at, g) = places[di].1[gi];
         let vb = r.v(g + 8).context("no vertex buffer")?;
         let (vd, decl) = (r.p(vb + 0x18).context("vertex data not in the physical block")?, r.v(vb + 0x40).context("no vertex declaration")?);
+        // the root of a .zdr is its drawable: that one takes any shape
+        let root = places[di].0 == 0;
         let from_old = match order(p, geo, &p.mesh) {
-            Ok(o) => o,
-            // the root of a .zdr is its drawable: that one takes any shape
-            Err(_) if places[di].0 == 0 => {
+            // mirrored, the game's own triangles would show their back
+            Ok(o) if !(root && p.mirrored) => o,
+            Err(e) if !root => return Err(e),
+            _ => {
+                check_uv_sets(p, geo)?;
                 shapes.push((gi, k));
-                notes.push(format!("{}: {} triangles, in the place of the game's {}", p.mesh, p.indices.len() / 3, geo.indices.len() / 3));
+                let (new, was) = (p.indices.len() / 3, geo.indices.len() / 3);
+                let same = if new == was { ". They are not the same ones in the same order, so its tangents were made again, and each vertex has the colours of the game's closest one" } else { "" };
+                notes.push(format!("{}: {new} triangles, in the place of the game's {was}{same}", p.mesh));
                 continue;
             }
-            Err(e) => return Err(e),
         };
         let n = geo.positions.len();
         // the entry's own value stays for a vertex no triangle uses
@@ -764,18 +777,9 @@ pub fn apply_noted(data: &[u8], virt: usize, glb: &[u8]) -> Result<(Vec<u8>, Vec
         if !nor.is_empty() {
             write_normals(&mut out, &r, vd, decl, &geo.normals, &nor).with_context(|| p.mesh.clone())?;
         }
-        // a program numbers the sets it has from 0, so with one gone nothing says which the others are
-        let (has, had) = (1 + p.more_uvs.iter().filter(|s| !s.is_empty()).count(), 1 + geo.more_uvs.len());
-        ensure!(has == 1 || has >= had, "{}: it has {has} UV sets and the entry has {had}, and the file does not say which is gone: put it back in its place, or keep only the first", p.mesh);
-        for (set, new) in std::iter::once(&p.uvs).chain(&p.more_uvs).enumerate().filter(|(_, new)| new.len() == p.positions.len()) {
-            let old = if set == 0 { geo.uvs.as_ref() } else { geo.more_uvs.get(set - 1).and_then(Option::as_ref) };
-            let Some(old) = old else {
-                // `convert` writes a set the entry skips as zeros: only one that was filled in is worth a line
-                if new.iter().flatten().any(|&c| c != 0.0) {
-                    eprintln!("{}: the entry has no UV set {set} here, so the file's TEXCOORD_{set} is not written", p.mesh);
-                }
-                continue;
-            };
+        check_uv_sets(p, geo)?;
+        for (set, new) in uv_sets(p) {
+            let Some(old) = uv_set(geo, set) else { continue };
             let uvs: Vec<[f32; 2]> = (0..n).map(|i| from_old[i].map_or(old[i], |j| new[j])).collect();
             write_uvs(&mut out, &r, vd, decl, set, old, &uvs).with_context(|| format!("{}, TEXCOORD_{set}", p.mesh))?;
         }
@@ -791,11 +795,36 @@ pub fn apply_noted(data: &[u8], virt: usize, glb: &[u8]) -> Result<(Vec<u8>, Vec
     update_bounds(&mut out, data, virt, &places, &edited)?;
     for (gi, k) in shapes {
         let p = &prims[k];
-        let (b, more) = crate::newshape::put(&out, virt, 0, gi, &shape(p, ds[0].geometries[gi].shader)).with_context(|| format!("{}: its shape can't take the place of the game's", p.mesh))?;
+        let (b, more) = crate::newshape::put(&out, virt, 0, gi, &shape(p, ds[0].geometries[gi].shader)).map_err(|e| {
+            anyhow!("{}: its shape can't take the place of the game's: {e:#}. With the faces as they were exported it can go in: move, sculpt and paint vertices, but do not add or delete faces, and do not mirror the object", p.mesh)
+        })?;
         out = b;
         notes.extend(more.into_iter().map(|n| format!("{}: {n}", p.mesh)));
     }
     Ok((out, notes))
+}
+
+/// The UV sets of the primitive that have a point for each vertex, with their numbers.
+fn uv_sets(p: &Prim) -> impl Iterator<Item = (usize, &Vec<[f32; 2]>)> {
+    std::iter::once(&p.uvs).chain(&p.more_uvs).enumerate().filter(|(_, s)| s.len() == p.positions.len())
+}
+
+fn uv_set(g: &model::Geometry, set: usize) -> Option<&Vec<[f32; 2]>> {
+    if set == 0 { g.uvs.as_ref() } else { g.more_uvs.get(set - 1).and_then(Option::as_ref) }
+}
+
+/// Refuses a primitive that lost some of its UV sets, and says which of its sets the entry has no place for.
+fn check_uv_sets(p: &Prim, geo: &model::Geometry) -> Result<()> {
+    // a program numbers the sets it has from 0, so with one gone nothing says which the others are
+    let (has, had) = (1 + p.more_uvs.iter().filter(|s| !s.is_empty()).count(), 1 + geo.more_uvs.len());
+    ensure!(has == 1 || has >= had, "{}: it has {has} UV sets and the entry has {had}, and the file does not say which is gone: put it back in its place, or keep only the first", p.mesh);
+    for (set, new) in uv_sets(p) {
+        // `convert` writes a set the entry skips as zeros: only one that was filled in is worth a line
+        if uv_set(geo, set).is_none() && new.iter().flatten().any(|&c| c != 0.0) {
+            eprintln!("{}: the entry has no UV set {set} here, so the file's TEXCOORD_{set} is not written", p.mesh);
+        }
+    }
+    Ok(())
 }
 
 /// The primitive as a geometry, for one that is not the entry's own with other values.
@@ -806,7 +835,7 @@ fn shape(p: &Prim, shader: usize) -> model::Geometry {
         uvs: set(&p.uvs),
         more_uvs: p.more_uvs.iter().map(set).collect(),
         normals: if p.normals.len() == p.positions.len() { p.normals.clone() } else { Vec::new() },
-        indices: p.indices.clone(),
+        indices: if p.mirrored { p.indices.chunks_exact(3).flat_map(|t| [t[0], t[2], t[1]]).collect() } else { p.indices.clone() },
         shader,
         joints: Vec::new(),
         weights: Vec::new(),
@@ -1699,6 +1728,70 @@ pub(crate) mod tests {
         assert_eq!((v, bytes == out), (virt as u64, true));
     }
 
+    /// How far the faces look the way their normals do: 1 all of them, -1 none.
+    fn outward(g: &model::Geometry) -> f64 {
+        let (mut along, mut all) = (0.0, 0.0);
+        for t in g.indices.chunks_exact(3) {
+            let [a, b, c] = [0, 1, 2].map(|k| g.positions[t[k] as usize].map(f64::from));
+            let (e, f): ([f64; 3], [f64; 3]) = (std::array::from_fn(|k| b[k] - a[k]), std::array::from_fn(|k| c[k] - a[k]));
+            let face = std::array::from_fn(|k| e[(k + 1) % 3] * f[(k + 2) % 3] - e[(k + 2) % 3] * f[(k + 1) % 3]);
+            let side = dot(face, g.normals[t[0] as usize].map(f64::from));
+            along += side.signum() * dot(face, face).sqrt();
+            all += dot(face, face).sqrt();
+        }
+        along / all
+    }
+
+    /// A mirrored object keeps its outside out, with a new shape and with the game's own faces. Normals that point into
+    /// the shape are turned, and a line says so.
+    #[test]
+    fn a_mirrored_shape_keeps_its_outside_out() {
+        let (d, virt) = own_buffers();
+        let new = sheet(20, model::drawables(&d, virt).unwrap()[0].geometries[0].shader);
+        assert_eq!(outward(&new), 1.0);
+        let own = glb_of(&d, virt, |_| {});
+        let other = glb_of(&d, virt, |ds| ds[0].geometries[0] = new.clone());
+        let was = outward(&model::drawables(&d, virt).unwrap()[0].geometries[0]);
+        for (glb, want) in [(&own, was), (&other, 1.0)] {
+            let glb = rewrite(glb, |doc| doc["nodes"][0]["scale"] = serde_json::json!([-1.0, 1.0, 1.0]));
+            let (out, notes) = apply_noted(&d, virt, &glb).unwrap();
+            assert_eq!(notes[0].contains("made again"), notes[0].contains("2 triangles, in the place of the game's 2."), "{notes:?}");
+            assert!(!notes.iter().any(|n| n.contains("were turned")), "{notes:?}");
+            assert_eq!(outward(&model::drawables(&out, virt).unwrap()[0].geometries[0]), want);
+        }
+        let glb = glb_of(&d, virt, |ds| {
+            ds[0].geometries[0] = new.clone();
+            ds[0].geometries[0].normals.fill([0.0, 0.0, -1.0]);
+        });
+        let (out, notes) = apply_noted(&d, virt, &glb).unwrap();
+        assert!(notes.iter().any(|n| n.contains("441 normals pointed into the shape")), "{notes:?}");
+        assert_eq!(outward(&model::drawables(&out, virt).unwrap()[0].geometries[0]), 1.0);
+    }
+
+    /// Each loose piece keeps a triangle, so many pieces can't get as few triangles as the lower level has: it stays.
+    #[test]
+    fn a_shape_of_many_pieces_leaves_the_lower_level() {
+        let (d, virt) = own_buffers();
+        let second = |d: &[u8]| {
+            let r = R { d, virt };
+            let g = r.v(r.v(crate::carwrite::model_list(&r, 0, 1).unwrap().unwrap()[0] + 8).unwrap()).unwrap();
+            let g = model::geometry(&r, g, 0).unwrap();
+            (g.positions, g.indices)
+        };
+        let one = sheet(1, model::drawables(&d, virt).unwrap()[0].geometries[0].shader);
+        let mut cards = one.clone();
+        for k in 1..30u32 {
+            cards.positions.extend(one.positions.iter().map(|p| [p[0], p[1], p[2] + k as f32]));
+            cards.uvs.as_mut().unwrap().extend(one.uvs.as_ref().unwrap());
+            cards.normals.extend(&one.normals);
+            cards.indices.extend(one.indices.iter().map(|i| i + 4 * k));
+        }
+        let (out, notes) = apply_noted(&d, virt, &glb_of(&d, virt, |ds| ds[0].geometries[0] = cards.clone())).unwrap();
+        assert_eq!(model::drawables(&out, virt).unwrap()[0].geometries[0].indices.len(), 30 * 6);
+        assert_eq!(second(&out), second(&d));
+        assert!(notes.iter().any(|n| n.contains("level of detail 2 of the model stays") && n.contains("the game has 2 there")), "{notes:?}");
+    }
+
     /// `fixture` with a second level of detail: the same mesh again, with vertices and boxes of its own.
     fn two_levels() -> (Vec<u8>, usize) {
         const MORE: usize = 0x1C0;
@@ -1726,7 +1819,7 @@ pub(crate) mod tests {
     }
 
     /// `two_levels` with what a mesh of another size needs, as the game's files have it: a declaration for each level,
-    /// the number of vertices in it, the unit both buffers are counted in, and meshlets that name no bone.
+    /// the numbers of vertices and triangles in it, the unit both buffers are counted in, and meshlets that name no bone.
     fn own_buffers() -> (Vec<u8>, usize) {
         let (mut d, virt) = two_levels();
         put(&mut d, 0x240 + 0x138, &(4u32 << 10).to_le_bytes());
@@ -1737,6 +1830,9 @@ pub(crate) mod tests {
         put(&mut d, 0x200 + by, &(0x5000_0000 + second as u64).to_le_bytes());
         for vb in [0x1C0, 0x1C0 + by] {
             put(&mut d, vb + 0xC, &4u16.to_le_bytes());
+        }
+        for mb in [0x210, 0x210 + by] {
+            put(&mut d, mb + 0xA, &2u16.to_le_bytes());
         }
         let r = R { d: &d, virt };
         let flags = [0x220, 0x220 + by].map(|mb| r.p(mb + 0x18).unwrap() + 2);
@@ -1920,6 +2016,11 @@ pub(crate) mod tests {
         });
         let e = format!("{:#}", apply(&d, virt, &short).unwrap_err());
         assert!(e.contains("it has 5 UV sets and the entry has 6"), "{e}");
+        // and so with other faces
+        let cut = |ds: &mut Vec<Drawable>| ds[0].geometries[0].indices = vec![0, 1, 2, 0, 1, 3];
+        let short = rewrite(&glb_of(&d, virt, cut), |doc| drop(doc["meshes"][0]["primitives"][0]["attributes"].as_object_mut().unwrap().remove("TEXCOORD_5")));
+        let e = format!("{:#}", apply(&d, virt, &short).unwrap_err());
+        assert!(e.contains("it has 5 UV sets and the entry has 6"), "{e}");
         // out of the 16-bit form's range: refused, with the set's name
         let e = format!("{:#}", apply(&d, virt, &glb_of(&d, virt, |ds| ds[0].geometries[0].more_uvs[0].as_mut().unwrap()[0] = [5.0, 0.0])).unwrap_err());
         assert!(e.contains("TEXCOORD_1") && e.contains("-4 to 4"), "{e}");
@@ -1999,6 +2100,7 @@ pub(crate) mod tests {
             g.indices.extend([0, 1, 4]);
         }));
         assert!(e.contains("its shape can't take the place of the game's: the geometry's buffers"), "{e}");
+        assert!(e.contains("With the faces as they were exported it can go in"), "{e}");
         assert_eq!(err(glb_of(&d, virt, |ds| ds[0].geometries[0].indices = vec![0, 1, 2, 0, 1, 3])), e);
         // another material
         let e = err(rewrite(&glb_of(&d, virt, |_| {}), |doc| doc["materials"][0]["name"] = "paint".into()));
@@ -2035,6 +2137,7 @@ pub(crate) mod tests {
             uvs: Vec::new(),
             more_uvs: Vec::new(),
             indices: old.indices.iter().map(|&i| inv(i)).collect(),
+            mirrored: false,
         };
         assert_eq!(order(&p, old, "t").unwrap(), [Some(1), Some(3), Some(0), Some(2)]);
         // vertex 0 written twice, at one place: the second triangle uses the copy

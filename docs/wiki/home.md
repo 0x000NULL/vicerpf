@@ -35,7 +35,7 @@ With commands you have more options. Follow the guide for it:
 - [Add a map](gta5-maps.md)
 - [Put in a gun](gta5-weapons.md)
 
-You need vicerpf 0.11.0 or newer for these four.
+You need vicerpf 0.11.0 or newer for the first four, and 0.20.0 for guns.
 
 ## You want to look something up
 
