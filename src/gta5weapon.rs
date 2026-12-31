@@ -36,25 +36,26 @@ enum Role {
     Empty,
 }
 
-/// What the part `part` of the gun `gun` becomes. None when it isn't one of that gun's.
+/// What the part `part` of the gun `gun` becomes. None when it isn't one of that gun's, or is the rocket it fires.
 fn role(gun: &str, part: &str) -> Option<Role> {
     let rest = part.strip_prefix(gun)?.strip_prefix('_')?;
     let is = |kind: &str| rest.strip_prefix(kind).is_some_and(|n| n.is_empty() || n.len() == 3 && n.starts_with('_') && n[1..].bytes().all(|c| c.is_ascii_digit()));
     Some(match () {
         _ if is("frame") || is("receiver") => Role::Gun,
         _ if is("mag") => Role::Magazine,
+        _ if is("rocket") => return None,
         _ => Role::Empty,
     })
 }
 
-/// Guns whose root has two geometries, where a new gun needs one.
-const TWO: [&str; 2] = ["w_lr_flaregun_01", "w_lr_speargun"];
+/// What is left out of the guns: two whose root has two geometries, where a new gun needs one, and the metal detector.
+const OTHER: [&str; 3] = ["w_lr_flaregun_01", "w_lr_speargun", "w_kit_detector_01"];
 
 /// The guns a new one can take the place of.
 fn guns() -> BTreeSet<&'static str> {
     let all: BTreeSet<&'static str> = catalog::weapon_models().collect();
     let main = |m: &'static str| ["_frame", "_receiver"].iter().find_map(|k| m.rfind(k).map(|at| &m[..at]));
-    all.iter().copied().filter_map(main).filter(|g| all.contains(g) && !TWO.contains(g)).collect()
+    all.iter().copied().filter_map(main).filter(|g| all.contains(g) && !OTHER.contains(g)).collect()
 }
 
 /// A file's blocks, and how many of its bytes are the virtual one.
@@ -209,6 +210,13 @@ struct Look {
     shine: Option<String>,
 }
 
+impl Look {
+    /// Whether both have the same colours. One picture with two palettes, or with one and without, is two.
+    fn same(&self, other: &Look) -> bool {
+        (&self.colours, &self.palette) == (&other.colours, &other.palette)
+    }
+}
+
 /// A GTA V model: its solid geometries, where they stand, with what each looks like.
 struct Model {
     geometries: Vec<Geometry>,
@@ -250,12 +258,22 @@ impl Model {
         read().with_context(|| path.display().to_string())
     }
 
+    fn has(&self, bone: &str) -> bool {
+        self.world.iter().any(|b| b.0.eq_ignore_ascii_case(bone))
+    }
+
     fn at(&self, bone: &str) -> [f32; 16] {
         self.world.iter().find(|b| b.0.eq_ignore_ascii_case(bone)).map_or(IDENTITY, |b| b.1)
     }
 
+    fn triangles(&self) -> usize {
+        self.geometries.iter().map(|g| g.indices.len() / 3).sum()
+    }
+
     /// Its mesh moved with `m`, on the bone `bone`.
     fn mesh(&self, m: &[f32; 16], bone: &str) -> Result<Mesh> {
+        let (vertices, triangles) = (self.geometries.iter().map(|g| g.positions.len()).sum::<usize>(), self.triangles());
+        ensure!(vertices <= 65_536 && triangles <= 65_535, "it has {vertices} vertices and {triangles} triangles, and a gun takes 65,536 and 65,535");
         let moved: Vec<Geometry> = self.geometries.iter().cloned().map(|mut g| yft::stand(&mut g, m).map(|()| g)).collect::<Result<_>>()?;
         let mut mesh = join(&moved)?.0;
         for v in &mut mesh.vertices {
@@ -356,7 +374,7 @@ fn sized(mut image: Image, kind: Kind) -> Image {
 fn pictures(models: &mut [Model], stored: &[&Texture], left: &mut Vec<(String, String)>) -> Result<[(&'static str, Vec<u8>); 3]> {
     let mut looks: Vec<Look> = Vec::new();
     for l in models.iter().flat_map(|m| &m.looks) {
-        match looks.iter_mut().find(|o| o.colours == l.colours) {
+        match looks.iter_mut().find(|o| o.same(l)) {
             Some(o) => (o.bumps, o.shine) = (o.bumps.take().or(l.bumps.clone()), o.shine.take().or(l.shine.clone())),
             None => looks.push(l.clone()),
         }
@@ -391,7 +409,7 @@ fn pictures(models: &mut [Model], stored: &[&Texture], left: &mut Vec<(String, S
     }
     let plan = if looks.len() > 1 {
         ensure!(looks.len() <= pedpicture::MOST, "it has {} pictures, and up to {} fit in one", looks.len(), pedpicture::MOST);
-        let of: Vec<(&Geometry, usize)> = models.iter().flat_map(|m| m.geometries.iter().zip(&m.looks)).map(|(g, l)| (g, looks.iter().position(|o| o.colours == l.colours).unwrap_or(0))).collect();
+        let of: Vec<(&Geometry, usize)> = models.iter().flat_map(|m| m.geometries.iter().zip(&m.looks)).map(|(g, l)| (g, looks.iter().position(|o| o.same(l)).unwrap_or(0))).collect();
         let (plan, uvs) = pedpicture::plan(looks.len(), &of)?;
         models.iter_mut().flat_map(|m| &mut m.geometries).zip(uvs).for_each(|(g, uv)| g.uvs = Some(uv));
         Some(plan)
@@ -471,6 +489,11 @@ impl Stock {
         }
         Ok(Stock { files })
     }
+
+    /// The models without the levels, each once.
+    fn models(&self) -> BTreeSet<&str> {
+        self.files.keys().map(|n| FILES[..2].iter().find_map(|s| n.strip_suffix(s)).unwrap_or(n)).collect()
+    }
 }
 
 /// The new gun: `body` for the hand and for farther away, and its magazine the same way.
@@ -479,13 +502,95 @@ struct Gun {
     magazine: Vec<Model>,
 }
 
+impl Gun {
+    /// What takes a point of the magazine's file to the gun's.
+    fn clip(&self) -> Result<[f32; 16]> {
+        let clip = self.body.first().context("no model")?.at("WAPClip");
+        Ok(match self.magazine.first() {
+            Some(m) => then(&yft::inverse(&m.at("AAPClip")).context("its magazine has no usable place")?, &clip),
+            None => clip,
+        })
+    }
+
+    /// Makes the magazine a part of the gun itself.
+    fn join_magazine(&mut self) -> Result<()> {
+        let clip = self.clip()?;
+        for (i, body) in self.body.iter_mut().enumerate() {
+            let Some(m) = self.magazine.get(i).or(self.magazine.last()) else { break };
+            for g in &m.geometries {
+                let mut g = g.clone();
+                yft::stand(&mut g, &clip)?;
+                body.geometries.push(g);
+            }
+            body.looks.extend(m.looks.iter().cloned());
+        }
+        // its pictures can be in its own files
+        let inside: Vec<Texture> = self.magazine.drain(..).flat_map(|m| m.inside).collect();
+        self.body.first_mut().context("no model")?.inside.extend(inside);
+        Ok(())
+    }
+
+    /// Puts the magazine where the stock gun `to` can have one, with `own` when that has a magazine of its own and
+    /// `other` when it has another gun's. Whether it is in the new gun.
+    fn fit_magazine(&mut self, to: &str, own: bool, other: Option<&str>, left: &mut Vec<(String, String)>) -> Result<bool> {
+        let mut say = |what: &str, why: String| left.push((what.into(), why));
+        if self.magazine.is_empty() {
+            if own {
+                say("the magazine", format!("there is no _mag1.ydr beside the .ydr, so {to} has none that shows"));
+            }
+            return Ok(false);
+        }
+        if let (false, Some(other)) = (own, other) {
+            self.magazine.clear();
+            say("the magazine", format!("{to} has one that isn't its own, {other}, and that one stays"));
+            return Ok(false);
+        }
+        for (models, bone) in [(&self.body, "WAPClip"), (&self.magazine, "AAPClip")] {
+            if models.first().is_some_and(|m| !m.has(bone)) {
+                say("the place of the magazine", format!("there is no {bone} in the models, so it can stand in a wrong place"));
+            }
+        }
+        if !own {
+            self.join_magazine()?;
+        }
+        Ok(true)
+    }
+}
+
+/// What a new gun in the place of a stock one changes.
+#[derive(PartialEq, Debug, Default)]
+struct Changes {
+    /// The weapons of the game that have the stock gun's root.
+    weapons: BTreeSet<String>,
+    /// The others that change with it, each with the parts it has from the stock gun.
+    also: BTreeMap<String, Vec<String>>,
+    /// The first magazine that `weapons` have and that isn't the stock gun's own.
+    other: Option<String>,
+}
+
+/// What changes with the gun `to`. `users` are the weapons that have each of its parts and each magazine of the game.
+fn changes(to: &str, users: &BTreeMap<String, BTreeSet<String>>) -> Changes {
+    let mut out = Changes { weapons: users.get(to).cloned().unwrap_or_default(), ..Default::default() };
+    for (part, by) in users {
+        if part == to || role(to, part).is_some() {
+            by.difference(&out.weapons).for_each(|w| out.also.entry(w.clone()).or_default().push(part.clone()));
+        } else if out.other.is_none() && !by.is_disjoint(&out.weapons) {
+            out.other = Some(part.clone());
+        }
+    }
+    out
+}
+
+/// `changes` for the game's own weapons. `models` are those of the stock gun `to`.
+fn game_changes(ctx: &Ctx, game: &Path, to: &str, models: &[&str]) -> Result<Changes> {
+    let magazines = catalog::weapon_models().filter(|m| m.split('_').any(|p| p == "mag"));
+    let all: Vec<&str> = models.iter().copied().chain(magazines).collect();
+    Ok(changes(to, &catalog::weapon_users(ctx, game, &all)?))
+}
+
 /// The stock gun's files with the new one in them. `names` are the pictures of the gun and of its magazine.
 fn files(stock: &Stock, to: &str, gun: &Gun, names: &[[String; 3]; 2], left: &mut Vec<(String, String)>) -> Result<BTreeMap<String, Vec<u8>>> {
-    let clip = gun.body.first().context("no model")?.at("WAPClip");
-    let clip = match gun.magazine.first() {
-        Some(m) => then(&yft::inverse(&m.at("AAPClip")).context("its magazine has no usable place")?, &clip),
-        None => clip,
-    };
+    let clip = gun.clip()?;
     let mut out = BTreeMap::new();
     for suffix in FILES {
         let Some((_, root)) = stock.files.get(&format!("{to}{suffix}")) else { bail!("the game has no {to}{suffix}") };
@@ -558,21 +663,19 @@ pub fn print(ctx: &Ctx, ydr: &Path, game: &Path, to: &str, out: &Path) -> Result
         }
     }
     let stock = Stock::read(ctx, game, &to)?;
-    let magazines = stock.files.keys().any(|n| role(&to, FILES[..2].iter().find_map(|s| n.strip_suffix(s)).unwrap_or(n)) == Some(Role::Magazine));
-    if !magazines && !gun.magazine.is_empty() {
-        gun.magazine.clear();
-        left.push(("the magazine".into(), format!("{to} has one that other guns use too, and that one stays")));
-    }
+    let models: Vec<&str> = stock.models().into_iter().collect();
+    let Changes { weapons, also, other } = game_changes(ctx, game, &to, &models)?;
+    let magazine = gun.fit_magazine(&to, models.iter().any(|m| role(&to, m) == Some(Role::Magazine)), other.as_deref(), &mut left)?;
     let names = ["", "_mag"].map(|part| ["d", "n", "s"].map(|kind| format!("{to}_{}{part}_{kind}", beside.gun)));
     let mut all = BTreeMap::new();
+    // a magazine can have its picture with the gun's, and it can be a part of the gun
     let textures = beside.textures("", &mut left)?;
-    for (models, part, names) in [(&mut gun.body, "", &names[0]), (&mut gun.magazine, "_mag1", &names[1])] {
+    let own = if magazine { beside.textures("_mag1", &mut left)? } else { Vec::new() };
+    for (models, stored, names) in [(&mut gun.body, [&textures, &own], &names[0]), (&mut gun.magazine, [&own, &textures], &names[1])] {
         if models.is_empty() {
             continue;
         }
-        // a magazine can have its picture with the gun's
-        let own = if part.is_empty() { Vec::new() } else { beside.textures(part, &mut left)? };
-        let stored: Vec<&Texture> = own.iter().chain(&textures).collect();
+        let stored: Vec<&Texture> = stored.into_iter().flatten().collect();
         for ((ext, d), name) in pictures(models, &stored, &mut left)?.into_iter().zip(names) {
             all.insert(format!("{STORE}/{name}.{ext}"), d);
         }
@@ -580,7 +683,7 @@ pub fn print(ctx: &Ctx, ydr: &Path, game: &Path, to: &str, out: &Path) -> Result
     let made = files(&stock, &to, &gun, &names, &mut left)?;
     let count = made.len();
     all.extend(made);
-    let triangles = gun.body.iter().map(|m| m.geometries.iter().map(|g| g.indices.len() / 3).sum::<usize>()).max().unwrap_or(0);
+    let triangles = gun.body.iter().map(Model::triangles).max().unwrap_or(0);
     let manifest = serde_json::json!({
         "name": format!("{} as {to}", beside.gun),
         "version": "1.0.0",
@@ -591,11 +694,19 @@ pub fn print(ctx: &Ctx, ydr: &Path, game: &Path, to: &str, out: &Path) -> Result
     });
     newcar::write_mod(&all, &manifest, out)?;
     if ctx.json {
-        println!("{}", serde_json::json!({ "out": crate::shown(out), "gun": beside.gun, "to": to, "triangles": triangles, "models": count, "magazine": !gun.magazine.is_empty(), "files": all.keys().collect::<Vec<_>>(),
+        println!("{}", serde_json::json!({ "out": crate::shown(out), "gun": beside.gun, "to": to, "triangles": triangles, "models": count, "magazine": magazine, "weapons": weapons,
+            "also_changes": also.iter().map(|(w, parts)| serde_json::json!({ "weapon": w, "parts": parts })).collect::<Vec<_>>(), "files": all.keys().collect::<Vec<_>>(),
             "left_out": left.iter().map(|(n, why)| serde_json::json!({ "name": n, "why": why })).collect::<Vec<_>>() }));
         return Ok(());
     }
     println!("{to} looks like {}: {triangles} triangles, in {count} models, written in {}", beside.gun, out.display());
+    match weapons.len() {
+        0 => println!("  no weapon in the game's data has {to} as its model, so this may show nowhere"),
+        _ => println!("  the weapon is {}", weapons.into_iter().collect::<Vec<_>>().join(" and ")),
+    }
+    for (weapon, parts) in also {
+        println!("  this changes {weapon} too, which can have these parts: {}", parts.join(", "));
+    }
     for (n, why) in left {
         println!("  left out: {n}: {why}");
     }
@@ -674,6 +785,8 @@ mod tests {
         assert_eq!([of("w_pi_duke_01_frame"), of("w_pi_duke_01_receiver_02")], [Some(Role::Gun); 2]);
         assert_eq!([of("w_pi_duke_01_mag"), of("w_pi_duke_01_mag_01")], [Some(Role::Magazine); 2]);
         assert_eq!([of("w_pi_duke_01_slide_01"), of("w_pi_duke_01_magwell_01"), of("w_pi_duke_01_frame_grip")], [Some(Role::Empty); 3]);
+        // the rocket is what it fires, so it stays
+        assert_eq!(role("w_lr_hauners_01", "w_lr_hauners_01_rocket_01"), None);
         // the gun itself, and what is another one's
         assert_eq!([of("w_pi_duke_01"), of("w_pi_duke_012_frame"), of("w_pi_colt_01_frame")], [None; 3]);
     }
@@ -682,7 +795,7 @@ mod tests {
     fn the_guns_are_those_with_a_frame_or_a_receiver() {
         let guns = guns();
         assert!(guns.contains("w_pi_duke_01") && !guns.contains("w_lr_speargun") && guns.len() > 20, "{guns:?}");
-        assert!(!guns.contains("w_kit_binoculars_01") && guns.iter().all(|g| !g.contains("_frame") && !g.contains("_receiver")));
+        assert!(!guns.contains("w_kit_binoculars_01") && !guns.contains("w_kit_detector_01") && guns.iter().all(|g| !g.contains("_frame") && !g.contains("_receiver")));
     }
 
     #[test]
@@ -803,6 +916,13 @@ mod tests {
         // the shine is the gun's own, not the one for a gun without
         let bare = pictures(&mut [model(&[("gun", None, None)])], &stored, &mut Vec::new()).unwrap();
         assert!(files[2].1.len() == bare[2].1.len() && files[2].1 != bare[2].1);
+        // one picture with a palette and without is two, whichever comes first
+        for first in [None, Some("gun_n".to_string())] {
+            let mut m = model(&[("gun", None, None), ("gun", None, None)]);
+            (m.looks[0].palette, m.looks[1].palette) = (first.clone(), if first.is_some() { None } else { Some("gun_n".into()) });
+            let png = read_png(&pictures(&mut [m], &stored, &mut Vec::new()).unwrap()[0].1).unwrap();
+            assert_eq!(png.width, pedpicture::SIDE as u32);
+        }
         // two: both are in one, and each geometry looks at its own
         let mut two = [model(&[("gun", Some("gun_n"), None), ("stock", None, None)])];
         let png = read_png(&pictures(&mut two, &stored, &mut notes).unwrap()[0].1).unwrap();
@@ -838,7 +958,48 @@ mod tests {
         assert_eq!((read_png(&pedpicture::png(&small).unwrap()).unwrap().px), small.px);
     }
 
-    /// Every gun of the game takes a new one in its files. Nothing is written.
+    #[test]
+    fn a_magazine_goes_where_the_stock_gun_can_have_one() {
+        let gun = |magazines: usize| Gun { body: (0..2).map(|_| model(&[("gun", None, None)])).collect(), magazine: (0..magazines).map(|_| Model { world: vec![("AAPClip".into(), moved(0.0, 0.0, 1.0))], ..model(&[("mag", None, None)]) }).collect() };
+        let fit = |g: &mut Gun, own, other| {
+            let mut left = Vec::new();
+            let is = g.fit_magazine("w_x", own, other, &mut left).unwrap();
+            (is, left.into_iter().map(|(n, why)| format!("{n}: {why}")).collect::<Vec<_>>())
+        };
+        // the stock gun has a magazine of its own: the new one takes its place, and one that isn't there is told
+        let mut g = gun(1);
+        assert_eq!((fit(&mut g, true, None), g.magazine.len(), g.body[0].geometries.len()), ((true, vec![]), 1, 1));
+        assert_eq!(fit(&mut gun(0), true, None), (false, vec!["the magazine: there is no _mag1.ydr beside the .ydr, so w_x has none that shows".into()]));
+        // another gun's magazine stays
+        let mut g = gun(1);
+        assert_eq!((fit(&mut g, false, Some("w_y_mag_01")), g.magazine.len()), ((false, vec!["the magazine: w_x has one that isn't its own, w_y_mag_01, and that one stays".into()]), 0));
+        // none at all: it is drawn with the gun, 3 up where the gun has it and 1 down for its own
+        let mut g = gun(1);
+        assert_eq!((fit(&mut g, false, None), g.magazine.len()), ((true, vec![]), 0));
+        for body in &g.body {
+            assert_eq!((body.geometries.len(), body.looks[1].colours.as_str(), body.geometries[1].positions[0]), (2, "mag", [0.0, 0.0, 2.0]));
+        }
+        assert_eq!(fit(&mut gun(0), false, None), (false, vec![]));
+        // nothing says where it goes
+        let mut g = gun(1);
+        g.body[0].world.clear();
+        assert_eq!(fit(&mut g, true, None), (true, vec!["the place of the magazine: there is no WAPClip in the models, so it can stand in a wrong place".into()]));
+    }
+
+    #[test]
+    fn the_other_guns_that_change_are_named() {
+        let of = |w: &[&str]| w.iter().map(|w| w.to_string()).collect::<BTreeSet<_>>();
+        let mut users = BTreeMap::from([("w_x".to_string(), of(&["weapon_micro"])), ("w_x_mag_01".to_string(), of(&["weapon_heavy", "weapon_micro"])), ("w_x_slide_01".to_string(), of(&["weapon_micro"])), ("w_a_mag_01".to_string(), of(&["weapon_heavy"]))]);
+        let mut want = Changes { weapons: of(&["weapon_micro"]), also: BTreeMap::from([("weapon_heavy".to_string(), vec!["w_x_mag_01".to_string()])]), other: None };
+        assert_eq!(changes("w_x", &users), want);
+        // a magazine of another gun changes nothing, and is told
+        users.insert("w_y_mag_01".into(), of(&["weapon_micro", "weapon_y"]));
+        want.other = Some("w_y_mag_01".into());
+        assert_eq!(changes("w_x", &users), want);
+        assert_eq!(changes("w_z", &BTreeMap::new()), Changes::default());
+    }
+
+    /// Every gun of the game takes a new one in its files, and none loses the rocket it fires. Nothing is written.
     #[test]
     #[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
     fn every_stock_gun_takes_a_new_one() {
@@ -850,7 +1011,20 @@ mod tests {
             let gun = Gun { body: vec![model(&[("gun", None, None)])], magazine: vec![model(&[("gun", None, None)])] };
             let mut left = Vec::new();
             match files(&stock, to, &gun, &names, &mut left) {
-                Ok(f) => println!("{to}: {} of {} files, {:.1} MB{}", f.len(), stock.files.len(), f.values().map(Vec::len).sum::<usize>() as f64 / 1e6, left.iter().map(|(n, w)| format!("\n    {n}: {w}")).collect::<String>()),
+                Ok(f) => {
+                    let models = stock.models();
+                    let Changes { weapons, also, other } = game_changes(&ctx, &dir, to, &models.iter().copied().collect::<Vec<_>>()).unwrap();
+                    println!("{to}: {} of {} files, {:.1} MB, own magazine {}, other {other:?}, {weapons:?}, also {also:?}", f.len(), stock.files.len(), f.values().map(Vec::len).sum::<usize>() as f64 / 1e6, models.iter().any(|m| role(to, m) == Some(Role::Magazine)));
+                    bad.extend(left.iter().map(|(n, w)| format!("{to}: {n}: {w}")));
+                    bad.extend(f.keys().filter(|n| n.contains("rocket")).map(|n| format!("{n} is written")));
+                    // the first has its magazine inside, the second has another gun's
+                    if to == "w_sr_fortune_01" && other.is_some() || to == "w_smg_bzi_01" && other.as_deref() != Some("w_smg_wortham_01_mag_01") {
+                        bad.push(format!("{to}: its magazine is {other:?}"));
+                    }
+                    if to == "w_smg_wortham_01" && !also.contains_key("weapon_smg_heavy") {
+                        bad.push(format!("{to}: the heavy SMG has its magazine, and it isn't named"));
+                    }
+                }
                 Err(e) => bad.push(format!("{to}: {e:#}")),
             }
         }

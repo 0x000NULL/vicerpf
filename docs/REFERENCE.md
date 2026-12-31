@@ -2168,15 +2168,21 @@ its animations, and only looks different. Not seen in game yet, only checked aga
 
 - `--to` takes the model name of a gun with a frame or a receiver of its own. A wrong name stops with a list of them.
   The flare gun `w_lr_flaregun_01` and the `w_lr_speargun` are made another way and don't work yet.
+- Guns of the game share parts, so a new gun can change others. The command names each of them with the parts. In the place of
+  `w_smg_wortham_01`, for example, the magazine is also on `weapon_smg_heavy`. In the place of `w_ar_duke_01`, its grips and stocks
+  are gone from the other guns that can take them. `w_sg_girardi_01` is the model of two shotguns, and both change.
 - The other files of the GTA V gun are read from the folder of the `.ydr`: `<gun>_hi.ydr`, `<gun>.ytd`, `<gun>+hi.ytd`, and
   for the magazine `<gun>_mag1.ydr`, `<gun>_mag1_hi.ydr`, `<gun>_mag1.ytd` and `<gun>_mag1+hi.ytd`. Only the `.ydr` has to be there,
   but the pictures have to be in one of them.
 - The `_hi.ydr` is what you see in the hand. From farther away the game shows the `.ydr`.
-- The magazine takes the place of the stock gun's own magazine, so a reload moves it. Some guns of the game have a magazine
-  that other guns use too. That one stays as it is, and the command says so.
+- The magazine takes the place of the stock gun's own magazine, on the bone that a reload moves. The magazines of
+  `w_sg_fortune_01`, `w_sg_girardi_01` and `w_sg_goodwin_01` have no such bone. A gun that has another gun's magazine keeps
+  that one. One without any, such as a revolver or `w_sr_fortune_01`, gets it as a part of the gun, and it doesn't move. Without a
+  `_mag1.ydr` the new gun shows no magazine. The command says so for a stock magazine that stays or is gone.
 - The new gun is one part. The stock gun's slide, barrel and other own parts are as good as empty: nothing moves on
   the new gun when it fires.
-- Sights, lamps, silencers and grips that fit on more than one gun stay the game's own, in the places the stock gun has for them.
+- Sights, lamps, silencers and grips with a model name of their own (not the stock gun's) stay the game's own, in the places
+  the stock gun has for them. So does the rocket that a launcher fires.
 - Colours, bumps and shine come from the GTA V textures (`DiffuseSampler`, `BumpSampler` and `SpecSampler`). A gun with more
   than one set of textures gets them next to each other in one picture of 1024 x 1024. The colours are up to
   2048 x 2048, the bumps and the shine up to 1024 x 1024, the largest `ttdb_props.ttpf` has a form for. When the model names no bumps or
@@ -2185,7 +2191,8 @@ its animations, and only looks different. Not seen in game yet, only checked aga
   has the first finish of the palette, which is the normal one. The green, gold and other finishes are left out.
 - Glass, decals and parts without a picture are left out, and the command says how many triangles that is.
 - The install writes a copy of `data.rpf` (481 MB) for the models and of `ttdb_props.ttpf` (35 MB) for the pictures.
-- `--json` gives `out`, `gun`, `to`, `triangles`, `models`, `magazine`, `files` and `left_out`.
+- `--json` gives `out`, `gun`, `to`, `triangles`, `models`, `magazine`, `weapons` (the game's weapons with that model),
+  `also_changes` (the others, each with its `weapon` and `parts`), `files` and `left_out`.
 
 `vicerpf gta5 ped ped.ydd --donor part.zdd --skeleton body.zft -o <mod folder>/stream/part.zdd` puts a GTA V ped's body in
 a part of a stock GTA VI ped, the donor. It moves the body onto the donor's bones, so it walks with the game's own
