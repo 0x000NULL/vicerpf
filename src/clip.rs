@@ -121,8 +121,8 @@ pub fn measure(d: &[u8]) -> Result<(usize, usize, f32)> {
     })
 }
 
-/// The name of each animation of a decoded clip and the bones it turns, from their heads alone.
-pub fn turns(d: &[u8]) -> Result<Vec<(String, std::collections::HashSet<u32>)>> {
+/// The name of each animation of a decoded clip and the bones it turns or shifts, from their heads alone.
+pub fn moves(d: &[u8]) -> Result<Vec<(String, std::collections::HashSet<u32>)>> {
     let mut out = Vec::new();
     for (x, _) in heads(d)? {
         let name = d.get(ptr(d, x + 0x20).context("an animation without a name")?..).context("an animation's name past the end")?;
@@ -130,7 +130,7 @@ pub fn turns(d: &[u8]) -> Result<Vec<(String, std::collections::HashSet<u32>)>> 
         let mut of = std::collections::HashSet::new();
         let at = ptr(d, x + 0x50).context("no tracks")?;
         for t in (0..u16_at(d, x + 0x58)? as usize).map(|i| at + 12 * i) {
-            if u32_at(d, t + 4)? == ROTATION {
+            if [ROTATION, TRANSLATION].contains(&u32_at(d, t + 4)?) {
                 of.insert(u32_at(d, t)?);
             }
         }
