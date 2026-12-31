@@ -1636,7 +1636,7 @@
   },
   "gui": {
    "since": "0.3.0",
-   "about": "A desktop browser for the package: preview (text, hex, tables, PSIN, textures, audio), extract (drag entries out), replace (drop files on entries, textures and sounds) and build a mod",
+   "about": "Open the window (vicerpf-app, beside vicerpf in the zip): preview, extract and replace entries, install mods, switch them on and off, and build your own",
    "usage": "vicerpf gui [OPTIONS] <DIR>",
    "arguments": [
     {
@@ -1657,7 +1657,7 @@
     },
     {
      "name": "--browser",
-     "text": "Open in the web browser instead of a window",
+     "text": "Open the older window, in the web browser",
      "since": "0.3.0"
     },
     {

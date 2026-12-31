@@ -106,8 +106,11 @@ WebAssembly build of vicerpf-core decodes them; nothing is uploaded. See web/REA
 
 ## Desktop app
 
-`vicerpf gui <game folder>` opens a window (the system WebView: WebView2 on Windows, WKWebView on macOS;
-the web browser on Linux, or with `--browser`; `--work <folder>` says where staged changes are kept) for the whole package: archives as folders, the
+`vicerpf gui <game folder>` starts `vicerpf-app`, the window that comes in the same zip (see **Native app** below), and the terminal is free
+again. It only takes the one in vicerpf's own folder. `--work <folder>` says where staged changes are kept, and `--mods`, `--layer`,
+`--exe` and `--names` go along to it too. When `vicerpf-app` is not there (only `vicerpf` was copied, or it came with cargo), or with
+`--browser`, the window before it opens, which this part is about (the system WebView: WebView2 on Windows, WKWebView on macOS;
+the web browser on Linux, or with `--browser`). It is for the whole package: archives as folders, the
 texture stores beside them (`data/ttdb/**/*.ttpf`) at their places in the game folder, search by name, by a
 texture's hash (8 or more of its hex digits, `0x` or not: the store it is in opens with that texture shown) or
 (**Text**, with the full-text index of `vicerpf search`) by the text inside entries, each hit with the line
@@ -229,8 +232,8 @@ mods go into VIctory's folder until someone picks. A program that asks for the l
 every change has to name the folder the program shows (`root=`), as the window's page does. For VODKA the program sends the
 folder with `vodka.exe` (`folder=`), because the server opens no dialog for it. It also starts on a PC with no launcher's folder.
 
-On Windows a double click on `vicerpf.exe` opens the same window, so a mod can be made without a
-terminal. It opens the game folder the program is in (or under), else the one chosen last time, else it
+On Windows a double click on `vicerpf.exe` starts `vicerpf-app.exe` too, so a mod can be made without a
+terminal. Without that file beside it, it opens the window before it. That one opens the game folder the program is in (or under), else the one chosen last time, else it
 asks for it once with the Windows folder dialog and remembers the answer (`gui-folder.txt` beside the
 name list); a folder counts as the game folder when it holds `game_scarlett_master.exe` and at least one
 `.rpf`, and Cancel closes the program. When there is no name list yet (the first start), the window opens at once with
@@ -260,16 +263,16 @@ loader is refused). `vicerpf mod loader [--mods <folder>]` does the same from a 
 downloads (`--yes` doesn't ask), and `--from <file>` takes a loader you have, and refuses any other file. From 0.4.0 the release zips do not
 carry the loader; it is built and released, with its proof of origin, in its own repository.
 
-**Native app (a preview, since 0.18.0).** `vicerpf-app [<game folder>]` (app/, on egui) is a second window, in the same zip. The WebView
-window above stays the one that `vicerpf gui` and a double click on `vicerpf.exe` open, and `vicerpf-app.exe` opens this one. It can do
-most of what the other window can. What it can't do yet:
+**Native app.** `vicerpf-app [<game folder>]` (app/, on egui) is the window that `vicerpf gui` and a double click on `vicerpf.exe` open. It
+is in the same zip and starts by itself too. It takes `--work`, `--mods`, `--layer`, `--exe` and `--names` as `vicerpf gui` does. In 0.18.0
+and 0.19.0 it was a preview, and `vicerpf gui` opened the window above. What it can't do:
 
 - dragging a file out of the window (use **Extract**)
 - on Linux and Mac, dropping a file on one texture or one sound: there it counts for the whole entry (use that one's **Replace…**)
 
 These are there since 0.19.0, 0.18.0 doesn't have them: the search box over the tree (search is under **Tools** there), the filter
 for the textures of one entry, finding a texture by its hash, saving or replacing one sound, and dropping a file on one texture or
-one sound. The window that `vicerpf gui` opens has them in 0.18.0 too.
+one sound.
 
 Since 0.19.0 the app gives screen readers a name for every button, field, list and slider. The map and the 3D view have no description.
 It hasn't been tried with a screen reader yet.
@@ -279,12 +282,14 @@ the app says so and changes nothing. It starts `vicerpf gui <game folder>
 --serve --stop-on-stdin-close --ask-launcher` as its backend and calls the same local API, so vicerpf reads the package and the app only
 draws. If you close the app while the installed mods change, the window says so and goes when that is done. After 5 seconds you can
 close it again: then vicerpf finishes on its own (see `--stop-on-stdin-close` above).
-It needs a working graphics driver. Without one it says so and names the other window, which works without.
+It draws on the graphics card. A PC without one, or without its driver, draws it on Windows' own renderer, which is slower. When that
+is not there either it says so, and `vicerpf gui <game folder> --browser` works without.
 It was tried on Windows x64 only. On Linux and Mac nobody has opened it yet: its automatic tests pass on Linux and on Macs with an
 Apple chip, and for Intel Macs and Windows on ARM it was only built. On Linux it plays sound through ALSA (`libasound.so.2`).
 
-**First run.** Started with no folder, it asks for the game folder (**Browse…** picks it) and keeps it for the next
-start (`app.json` in the vicerpf data folder). With no name list yet, it offers to build one in the background: from
+**First run.** Started with no folder, it opens the game folder it is in (or under), else the one you opened last (`app.json` in the
+vicerpf data folder), else the one that the window before it kept (`gui-folder.txt` there). When there is none it asks for the game folder,
+and **Browse…** picks it. With no name list yet, it offers to build one in the background: from
 the game's files only, or with ViceViewerVI's public list added, which is a download from GitHub and only happens
 when that button is clicked. You can go on working meanwhile. When names are ready, **Show them** at the top reads them into the open window,
 and each tab starts from the new paths. On Windows neither the app nor its backend opens a console window.
@@ -3176,9 +3181,10 @@ Archive files are memory-mapped once and read in parallel (rayon).
 ## Installers and updates
 
 Besides the zips, `packaging/` makes an installer for each system: `vicerpf.nsi` (an NSIS setup for Windows that
-installs for you alone, without admin rights, into `%LOCALAPPDATA%\Programs\vicerpf`, puts it on your PATH and in
-Apps & features, and whose uninstaller takes all of that back out), `deb.sh` (a .deb, `/usr/bin/vicerpf`),
-`appimage.sh` (an AppImage) and `dmg.sh` (a .dmg to copy vicerpf out of). The `installers` workflow builds each one
+installs for you alone, without admin rights, into `%LOCALAPPDATA%\Programs\vicerpf`, puts it on your PATH, in
+the Start menu and in Apps & features, and whose uninstaller takes all of that back out), `deb.sh` (a .deb, `/usr/bin/vicerpf` and an
+entry in the applications menu), `appimage.sh` (an AppImage: opened from the desktop it shows the window) and `dmg.sh` (a .dmg to copy
+vicerpf out of). Each one has `vicerpf-app`, the window, beside `vicerpf`. The `installers` workflow builds each one
 on a fresh GitHub runner, installs it, runs `vicerpf --version`, removes it and checks it is gone.
 
 `vicerpf update` asks GitHub whether a newer release is out. Nothing does that unless you run it. When there is
