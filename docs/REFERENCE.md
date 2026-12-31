@@ -202,7 +202,7 @@ The window asks once which launcher you play with: VIctory, larp, darner or VODK
 at the latest before Build and install, Live or the mod loader's buttons put anything into a mods folder. Those wait
 until you pick. Until then the list under Installed mods is of VIctory's folder. If there are mods in it already, the
 order buttons, Uninstall and Redeploy work on that folder. If there are none, and no archive is left from an earlier change, Redeploy does nothing. The pick is kept in `gui-launcher.txt` beside the name list, and Change under Installed mods
-changes it. For VODKA it asks for the folder with `vodka.exe` in it, and uses `mods` beside that file, or `LARP_MODS_DIR` when that is set. For darner, versions after 0.18.0 have
+changes it. For VODKA it asks for the folder with `vodka.exe` in it, and uses `mods` beside that file, or `LARP_MODS_DIR` when that is set. For darner, 0.19.0 and newer have
 **Another folder...**: pick the folder with `darner.exe` in it, and they use `mods` beside that file. **Usual folder** goes back. We haven't tried that folder in the game yet. On Windows it
 asks with the system's folder dialog. On Linux and macOS you type the path. When the launcher's folder is gone at the
 next start, the window asks again. It does not change while Redeploy or Live runs. If you change it in
@@ -251,7 +251,7 @@ most of what the other window can. What it can't do yet:
 - dragging a file out of the window (use **Extract**)
 - on Linux and Mac, dropping a file on one texture or one sound: there it counts for the whole entry (use that one's **Replace…**)
 
-These come with the next release, 0.18.0 doesn't have them: the search box over the tree (search is under **Tools** there), the filter
+These are there since 0.19.0, 0.18.0 doesn't have them: the search box over the tree (search is under **Tools** there), the filter
 for the textures of one entry, finding a texture by its hash, saving or replacing one sound, and dropping a file on one texture or
 one sound. The window that `vicerpf gui` opens has them in 0.18.0 too.
 
@@ -2739,10 +2739,10 @@ rule, for its data on another drive), else `%LOCALAPPDATA%\victory\mods`. Every 
 The window uses the launcher picked in it instead (see [Desktop app](#desktop-app)). `--mods` goes first, then `--layer`.
  `--layer` takes another layer's, by the rules ViceHook's installer uses: `larp`
 `%LOCALAPPDATA%\larp\mods`, `darner` `%LOCALAPPDATA%\darner\mods`, also when `DARNER_HOME` is set (0.18.0 and older use `DARNER_HOME\mods` then, which
-darner doesn't load mods from: give them `--mods "%LOCALAPPDATA%\darner\mods"`. Later versions print a warning that names the mods still
+darner doesn't load mods from: give them `--mods "%LOCALAPPDATA%\darner\mods"`. 0.19.0 and newer print a warning that names the mods still
 in the old folder. They don't move or delete them, and `--mods` with the old folder lists them or takes them out. If `darner.exe` is in the `DARNER_HOME` folder or in a
 folder right in it, it stays `DARNER_HOME\mods`: by its code, darner loads mods from there too), `vodka`
-`LARP_MODS_DIR` (VODKA's other folder is beside `vodka.exe`: give it with `--mods`. `vicerpf gui --layer vodka` and `vicerpf gui --layer darner` also use the folder you picked in the window earlier, the other commands don't). `--mods` names any folder. After 0.18.0, a `--mods` with the name of a set variable left in it,
+`LARP_MODS_DIR` (VODKA's other folder is beside `vodka.exe`: give it with `--mods`. `vicerpf gui --layer vodka` and `vicerpf gui --layer darner` also use the folder you picked in the window earlier, the other commands don't). `--mods` names any folder. Since 0.19.0, a `--mods` with the name of a set variable left in it,
 like `%LOCALAPPDATA%\larp\mods`, is refused: PowerShell doesn't fill it in, and a folder with that name would be made. Write `$env:LOCALAPPDATA` there. The load order is kept there, in `vicerpf\mods.json`: a new
 mod goes to the place its manifest asks for, else last; an upgrade keeps its place; `mod order` moves it.
 The files of a mod are the ones its manifest lists (a file in the folder it does not list is left out, and

@@ -24,7 +24,7 @@ You get one `.glb` with the model, its skeleton and the walk.
 
 ## A new length
 
-From the version after 0.18.0 on, the clip gets the length of your animation. The last key is the end. `mod pack` tells you the old and the new length. This hasn't been tried in the game yet.
+Since 0.19.0 the clip gets the length of your animation. The last key is the end. `mod pack` tells you the old and the new length. This hasn't been tried in the game yet.
 
 - It only works when the `.zcd` holds one clip. Most hold more, and those keep their length. `mod pack` warns you then.
 - The way the ped walks isn't in the `.glb`. It's spread over the new time, so a walk half as long goes the same distance in half the time.
@@ -33,7 +33,7 @@ From the version after 0.18.0 on, the clip gets the length of your animation. Th
 
 ## Add a clip
 
-From the version after 0.18.0 on, you can add a clip under a new name and leave the game's own clips as they are. This hasn't been tried in the game yet.
+Since 0.19.0 you can add a clip under a new name and leave the game's own clips as they are. This hasn't been tried in the game yet.
 
 1. Get a clip out that is close to what you want, and edit it in Blender. Most files hold more than one clip. Then put the clip's name after the file: `--clip "D:\Games\GTA6\anim.rpf\...\<file>.zcd\<clip>"`. Without it you get one long take with all of them, and `convert` prints their names.
 2. Make a folder in your mod with the name of the clip's file: `mymod\anim.rpf\...\<clip>.zcd\`.
@@ -55,7 +55,7 @@ Since 0.15.0 this also works with the animations of a cutscene, which end in `.z
 ## Limits
 
 - The clip keeps its bones.
-- In 0.18.0 and older the clip also keeps its length. [A new length](#a-new-length) needs a newer version.
+- In 0.18.0 and older the clip also keeps its length. [A new length](#a-new-length) needs 0.19.0 or newer.
 - A new clip is always a copy of one the game has, with your animation in it. A clip for other bones isn't possible.
 - A changed clip gets bigger. A walk with one arm turned went from 128 KB to 320 KB.
 - A changed clip has played in the game under larp. How exactly the pose matches Blender hasn't been compared yet.
