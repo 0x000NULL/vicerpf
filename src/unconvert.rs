@@ -19,7 +19,7 @@
 //! - `<entry>/<texture>.png` (texture dictionary): the texture's pixels, every mip level made from
 //!   the image and encoded in the texture's own format and tiling, `texture::replace`. The image must
 //!   have the texture's size. `<entry>/<texture>.dds`: its levels' bytes as they are, in the texture's
-//!   own format and size, `texture::replace_dds`.
+//!   own format and size, `texture::replace_dds`. One named like no texture of the dictionary is added to it, `ztdnew::add`.
 //! - `<entry>.glb` (model: a drawable, a dictionary of drawables or a fragment): the moved, reshaped or
 //!   re-mapped vertices of the geometries `convert` wrote, `modeledit::apply`. For a clip dictionary
 //!   (`.zcd`) or animation dictionary (`.zad`): the bone rotations and translations of the glTF animation named after the clip, `clip::Block::replace`.
@@ -27,7 +27,7 @@
 //!   Opus packets, `awc::import`; for a music stream, one file per channel replaced. `.wav` the same
 //!   way for a PCM sound's samples.
 
-use crate::{awc, texttable, texture};
+use crate::{awc, texttable, texture, ztdnew};
 use anyhow::{bail, ensure, Context, Result};
 use std::path::{Path, PathBuf};
 use vicerpf_core::platform::Platform;
@@ -58,31 +58,48 @@ pub(crate) fn utf8(b: &[u8], p: &Path) -> Result<String> {
 /// `data` (the entry `name`, `virt` bytes of virtual block) rebuilt from `files`: (the file's path
 /// under the entry's folder, or `.<ext>` for `<entry>.<ext>`, and where it is).
 pub fn entry(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: &[u8], name: &str, virt: u64, files: &[(String, PathBuf)]) -> Result<Vec<u8>> {
-    entry_sized(plugins, platform, data, name, virt, files, false).map(|x| x.0)
+    entry_sized(plugins, platform, data, name, virt, files, false).map(|x| x.bytes)
+}
+
+/// An entry as `entry_sized` made it again.
+pub struct Made {
+    pub bytes: Vec<u8>,
+    /// the length of its virtual block after the edit, 0 for an entry without blocks
+    pub virt: u64,
+    /// what the user should know of it, a line each
+    pub notes: Vec<String>,
 }
 
 /// `entry` and the length of its virtual block after the edit. With `keep` a replaced sound keeps its size where it can
 /// (`sound::for_stream`), for a bank the game loads whole.
-pub fn entry_sized(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: &[u8], name: &str, virt: u64, files: &[(String, PathBuf)], keep: bool) -> Result<(Vec<u8>, u64)> {
+pub fn entry_sized(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: &[u8], name: &str, virt: u64, files: &[(String, PathBuf)], keep: bool) -> Result<Made> {
     // patches (`.patch.json`) go last, in load order, on what the other files made of the entry
     let (patches, files): (Vec<_>, Vec<_>) = files.iter().cloned().partition(|f| f.0.eq_ignore_ascii_case(crate::patch::SUFFIX));
     if !patches.is_empty() {
-        let (mut bytes, mut v) = if files.is_empty() { (data.to_vec(), virt) } else { entry_sized(plugins, platform, data, name, virt, &files, keep)? };
+        let mut made = if files.is_empty() { Made { bytes: data.to_vec(), virt, notes: Vec::new() } } else { entry_sized(plugins, platform, data, name, virt, &files, keep)? };
         for (_, p) in &patches {
-            (bytes, v) = crate::patch::apply(p, data, bytes, v, name)?;
+            (made.bytes, made.virt) = crate::patch::apply(p, data, made.bytes, made.virt, name)?;
         }
-        return Ok((bytes, v));
+        return Ok(made);
     }
-    let bytes = converted(plugins, platform, data, name, virt, &files, keep)?;
+    let mut grown = None;
+    let bytes = converted(plugins, platform, data, name, virt, &files, keep, &mut grown)?;
+    // new textures make both blocks longer, so the dictionary's writer says how long the virtual one is
+    if let Some((virt, notes)) = grown {
+        return Ok(Made { bytes, virt, notes });
+    }
     // a .glb's new vertices and triangles go in the physical block. All other forms, and a plugin's, keep that one and can
     // only make the virtual one longer
     let glb = files.iter().any(|f| f.0.eq_ignore_ascii_case(".glb")) && !plugins.iter().any(|p| p.ext() == "glb" && p.handles(name, data));
     let model = glb && ["dr", "dd", "ft"].iter().any(|x| name.ends_with(&platform.ext(x)));
     let v = if virt == 0 || model { virt } else { (virt + bytes.len() as u64).saturating_sub(data.len() as u64) };
-    Ok((bytes, v))
+    Ok(Made { bytes, virt: v, notes: Vec::new() })
 }
 
-fn converted(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: &[u8], name: &str, virt: u64, files: &[(String, PathBuf)], keep: bool) -> Result<Vec<u8>> {
+/// `entry_sized` without the patches: the bytes. `grown` gets the virtual block's length and the notes where a form made
+/// both blocks longer.
+#[allow(clippy::too_many_arguments)]
+fn converted(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: &[u8], name: &str, virt: u64, files: &[(String, PathBuf)], keep: bool, grown: &mut Option<(u64, Vec<String>)>) -> Result<Vec<u8>> {
     let read = |p: &PathBuf| std::fs::read(p).with_context(|| format!("reading {}", p.display()));
     // a plugin that makes this extension of this entry, and converts back
     if let [(m, p)] = files {
@@ -247,12 +264,20 @@ fn converted(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
             }
             let texs = texture::dictionary(platform, data, virt as usize)?;
             let mut out = data.to_vec();
+            let mut news: Vec<ztdnew::New> = Vec::new();
             for (m, p) in &files {
                 let stem = m.strip_suffix(".png").or(m.strip_suffix(".dds")).with_context(|| format!("{}: a texture is replaced by a .png or a .dds file named after it", p.display()))?;
                 let Some(t) = texs.iter().find(|t| crate::safe(&t.name) == stem) else {
                     match texs.iter().find(|t| crate::safe(&t.name).eq_ignore_ascii_case(stem)) {
                         Some(t) => bail!("{name} has no texture {stem}, but has {}: texture names are case sensitive, so name the file {}{}", t.name, crate::safe(&t.name), &m[stem.len()..]),
-                        None => bail!("{name} has no texture {stem}"),
+                        // a texture the dictionary doesn't have is added, below. Of two mods' the later one wins
+                        None => {
+                            let file = read(p)?;
+                            let pixels = if m.ends_with(".dds") { ztdnew::Pixels::Dds(file) } else { ztdnew::Pixels::Png(texture::read_png(&file).with_context(|| format!("reading {}", p.display()))?) };
+                            news.retain(|n| n.name != stem);
+                            news.push(ztdnew::New { name: stem.to_string(), pixels });
+                            continue;
+                        }
                     }
                 };
                 let file = read(p)?;
@@ -265,6 +290,10 @@ fn converted(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
                 }
             }
             ensure!(out.len() == data.len());
+            if !news.is_empty() {
+                let more = ztdnew::add(platform, &out, virt as usize, news).with_context(|| name.to_string())?;
+                (out, *grown) = (more.bytes, Some((more.virt as u64, more.notes)));
+            }
             Ok(out)
         }
         _ if data.starts_with(b"ADAT") => {
