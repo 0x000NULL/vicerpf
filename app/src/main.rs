@@ -1,11 +1,12 @@
 //! vicerpf's native app (plan.md 4c), on egui. Its backend is `vicerpf gui <game> --serve` (backend.rs): the
 //! window draws, vicerpf reads the package.
 //!
-//!     vicerpf-app [<game folder>]
+//!     vicerpf-app [<game folder>] [--mods <folder>] [--layer <layer>] [--work <folder>] [--exe <file>] [--names <file>]
 //!     vicerpf-app --week-one <list.jsonl> [<pictures folder>] [--auto <report.txt>]
 //!
-//! The game folder is the argument, else VICERPF_GAME_DIR, else the one chosen last time (app.json in the vicerpf
-//! data folder), else asked for in the window, with a folder picker. The window opens on the Player tab, or on Browse when another tab
+//! `vicerpf gui` and a double click on vicerpf.exe start it. The options are those of `vicerpf gui`, for the server.
+//! The game folder is the argument, else VICERPF_GAME_DIR, else the one the program is in or under, else the one chosen last time (app.json
+//! in the vicerpf data folder, or gui-folder.txt of the window before this one), else asked for in the window, with a folder picker. The window opens on the Player tab, or on Browse when another tab
 //! was picked last. For checks,
 //! VICERPF_APP_TAB (player, browse, sound, map, changes, tools) picks the first tab, VICERPF_APP_SOUND opens a sound pack, VICERPF_APP_OPEN an
 //! entry in Browse, and VICERPF_APP_MODS gives the backend another mods folder (a scratch one). Its texts come in
@@ -38,6 +39,8 @@ use std::time::{Duration, Instant};
 /// How long after a click on the window's X the window says why it is still open, and from when on another click closes it anyway.
 const SAYS: Duration = Duration::from_millis(400);
 const AGAIN: Duration = Duration::from_secs(5);
+/// The shortest time from one frame to the next.
+const FRAME: Duration = Duration::from_millis(5);
 
 #[derive(PartialEq, Clone, Copy)]
 enum Tab {
@@ -87,6 +90,8 @@ struct App {
     names: names::NamesLine,
     /// when the window's X was clicked
     closing: Option<Instant>,
+    /// when the last frame began
+    last: Instant,
     /// since then: what has to be said before the window goes, and whether the server has ended
     unfinished: Vec<String>,
     ended: bool,
@@ -121,7 +126,7 @@ impl App {
                 Ok("tools") => Tab::Tools,
                 Ok("world") => Tab::World,
                 _ => Tab::Browse,
-            }, texts: Texts::default(), langs: Vec::new(), lang: "en".into(), browse: Default::default(), sound: Default::default(), map: Default::default(), changes: Default::default(), tools: Default::default(), world: Default::default(), goto: std::env::var("VICERPF_APP_OPEN").ok().map(Into::into), settings: None, files: false, saved: false, drawn: None, names: Default::default(), closing: None, unfinished: Vec::new(), ended: false };
+            }, texts: Texts::default(), langs: Vec::new(), lang: "en".into(), browse: Default::default(), sound: Default::default(), map: Default::default(), changes: Default::default(), tools: Default::default(), world: Default::default(), goto: std::env::var("VICERPF_APP_OPEN").ok().map(Into::into), settings: None, files: false, saved: false, drawn: None, names: Default::default(), closing: None, last: Instant::now(), unfinished: Vec::new(), ended: false };
         if let Some(g) = game {
             app.backend = Some(Backend::start(&g));
         }
@@ -174,9 +179,21 @@ impl eframe::App for App {
         self.closes(ctx);
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        pace(&mut self.last, frame.wgpu_render_state().map(|r| &r.device));
         self.draw(ui);
     }
+}
+
+/// Waits until the last frame is drawn, and at least `FRAME` after it began. The screen slows the frames down by itself, but in a session
+/// without one (Remote Desktop, closed) nothing does. Without a graphics card Windows draws them itself, and there they piled up faster than
+/// it could, until the window hung.
+fn pace(last: &mut Instant, device: Option<&eframe::wgpu::Device>) {
+    if let Some(d) = device {
+        let _ = d.poll(eframe::wgpu::PollType::wait_indefinitely());
+    }
+    std::thread::sleep(FRAME.saturating_sub(last.elapsed()));
+    *last = Instant::now();
 }
 
 impl App {
@@ -402,9 +419,16 @@ fn kept(settings: Option<&Path>) -> serde_json::Value {
     settings.and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
-/// The game folder chosen last time, when it is still there.
-fn remembered() -> Option<PathBuf> {
-    Some(PathBuf::from(kept(settings().as_deref())["game"].as_str()?)).filter(|p| p.is_dir())
+/// The game folder chosen last time, when it is still there: in the settings file, else in the one of the window that vicerpf had before
+/// this app.
+fn remembered(settings: &Path) -> Option<PathBuf> {
+    let there = |p: &str| Some(PathBuf::from(p.trim())).filter(|p| p.is_absolute() && p.is_dir());
+    kept(Some(settings))["game"].as_str().and_then(there).or_else(|| there(&std::fs::read_to_string(settings.with_file_name("gui-folder.txt")).ok()?))
+}
+
+/// The game folder that `d` is, or lies in.
+fn around(d: &Path) -> Option<PathBuf> {
+    d.ancestors().find(|d| d.is_absolute() && ["common.rpf", "data.rpf"].iter().all(|f| d.join(f).is_file())).map(Path::to_path_buf)
 }
 
 /// Keeps the game folder and which tab to open on for the next start (a failure to write it only loses that).
@@ -421,11 +445,14 @@ fn icon() -> egui::IconData {
 }
 
 fn main() -> eframe::Result {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     if args.first().map(String::as_str) == Some("--week-one") {
         return weekone::run(args[1..].to_vec());
     }
-    let game = args.first().map(PathBuf::from).or_else(|| std::env::var_os("VICERPF_GAME_DIR").map(PathBuf::from)).or_else(remembered);
+    let given = backend::Given::parse(std::env::args_os().skip(1));
+    let own = || around(std::env::current_exe().ok()?.parent()?);
+    let game = given.game.clone().or_else(|| std::env::var_os("VICERPF_GAME_DIR").map(PathBuf::from)).or_else(own).or_else(|| remembered(&settings()?));
+    let _ = backend::GIVEN.set(given);
     let mut opts = eframe::NativeOptions::default();
     opts.viewport = egui::ViewportBuilder::default().with_inner_size([1400.0, 900.0]).with_title("vicerpf").with_icon(icon());
     let ended = eframe::run_native("vicerpf-app", opts, Box::new(move |cc| Ok(Box::new(App::new(cc, game)))));
@@ -440,12 +467,48 @@ fn main() -> eframe::Result {
 /// What to do when the app gets no window from the graphics driver.
 #[cfg_attr(target_os = "linux", allow(dead_code))]
 fn no_window(why: &str) -> String {
-    let other = if cfg!(windows) { "vicerpf.exe" } else { "vicerpf gui" };
-    format!("The window could not be opened: {why}.\n\nThis app needs a working graphics driver. {other} opens the other window, and that one works without.")
+    format!("The window could not be opened: {why}.\n\nThis app needs a working graphics driver. `vicerpf gui <game folder> --browser` in a terminal opens the older window in your web browser, and that one works without.")
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
+    /// What `f` ends with.
+    fn wait<T>(f: impl std::future::Future<Output = T>) -> T {
+        let mut f = std::pin::pin!(f);
+        loop {
+            if let std::task::Poll::Ready(t) = f.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop())) {
+                return t;
+            }
+            std::thread::yield_now();
+        }
+    }
+
+    /// Draws on the graphics card, or on what Windows has in place of one. None: this PC can draw nowhere.
+    pub(crate) fn device() -> Option<(eframe::wgpu::Device, eframe::wgpu::Queue)> {
+        let i = eframe::wgpu::Instance::default();
+        let soft = std::env::var_os("VICERPF_APP_NOCARD").is_some();
+        let a = wait(i.request_adapter(&eframe::wgpu::RequestAdapterOptions { force_fallback_adapter: soft, ..Default::default() })).ok()?;
+        eprintln!("drawn by {}", a.get_info().name);
+        wait(a.request_device(&Default::default())).ok()
+    }
+
+    /// A frame begins when the one before it is drawn, and not at once.
+    #[test]
+    fn frames_do_not_pile_up() {
+        let (since, mut last) = (std::time::Instant::now(), std::time::Instant::now());
+        for _ in 0..10 {
+            super::pace(&mut last, None);
+        }
+        assert!(since.elapsed() >= 10 * super::FRAME);
+        let Some((device, queue)) = device() else { return eprintln!("not tested: nothing here can draw") };
+        let drawn = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let d = drawn.clone();
+        queue.submit([device.create_command_encoder(&Default::default()).finish()]);
+        queue.on_submitted_work_done(move || d.store(true, std::sync::atomic::Ordering::Relaxed));
+        super::pace(&mut last, Some(&device));
+        assert!(drawn.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
     #[test]
     fn a_saved_file_is_replaced_whole_and_a_read_only_one_stays() {
         let dir = std::env::temp_dir().join(format!("vicerpf-app-put-{}", std::process::id()));
@@ -463,6 +526,35 @@ pub(crate) mod tests {
         std::fs::set_permissions(&p, was).unwrap();
         // nothing else is left beside it
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The game folder is the one the app lies in, else the one it kept, else the one the window before it kept, and only while it is there.
+    #[test]
+    fn the_game_folder_is_found_again() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-app-folder-{}", std::process::id()));
+        let [game, tools, old, new] = ["game", "game/tools/vicerpf", "old", "new"].map(|n| dir.join(n));
+        [&tools, &old, &new].iter().for_each(|d| std::fs::create_dir_all(d).unwrap());
+        // one above the temp folder on this machine is what every folder here finds
+        let outside = super::around(&dir);
+        std::fs::write(game.join("common.rpf"), b"").unwrap();
+        assert_eq!(super::around(&tools), outside);
+        std::fs::write(game.join("data.rpf"), b"").unwrap();
+        assert_eq!((super::around(&tools), super::around(&game)), (Some(game.clone()), Some(game.clone())));
+        let settings = dir.join("app.json");
+        assert_eq!(super::remembered(&settings), None);
+        std::fs::write(dir.join("gui-folder.txt"), format!("{}\n", old.display())).unwrap();
+        assert_eq!(super::remembered(&settings), Some(old.clone()));
+        super::remember(Some(&settings), &new.display().to_string(), false);
+        assert_eq!(super::remembered(&settings), Some(new.clone()));
+        // one that was typed as `.` is another folder now
+        super::remember(Some(&settings), ".", false);
+        assert_eq!(super::remembered(&settings), Some(old.clone()));
+        super::remember(Some(&settings), &new.display().to_string(), false);
+        std::fs::remove_dir(&new).unwrap();
+        assert_eq!(super::remembered(&settings), Some(old.clone()));
+        std::fs::remove_dir(&old).unwrap();
+        assert_eq!(super::remembered(&settings), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

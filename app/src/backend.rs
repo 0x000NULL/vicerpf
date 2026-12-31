@@ -2,15 +2,61 @@
 //! old WebView window calls). The child prints its address, then `token <t>`, which every /api/ call carries. It ends by
 //! itself when its stdin closes, after the change it is making to the mods.
 
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// How long the app waits for a server it is done with, without the window's X (another game folder is opened). A longer change goes on
 /// after that.
 const CLOSE_WAIT: Duration = Duration::from_secs(3);
+
+/// The options of `vicerpf gui` that the app takes too, each with a value. The server gets them as they are.
+const OPTIONS: [&str; 5] = ["--work", "--mods", "--exe", "--names", "--layer"];
+
+/// What the app was started with: the game folder, and the options for the server.
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct Given {
+    pub game: Option<PathBuf>,
+    options: Vec<(String, OsString)>,
+}
+
+/// Set once by `main`.
+pub static GIVEN: OnceLock<Given> = OnceLock::new();
+
+impl Given {
+    /// The first argument that is no option is the game folder.
+    pub fn parse(args: impl IntoIterator<Item = OsString>) -> Given {
+        let (mut g, mut args) = (Given::default(), args.into_iter());
+        while let Some(a) = args.next() {
+            let text = a.to_str().unwrap_or_default();
+            let (name, value) = text.split_once('=').map_or((text, None), |(n, v)| (n, Some(OsString::from(v))));
+            if OPTIONS.contains(&name) {
+                if let Some(v) = value.or_else(|| args.next()) {
+                    g.options.push((name.to_string(), v));
+                }
+            } else if g.game.is_none() {
+                // not `.`, which is another folder at the next start
+                g.game = Some(std::path::absolute(&a).unwrap_or_else(|_| a.into()));
+            }
+        }
+        g
+    }
+
+    /// The options for a server on the folder `game`. `--exe` is the executable of the folder it was given with, not of another one that
+    /// is opened later. `mods`: another mods folder (for checks), when none was given.
+    fn options(&self, game: &Path, mods: Option<OsString>) -> Vec<OsString> {
+        let own = self.game.as_deref() == Some(game);
+        let mut l = self.options.clone();
+        l.retain(|o| o.0 != "--exe" || own);
+        if let Some(m) = mods.filter(|_| !l.iter().any(|o| o.0 == "--mods")) {
+            l.push(("--mods".into(), m));
+        }
+        l.into_iter().flat_map(|(name, value)| [name.into(), value]).collect()
+    }
+}
 
 /// Where the backend is: starting (its last line of output), ready, failed (why), or not started at all because the vicerpf there is not
 /// this app's (why).
@@ -115,10 +161,8 @@ impl Backend {
         let shared = Shared::new(State::Starting("starting vicerpf".into()), None);
         let mut cmd = hidden(program);
         cmd.arg("gui").arg(game).args(["--serve", "--stop-on-stdin-close", "--ask-launcher"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        // for checks: a mods folder of its own, so building and installing touch no real one
-        if let Some(m) = std::env::var_os("VICERPF_APP_MODS") {
-            cmd.arg("--mods").arg(m);
-        }
+        // for checks, VICERPF_APP_MODS is a mods folder of its own, so building and installing touch no real one
+        cmd.args(GIVEN.get().cloned().unwrap_or_default().options(game, std::env::var_os("VICERPF_APP_MODS")));
         let child = cmd.spawn();
         let mut child = match child {
             Ok(c) => c,
@@ -322,6 +366,19 @@ pub(crate) mod tests {
         }
         assert_eq!((url.as_deref(), token.as_deref()), (Some("http://127.0.0.1:5123"), Some("00ff")));
         assert_eq!(enc("/a b/ü"), "/a%20b/%C3%BC");
+    }
+
+    /// The server gets the options that the app was started with, and `--exe` only for the game folder it was given with.
+    #[test]
+    fn the_server_gets_the_app_s_options() {
+        let os = |l: &[&str]| l.iter().map(OsString::from).collect::<Vec<_>>();
+        let g = Given::parse(os(&["--layer", "larp", "GTA 6", "--exe=x.exe", "--work", "my mod"]));
+        let game = std::env::current_dir().unwrap().join("GTA 6");
+        assert_eq!(g.game.as_ref(), Some(&game));
+        assert_eq!(g.options(&game, None), os(&["--layer", "larp", "--exe", "x.exe", "--work", "my mod"]));
+        assert_eq!(g.options(Path::new("other"), Some("m".into())), os(&["--layer", "larp", "--work", "my mod", "--mods", "m"]));
+        assert_eq!(Given::parse(os(&["--mods", "a"])).options(Path::new("x"), Some("b".into())), os(&["--mods", "a"]));
+        assert_eq!(Given::parse(os(&[])), Given::default());
     }
 
     /// The token goes to this PC's server only, whatever HTTP_PROXY says.
