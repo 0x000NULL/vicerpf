@@ -35,7 +35,7 @@ In PowerShell:
 vicerpf gui "D:\Games\GTA6" --mods "$env:LOCALAPPDATA\darner\mods"
 ```
 
-Don't mix them up. PowerShell doesn't fill in `%LOCALAPPDATA%`, so vicerpf makes a new folder with that name and the game doesn't use your mods.
+Don't mix them up. PowerShell doesn't fill in `%LOCALAPPDATA%`, so vicerpf 0.18.0 and older make a new folder with that name and the game doesn't use your mods. Later versions stop and show you what to write.
 
 The other commands take `--mods` too.
 

@@ -2722,7 +2722,8 @@ The window uses the launcher picked in it instead (see [Desktop app](#desktop-ap
 `%LOCALAPPDATA%\larp\mods`, `darner` `%LOCALAPPDATA%\darner\mods`, also when `DARNER_HOME` is set (0.18.0 and older use `DARNER_HOME\mods` then, which
 darner doesn't load mods from: give them `--mods "%LOCALAPPDATA%\darner\mods"`. Later versions print a warning that names the mods still
 in the old folder. They don't move or delete them, and `--mods` with the old folder lists them or takes them out), `vodka`
-`LARP_MODS_DIR` (VODKA's other folder is beside `vodka.exe`: give it with `--mods`. `vicerpf gui --layer vodka` also uses the VODKA folder you picked in the window earlier). `--mods` names any folder. The load order is kept there, in `vicerpf\mods.json`: a new
+`LARP_MODS_DIR` (VODKA's other folder is beside `vodka.exe`: give it with `--mods`. `vicerpf gui --layer vodka` also uses the VODKA folder you picked in the window earlier). `--mods` names any folder. After 0.18.0, a `--mods` with the name of a set variable left in it,
+like `%LOCALAPPDATA%\larp\mods`, is refused: PowerShell doesn't fill it in, and a folder with that name would be made. Write `$env:LOCALAPPDATA` there. The load order is kept there, in `vicerpf\mods.json`: a new
 mod goes to the place its manifest asks for, else last; an upgrade keeps its place; `mod order` moves it.
 The files of a mod are the ones its manifest lists (a file in the folder it does not list is left out, and
 `check`, `pack` and `install` say so); a file in no folder named as an archive or texture store of the

@@ -102,6 +102,21 @@ pub fn default_root() -> Result<PathBuf> {
     Ok(root)
 }
 
+/// `--mods`: refused with %LOCALAPPDATA% (or another variable that is set) still in it. Only Command Prompt fills those in, and a
+/// folder with that very name would be made here, which no launcher loads mods from.
+pub fn folder_arg() -> impl clap::builder::TypedValueParser<Value = PathBuf> {
+    use clap::builder::TypedValueParser;
+    clap::builder::OsStringValueParser::new().try_map(|v| match unfilled(&v.to_string_lossy(), |k| std::env::var_os(k).is_some()) {
+        Some(why) => Err(why),
+        None => Ok(PathBuf::from(v)),
+    })
+}
+
+fn unfilled(path: &str, set: impl Fn(&str) -> bool) -> Option<String> {
+    let name = path.split('%').find(|n| !n.is_empty() && !n.contains(['/', '\\']) && path.contains(&format!("%{n}%")) && set(n))?;
+    Some(format!("only Command Prompt fills in %{name}%. In PowerShell, write \"{}\"", path.replace(&format!("%{name}%"), &format!("$env:{name}"))))
+}
+
 /// vicerpf 0.18.0 and older took DARNER_HOME\mods for darner's mods folder. What to say when it holds mods that are not in `root`,
 /// the one in use: nothing is moved or deleted, so it is said until each one is installed again or gone from there.
 pub(crate) fn left_behind(root: &Path, env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<String> {
@@ -4327,6 +4342,19 @@ pub(crate) mod tests {
         assert_eq!(layer_root(Layer::Victory, &set).unwrap(), Path::new("F:/vh").join("mods"));
         assert_eq!(layer_root(Layer::Larp, &set).unwrap(), Path::new("C:/l").join("larp").join("mods"));
         assert!(layer_root(Layer::Larp, env(&[])).is_err());
+    }
+
+    /// `--mods "%LOCALAPPDATA%\larp\mods"` as PowerShell passes it on is no folder's name. One with a % in it is.
+    #[test]
+    fn a_mods_folder_with_a_variable_left_in_it_is_refused() {
+        let set = |k: &str| ["LOCALAPPDATA", "ProgramFiles(x86)"].contains(&k);
+        for (path, want) in [(r"%LOCALAPPDATA%\larp\mods", r#""$env:LOCALAPPDATA\larp\mods""#), (r"D:\%LOCALAPPDATA%", r#""D:\$env:LOCALAPPDATA""#), (r"D:\5% off\%LOCALAPPDATA%", r#""D:\5% off\$env:LOCALAPPDATA""#)] {
+            let why = unfilled(path, set).unwrap();
+            assert!(why.contains(want) && why.contains("%LOCALAPPDATA%"), "{why}");
+        }
+        for path in [r"C:\Users\x\AppData\Local\larp\mods", r"D:\100%\mods", r"D:\50% off\20% on", r"%NOT_SET%\mods", "D:/%/LOCALAPPDATA/%", "%%", ""] {
+            assert_eq!(unfilled(path, set), None, "{path}");
+        }
     }
 
     /// Mods that vicerpf 0.18.0 put in DARNER_HOME\mods are told of by name until they are in the folder darner loads from, or gone.

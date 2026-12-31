@@ -359,7 +359,7 @@ fn a_finished_change_is_words_or_one_json_line() {
 }
 
 /// `--layer darner` is the folder darner loads mods from, also with DARNER_HOME set. `--mods` goes first. Mods that 0.18.0 put in
-/// DARNER_HOME are told of once, and stay there.
+/// DARNER_HOME are told of once, and stay there. A `--mods` with a variable left in it makes no folder.
 #[test]
 fn darners_mods_folder_is_not_in_darner_home() {
     let d = scratch("darner");
@@ -387,6 +387,9 @@ fn darners_mods_folder_is_not_in_darner_home() {
     let (code, said) = run(&["mod", "list"], Some(&home.join("mods")));
     assert!(code == Some(0) && said.contains("old one") && !said.contains("DARNER_HOME is set"), "{said}");
     assert_eq!(std::fs::read_dir(home.join("mods")).unwrap().count(), 1, "nothing was put there");
+    let (code, said) = run(&put, Some(Path::new("%LOCALAPPDATA%/darner/mods")));
+    assert!(code == Some(2) && said.contains("only Command Prompt fills in %LOCALAPPDATA%"), "{said}");
+    assert!(!d.join("%LOCALAPPDATA%").exists());
     std::fs::remove_dir_all(&d).unwrap();
 }
 

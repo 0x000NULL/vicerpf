@@ -166,7 +166,7 @@ enum CarCmd {
         #[arg(long)]
         shown: Option<String>,
         /// The mods folder whose mods may not have the new name (default: the --layer's, as for `mod install`)
-        #[arg(long)]
+        #[arg(long, value_parser = mods::folder_arg())]
         mods: Option<PathBuf>,
     },
 }
@@ -333,7 +333,7 @@ enum Gta5Cmd {
         #[arg(long)]
         install: bool,
         /// The mods folder for --install (default: the --layer's, as for `mod install`)
-        #[arg(long, requires = "install")]
+        #[arg(long, requires = "install", value_parser = mods::folder_arg())]
         mods: Option<PathBuf>,
     },
     /// A GTA V mod as you downloaded it, made into mods for GTA VI: vicerpf finds the cars, peds, map or handling in it and makes
@@ -373,7 +373,7 @@ enum Gta5Cmd {
         #[arg(short, long)]
         out: PathBuf,
         /// Your mods folder: the new names keep clear of what is in it (default: the --layer's, as for `mod install`)
-        #[arg(long)]
+        #[arg(long, value_parser = mods::folder_arg())]
         mods: Option<PathBuf>,
     },
     /// A GTA V map mod as one more place in GTA VI: its models under names of their own, its collision and its maps, in one
@@ -521,7 +521,7 @@ enum Gta5Cmd {
         #[arg(short, long)]
         out: PathBuf,
         /// The mods folder whose mods may not have the new name (default: the --layer's, as for `mod install`)
-        #[arg(long)]
+        #[arg(long, value_parser = mods::folder_arg())]
         mods: Option<PathBuf>,
     },
 }
@@ -760,7 +760,7 @@ enum Cmd {
         overwrite: bool,
         /// Also name the installed mods (in this mods folder, or the default one with an empty value)
         /// that change entries the new build changed or removed: they need checking and `mod redeploy`
-        #[arg(long, num_args = 0..=1, default_missing_value = "")]
+        #[arg(long, num_args = 0..=1, default_missing_value = "", value_parser = mods::folder_arg())]
         mods: Option<PathBuf>,
         /// Compare what the builds hold instead of their entries: vehicles, weapons, clothing and other items,
         /// text labels and natives (two game folders; Xbox against PS5 works)
@@ -998,7 +998,7 @@ enum Cmd {
         #[arg(long)]
         work: Option<PathBuf>,
         /// The mods folder mods are installed into (default: the --layer's; without one, the launcher picked in the window, else VIctory's)
-        #[arg(long)]
+        #[arg(long, value_parser = mods::folder_arg())]
         mods: Option<PathBuf>,
         /// Open in the web browser instead of a window
         #[arg(long)]
@@ -1034,7 +1034,7 @@ enum PedCmd {
         /// The folder with the peds (their -o)
         dir: PathBuf,
         /// The mods folder (default: the --layer's, as for `mod install`)
-        #[arg(long)]
+        #[arg(long, value_parser = mods::folder_arg())]
         mods: Option<PathBuf>,
     },
     /// Copy a ped of the game under a new name, with a body and picture of your own if you give them
@@ -1058,7 +1058,7 @@ enum PedCmd {
         #[arg(long)]
         install: bool,
         /// The mods folder for --install (default: the --layer's, as for `mod install`)
-        #[arg(long, requires = "install")]
+        #[arg(long, requires = "install", value_parser = mods::folder_arg())]
         mods: Option<PathBuf>,
     },
 }
@@ -1094,7 +1094,7 @@ enum ModCmd {
         /// The mod folder
         src: PathBuf,
         /// The mods folder it is for: also say when the mod loader is not there, or too old for a mod with its own pack
-        #[arg(long)]
+        #[arg(long, value_parser = mods::folder_arg())]
         mods: Option<PathBuf>,
     },
     /// Write a mod's manifest (vicerpf-mod.json), listing every file in the folder (but those at its top,
@@ -1132,7 +1132,7 @@ enum ModCmd {
         /// The mod folder, or the .zip the mod came in
         src: PathBuf,
         /// The mods folder (default: the --layer's; VIctory's, VICTORY_HOME\mods or %LOCALAPPDATA%\victory\mods, without one)
-        #[arg(long)]
+        #[arg(long, value_parser = mods::folder_arg())]
         mods: Option<PathBuf>,
         /// Install a mod made for another game version
         #[arg(long)]
@@ -1143,7 +1143,7 @@ enum ModCmd {
     /// checked against its SHA-256, or a file you give with --from
     Loader {
         /// The mods folder (default: the --layer's; VIctory's, VICTORY_HOME\mods or %LOCALAPPDATA%\victory\mods, without one)
-        #[arg(long)]
+        #[arg(long, value_parser = mods::folder_arg())]
         mods: Option<PathBuf>,
         /// The loader file to copy, instead of downloading it (a build of your own)
         #[arg(long)]
@@ -1157,7 +1157,7 @@ enum ModCmd {
         /// The game folder
         game: PathBuf,
         name: String,
-        #[arg(long)]
+        #[arg(long, value_parser = mods::folder_arg())]
         mods: Option<PathBuf>,
     },
     /// Turn an installed mod off: the game starts without it, and vicerpf keeps its files
@@ -1165,7 +1165,7 @@ enum ModCmd {
         /// The game folder
         game: PathBuf,
         name: String,
-        #[arg(long)]
+        #[arg(long, value_parser = mods::folder_arg())]
         mods: Option<PathBuf>,
     },
     /// Turn a mod on again that is off, in the place it had in the load order
@@ -1173,12 +1173,12 @@ enum ModCmd {
         /// The game folder
         game: PathBuf,
         name: String,
-        #[arg(long)]
+        #[arg(long, value_parser = mods::folder_arg())]
         mods: Option<PathBuf>,
     },
     /// The installed mods in load order (later ones win), and the entries more than one changes
     List {
-        #[arg(long)]
+        #[arg(long, value_parser = mods::folder_arg())]
         mods: Option<PathBuf>,
         /// The game folder: warn when the game has been updated since the mods were built
         #[arg(long)]
@@ -1204,7 +1204,7 @@ enum ModCmd {
     Reads {
         /// The game folder
         game: PathBuf,
-        #[arg(long)]
+        #[arg(long, value_parser = mods::folder_arg())]
         mods: Option<PathBuf>,
         /// VIctory's DirectStorage request log (`VICTORY_DSTORAGE_LOG`) as well: the textures of rebuilt
         /// stores the game read, and whether it read the bytes mods changed
@@ -1218,7 +1218,7 @@ enum ModCmd {
     Redeploy {
         /// The game folder
         game: PathBuf,
-        #[arg(long)]
+        #[arg(long, value_parser = mods::folder_arg())]
         mods: Option<PathBuf>,
     },
     /// A mod folder as one zip to share: its manifest (checked) at the top and the files it lists, as `mod install`
@@ -1236,7 +1236,7 @@ enum ModCmd {
         game: PathBuf,
         name: String,
         position: usize,
-        #[arg(long)]
+        #[arg(long, value_parser = mods::folder_arg())]
         mods: Option<PathBuf>,
     },
 }
