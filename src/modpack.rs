@@ -752,7 +752,8 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
     // the entries the mod has something for, and the ones among them that are a model with another shape
     let given: BTreeSet<usize> = converted.keys().chain(raws.keys()).copied().chain((0..a.entries.len()).filter(|&i| edits.delete.iter().any(|d| d.0 == a.entries[i].name && d.1.is_none_or(|t| Some(t) == a.entries[i].ty)))).collect();
     let mut models: Vec<(usize, String)> = raws.iter().map(|(&i, (path, ..))| (i, path.rsplit('/').next().unwrap_or_default().to_string())).collect();
-    let alone = nested.is_empty() || converted.is_empty();
+    // plugins run one at a time: each works in its own folder, where two at once could write the same file
+    let alone = nested.is_empty() || converted.is_empty() || !ctx.plugins.is_empty();
     let unconverted = || -> Result<()> {
         for (i, files) in converted {
             let e = &a.entries[i];
@@ -3821,6 +3822,51 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// Plugins are not run side by side: one may keep its files under the same names in its folder each time.
+    #[test]
+    fn plugins_run_one_at_a_time() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        static NOW: AtomicUsize = AtomicUsize::new(0);
+        static MOST: AtomicUsize = AtomicUsize::new(0);
+        static RUNS: AtomicUsize = AtomicUsize::new(0);
+        struct Slow;
+        impl vicerpf_core::plugin::Converter for Slow {
+            fn name(&self) -> &str {
+                "slow"
+            }
+            fn ext(&self) -> &str {
+                "slow"
+            }
+            fn handles(&self, _: &str, _: &[u8]) -> bool {
+                true
+            }
+            fn convert(&self, _: &str, data: &[u8]) -> Result<Vec<u8>> {
+                Ok(data.to_vec())
+            }
+            fn back(&self, _: &str, original: &[u8], _: &[u8]) -> Option<Result<Vec<u8>>> {
+                MOST.fetch_max(NOW.fetch_add(1, SeqCst) + 1, SeqCst);
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                NOW.fetch_sub(1, SeqCst);
+                RUNS.fetch_add(1, SeqCst);
+                Some(Ok(original.to_vec()))
+            }
+        }
+        let mut ctx = ctx();
+        ctx.plugins = vec![Box::new(Slow)];
+        let dir = std::env::temp_dir().join(format!("vicerpf-plugins-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (cols, stock) = ([(COL_LOC, 24), (COL_NAME, 8)], crate::pso::tests::texts());
+        archive(&ctx, &dir.join("in.rpf"), &cols, vec![("b.zmt", None, stock.clone())]);
+        archive(&ctx, &dir.join("out.rpf"), &cols, vec![("a.zmt", None, stock), ("in.rpf", Some(0), std::fs::read(dir.join("in.rpf")).unwrap())]);
+        let a = Archive::open(&ctx.exe, &dir.join("out.rpf")).unwrap();
+        std::fs::write(dir.join("f"), "x").unwrap();
+        let files = ["a.zmt.slow", "in.rpf/b.zmt.slow"].map(|rel| (rel.split('/').map(String::from).collect(), dir.join("f")));
+        let mut r = Report::default();
+        rebuild(&ctx, &a, files.to_vec(), Some(&mut Vec::new()), &mut r).unwrap();
+        assert_eq!((r.errors, RUNS.load(SeqCst), MOST.load(SeqCst)), (vec![], 2, 1));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// An archive is read back while the next one is made: what is wrong with it is told before what is wrong with the next,
     /// and nothing that was written stays.
     #[test]
@@ -3861,6 +3907,10 @@ pub(crate) mod tests {
         assert!(e.contains("reading back the archive written") && !e.contains("reading the XML"), "{e}");
         let e = failed();
         assert!(e.contains("y.rpf/") && e.contains("reading the XML"), "{e}");
+        // the last one is read back too, also when it is the only one
+        std::fs::remove_dir_all(src.join("y.rpf")).unwrap();
+        cut();
+        assert!(failed().contains("reading back the archive written"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -4720,7 +4770,7 @@ pub(crate) mod tests {
     fn a_bank_the_game_loads_whole_keeps_its_size() {
         use crate::sound::{of_stream, tests::opus_bank, wav16, Pcm};
         let mut ctx = ctx();
-        ["core.metadata.rpf", "sfx/core.test.rpf", "bank.awc", "streamed.awc"].iter().for_each(|n| {
+        ["core.metadata.rpf", "sfx/core.test.rpf", "bank.awc", "streamed.awc", "outer.awc"].iter().for_each(|n| {
             ctx.names.add(n);
         });
         let dir = std::env::temp_dir().join(format!("vicerpf-loadedbank-{}", std::process::id()));
@@ -4728,14 +4778,16 @@ pub(crate) mod tests {
         let cols = [(COL_LOC, 24), (COL_NAME, 8)];
         let (bank, s) = opus_bank(1, 72_000, 60);
         archive(&ctx, &dir.join("pack.rpf"), &cols, vec![("bank.awc", None, bank.clone()), ("streamed.awc", None, bank.clone())]);
-        // the bank table: one record, laid out as the game's
-        let table: Vec<u8> = [0, 0, crate::awc::bank_hash("core.test.rpf", "bank.awc"), bank.len() as u32, 0, 2048, 7, 4].iter().flat_map(|v: &u32| v.to_le_bytes()).collect();
+        // the bank table: two records, laid out as the game's
+        let record = |pack, name| [crate::awc::bank_hash(pack, name), bank.len() as u32, 0, 2048, 7, 4];
+        let table: Vec<u8> = [&[0, 0][..], &record("core.test.rpf", "bank.awc"), &record("audio.rpf", "outer.awc")].concat().iter().flat_map(|v: &u32| v.to_le_bytes()).collect();
         write::empty_archive(&dir.join("start.rpf"), &cols);
         let row = write::Change { virt: None, name: crate::awc::BANK_TABLE, hash32: None, ty: None, bytes: table, raw: false };
         write::rebuild(&ctx.exe, &Archive::open(&ctx.exe, &dir.join("start.rpf")).unwrap(), vec![row], &mut std::fs::File::create(dir.join("meta.rpf")).unwrap()).unwrap();
         let read = |n: &str| std::fs::read(dir.join(n)).unwrap();
-        archive(&ctx, &dir.join("audio.rpf"), &cols, vec![("core.metadata.rpf", Some(0), read("meta.rpf")), ("sfx/core.test.rpf", Some(0), read("pack.rpf"))]);
+        archive(&ctx, &dir.join("audio.rpf"), &cols, vec![("core.metadata.rpf", Some(0), read("meta.rpf")), ("sfx/core.test.rpf", Some(0), read("pack.rpf")), ("a.zmt", None, crate::pso::tests::texts()), ("outer.awc", None, bank.clone())]);
         let a = Archive::open(&ctx.exe, &dir.join("audio.rpf")).unwrap();
+        let more = std::cell::RefCell::new(Vec::new());
 
         let own = of_stream(&s).unwrap();
         let sound = |n: usize| wav16(&Pcm { samples: own.samples.iter().cycle().take(n).map(|v| v * 0.5).collect(), channels: 1, rate: 48_000 });
@@ -4744,7 +4796,8 @@ pub(crate) mod tests {
             let p = dir.join(file);
             std::fs::write(&p, bytes).unwrap();
             let (mut r, mut out) = (Report::default(), Vec::new());
-            rebuild(&ctx, &a, vec![(["sfx", "core.test.rpf", bank, file].map(String::from).to_vec(), p)], Some(&mut out), &mut r).unwrap();
+            let files = std::iter::once((["sfx", "core.test.rpf", bank, file].map(String::from).to_vec(), p)).chain(more.borrow().clone());
+            rebuild(&ctx, &a, files.collect(), Some(&mut out), &mut r).unwrap();
             assert!(r.table.is_none());
             if !r.errors.is_empty() {
                 return Err(r.errors.join("; "));
@@ -4772,6 +4825,20 @@ pub(crate) mod tests {
         let big = crate::sound::ogg_opus(&crate::sound::decode(&sound(72_000)).unwrap()).unwrap();
         let err = put("bank.awc", &name.replace(".wav", ".opus"), big).unwrap_err();
         assert!(err.contains(&format!("at the {} bytes", bank.len())), "{err}");
+        // the same with a converted file beside the pack, where the pack is made at the same time
+        let xml = crate::pso::to_xml(&crate::pso::tests::texts(), 0, &crate::psin::Dict(&|_| None)).unwrap().unwrap();
+        std::fs::write(dir.join("a.xml"), xml.replace(">base/a<", ">base/x<")).unwrap();
+        more.borrow_mut().push((vec!["a.zmt.xml".to_string()], dir.join("a.xml")));
+        let alone = put("bank.awc", &name, sound(72_000)).unwrap();
+        assert!(alone.len() == bank.len() && alone != bank);
+        let big = std::fs::read(dir.join(name.replace(".wav", ".opus"))).unwrap();
+        let beside = put("bank.awc", &name.replace(".wav", ".opus"), big).unwrap_err();
+        assert_eq!(beside, err);
+        // and with a bank beside it that changes size: refused when the table lists it, whatever is in the pack
+        std::fs::copy(dir.join(name.replace(".wav", ".opus")), dir.join("outer.opus")).unwrap();
+        more.borrow_mut().push((vec!["outer.awc".to_string(), name.replace(".wav", ".opus")], dir.join("outer.opus")));
+        let err = put("bank.awc", &name, sound(72_000)).unwrap_err();
+        assert!(err.contains("outer.awc") && err.contains("the game loads this bank whole") && !err.contains("; "), "{err}");
         // --loose builds the archive in audio.rpf on its own: the table still holds
         let at = dir.join("mod/audio.rpf/sfx/core.test.rpf/bank.awc");
         std::fs::create_dir_all(&at).unwrap();
