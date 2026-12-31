@@ -1,13 +1,16 @@
 //! The Animations tab: every animation clip of the game by category, and the one that was clicked, played (clip.rs). The categories are the
-//! parts of a clip's own name (gameplay@locomotion@male_generic@…). A name without parts goes by its folder.
+//! parts of a clip's own name (gameplay@locomotion@male_generic@…). A name without parts goes by its folder. A .glb file of the user's own
+//! can be opened there too (file.rs).
 
 use crate::backend::Backend;
 use crate::clip::ClipView;
+use crate::file::FileView;
 use crate::search::Goto;
 use crate::Texts;
 use eframe::egui;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
+use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver};
 
 /// With a filter that leaves at most this many, every category is open.
@@ -38,7 +41,6 @@ enum What {
     Clip(usize),
 }
 
-#[derive(Default)]
 pub struct ClipsView {
     rx: Option<Receiver<Result<Vec<String>, String>>>,
     /// every clip's path, once read
@@ -52,6 +54,15 @@ pub struct ClipsView {
     /// the clip that is played
     path: Option<String>,
     view: ClipView,
+    /// the .glb file that is shown in place of a clip
+    file: Option<FileView>,
+    pick_glb: Box<dyn FnMut() -> Option<PathBuf>>,
+}
+
+impl Default for ClipsView {
+    fn default() -> Self {
+        ClipsView { rx: None, clips: None, filter: String::new(), lines: None, hits: 0, clicked: HashSet::new(), path: None, view: ClipView::default(), file: None, pick_glb: Box::new(|| rfd::FileDialog::new().add_filter("glTF", &["glb"]).pick_file()) }
+    }
 }
 
 /// The paths of an /api/clips reply: `[["/folder", ["name.zcd", ..]], ..]`.
@@ -135,8 +146,23 @@ impl ClipsView {
         if let Some(r) = self.rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             (self.clips, self.rx) = (Some(r), None);
         }
-        egui::Panel::left("clips").resizable(true).default_size(420.0).show(ui, |ui| self.list(ui, t));
+        egui::Panel::left("clips").resizable(true).default_size(420.0).show(ui, |ui| {
+            if ui.button(t.t("Open a .glb file…")).on_hover_text(t.t("A file of your own, with its animations. You can also drop it here.")).clicked() {
+                if let Some(p) = (self.pick_glb)() {
+                    self.file = Some(FileView::new(ui.ctx(), p));
+                }
+            }
+            self.list(ui, t)
+        });
+        // (a .zip does not come here: it is a mod)
+        if let Some(p) = ui.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).find(|p| p.is_file())) {
+            self.file = Some(FileView::new(ui.ctx(), p));
+        }
         egui::CentralPanel::default().show(ui, |ui| {
+            if let Some(f) = &mut self.file {
+                f.ui(ui, t);
+                return;
+            }
             let Some(p) = &self.path else {
                 ui.label(t.t("Click an animation on the left to see it."));
                 return;
@@ -202,7 +228,7 @@ impl ClipsView {
                     ui.add_space(14.0 * line.depth as f32);
                     let r = match &line.what {
                         What::Category(_, n, open) => ui.selectable_label(false, format!("{} {}  ({n})", if *open { "−" } else { "+" }, line.label)),
-                        What::Clip(i) => ui.selectable_label(self.path.as_ref() == Some(&clips[*i]), line.label.as_str()).on_hover_text(clips[*i].trim_start_matches('/')),
+                        What::Clip(i) => ui.selectable_label(self.file.is_none() && self.path.as_ref() == Some(&clips[*i]), line.label.as_str()).on_hover_text(clips[*i].trim_start_matches('/')),
                     };
                     if r.clicked() {
                         click = Some(&line.what);
@@ -211,7 +237,7 @@ impl ClipsView {
             }
         });
         match click {
-            Some(What::Clip(i)) => self.path = Some(clips[*i].clone()),
+            Some(What::Clip(i)) => (self.path, self.file) = (Some(clips[*i].clone()), None),
             Some(What::Category(key, ..)) => {
                 if !self.clicked.remove(key) {
                     self.clicked.insert(key.clone());
@@ -228,6 +254,7 @@ mod tests {
     use super::*;
     use crate::browse::tests::server;
     use crate::clip::tests::{plays, Page};
+    use crate::scene::tests as made;
 
     #[test]
     fn clips_are_in_categories_by_their_names() {
@@ -274,6 +301,64 @@ mod tests {
         p.click("− walk@man  (2)");
         let now = p.frame(vec![]);
         assert!(now.iter().any(|t| t.0 == "+ walk@man  (2)") && !now.iter().any(|t| t.0 == "b"), "{now:?}");
+    }
+
+    /// A file of the user's own is picked or dropped, plays, and makes room for a clip that is clicked.
+    #[test]
+    fn a_file_of_one_s_own_is_played() {
+        let info = r#"{"clip":{"ped":"man","animals":[],"unknown":[]}}"#;
+        let (b, all) = server(&[("/api/clips", 200, r#"[["/x",["idle@one.zcd"]]]"#), ("/api/info?p=/x/idle%40one.zcd", 200, info)]);
+        plays(&all, "/x/idle%40one.zcd", "");
+        let dir = std::env::temp_dir().join(format!("vicerpf-app-glb-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str, b: &[u8]| {
+            std::fs::write(dir.join(name), b).unwrap();
+            dir.join(name)
+        };
+        let face = file("face.glb", &made::talking("LINEAR"));
+        let mut p = Page::new((ClipsView::default(), b, None), |(v, b, goto), ui| v.ui(ui, b, &Texts::default(), goto));
+        let has = |now: &[(String, egui::Rect)], text: &str| now.iter().any(|t| t.0 == text);
+
+        // nothing picked: nothing changes
+        p.v.0.pick_glb = Box::new(|| None);
+        p.click("Open a .glb file…");
+        assert!(has(&p.frame(vec![]), "Click an animation on the left to see it."));
+        let picked = face.clone();
+        p.v.0.pick_glb = Box::new(move || Some(picked.clone()));
+        p.click("Open a .glb file…");
+        let now = p.until("the file", |_, now| has(now, "Pause"));
+        assert!(has(&now, "face.glb") && has(&now, "talk") && now.iter().any(|t| t.0.ends_with(" / 2.00 s")), "{now:?}");
+        p.click("talk");
+        p.click("turn");
+        p.click("Pause");
+        // saved again without an animation, it is read again from where it is
+        file("face.glb", &made::faces("LINEAR", |j| j["animations"] = serde_json::json!([])));
+        p.click("Read again");
+        let now = p.until("the file again", |_, now| has(now, "This file has no animation."));
+        assert!(!has(&now, "Play") && !has(&now, "Pause"), "{now:?}");
+
+        p.click("idle@one");
+        let now = p.until("the clip", |_, now| has(now, "idle@one.zcd") && has(now, "Pause"));
+        assert!(!has(&now, "face.glb"));
+
+        // one that is no .glb, one whose indices are of a type that the reader gives up on, and one that was mended
+        for (name, bytes, why) in [
+            ("face.gltf", b"{}".to_vec(), "This is not a .glb file. In Blender, export as glTF 2.0 and pick the format glTF Binary (.glb)."),
+            ("bad.glb", b"glTF".to_vec(), "It could not be read: "),
+            ("short.glb", made::faces("LINEAR", |j| j["meshes"][0]["primitives"][0]["indices"] = 5.into()), "It could not be read: the file is damaged"),
+        ] {
+            p.drop = Some(file(name, &bytes));
+            p.until(name, |_, now| has(now, name) && now.iter().any(|t| t.0.starts_with(why)));
+        }
+        // (and a chain of many nodes, as a rope can have)
+        file("short.glb", &made::faces("LINEAR", |j| {
+            let nodes = j["nodes"].as_array_mut().unwrap();
+            nodes.extend((4..=8000).map(|i| serde_json::json!({ "children": [i] })).chain([serde_json::json!({})]));
+            j["scenes"][0]["nodes"] = serde_json::json!([0, 1, 2, 3]);
+        }));
+        p.click("Try again");
+        p.until("the mended one", |_, now| has(now, "Pause"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// What went wrong is there with a way to ask again.

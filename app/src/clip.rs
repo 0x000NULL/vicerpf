@@ -80,10 +80,7 @@ pub struct ClipView {
     off: HashSet<&'static str>,
     /// kept from clip to clip
     eye: Eye,
-    take: usize,
-    now: f32,
-    runs: bool,
-    speed: f32,
+    play: Playing,
     saving: bool,
     note: Option<Result<String, String>>,
     tx: Sender<(u64, Got)>,
@@ -108,10 +105,7 @@ impl Default for ClipView {
             off: HashSet::new(),
             // from the front, a little to its side
             eye: Eye { yaw: std::f32::consts::PI - 0.6, pitch: 0.15, zoom: 1.0 },
-            take: 0,
-            now: 0.0,
-            runs: true,
-            speed: 1.0,
+            play: Playing::default(),
             saving: false,
             note: None,
             tx,
@@ -206,11 +200,11 @@ impl ClipView {
                             }
                         }
                         if std::mem::take(&mut self.anew) {
-                            (self.take, self.now, self.runs) = (0, 0.0, true);
+                            (self.play.take, self.play.now, self.play.runs) = (0, 0.0, true);
                         }
-                        self.take = self.take.min(scene.takes.len().saturating_sub(1));
-                        self.now = self.now.min(seconds(&scene, self.take));
-                        On { about: about(&scene, self.take), scene: Arc::new(scene), ask }
+                        self.play.take = self.play.take.min(scene.takes.len().saturating_sub(1));
+                        self.play.now = self.play.now.min(seconds(&scene, self.play.take));
+                        On { about: about(&scene, self.play.take), scene: Arc::new(scene), ask }
                     }));
                 }
             }
@@ -220,7 +214,7 @@ impl ClipView {
     /// The clip `path`, played in the space `ui` gives. `info` is its /api/info when that was read already.
     pub fn ui(&mut self, ui: &mut egui::Ui, b: &Backend, t: &Texts, path: &str, info: Option<&Value>) {
         if path != self.path {
-            (self.path, self.cast, self.on, self.asked, self.anew, self.pick, self.bare, self.speed, self.note) = (path.to_string(), None, None, false, true, None, None, 1.0, None);
+            (self.path, self.cast, self.on, self.asked, self.anew, self.pick, self.bare, self.play.speed, self.note) = (path.to_string(), None, None, false, true, None, None, 1.0, None);
             self.gen += 1;
             if let Some(i) = info {
                 self.cast = Some(Cast::of(i));
@@ -252,36 +246,16 @@ impl ClipView {
                 let (scene, about) = (on.scene.clone(), on.about);
                 self.controls(ui, b, t, &scene);
                 self.notes(ui, t);
-                let bones = scene.pose(self.take, self.now);
-                canvas(ui, &mut self.eye, &scene, about, bones, &self.off);
+                canvas(ui, &mut self.eye, &scene, about, (self.play.take, self.play.now), &self.off);
             }
         }
     }
 
     fn controls(&mut self, ui: &mut egui::Ui, b: &Backend, t: &Texts, scene: &Arc<Scene>) {
-        let total = seconds(scene, self.take);
-        if self.runs && total > 0.0 {
-            self.now = (self.now + ui.input(|i| i.stable_dt) * self.speed) % total;
-            ui.ctx().request_repaint();
-        }
-        let (mut take, mut again, mut save) = (self.take, false, false);
+        self.play.go(ui, scene);
+        let (mut other, mut again, mut save) = (false, false, false);
         ui.horizontal_wrapped(|ui| {
-            // (as wide for both words, so that what is beside it stays where it is)
-            if ui.add_sized([64.0, ui.spacing().interact_size.y], egui::Button::new(t.t(if self.runs { "Pause" } else { "Play" }))).clicked() {
-                self.runs = !self.runs;
-            }
-            egui::ComboBox::from_id_salt("clip-speed").width(56.0).selected_text(format!("{}×", self.speed)).show_ui(ui, |ui| {
-                for s in SPEEDS {
-                    ui.selectable_value(&mut self.speed, s, format!("{s}×"));
-                }
-            }).response.on_hover_text(t.t("Speed"));
-            if scene.takes.len() > 1 {
-                egui::ComboBox::from_id_salt("clip-take").width(160.0).selected_text(scene.takes[self.take].name.as_str()).show_ui(ui, |ui| {
-                    for (i, k) in scene.takes.iter().enumerate() {
-                        ui.selectable_value(&mut take, i, k.name.as_str());
-                    }
-                }).response.on_hover_text(t.t("The animations of this clip"));
-            }
+            other = self.play.buttons(ui, t, scene);
             ui.add_enabled_ui(!self.asked, |ui| {
                 again |= self.pick_who(ui, t);
                 again |= self.pick_parts(ui, t);
@@ -299,11 +273,8 @@ impl ClipView {
                 None => {}
             }
         });
-        if take != self.take {
-            (self.take, self.now) = (take, 0.0);
-            if let Some(Ok(on)) = &mut self.on {
-                on.about = about(scene, take);
-            }
+        if let (true, Some(Ok(on))) = (other, &mut self.on) {
+            on.about = about(scene, self.play.take);
         }
         if again {
             // (what was known of a ped that is not there is asked again)
@@ -314,17 +285,7 @@ impl ClipView {
         if save {
             self.export(ui.ctx(), b);
         }
-        let total = seconds(scene, self.take);
-        ui.horizontal(|ui| {
-            // (as wide for every moment)
-            let text = egui::RichText::new(format!("{:.2} / {total:.2} s", self.now)).monospace();
-            ui.label(text);
-            ui.spacing_mut().slider_width = ui.available_width().max(40.0);
-            // moving it holds the clip at that moment
-            if ui.add_enabled(total > 0.0, egui::Slider::new(&mut self.now, 0.0..=total.max(f32::MIN_POSITIVE)).show_value(false)).changed() {
-                self.runs = false;
-            }
-        });
+        self.play.bar(ui, scene);
     }
 
     /// The list of who the clip can be shown on. Whether another one was picked.
@@ -418,11 +379,77 @@ impl ClipView {
     }
 }
 
-fn seconds(s: &Scene, take: usize) -> f32 {
+/// Which animation of a scene is on the screen, where it is, and whether and how fast it runs.
+pub(crate) struct Playing {
+    pub take: usize,
+    pub now: f32,
+    pub runs: bool,
+    speed: f32,
+}
+
+impl Default for Playing {
+    fn default() -> Self {
+        Playing { take: 0, now: 0.0, runs: true, speed: 1.0 }
+    }
+}
+
+impl Playing {
+    /// Moves it on by the time since the last frame.
+    pub fn go(&mut self, ui: &egui::Ui, scene: &Scene) {
+        let total = seconds(scene, self.take);
+        if self.runs && total > 0.0 {
+            self.now = (self.now + ui.input(|i| i.stable_dt) * self.speed) % total;
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// Play or Pause, the speed, and the list of the animations when there are more. Whether another one was picked.
+    pub fn buttons(&mut self, ui: &mut egui::Ui, t: &Texts, scene: &Scene) -> bool {
+        // (as wide for both words, so that what is beside it stays where it is)
+        if ui.add_sized([64.0, ui.spacing().interact_size.y], egui::Button::new(t.t(if self.runs { "Pause" } else { "Play" }))).clicked() {
+            self.runs = !self.runs;
+        }
+        egui::ComboBox::from_id_salt("clip-speed").width(56.0).selected_text(format!("{}×", self.speed)).show_ui(ui, |ui| {
+            for s in SPEEDS {
+                ui.selectable_value(&mut self.speed, s, format!("{s}×"));
+            }
+        }).response.on_hover_text(t.t("Speed"));
+        let mut take = self.take;
+        if scene.takes.len() > 1 {
+            egui::ComboBox::from_id_salt("clip-take").width(160.0).selected_text(scene.takes[self.take].name.as_str()).show_ui(ui, |ui| {
+                for (i, k) in scene.takes.iter().enumerate() {
+                    ui.selectable_value(&mut take, i, k.name.as_str());
+                }
+            }).response.on_hover_text(t.t("The animations of this clip"));
+        }
+        let other = take != self.take;
+        if other {
+            (self.take, self.now) = (take, 0.0);
+        }
+        other
+    }
+
+    /// The moment, and the bar that sets it.
+    pub fn bar(&mut self, ui: &mut egui::Ui, scene: &Scene) {
+        let total = seconds(scene, self.take);
+        ui.horizontal(|ui| {
+            // (as wide for every moment)
+            let text = egui::RichText::new(format!("{:.2} / {total:.2} s", self.now)).monospace();
+            ui.label(text);
+            ui.spacing_mut().slider_width = ui.available_width().max(40.0);
+            // moving it holds the clip at that moment
+            if ui.add_enabled(total > 0.0, egui::Slider::new(&mut self.now, 0.0..=total.max(f32::MIN_POSITIVE)).show_value(false)).changed() {
+                self.runs = false;
+            }
+        });
+    }
+}
+
+pub(crate) fn seconds(s: &Scene, take: usize) -> f32 {
     s.takes.get(take).map_or(0.0, |t| t.seconds)
 }
 
-fn about(s: &Scene, take: usize) -> ([f32; 3], f32) {
+pub(crate) fn about(s: &Scene, take: usize) -> ([f32; 3], f32) {
     let (lo, hi) = s.reach(take);
     frame(lo, hi)
 }
@@ -437,18 +464,20 @@ pub(crate) mod tests {
     /// A view drawn without a window.
     pub(crate) struct Page<V> {
         pub v: V,
+        /// dropped on it with the next frame
+        pub drop: Option<std::path::PathBuf>,
         ctx: egui::Context,
         draw: fn(&mut V, &mut egui::Ui),
     }
 
     impl<V> Page<V> {
         pub fn new(v: V, draw: fn(&mut V, &mut egui::Ui)) -> Page<V> {
-            Page { v, ctx: egui::Context::default(), draw }
+            Page { v, drop: None, ctx: egui::Context::default(), draw }
         }
 
         /// The texts on the screen, and where.
         pub fn frame(&mut self, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
-            let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), events, ..Default::default() };
+            let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), events, dropped_files: self.drop.take().map(|p| std::sync::Arc::new(crate::tests::File(p)) as _).into_iter().collect(), ..Default::default() };
             let (v, draw) = (&mut self.v, self.draw);
             let mut o = self.ctx.run_ui(raw, |ui| draw(v, ui));
             o.textures_delta.clear(); // nothing draws them here
@@ -518,21 +547,21 @@ pub(crate) mod tests {
         assert_eq!(asked(&all), ["a.zcd&ped="]);
         assert!(["Pause", "1×", "wave", "Woman", "Export glTF"].iter().all(|x| now.iter().any(|t| t == x)), "{now:?}");
         assert!(now.iter().any(|t| t.contains("no skeleton of it: 0x12345678.") && !t.contains("Blue is")), "{now:?}");
-        let was = p.v.0.now;
+        let was = p.v.0.play.now;
         p.frame(vec![]);
-        assert!(p.v.0.now > was && p.v.0.now < 1.0);
+        assert!(p.v.0.play.now > was && p.v.0.play.now < 1.0);
         p.click("Pause");
-        let was = p.v.0.now;
+        let was = p.v.0.play.now;
         assert!(p.frame(vec![]).iter().any(|t| t.0 == format!("{was:.2} / 2.00 s")));
-        assert_eq!(p.v.0.now, was);
+        assert_eq!(p.v.0.play.now, was);
         // another animation of it starts at its beginning, and goes no further than its end
         p.click("wave");
         p.click("jump");
-        assert_eq!((p.v.0.take, p.v.0.now), (1, 0.0));
+        assert_eq!((p.v.0.play.take, p.v.0.play.now), (1, 0.0));
         p.click("Play");
         for _ in 0..60 {
             p.frame(vec![]);
-            assert!(p.v.0.now < 0.5);
+            assert!(p.v.0.play.now < 0.5);
         }
     }
 
@@ -551,7 +580,7 @@ pub(crate) mod tests {
         there(&mut p);
         assert_eq!(asked(&all), ["a.zcd&ped=", "a.zcd&ped=man"]);
         // it starts anew on another ped
-        assert!(p.v.0.runs && p.v.0.now < 1.0);
+        assert!(p.v.0.play.runs && p.v.0.play.now < 1.0);
         p.click("Man");
         p.click("dog");
         there(&mut p);
@@ -615,7 +644,7 @@ pub(crate) mod tests {
         plays(&all, "/a.zcd", "skeleton");
         there(&mut p);
         p.click("Pause");
-        let was = p.v.0.now;
+        let was = p.v.0.play.now;
         p.click("What is shown");
         p.click("Clothes");
         assert_eq!((p.v.0.off.iter().copied().collect::<Vec<_>>(), asked(&all)), (vec!["clothes"], vec!["a.zcd&ped=".to_string()]));
@@ -625,7 +654,7 @@ pub(crate) mod tests {
         p.click("Ped");
         there(&mut p);
         assert_eq!(asked(&all), ["a.zcd&ped=", "a.zcd&ped=skeleton"]);
-        assert_eq!((p.v.0.now, p.v.0.runs, p.v.0.off.len()), (was, false, 1));
+        assert_eq!((p.v.0.play.now, p.v.0.play.runs, p.v.0.off.len()), (was, false, 1));
     }
 
     /// A child's clip is on the child's skeleton, and an animal's on that animal.
