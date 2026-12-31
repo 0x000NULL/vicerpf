@@ -11,6 +11,8 @@
 //! - `<entry>.json` (motion matchers, `.zmmd`): weights and flags, written in place, `matcher::apply`.
 //! - `<entry>.json` (motions, `.zpm`): clips, lengths, shares and places, written in place, `motion::apply`.
 //! - `<entry>.json` (face shapes, `.zfid`): the offsets, written in place, `faceshape::apply`.
+//! - `<entry>.png` (height map, `.zhdat`, and surface mask, `.zmsk`): the cells, written in place, `groundback::apply`.
+//!   The `<entry>.json` beside a mask is only to look at.
 //! - `<entry>.json` (audio settings, `.dat<number>.rel`): values, bytes, names and groups, `audiosettings::apply`.
 //! - `<entry>.json` (data tables, `.zdatb`): texts, places, scripts and bytes, written in place, `tables::datb_apply`.
 //! - `<entry>.json` (navmesh, `.znv`): the kinds and distances of polygons and the heights of links, written in place,
@@ -227,6 +229,16 @@ fn converted(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
             *grown = Some((virt, notes));
             Ok(out)
         }
+        // `convert` writes a mask's numbers beside it, so both are there when the whole folder is taken
+        _ if crate::groundback::takes(platform, name, data) && files.iter().filter(|f| f.0 == ".png").count() == 1 && files.iter().all(|f| [".json", ".png"].contains(&f.0.as_str())) => {
+            for (_, p) in files.iter().filter(|f| f.0 == ".json") {
+                eprintln!("warning: {name}: {} is only to look at, so nothing is taken from it: the changes come from the .png", p.display());
+            }
+            let p = files.iter().find(|f| f.0 == ".png").map(|f| &f.1).context("no .png")?;
+            let (out, notes) = crate::groundback::apply(data, &read(p)?).with_context(|| format!("{name}: {}", p.display()))?;
+            notes.iter().for_each(|n| eprintln!("note: {name}: {n}"));
+            Ok(out)
+        }
         [(m, p)] if m == ".swf" && crate::menu::is_menu(data) => {
             crate::menu::from_swf(data, &read(p)?).with_context(|| format!("{name}: {}", p.display()))
         }
@@ -426,6 +438,26 @@ fn new_length(name: &str, p: &Path, s: f32, own: std::result::Result<f32, &str>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The PNG of a `.zmsk` goes back into the entry, also with the JSON `convert` wrote beside it.
+    #[test]
+    fn a_surface_mask_goes_back() {
+        let (d, pf) = (crate::surfacemask::tests::made_up(false, 0, &[], 0, 0, &[]), &vicerpf_core::platform::XBOX_SERIES);
+        let dir = std::env::temp_dir().join(format!("vicerpf-surface-mask-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut m = crate::surfacemask::read(&d).unwrap();
+        m.parts[0].fill(32);
+        let (png, json) = (dir.join("m.zmsk.png"), dir.join("m.zmsk.json"));
+        std::fs::write(&png, crate::surfacemask::png(&m).unwrap()).unwrap();
+        std::fs::write(&json, "{}").unwrap();
+        let files = [(".png".to_string(), png), (".json".to_string(), json)];
+        for files in [&files[..1], &files[..]] {
+            let new = entry(&[], pf, &d, "x/m.zmsk", 0, files).unwrap();
+            assert_eq!((new.len(), crate::surfacemask::read(&new).unwrap().parts), (d.len(), m.parts.clone()));
+        }
+        assert!(entry(&[], pf, &d, "x/m.zmsk", 0, &files[1..]).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// The JSON of a `.zfid` goes back into the entry, and what is wrong with one comes with the entry and the file.
     #[test]

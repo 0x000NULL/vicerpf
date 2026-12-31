@@ -14,6 +14,11 @@ pub struct Mask {
     pub parts: Vec<Vec<u16>>,
 }
 
+/// A stored value `q` of 0 to 1 goes from the one outside the runs to the one between them; a cell is a whole number.
+pub fn cell(outside: f32, between: f32, q: f32) -> u16 {
+    ((outside + (between - outside) * q) * 65535.0 + 0.5) as u16
+}
+
 pub fn read(d: &[u8]) -> Result<Mask> {
     let head = d.get(..8).context("the data ends in the header")?;
     ensure!(head[0] == 1 && head[1] == 0 && (1..=4).contains(&head[2]), "a mask of kind {:02x?}", &head[..3]);
@@ -30,8 +35,7 @@ pub fn read(d: &[u8]) -> Result<Mask> {
         let runs = at + 24;
         let values = runs + 16 * (end - first);
         at = n.checked_mul(2).and_then(|n| n.checked_add(values)).filter(|&e| e <= d.len()).context("the data ends in a part")?;
-        // a stored value goes from the one outside the runs to the one between them; a cell is a whole number
-        let cell = |q: f32| ((outside + (between - outside) * q) * 65535.0 + 0.5) as u16;
+        let cell = |q: f32| cell(outside, between, q);
         let mut grid = vec![cell(0.0); width * height];
         let mut put = |line: usize, i: usize, v: u16| grid[if columns { i * width + line } else { line * width + i }] = v;
         let mut read = 0;
@@ -89,11 +93,11 @@ pub fn to_json(m: &Mask, name: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A grid 4 wide and 3 high of one part: `lines` from `first`, each two runs, and the values.
-    fn made_up(columns: bool, first: u16, lines: &[[(u16, u16, i32); 2]], outside: u16, between: u16, values: &[u16]) -> Vec<u8> {
+    pub(crate) fn made_up(columns: bool, first: u16, lines: &[[(u16, u16, i32); 2]], outside: u16, between: u16, values: &[u16]) -> Vec<u8> {
         let mut d = vec![1, 0, 1, 2, 3, 0, 4, 0];
         d.extend((columns as u32).to_le_bytes());
         d.extend([3, 4, first, first + lines.len() as u16].map(u16::to_le_bytes).concat());

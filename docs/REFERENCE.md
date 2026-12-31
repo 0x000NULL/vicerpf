@@ -583,7 +583,7 @@ What it writes depends on what the entry holds:
   For reading only.
 - Surface masks (`.zmsk`, one for each 512 m tile of the map) go to `<entry>.png`, 16-bit grey with a pixel for each
   4 m cell and north at the top, and to `<entry>.json` with the same numbers and the tile's place. Each bit of a cell is a
-  kind of deep surface. Which bit is which is not known. For reading only.
+  kind of deep surface. Which bit is which is not known. An edited PNG goes back ("Writing", below); the JSON is only to look at.
 - Face shapes (`.zfid`) go to `<entry>.json`: an offset in metres for each vertex of the head model that all faces share.
   The offsets are by row. A player's head says each vertex's row in vertex stream 20, and other heads take it by their
   texture coordinates (`docs/FORMAT.md`, "Face shapes"). There is no model of the face yet. An edited JSON goes back
@@ -1061,6 +1061,17 @@ UTF-8. A refusal names the file and says what to give instead.
   game's 159,659 clips, and the name of a clip that the undecoded graph of the file has too, which is 8 of them. Any other change is an error: nothing can be added or
   taken out, and the grids, the parameters and the layers stay. Two mods can each change a part of one file. When two change the same clip, its clip, dictionary and seconds all come from the later mod, and `mod pack` says so. An unedited one gives
   back the entry's own bytes. Not tried in the game yet.
+- `<entry>.png`, height maps (`.zhdat` and the three `*heightmap*.dat`): the highest height of each cell, written in place. The image has
+  to be 8-bit grey and as large as the one `convert` made, or it is an error that says both. The PNG shows only the highest heights. The file also holds the
+  lowest height of each cell, which stays as it is. Only where you put the highest below it, the lowest comes down to the same height, and vicerpf
+  says in how many cells. A cell the file stores no height for has to stay 0. In the pause map rows can share their bytes, so
+  cells that are one byte have to stay the same. The box, so how many metres a step is, stays. This changes only the map of heights: the ground you
+  see is a model and the ground you stand on is collision, and neither moves with it. An unedited one gives back the entry's own bytes. Not tried in the game yet.
+- `<entry>.png`, surface masks (`.zmsk`): the bits of each cell, written in place. The image has to be 16-bit grey, 128 x 128 pixels. The
+  file stays as large as it is, which sets what can change. A cell with a value of its own takes any value from the smaller to the larger of the
+  mask's two ends. The other cells of a tile are in one or two groups, and each group holds one value, so all its cells change together or it is an error
+  that names two pixels. 986 of the game's 1,476 masks are one value all over, 16 more have two, and 474 have cells with a value of their own.
+  A bit that none of the game's masks use gets a note. An unedited one gives back the entry's own bytes. Not tried in the game yet.
 - `<entry>.json`, face shapes (`.zfid`): the offsets written in place, in metres. The number of rows stays as it is, and an offset goes from
   -0.5 to 0.5. The game's furthest is 0.181. An offset that goes further than the others of its axis makes the steps of that axis
   larger, and vicerpf says so and by how much the other rows moved. The offsets go with the vertices of the head's model: move a

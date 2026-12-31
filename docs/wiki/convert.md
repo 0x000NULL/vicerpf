@@ -27,7 +27,7 @@ vicerpf convert "D:\Games\GTA6\data.rpf\data\lang\american_final.rpf\sfh_taxi.zl
 | Script | C text and `.asm` | No, see [Scripts](scripts.md) |
 | Collision, `.zbn` | glTF, `.glb` | No |
 | Where people can walk, `.znv` | glTF, `.glb`, and JSON | In part: the JSON, [since 0.17.0](#four-more-kinds-since-0170) |
-| Height map, `.zhdat` | PNG | No |
+| Height map, `.zhdat` | PNG | Yes, [after 0.19.0](#more-kinds-after-0190) |
 | Shader file, `.fxdb` | JSON | No |
 
 ## More kinds, since 0.15.0
@@ -60,7 +60,7 @@ You can add items to the audio settings too. Since next. Put them at the end of 
 
 Any other change stops `mod pack` with an error. What most of the bytes mean isn't known.
 
-## Two more kinds, after 0.19.0
+## More kinds, after 0.19.0
 
 These go back in too. They haven't been tried in the game yet.
 
@@ -68,6 +68,10 @@ These go back in too. They haven't been tried in the game yet.
 |---|---|---|
 | Face shape, `.zfid` | JSON | How far each point of the face is moved, in metres, up to 0.5. You can't add or take out rows. |
 | Motions, `.zpm` | JSON | Which clip a motion plays and how long it is, how a point is shared between clips, and the `places` where each clip plays in full. You can't add or take out anything. |
+| Height map, `.zhdat` and the three `*heightmap*.dat` | PNG, 8-bit grey | The highest height of each cell. Lighter is higher. |
+| Surface mask, `.zmsk` | PNG, 16-bit grey, and JSON to look at | Which kinds of deep surface each cell has. Which bit is which kind isn't known. |
+
+Height maps and surface masks: keep the size of the image and its kind of grey, or you get an error with both. A height map tells the game how high things reach in each cell. It doesn't move the ground you see or the ground you stand on. Those are other files. The file also holds the lowest height of each cell, which the PNG doesn't show. It stays, but it comes down where you put the highest below it. In a surface mask, many cells share one value, so you can only change those together. The error names two pixels that have to be the same.
 
 Face shapes: the numbers go with the head's model. If you move a point of the head, change its row by the same amount, or the two no longer fit. Each head has four of these files: the plain one, `_lod`, `_lod2` and `_lod3`. The last three are for the face seen from further away, so change all four.
 
@@ -86,7 +90,6 @@ These can't go back in:
 | Cloth, ropes and hair, `.zsm`, `.zsmam` | JSON, and `.glb` when there is something to draw |
 | Air, ground and water, `.zsp` | JSON |
 | Ray tracing, `.zbdr`, `.zbft`, `.zbdd` | JSON |
-| Surface masks, `.zmsk` | PNG and JSON |
 | Doors and steering wheels of cars, `.zasd` | JSON |
 | Small tables, `.ztdup`, `.spsdb`, `imposterextents.dat` | JSON |
 
