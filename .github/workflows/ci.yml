@@ -81,11 +81,6 @@ jobs:
         run: |
           python tools/doccheck.py selftest
           python tools/doccheck.py --need-exe
-      # the script of the window's page: an error in it stops the whole window, and no cargo test runs it
-      - if: ${{ matrix.docs }}
-        run: |
-          node -e 'new (require("vm").Script)(require("fs").readFileSync("src/gui.html","utf8").match(/<script>([^]*?)<\/script>/)[1])'
-          node tools/view_test.mjs
       - if: ${{ matrix.docs }}
         run: |
           python tools/wiki.py selftest

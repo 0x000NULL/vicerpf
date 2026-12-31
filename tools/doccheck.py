@@ -7,7 +7,7 @@ What it looks for, in every tracked .md file:
   - a relative link whose file is missing, or whose #anchor has no heading
   - a `path/in/the/repo` in backticks that is not there (a path in another project goes in tools/doccheck-allow.txt)
   - rows of a table cut off from their header by a blank line (they show as plain text)
-  - a button of the window (src/gui.html) whose text is in no doc
+  - a button of the window (app/src/*.rs) whose text is in no doc
   - a call of the Python package (py/src/lib.rs) that is in no doc
 With the built program (--exe, else target/release/vicerpf or vicerpf.exe; --need-exe makes a missing one an error):
   - each `vicerpf <command> ...` in a doc names a command and options that `vicerpf --help` lists
@@ -169,16 +169,40 @@ def cli_check(helpfn, docs, allow):
     return bad
 
 
-def window_buttons(html):
-    """Texts of the window's buttons: <button>Text</button> and the ones its script makes. One made of a value has no fixed text."""
-    found = re.findall(r"<button\b(?:[^>\"]|\"[^\"]*\")*>([^<]*)", html) + re.findall(r"\bbutton\('([^']+)'", html)
-    found += re.findall(r"\.id = '[^']*'; \w+\.textContent = '([^']+)'", html) + re.findall(r"\['([A-Z][^']+)', (?:true|false)\]", html)
+STRING = re.compile(r'"((?:[^"\\]|\\.)*)"')
+
+
+def in_brackets(src, at):
+    """What stands between the bracket at `at` and the one that closes it. A bracket in a string does not count."""
+    depth, i = 0, at
+    while i < len(src):
+        s = STRING.match(src, i)
+        if s:
+            i = s.end()
+            continue
+        depth += {"(": 1, ")": -1}.get(src[i], 0)
+        if depth == 0:
+            return src[at + 1:i]
+        i += 1
+    return src[at + 1:]
+
+
+def window_buttons(src):
+    """Texts of the window's buttons: what a button is made with is a text to translate, t("Text"). One made of a value has no fixed text."""
     out = []
-    for t in found:
-        t = re.sub(r"\s+", " ", t).strip()
-        if re.search(r"[A-Za-z]{2}", t) and "${" not in t and t not in out:
-            out.append(t)
+    for m in re.finditer(r"(?<!fn )\b(?:\w*button|Button::new)(?=\()", src):
+        args = in_brackets(src, m.end())
+        for c in re.finditer(r"\bt(?=\()", args):
+            for t in STRING.findall(in_brackets(args, c.end())):
+                t = t.replace('\\"', '"')
+                if re.search(r"[A-Za-z]{2}", t) and "{" not in t and t not in out:
+                    out.append(t)
     return out
+
+
+def app_source(root):
+    """The window's program without its tests."""
+    return "\n".join(re.split(r"\n#\[cfg\(test\)\]\n(?:pub\(crate\) )?mod tests \{", text(p))[0] for p in sorted((root / "app/src").glob("*.rs")))
 
 
 def python_calls(src):
@@ -189,10 +213,10 @@ def python_calls(src):
     return out
 
 
-def words_check(html, lib, alldocs, allow):
+def words_check(src, lib, alldocs, allow):
     """Buttons and Python calls that no doc names."""
     bad, plain = [], re.sub(r"\s+", " ", alldocs.replace("\u2026", "..."))
-    for t in window_buttons(html):
+    for t in window_buttons(src):
         # as a name in a doc is written: **bold**, or `code`
         if ("button", re.sub(r"\s", "-", t.lower())) not in allow and not re.search(r"(?:\*\*|`)" + re.escape(t.replace("\u2026", "...")) + r"(?:\*\*|`)", plain):
             bad.append("the window's button **%s** is named in no doc" % t)
@@ -217,10 +241,10 @@ def check(root, exe=None, need_exe=False):
     files = md_files(root)
     allow = allowed(root)
     problems = files_check(root, files, allow)
-    html, lib = text(root / "src/gui.html"), text(root / "py/src/lib.rs")
-    if not window_buttons(html) or not python_calls(lib):
-        problems.append("found no buttons in src/gui.html or no calls in py/src/lib.rs: this check no longer reads them")
-    problems += words_check(html, lib, "\n".join(text(f) for f in files), allow)
+    src, lib = app_source(root), text(root / "py/src/lib.rs")
+    if len(window_buttons(src)) < 20 or not python_calls(lib):
+        problems.append("found hardly any buttons in app/src or no calls in py/src/lib.rs: this check no longer reads them")
+    problems += words_check(src, lib, "\n".join(text(f) for f in files), allow)
     if exe is None:
         if need_exe:
             problems.append("no built vicerpf to check the command lines against (--exe, or build target/release first)")
@@ -249,12 +273,13 @@ def selftest():
     got = "\n".join(cli_check(helpfn, {"a.md": "`vicerpf ls` -r --json\n"}, set()))
     assert "mod init" in got and "--long" in got and "--name" in got, got
     assert cli_check(helpfn, {"a.md": "`vicerpf ls` -r --json\n"}, {("command", "mod"), ("command", "mod init"), ("option", "--long"), ("option", "--name")}) == []
-    html = '<button title="a > b">Verify\n deeply</button><button>${x}</button><button>\u2191</button>' + "button('Cancel', '', f)<button>Replace\u2026</button> b.id = 'x'; b.textContent = 'Copy it'; ['Go on', true]"
+    src = 'ui.button(t.t("Verify deeply")); fn main_button(label: &str) { Button::new(label) } button(&x) ui.small_button("\u2191")'
+    src += 'egui::Button::new(t.t(if on { "Replace\u2026" } else { "Cancel" })).hint(t.t("A hint (long")); ui.button(self.texts.t("Copy it (all)")) button(t.t("{n} of them"))'
     lib = "#[pymethods]\nimpl A {\n    #[new]\n    fn new() {\n    }\n    fn read() {\n    }\n    fn __len__() {\n    }\n}\n\n#[pyfunction]\nfn find() {\n}\nfn inner() {\n}\n"
-    assert window_buttons(html) == ["Verify deeply", "Replace\u2026", "Cancel", "Copy it", "Go on"], window_buttons(html)
+    assert window_buttons(src) == ["Verify deeply", "Replace\u2026", "Cancel", "Copy it (all)"], window_buttons(src)
     assert python_calls(lib) == ["find", "read"], python_calls(lib)
-    assert words_check(html, lib, "**Verify deeply** **Replace...** `Cancel` **Copy it** **Go on** find(x) a.read(y)", set()) == []
-    got = "\n".join(words_check(html, lib, "Verify deeply, **Replace...** find()", {("button", "cancel")}))
+    assert words_check(src, lib, "**Verify deeply** **Replace...** `Cancel` **Copy it (all)** find(x) a.read(y)", set()) == []
+    got = "\n".join(words_check(src, lib, "Verify deeply, **Replace...** find()", {("button", "cancel")}))
     assert "Verify deeply" in got and "read()" in got and "Cancel" not in got and "Replace" not in got and "find()" not in got, got
     with tempfile.TemporaryDirectory() as d:
         root = pathlib.Path(d)

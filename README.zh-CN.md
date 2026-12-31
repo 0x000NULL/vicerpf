@@ -102,8 +102,9 @@ vicerpf mod redeploy "D:\Games\GTA6" --mods "%LOCALAPPDATA%\larp\mods"
 
 1. 从 [releases](https://github.com/0x000NULL/vicerpf/releases) 下载 `vicerpf-v<version>-windows-x64.zip`，
    解压到任意位置。
-2. 双击 `vicerpf.exe`。按提示选择游戏文件夹（包含 `game_scarlett_master.exe` 的文件夹）；它会被记住。第一次启动
-   还会在后台构建一次名称列表（在一台很快的电脑上大约用了 5 分钟），这样条目会按名称显示。不用等它完成。
+2. 双击 `vicerpf.exe`。按提示选择游戏文件夹（包含 `game_scarlett_master.exe` 的文件夹）；它会被记住。然后点击顶部的
+   **Build it and add ViceViewerVI's list**（会从 GitHub 下载一份名称列表），这样条目会按名称显示。只需做一次，在一台很快的电脑上大约用了
+   5 分钟，不用等它完成。名称准备好后，点击 **Show them**。
 3. 在窗口中点击 **Changes**，选择你使用的启动器：VIctory、larp、darner 或 VODKA。选择 VODKA 时，它会让你指定 `vodka.exe`
    所在的文件夹。它会记住你的选择。如果它随后警告模组加载器缺失，点击 **Download the mod loader**（下载加载器并校验）：mods 文件夹中没有
    `vicerpf_mods.dll` 时，游戏不会使用你的模组。
