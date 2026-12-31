@@ -309,6 +309,10 @@ enum Gta5Cmd {
         /// The .ytd to use, when it isn't the first one of the piece beside the .ydd
         #[arg(long)]
         ytd: Option<PathBuf>,
+        /// The piece to take when the .ydd is a whole ped, with its name in the file (jbib_003_u). Without it such a file is
+        /// refused, and the message lists its tops, trousers and shoes
+        #[arg(long)]
+        piece: Option<String>,
         /// The mod folder to write, a new one
         #[arg(short, long)]
         out: PathBuf,
@@ -1837,7 +1841,7 @@ fn run(cli: Cli) -> Result<()> {
     match cli.cmd {
         Cmd::Gta5 { cmd: Gta5Cmd::Prop { ydr, game, into, out } } => gta5prop::print(&ctx, &ydr, &game, &into, &out),
         Cmd::Gta5 { cmd: Gta5Cmd::Weapon { ydr, game, to, out } } => gta5weapon::print(&ctx, &ydr, &game, &to, &out),
-        Cmd::Gta5 { cmd: Gta5Cmd::Clothes { ydd, game, into, yft, ytd, out } } => gta5clothes::print(&ctx, &gta5clothes::Clothes { ydd: &ydd, game: &game, into: &into, yft: yft.as_deref(), ytd: ytd.as_deref(), out: &out }),
+        Cmd::Gta5 { cmd: Gta5Cmd::Clothes { ydd, game, into, yft, ytd, piece, out } } => gta5clothes::print(&ctx, &gta5clothes::Clothes { ydd: &ydd, game: &game, into: &into, yft: yft.as_deref(), ytd: ytd.as_deref(), piece: piece.as_deref(), out: &out }),
         Cmd::Info { path } => info(&ctx, &ctx.open(&path)?.0),
         Cmd::Lang { cmd: LangCmd::Export { game, language, out, source, overwrite } } => lang::export(&ctx, &game, &language, source.as_deref(), &out, overwrite),
         Cmd::Lang { cmd: LangCmd::Import { game, po, out, overwrite } } => lang::import(&ctx, &game, &po, &out, overwrite),

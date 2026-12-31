@@ -234,7 +234,7 @@ pub(crate) fn pick<'a>(ped: &'a Ped, wear: &[String], instead: &[&'a Part]) -> R
 }
 
 /// What a part of the ped is made of, one or two for a placeholder: nothing is worn there.
-fn triangles(p: &Part) -> usize {
+pub(crate) fn triangles(p: &Part) -> usize {
     p.geometries.iter().map(|g| g.indices.len() / 3).sum()
 }
 

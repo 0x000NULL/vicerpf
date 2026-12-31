@@ -2097,7 +2097,10 @@ one piece of clothing of a GTA V mod in the place of a stock garment: a top (`jb
 - A top, trousers and shoes can go in together, each as a mod folder of its own.
 - The skin the stock garment hides stays hidden. So a piece that covers less than the garment shows a gap: pick a garment
   that covers about as much. An `uppr` has skin of its own, and that comes on top of the skin the ped has.
-- Hair, hats, glasses, masks, bags and other extras are refused, and so is the file of a whole ped.
+- Hair, hats, glasses, masks, bags and other extras are refused, and so is the file of a whole ped without
+  `--piece`.
+- `--piece jbib_003_u` takes one piece out of the file of a whole ped, by its name in the file. Without it the message
+  lists the tops, trousers and shoes the file has.
 - It prints the size of the piece beside the size of the stock garment. `--json` gives the same.
 
 `vicerpf gta5 addon-ped <ped mod> --game <game folder> -o my_peds` turns a GTA V add-on ped into one more ped of

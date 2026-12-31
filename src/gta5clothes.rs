@@ -91,7 +91,7 @@ fn models_of(set: &str) -> Vec<String> {
 fn kind_of(ped: &Ped, file: &str) -> Result<Kind> {
     const NOT: &str = "only a top (jbib or uppr), trousers (lowr) and shoes (feet) are done";
     let words: BTreeSet<&str> = ped.parts.iter().filter_map(|p| Some(ydd::COMPONENTS[p.component?.0])).collect();
-    ensure!(words.len() < 2, "{file} has the parts of a whole ped ({}): use `gta5 addon-ped` for a ped, or give one piece", words.iter().copied().collect::<Vec<_>>().join(", "));
+    ensure!(words.len() < 2, "{file} has the parts of a whole ped: use `gta5 addon-ped` for the ped, or name one piece of it with --piece, it has {}", clothes_in(ped));
     let what = match words.first().copied() {
         Some("jbib" | "uppr") => return Ok(Kind::Top),
         Some("lowr") => return Ok(Kind::Trousers),
@@ -105,6 +105,34 @@ fn kind_of(ped: &Ped, file: &str) -> Result<Kind> {
         None => bail!("{file} has no part with the name of a piece of clothing: {NOT}"),
     };
     bail!("{file} is {what}: {NOT}")
+}
+
+/// The parts of a ped with something in them. An empty one of GTA V has up to 2 triangles.
+fn filled(ped: &Ped) -> impl Iterator<Item = &Part> {
+    let nothing = if ped.parts.iter().any(|p| ydd::triangles(p) > 2) { 2 } else { 0 };
+    ped.parts.iter().filter(move |p| ydd::triangles(p) > nothing)
+}
+
+/// The tops, trousers and shoes of a ped, for a sentence.
+fn clothes_in(ped: &Ped) -> String {
+    let of = |what: &str, words: &[&str]| {
+        let names: Vec<&str> = filled(ped).filter(|p| p.component.is_some_and(|c| words.contains(&ydd::COMPONENTS[c.0]))).map(|p| p.name.as_str()).collect();
+        (!names.is_empty()).then(|| format!("{what} ({})", names.join(", ")))
+    };
+    let all: Vec<String> = [of("tops", &["jbib", "uppr"]), of("trousers", &["lowr"]), of("shoes", &["feet"])].into_iter().flatten().collect();
+    if all.is_empty() { "no top, trousers or shoes".into() } else { all.join(", ") }
+}
+
+/// The piece in the file `file`, its kind and what to call it: the whole file, or its part `piece`.
+fn read(file: &str, ydds: &[(String, Vec<u8>)], yft: Option<&[u8]>, piece: Option<&str>) -> Result<(Ped, Kind, String)> {
+    let mut ped = ydd::pieces(ydds, yft)?;
+    let mut name = file.to_string();
+    if let Some(piece) = piece {
+        name = filled(&ped).find(|p| p.name.eq_ignore_ascii_case(piece)).with_context(|| format!("{file} has no piece {piece} to wear, it has {}", clothes_in(&ped)))?.name.clone();
+        ped.parts.retain(|p| p.name == name);
+    }
+    let kind = kind_of(&ped, &name)?;
+    Ok((ped, kind, name))
 }
 
 /// The file name of `path`, without the ped a streamed mod puts before a `^`: `mp_m_freemode_01^jbib_000_u.ydd`.
@@ -211,6 +239,8 @@ pub struct Clothes<'a> {
     pub into: &'a str,
     pub yft: Option<&'a Path>,
     pub ytd: Option<&'a Path>,
+    /// The part to take when the `.ydd` is a whole ped.
+    pub piece: Option<&'a str>,
     pub out: &'a Path,
 }
 
@@ -223,8 +253,7 @@ pub fn print(ctx: &Ctx, a: &Clothes) -> Result<()> {
     let yft = a.yft.map(Path::to_path_buf).or_else(|| near.exists().then_some(near)).map(|p| load(&p)).transpose()?;
     let file = file_name(a.ydd);
     let ydds = [(file.clone(), load(a.ydd)?)];
-    let ped = ydd::pieces(&ydds, yft.as_deref())?;
-    let kind = kind_of(&ped, &file)?;
+    let (ped, kind, name) = read(&file, &ydds, yft.as_deref(), a.piece)?;
 
     let set = match (a.into.to_ascii_lowercase().as_str(), USUAL.iter().find(|u| u.0 == kind).map(|u| u.1)) {
         ("jason", Some([jason, _])) => jason.to_string(),
@@ -232,7 +261,7 @@ pub fn print(ctx: &Ctx, a: &Clothes) -> Result<()> {
         (name, _) => set_of(name).to_string(),
     };
     let (its, woman) = garment(&set)?;
-    ensure!(its == kind, "{file} is {}, and {set} is {}: name a garment of the same kind", kind.name(), its.name());
+    ensure!(its == kind, "{name} is {}, and {set} is {}: name a garment of the same kind", kind.name(), its.name());
     let whole = format!("{set}_full");
     let path = catalog::metaped_paths(ctx, a.game, &[name64(&whole)]).ok().and_then(|p| p.into_iter().next()).with_context(|| format!("the game has no garment {set}"))?;
     let folder = path.rsplit_once('/').context("no folder")?.0;
@@ -309,7 +338,7 @@ pub fn print(ctx: &Ctx, a: &Clothes) -> Result<()> {
         }))?);
         return Ok(());
     }
-    println!("{file} in the place of {set}, written in {}", a.out.display());
+    println!("{name} in the place of {set}, written in {}", a.out.display());
     println!("  {} vertices, {} triangles, {} bones", near.vertices, near.triangles, near.bones);
     println!("  {} x {} x {} cm, the stock garment is {} x {} x {} cm", new[0], new[1], new[2], was[0], was[1], was[2]);
     wrong.iter().for_each(|l| println!("will look wrong: {l}"));
@@ -411,7 +440,29 @@ mod tests {
             let why = of(&[&format!("{name}*")], &format!("{name}.ydd")).unwrap_err();
             assert!(why.contains(what) && !why.contains('\n'), "{why}");
         }
-        assert!(of(&["head_000_r*", "uppr_000_r*", "lowr_000_r*"], "man.ydd").unwrap_err().contains("whole ped (head, lowr, uppr)"));
+        assert!(of(&["head_000_r*", "uppr_000_r*", "lowr_000_r*"], "man.ydd").unwrap_err().contains("whole ped: "));
+    }
+
+    #[test]
+    fn one_piece_is_taken_out_of_a_whole_ped() {
+        let all = ["head_000_r*", "uppr_000_r*", "lowr_000_r*", "lowr_001_u*", "hair_000_u*", "jbib_003_u*"];
+        let ydds = [("man.ydd".to_string(), ydd::tests::file(&all))];
+        let of = |piece| read("man.ydd", &ydds, None, piece);
+        let list = "it has tops (uppr_000_r, jbib_003_u), trousers (lowr_000_r, lowr_001_u)";
+        for (piece, why) in [(None, "man.ydd has the parts of a whole ped"), (Some("jbib_004_u"), "man.ydd has no piece jbib_004_u to wear")] {
+            let e = of(piece).err().unwrap().to_string();
+            assert!(e.starts_with(why) && e.ends_with(list), "{e}");
+        }
+        assert!(of(Some("hair_000_u")).err().unwrap().to_string().starts_with("hair_000_u is hair"));
+        for (piece, kind, its) in [("JBIB_003_u", Kind::Top, "jbib_003_u"), ("lowr_001_u", Kind::Trousers, "lowr_001_u")] {
+            let (ped, is, name) = of(Some(piece)).unwrap();
+            assert_eq!((is, name.as_str()), (kind, its));
+            // only its shape and its textures are used after this
+            let (parts, left) = ydd::pick(&ped, &[], &[]).unwrap();
+            assert_eq!((parts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), left.len()), (vec![its], 0));
+        }
+        let hat = ydd::pieces(&[("man.ydd".into(), ydd::tests::file(&["head_000_r*", "hair_000_u*"]))], None).unwrap();
+        assert_eq!(clothes_in(&hat), "no top, trousers or shoes");
     }
 
     #[test]
