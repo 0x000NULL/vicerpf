@@ -834,7 +834,9 @@ fn kit_drawables(xml: &str) -> Result<Worn> {
             }
         }
     }
-    out.hair = categories.into_iter().filter_map(|(c, d, own)| Some((d, colours.get(&c).copied().or(own)?))).collect();
+    // a list can name the same hair twice: it grows once
+    let mut grown = std::collections::HashSet::new();
+    out.hair = categories.into_iter().filter_map(|(c, d, own)| Some((d, colours.get(&c).copied().or(own)?))).filter(|h| grown.insert(h.0)).collect();
     Ok(out)
 }
 
@@ -1883,6 +1885,15 @@ mod tests {
         let got = super::kit_drawables(&format!("<k>{parts}<_0x9BCF5F90><Item><_0x12F85293>{}</_0x12F85293><_0xFB5BB20D>{list}</_0xFB5BB20D></Item></_0x9BCF5F90></k>", tag("kittype", &["character"]))).unwrap();
         assert_eq!((got.drawables, got.hair, got.person), (vec![Some((7, 0)), Some((8, 0)), Some((9, 0))], vec![(7, 0xBA6D_FF29), (9, 0x2222_2222)], true));
         assert_eq!(got.kinds, [(7, joaat("hair")), (8, joaat("brows")), (9, joaat("beard"))].into());
+    }
+
+    /// Hair that a list names twice grows once, in the colour it has first.
+    #[test]
+    fn the_same_hair_grows_once() {
+        let part = |key: u32, colour: &str| format!(r#"<Item type="_0xF795E8BA"><_0x65121749>0x{key:08X}</_0x65121749><_0xEBACF18C><Item><_0x41ACF8EB hex="1">0700000000000000</_0x41ACF8EB></Item></_0xEBACF18C><_0xB53667BE>hair</_0xB53667BE><_0x12F85293><Item><_0x6098A50E>0xF7B14EB8</_0x6098A50E><_0x063FA3F2><Item>{colour}</Item></_0x063FA3F2></Item></_0x12F85293></Item>"#);
+        let list: String = [1, 2, 1].map(|n| format!("<Item><_0x65121749>0x{n:08X}</_0x65121749></Item>")).concat();
+        let got = super::kit_drawables(&format!("<k>{}{}<_0x9BCF5F90><Item><_0xFB5BB20D>{list}</_0xFB5BB20D></Item></_0x9BCF5F90></k>", part(1, "0x11111111"), part(2, "0x22222222"))).unwrap();
+        assert_eq!(got.hair, [(7, 0x1111_1111)]);
     }
 
     /// A ped's model with next to no triangles is refused, and a person's no bigger than a mask; a small fish is not.
