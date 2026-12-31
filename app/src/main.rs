@@ -20,6 +20,7 @@ mod browse;
 mod changes;
 mod clip;
 mod clips;
+mod file;
 mod fonts;
 mod gpu;
 mod map;
