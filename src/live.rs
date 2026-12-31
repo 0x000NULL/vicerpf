@@ -2129,12 +2129,18 @@ pub(crate) mod tests {
             let a = modpack::open_unmapped(&ctx, &out.join("x.rpf")).unwrap();
             a.read(&ctx.exe, a.entries.iter().find(|e| ctx.names_entry("a", e)).unwrap()).unwrap()
         };
+        // each save is there at once: a look at a half-written one is an error more
+        let save = |text: String| {
+            let new = dir.join("new.xml");
+            std::fs::write(&new, text).unwrap();
+            std::fs::rename(&new, &f).unwrap();
+        };
         watching(&game, &src, &out, |count| {
-            std::fs::write(&f, xml.replace("</rbf>", "</rb")).unwrap();
+            save(xml.replace("</rbf>", "</rb"));
             assert_eq!(count("x.rpf/a: "), 1);
             a_while();
             assert_eq!(count("x.rpf/a: "), 1);
-            std::fs::write(&f, xml.replace("</rbf>", "</r")).unwrap();
+            save(xml.replace("</rbf>", "</r"));
             a_while();
             assert_eq!(count("x.rpf/a: "), 2);
             assert_eq!(read(), rbf);
