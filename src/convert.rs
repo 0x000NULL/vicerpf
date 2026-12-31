@@ -494,7 +494,7 @@ fn glb(ctx: &Ctx, mut ds: Vec<model::Drawable>, name: &str, base: &Path, dict: &
         b.name = (dict.0)(b.hash).unwrap_or_default();
     }
     let game = GAME.get().cloned();
-    let mut tex = |h: u64| game.as_ref().and_then(|g| STORES.lock().unwrap().get_or_insert_with(|| open_stores(&ctx.exe, g)).png(h));
+    let mut tex = |h: u64| game.as_ref().and_then(|g| STORES.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(|| open_stores(&ctx.exe, g)).png(h));
     let mut glb = model::glb(&crate::safe(name), &ds, &mut tex)?;
     if let (Some(g), Some((data, virt, own))) = (&game, frag) {
         glb = crate::vehicle::painted(&ctx.exe, g, name, data, virt, &ds[..own], glb);
@@ -567,7 +567,7 @@ pub(crate) fn joined(ctx: &Ctx, a: &Archive, patterns: &[String], skeleton: &str
     let (mut of, mut bare): (Vec<Part>, Vec<(model::Drawable, Part)>) = Default::default();
     // the first entry the first pattern matched names the file; the entries a part was taken from; the stand-in boxes left out
     let (mut first, mut took, mut boxes, mut watches) = (None, Vec::new(), Vec::new(), Vec::new());
-    let mut stores = STORES.lock().unwrap();
+    let mut stores = STORES.lock().unwrap_or_else(|p| p.into_inner());
     // the points of the skin that the clothes hide, and of the skin that is seen
     let (mut masks, mut under, mut seen) = (Vec::new(), Vec::new(), Vec::new());
     if let Some(g) = game.as_ref().filter(|_| !outfit.hidden.masks.is_empty()) {

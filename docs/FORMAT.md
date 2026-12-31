@@ -1490,7 +1490,7 @@ Ropes are in 1,302 files, 1,555 of them. They have an array of points and links 
 | +0x40 | G x 6 | triangles of three strands, with the hairs between them. Seen from outside the head or the skin their corners go round clockwise (90 to 100% of the hairs in 10 files of two peds, and half of them in the lashes). In 189 files of strands that stand alone (lashes, braids) there is one for each strand, with the next two of the list, even when these are at the other eye |
 | +0x48 | G x 4 | byte 0: how many hairs of the first kind are in the triangle. They add up to +0xD0 of the root in 592 of 594 files of the highest level of detail. Byte 1: how many of the second kind. They add up to +0xD4 in 227 |
 | +0x00 | N x 4 | byte 0: how many hairs of the second kind are around the strand. They add up to +0xD4 in 138 other files. In 160 neither does, but nearly |
-| +0x0C | N x 4 | how much of its hair is in the first of four materials, in the first two, in the first three and in all, 255 for the whole. It rises to 255 in all of 1,205 files |
+| +0x0C | N x 4 | how much of its hair is in the first of four materials, in the first two, in the first three and in all, 255 for the whole. It rises to 255 in all 20,046 files |
 | +0x04 | N x 4 | a triangle that has the strand |
 | +0x08 | N x 4 | half u, v |
 | +0x10, +0x14 | N x 8 | 8 numbers of bones and 8 weights that add up to about 255 |

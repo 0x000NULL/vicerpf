@@ -262,7 +262,15 @@ pub(crate) fn drawables(ctx: &Ctx, game: &Path, hair: &[(u64, u32)], stores: &mu
         stores.make(picture, tint::png(4, STEPS as u32, &colour.concat())?);
         for &name in &used.others {
             let Some(e) = files.entries.iter().find(|e| e.name == name && e.virt > 0) else { continue };
-            let Kind::Hair(h) = cloth::read(&files.read(&ctx.exe, e)?, e.virt as usize).with_context(|| format!("the hair {}", ctx.name(e)))?.kind else { continue };
+            // one that does not read is left out, and the rest of the hair stays
+            let h = match files.read(&ctx.exe, e).and_then(|d| cloth::read(&d, e.virt as usize)).map(|c| c.kind) {
+                Ok(Kind::Hair(h)) => h,
+                Ok(_) => continue,
+                Err(err) => {
+                    eprintln!("the hair {}: {err:#}: the ped comes out without it", ctx.name(e));
+                    continue;
+                }
+            };
             let unit = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
             let bones = h.bones.iter().map(|&hash| Bone { name: String::new(), hash, parent: None, on: 0, translation: [0.0; 3], rotation: [0.0, 0.0, 0.0, 1.0], scale: [1.0; 3], inverse_bind: unit }).collect();
             let points = enough(&h);

@@ -126,9 +126,9 @@ refused. Whose an animation is, its own name says (`pack:/mammal_q7@crm_dog_caro
 (`ambient_malebody` and the like for people), and the kit of that name has the parts it wears, as for `catalog glb`, their
 tints (src/tint.rs), the colours of its clothes (src/garment.rs) and a person's hair (src/strands.rs: strips between the strands of the `.zsm` files, evenly spread, as many and as thick as the game's up to 400,000 points a file, and none on skin the clothes hide. The view turns them to the eye, and draws one thinner than a pixel a pixel wide and as much fainter; of hair in more than
 three layers it draws fewer and wider ones instead). The meshes of a person say what they are in `extras.part`, by the category
-their kit gives them: `clothes`, `hair` or `body hair` (beard, brows and lashes too), and nothing for the body. The **⋯** menu leaves them out by that. The skin of the arms and legs that the clothes hide,
+their kit gives them: `clothes`, `accessories`, `hair` or `body hair` (beard, brows and lashes too), and nothing for the body. The **⋯** menu leaves them out by that. The skin of the arms and legs that the clothes hide,
 and the hair on it, is there as meshes with `extras.bare`, which only a ped without clothes shows, and of the skin the clothes leave to
-see it shows the first `extras.limbs` indices of each primitive: the bones under the upper arms and the thighs. **Export glTF** has no `bare` meshes. `ped=woman` and
+see it shows the first `extras.limbs` indices of each primitive: the bones under the upper arms and the thighs. A primitive with `extras.solid`, such as an eye, is drawn whole: the alpha of its picture is no hole. **Export glTF** has no `bare` meshes. `ped=woman` and
 `ped=man` are two passers-by of the game, `ped=crm_dog_carolina_m_00` is an animal that moves in the clip, and `ped=skeleton` and
 `ped=crm_dog_carolina_m_00 skeleton` are their bones alone, as sticks. Only the animations of the one that is picked are played
 (`&whole=1`, which **Export glTF** asks for, gives them all). `/api/info` lists the animals under `clip.animals`, and under
