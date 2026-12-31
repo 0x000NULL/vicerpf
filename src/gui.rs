@@ -3932,21 +3932,18 @@ mod tests {
         std::fs::write(root.join("Horn.asi"), b"MZ").unwrap();
         let on = || get(&app, "/api/mods")["all"].as_array().unwrap().iter().map(|m| format!("{} {} {}", m["kind"].as_str().unwrap(), m["name"].as_str().unwrap(), m["on"])).collect::<Vec<_>>();
         assert_eq!(on(), ["archive m1 true", "archive m2 true", "asi Horn true"]);
-        // (a game that is open on this PC refuses it, and says so)
-        if crate::plugins::no_game_open().is_ok() {
-            for (what, now) in [
-                ("kind=archive&id=m1&on=0", ["archive m1 false", "archive m2 true", "asi Horn true"]),
-                ("kind=asi&id=Horn.asi&on=0", ["archive m1 false", "archive m2 true", "asi Horn false"]),
-                ("kind=archive&id=m1&on=1", ["archive m1 true", "archive m2 true", "asi Horn false"]),
-                ("kind=asi&id=Horn.asi&on=1", ["archive m1 true", "archive m2 true", "asi Horn true"]),
-            ] {
-                let (status, body) = post(&app, &format!("/api/switch?{what}"), Some(&root), b"");
-                assert_eq!(status, "200 OK", "{what}: {body}");
-                assert_eq!(on(), now, "{what}");
-            }
-            for what in ["kind=asi&id=..%2Fx.asi&on=0", "kind=x&id=m1&on=0", "kind=archive&id=m9&on=0", "kind=asi&id=None.asi&on=0"] {
-                assert_ne!(post(&app, &format!("/api/switch?{what}"), Some(&root), b"").0, "200 OK", "{what}");
-            }
+        for (what, now) in [
+            ("kind=archive&id=m1&on=0", ["archive m1 false", "archive m2 true", "asi Horn true"]),
+            ("kind=asi&id=Horn.asi&on=0", ["archive m1 false", "archive m2 true", "asi Horn false"]),
+            ("kind=archive&id=m1&on=1", ["archive m1 true", "archive m2 true", "asi Horn false"]),
+            ("kind=asi&id=Horn.asi&on=1", ["archive m1 true", "archive m2 true", "asi Horn true"]),
+        ] {
+            let (status, body) = post(&app, &format!("/api/switch?{what}"), Some(&root), b"");
+            assert_eq!(status, "200 OK", "{what}: {body}");
+            assert_eq!(on(), now, "{what}");
+        }
+        for what in ["kind=asi&id=..%2Fx.asi&on=0", "kind=x&id=m1&on=0", "kind=archive&id=m9&on=0", "kind=asi&id=None.asi&on=0"] {
+            assert_ne!(post(&app, &format!("/api/switch?{what}"), Some(&root), b"").0, "200 OK", "{what}");
         }
         // the page it opens on
         app.page = PAGE.into();
