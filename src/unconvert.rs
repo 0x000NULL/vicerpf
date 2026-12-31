@@ -187,7 +187,19 @@ pub fn entry_sized(plugins: &[Box<dyn Converter>], platform: &'static Platform, 
         _ if virt > 0 && ["cd", "ad"].iter().any(|x| name.ends_with(&platform.ext(x))) && !files.is_empty() && files.iter().all(|f| f.0 == ".glb" || new_clip(&f.0).is_some()) => {
             let stem = name.rsplit(['/', '\\']).next().unwrap_or(name).trim_end_matches(&platform.ext("cd")).trim_end_matches(&platform.ext("ad"));
             let mut block = crate::clip::Block::new(data, virt as usize).with_context(|| name.to_string())?;
-            let news = files.iter().filter_map(|(m, p)| Some((new_clip(m)?.to_ascii_lowercase(), p))).map(|(n, p)| Ok((n, read(p)?))).collect::<Result<Vec<_>>>()?;
+            let mut news: Vec<(String, &PathBuf)> = Vec::new();
+            for (n, p) in files.iter().filter_map(|(m, p)| Some((new_clip(m)?.to_ascii_lowercase(), p))) {
+                // two mods can add the same clip: the later one wins, as with all files
+                match news.iter_mut().find(|o| o.0 == n) {
+                    Some(o) => {
+                        ensure!(o.1.parent() != p.parent(), "{name}: two files for the clip {n} ({}, {}); only one can be applied", o.1.display(), p.display());
+                        eprintln!("note: {name}/new_{n}.glb: two mods add this clip, so it is the one of {}", p.display());
+                        o.1 = p;
+                    }
+                    None => news.push((n, p)),
+                }
+            }
+            let news = news.into_iter().map(|(n, p)| Ok((n, read(p)?))).collect::<Result<Vec<_>>>()?;
             if !news.is_empty() {
                 ensure!(name.ends_with(&platform.ext("cd")), "{name}: a new clip goes in a {}, as this file has animations only", platform.ext("cd"));
                 for c in crate::newclip::add_all(&mut block, stem, &news).with_context(|| name.to_string())? {
@@ -325,11 +337,12 @@ pub(crate) fn new_clip(m: &str) -> Option<&str> {
 /// What `mod pack` says about a clip added to the file `name`.
 fn new_clip_said(name: &str, c: &crate::newclip::Added) -> Vec<String> {
     let of = format!("{name}/new_{}.glb", c.name);
-    let mut out = vec![format!("note: {of}: adds the clip {}, a copy of {} with this animation; the game plays it only where something asks for it by that name", c.name, c.like)];
-    match (c.other, c.fixed) {
-        (Some(s), None) => out.push(format!("note: {of}: the new clip is {s:.2} seconds long, and {} is {:.2}", c.like, c.seconds)),
-        (Some(s), Some(why)) => out.push(format!("warning: {of}: it is {s:.2} seconds long, but the new clip keeps the length of {}: {why}", c.like)),
-        _ => {}
+    let mut out = vec![format!("note: {of}: adds the clip {}, a copy of {} with this animation; the game plays it only where something asks for the dictionary {} and the clip {}", c.name, c.like, c.dict, c.name)];
+    if let Some(s) = c.other {
+        out.push(format!("note: {of}: the new clip is {s:.2} seconds long, and {} is {:.2}", c.like, c.seconds));
+    }
+    if c.all {
+        out.push(format!("warning: {of}: this animation is as long as a whole one that the file's clips play pieces of, and the new clip plays all of it. If you want one piece, cut the rest off in Blender and let the piece start at frame 0"));
     }
     out.extend(c.notes.iter().map(|n| format!("warning: {of}: {n}")));
     out.extend(c.missing.iter().map(|m| format!("warning: {of}: it has no animation named {m}, so that part of the new clip is as in {}", c.like)));
@@ -382,6 +395,17 @@ mod tests {
         let first = |out: &[u8], i: usize| crate::clip::animations(out).unwrap()[i].slots[20][0];
         assert!((first(&both, 0) - 0.6).abs() < 1e-3 && (first(&alone, 0) - 0.6).abs() > 1e-2);
         assert_eq!(first(&both, 4), first(&alone, 4));
+        // two mods with the same new clip: the later one's. In one folder there can't be two
+        let other = dir.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let q = other.join("new_strut.glb");
+        let strut = crate::clip::add_to_glb(&three_bones(), &anims[..1], "Strut", Some(s)).unwrap().0;
+        std::fs::write(&q, crate::clip::add_to_glb(&strut, &turned[..1], "more", None).unwrap().0).unwrap();
+        let later = ("new_strut.glb".to_string(), q);
+        assert_eq!(made("walks.zcd", &[new.clone(), later.clone()]).unwrap(), made("walks.zcd", &[later.clone()]).unwrap());
+        assert_eq!(made("walks.zcd", &[later, new.clone()]).unwrap(), alone);
+        let e = format!("{:#}", made("walks.zcd", &[new.clone(), new.clone()]).unwrap_err());
+        assert!(e.contains("two files for the clip strut"), "{e}");
         let e = format!("{:#}", made("walks.zad", &[new]).unwrap_err());
         assert!(e.contains("a new clip goes in a .zcd"), "{e}");
         std::fs::remove_dir_all(&dir).unwrap();

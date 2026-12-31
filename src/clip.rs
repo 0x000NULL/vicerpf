@@ -35,7 +35,7 @@ const SEQUENCE: usize = 0x1_8000;
 
 /// How far a glTF animation may be from the clip's length and still mean the same length, in seconds: Blender saves whole
 /// frames, 24 a second unless the scene says otherwise.
-const SAME_LENGTH: f32 = 1.0 / 24.0 + 0.001;
+pub(crate) const SAME_LENGTH: f32 = 1.0 / 24.0 + 0.001;
 
 /// One animation of a clip: its frames, duration, tracks (bone, kind, format) and the decoded slots,
 /// `frames` rows of 4 x tracks values (NaN where nothing writes).
@@ -414,6 +414,18 @@ impl Due {
         let own = self.whole / self.fps;
         if t <= own { t * self.fps } else { (self.whole + (t - own) / (self.seconds - own) * (self.last - self.whole)).min(self.last) }
     }
+}
+
+/// What a clip shows of `a` when it plays it from second `start` to `end`, as an animation of its own. All entries of the game
+/// start and end on a frame. After the end of `a` its last frame is held.
+pub(crate) fn piece(a: &Animation, start: f32, end: f32) -> Result<Animation> {
+    ensure!(a.frames > 1 && a.duration > 0.0 && start >= 0.0 && end > start, "clip: {start} to {end} seconds of an animation of {} frames", a.frames);
+    let fps = Due::new(a.frames, a.duration, a.duration).fps;
+    let (first, last) = ((start as f64 * fps).round() as usize, (end as f64 * fps - 1e-2).ceil() as usize);
+    ensure!(last > first && last - first < 0xFFFF, "clip: {start} to {end} seconds at {fps} frames a second are not from 2 to 65,535 frames");
+    ensure!((last - first + 1) * a.tracks.len() * 4 <= ONE, "clip: {} seconds of {} tracks are too much for one animation", end - start, a.tracks.len());
+    let slots: Vec<_> = (first..=last).map(|f| a.slots[f.min(a.frames - 1)].clone()).collect();
+    Ok(Animation { frames: slots.len(), duration: ((last - first) as f64 / fps) as f32, tracks: a.tracks.clone(), slots })
 }
 
 /// `a`, a part of a clip of `old` seconds, for one of `seconds`: as many frames as its own rate needs, what the clip showed
@@ -820,6 +832,11 @@ pub(crate) fn take_name(name: &str, i: usize) -> String {
     if i == 0 { name.to_string() } else { format!("{}#{name}", i + 1) }
 }
 
+/// Whether `n` is the start of the name `want`, which Blender cuts at 63 bytes.
+pub(crate) fn cut_name(n: &str, want: &str) -> bool {
+    n.len() >= 60 && want.starts_with(n)
+}
+
 /// `glb` (a model with named bone nodes, as `convert` writes it) with `anims` added as a glTF animation named
 /// `name`, and more (`2#name`) when they move one bone more than once (`takes`): each bone rotation and
 /// translation track of a bone the model has (but the root's and the mover's), the game's axes (z up) turned to
@@ -974,8 +991,7 @@ pub fn from_glb(glb: &[u8], anims: &mut [Animation], name: &str, own: Option<f32
         let by = |f: &dyn Fn(&str) -> bool| all.iter().filter(|a| a["name"].as_str().is_some_and(f)).collect::<Vec<_>>();
         let mut l = by(&|n| n == want);
         if l.is_empty() {
-            // Blender cuts a name at 63 bytes
-            l = by(&|n| n.len() >= 60 && want.starts_with(n));
+            l = by(&|n| cut_name(n, &want));
         }
         ensure!(l.len() < 2, "the glTF file has {} animations that could be {want}: take the others out, or give the right one its whole name", l.len());
         match l.first() {
@@ -1801,9 +1817,11 @@ pub(crate) mod tests {
 
     /// `glb` with its keys at `by` times their seconds.
     pub(crate) fn slower(glb: &[u8], by: f32) -> Vec<u8> {
-        let (j, mut bin) = split_glb(glb).unwrap();
-        for a in j["accessors"].as_array().unwrap().iter().filter(|a| a["type"] == "SCALAR") {
-            let o = j["bufferViews"][a["bufferView"].as_u64().unwrap() as usize]["byteOffset"].as_u64().unwrap() as usize;
+        let (mut j, mut bin) = split_glb(glb).unwrap();
+        let views = j["bufferViews"].clone();
+        for a in j["accessors"].as_array_mut().unwrap().iter_mut().filter(|a| a["type"] == "SCALAR") {
+            a["max"][0] = json!(a["max"][0].as_f64().unwrap() * by as f64);
+            let o = views[a["bufferView"].as_u64().unwrap() as usize]["byteOffset"].as_u64().unwrap() as usize;
             for k in 0..a["count"].as_u64().unwrap() as usize {
                 let t = f32_at(&bin, o + 4 * k).unwrap() * by;
                 bin[o + 4 * k..o + 4 * k + 4].copy_from_slice(&t.to_le_bytes());

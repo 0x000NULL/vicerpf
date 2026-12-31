@@ -3836,17 +3836,21 @@ The length of a clip is in these places (checked on 2,880 `.zcd` with 11,496 ani
 - The clip object (the node's pointer at +0x08 of the table at +0x48, whose chains the u32 at +0x50 counts; the next node is at +0x10): f32
   seconds at +0x78, its lists at +0x68 (0x18 bytes each, u16 count at +0x70). A list has its entries at +0x00 (u16 count at
   +0x08) and the seconds again at +0x10. The two differ only in clips with several lists.
-- An entry (0x38 bytes) plays one animation: a pointer to 16 bytes ahead of it at +0x00 (0 when it is in another file, its hash is at +0x08),
-  f32 start at +0x28, f32 end at +0x2C, and at +0x30 the rate, (end - start) over the clip's seconds.
+- An entry (0x38 bytes) plays one animation: a pointer to 16 bytes ahead of it at +0x00, the joaat of its name at +0x08,
+  f32 start at +0x28, f32 end at +0x2C, and at +0x30 the rate, (end - start) over the clip's seconds. The pointer would be 0 for an animation in
+  another file. No `.zcd` has that: all 785,174 entries of the 52,923 files have both, checked on 2026-12-31.
+- Most clips play a piece of an animation that other clips play too: 271,511 of the 294,836. In 201,881 of them the parts (the body, the
+  fingers) start at other seconds of their animations, so an animation's own time says nothing about another's. Every start and end is on a frame.
 - An animation's rate is a whole number of frames a second (1, 10, 15, 30, 60, 120). Its frames are the seconds times the rate, rounded up,
   plus one, so a part at 10 frames a second can end up to a frame after the clip. The entry's rate makes up for it: at the clip's end each
   part is at its own end.
-- An entry that starts at 0 and whose part ends after the clip also has a map of the time: a pointer at +0x10, u16 count at +0x18 and u16 capacity at +0x1A
+- An entry whose piece, from its start on, ends after the clip also has a map of the time: a pointer at +0x10, u16 count at +0x18 and u16 capacity at +0x1A
   (3 and 3), 0 at +0x1C. All of it is 0 when the part ends with the clip, or when no whole frame of the part but its first lies in the clip.
-  A point is 16 bytes: f32 clip seconds, f32 mapped seconds, 8 zero bytes. The three are (0, 0), (T, T / rate) and
+  A point is 16 bytes: f32 clip seconds, f32 mapped seconds, 8 zero bytes. The seconds count from the clip's start, also when the piece starts later in its animation. The three are (0, 0), (T, T / rate) and
   (seconds, seconds), where T is the part's last whole frame inside the clip. So the part plays at its own speed up to T, and only its last
   frame is squeezed in to the clip's end. From 256 seconds on, T / rate can be the clip's very end as an f32, and vicerpf takes the frame before
-  it as T then. 27,690 entries of each ninth `.zcd` have a map and 57,972 have none, and each map is one entry's.
+  it as T then. Each map is one entry's. The rule for who has one holds for all 785,174 entries, and the three points for the 63,432 maps of each
+  fourth `.zcd`.
 - The frames a sequence are one less than a multiple of 16. An animation in one sequence has its frames rounded up to that. There are
   (frames - 1) over (frames a sequence) sequences, rounded up.
 - No sequence is over 0x18000 bytes, header and index counted, and one is exactly that. The longest animations have 57 of them.
@@ -3901,7 +3905,8 @@ What a file has, from its root:
 
 - The clips: the pointer at +0x48 to u32 +0x50 buckets, u32 +0x58 clips in all. A node is `{ u32 key, u32 dictionary, pointer to the clip,
   pointer to the next }`. The key is the joaat of the clip's name, the dictionary the joaat of the file's name. The bucket is
-  (dictionary << 32 | key) mod the buckets. In the files that start with `mega_` the nodes have the hashes of other dictionaries.
+  (dictionary << 32 | key) mod the buckets. The 590 files that start with `mega_` have the clips of several dictionaries, 2,249 in all, none of them a
+  file of the game. There a clip's name is `pack:/<dictionary>/<name>.clip`, and two dictionaries can have a clip of one name.
 - The animations: the items at +0x70 (16 bytes each, count u16 +0x78). One of them, with a 1 at +0x0C, is the file's own dictionary, in the form of a
   `.zad`. Nothing else has its animations but a second table at +0x80 of u32 +0x88 buckets, u32 +0x90 nodes in all: `{ u32 key, u32
   item, pointer to the next }`, the bucket the key mod the buckets.
@@ -3924,7 +3929,8 @@ count from their own place; 1 is none. The part of a clip is its list of propert
 - A few files have one more list, at +0x60 of the root, with no clip.
 
 vicerpf copies the most similar clip of the file: the clip, its list, its entries with their maps, each animation with its sequences and
-tracks, and its part of the events. The game turns the pointers of an object into addresses when it loads the file and stops when it meets one twice, so
+tracks, and its part of the events. Each entry of the copy has the joaat of its new animation's name at +0x08, and starts at 0: a clip that is a copy of a
+piece has animations that are only that long. The game turns the pointers of an object into addresses when it loads the file and stops when it meets one twice, so
 a copy shares nothing that has a pointer in it. The events block is written again at the end of the file with the new part last, as
 far from a multiple of 16 as the old one, and offsets to earlier parts still lead there.
 

@@ -957,12 +957,16 @@ UTF-8. A refusal names the file and says what to give instead.
   the game's own clip again repairs that too. This was not tried in the game yet either.
 - `<entry>/new_<name>.glb`, a clip added to a `.zcd`: `anim.rpf/.../walks.zcd/new_strut.glb` adds the clip `strut` to `walks`. The glb is one that
   `convert --clip` wrote, edited, with one animation or one named `strut`. vicerpf copies the clip of the file that is most like it and
-  puts your animation in the copy: the clip that has the name of your glTF animation, else the one that `convert` gave that name, else the one that
-  moves the most of the same bones. A note says which one it took. The copy has that clip's bones, its events and the ped's own movement.
-  It gets the length of your animation, also when the file has other clips. It keeps the old length when the clip it is a copy of plays only a part of
-  its animations, and a warning says so. The file's own clips don't change. One folder can have several new clips, also beside an `<entry>.glb`.
-  A name has letters, digits, `_`, `@` and `-`, up to 100 of them, and can't be one the file has. Nothing plays the new
-  clip by itself: a script or a mod has to ask for the file's dictionary and the clip's name. A `.zad` takes no new clips. This was not tried in the game yet.
+  puts your animation in the copy: the clip that has the name of your glTF animation, else one that plays what `convert` gave that name, else the one that
+  moves the most of the same bones. Of two alike it takes the one nearest to your animation's length. A note says which one it took. The new clip plays your animation from its start to its
+  end and is as long as it. What a glTF doesn't have, like the ped's own movement and the events, comes from the clip it is a copy of, over the new time.
+  Most of the game's clips play only a piece of a long animation. `convert --clip` writes the whole animations of a file, one take for all its clips,
+  and the fingers can be at another time than the body there. So cut out the piece you want and let it start at frame 0. If you
+  leave it as long as it was, the new clip plays all of it, and `mod pack` warns you. The file's own clips don't change. One folder can have several new clips, also beside an `<entry>.glb`.
+  When two mods add a clip of the same name to a file, the later one's is used, and a note says so.
+  A name has letters, digits, `_`, `@`, `-` and `^`, up to 100 of them, and can't be one the dictionary has. Nothing plays the new
+  clip by itself: a script or a mod has to ask for the dictionary and the clip's name, and the note has both. The dictionary is the file's name, but a file that
+  starts with `mega_` holds several, and there it is the one of the clip that yours is a copy of. A `.zad` takes no new clips. This was not tried in the game yet.
 - `<entry>.swf`, a menu (`.gfx`): the movie, edited in a Flash tool, saved uncompressed or with zlib. An unedited one gives
   back the entry's own bytes. The tool has to keep tags it does not know: the game's menus have two kinds of their own
   (1000 and 1009, which names a picture), and a movie that lost all of one kind is refused. Not tried with a Flash

@@ -5,7 +5,7 @@
 //! the values its events and properties point back to, as the game's own clips do.
 
 use crate::animdict::text;
-use crate::clip::{add, animation, from_glb, heads, plays, ptr, sequences, take_name, takes, u16_at, u32_at, Animation, Block, Whole, ROTATION, TRANSLATION};
+use crate::clip::{add, animation, cut_name, f32_at, from_glb, heads, piece, plays, ptr, sequences, take_name, takes, u16_at, u32_at, Animation, Block, Whole, ROTATION, SAME_LENGTH, TRANSLATION};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::Value;
 use std::collections::HashSet;
@@ -27,16 +27,27 @@ impl Clip {
         let file = self.path.rsplit('/').next().unwrap_or(&self.path);
         file.strip_suffix(".clip").unwrap_or(file)
     }
+
+    /// The name of its dictionary: the file's, `stem`, or in the `mega_` files the folder of its path.
+    fn dictionary(&self, stem: &str) -> String {
+        let folder = self.path.trim_start_matches("pack:/").rsplit_once('/').map_or("", |p| p.0);
+        [stem, folder].into_iter().find(|n| joaat(&n.to_ascii_lowercase()) == self.dict).map_or(format!("0x{:08x}", self.dict), str::to_string)
+    }
 }
 
 /// What `new_<name>.glb` became.
 pub struct Added {
     pub name: String,
-    /// the clip it is a copy of, its seconds, and why the copy has to keep them, if so
+    /// the dictionary that a script asks for
+    pub dict: String,
+    /// the clip it is a copy of, and its seconds
     pub like: String,
     pub seconds: f32,
-    pub fixed: Option<&'static str>,
-    /// the seconds of the glTF animation, when they are others
+    /// that clip plays only a piece of its animations
+    pub piece: bool,
+    /// it does, and the glTF animation is as long as a whole one, so the new clip has all of it
+    pub all: bool,
+    /// the seconds of the glTF animation, when they are others than the clip's
     pub other: Option<f32>,
     pub notes: Vec<String>,
     /// the glTF animations it would need and does not have
@@ -86,42 +97,52 @@ pub fn add_all(b: &mut Block, stem: &str, news: &[(String, Vec<u8>)]) -> Result<
 /// A copy of the clip that is most like the animation of `glb`: what it is, where that clip and the copy are, and the glTF
 /// animation's name. Its animations still have the sequences of that clip.
 fn one(b: &mut Block, stem: &str, old: &[Clip], name: &str, glb: &[u8]) -> Result<(Added, usize, Whole, String)> {
-    ensure!(!name.is_empty() && name.len() <= 100 && name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"_@-^".contains(&c)), "a clip's name has letters, digits, _, @ and -, and up to 100 of them");
+    ensure!(!name.is_empty() && name.len() <= 100 && name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"_@-^".contains(&c)), "a clip's name has letters, digits, _, @, - and ^, and up to 100 of them");
     let (j, _) = crate::clip::split_glb(glb)?;
-    let (anim, bones) = glb_animation(&j, name)?;
-    let (like, w, fixed) = most_like(&b.v, stem, old, &anim, &bones)?;
-    ensure!(clips(&b.v)?.iter().all(|c| (c.dict, c.key) != (like.dict, joaat(name))), "the file already has a clip {name}: to change it, edit the file's own .glb");
-    let seconds = crate::clip::f32_at(&b.v, w.clip + 0x78)?;
+    let (anim, bones, end) = glb_animation(&j, name)?;
+    let (like, w, piece) = most_like(&b.v, stem, old, &anim, &bones, end)?;
+    let dict = like.dictionary(stem);
+    ensure!(clips(&b.v)?.iter().all(|c| (c.dict, c.key) != (like.dict, joaat(name))), "the dictionary {dict} already has a clip {name}, from the game or another mod: give the new one another name");
+    let seconds = f32_at(&b.v, w.clip + 0x78)?;
     let copy = copy(b, &like, &w, name)?;
-    Ok((Added { name: name.into(), like: like.name().into(), seconds, fixed, other: None, notes: Vec::new(), missing: Vec::new() }, like.at, copy, anim))
+    Ok((Added { name: name.into(), dict, like: like.name().into(), seconds, piece, all: false, other: None, notes: Vec::new(), missing: Vec::new() }, like.at, copy, anim))
 }
 
-/// The animation of the glTF file `j` for the clip `name`, by its name or as the only one: its name, and the (bone, kind) of
-/// its channels.
-fn glb_animation(j: &Value, name: &str) -> Result<(String, HashSet<(u32, u32)>)> {
+/// Whether a glTF animation named `n` is the one for `want`: Blender keeps capitals and cuts a long name.
+fn named(n: &str, want: &str) -> bool {
+    let (n, want) = (n.to_ascii_lowercase(), want.to_ascii_lowercase());
+    n == want || cut_name(&n, &want)
+}
+
+/// The animation of the glTF file `j` for the clip `name`, by its name or as the only one: its name, the (bone, kind) of
+/// its channels, and its seconds.
+fn glb_animation(j: &Value, name: &str) -> Result<(String, HashSet<(u32, u32)>, f32)> {
     let all = j["animations"].as_array().map_or(&[][..], |a| &a[..]);
-    let named = |a: &&Value| a["name"].as_str().is_some_and(|n| n == name);
-    let a = match (all, all.iter().find(named)) {
+    let by = |f: &dyn Fn(&str) -> bool| all.iter().find(|a| a["name"].as_str().is_some_and(f));
+    let a = match (all, by(&|n| n == name).or_else(|| by(&|n| named(n, name)))) {
         (_, Some(a)) | ([a], None) => a,
         ([], _) => bail!("the glTF file has no animation"),
         _ => bail!("the glTF file has {} animations and none is named {name}: leave only the one for the new clip, or give it that name", all.len()),
     };
+    let mut end = 0f32;
     let bones = a["channels"].as_array().into_iter().flatten().filter_map(|c| {
+        let input = &a["samplers"][c["sampler"].as_u64()? as usize]["input"];
+        end = end.max(j["accessors"][input.as_u64()? as usize]["max"][0].as_f64().unwrap_or(0.0) as f32);
         let node = &j["nodes"][c["target"]["node"].as_u64()? as usize];
         let kind = match c["target"]["path"].as_str()? { "rotation" => ROTATION, "translation" => TRANSLATION, _ => return None };
         Some((joaat(&node["name"].as_str()?.to_ascii_lowercase()), kind))
     }).collect();
-    Ok((a["name"].as_str().unwrap_or(name).to_string(), bones))
+    Ok((a["name"].as_str().unwrap_or(name).to_string(), bones, end))
 }
 
-/// The clip of `old` to copy for a glTF animation `anim` of `bones`: the one with that name, else one that plays what `convert`
-/// gave that name, else the one that moves the most of the bones. Of two alike the one whose length can change, then the first
-/// by name.
-fn most_like(d: &[u8], stem: &str, old: &[Clip], anim: &str, bones: &HashSet<(u32, u32)>) -> Result<(Clip, Whole, Option<&'static str>)> {
+/// The clip of `old` to copy for a glTF animation `anim` of `bones` and `seconds`: the one with that name, else one that plays
+/// what `convert` gave that name, else the one that moves the most of the bones. Of two alike the one of nearly the same
+/// length, then the first by name. The third is whether it plays only a piece of its animations.
+fn most_like(d: &[u8], stem: &str, old: &[Clip], anim: &str, bones: &HashSet<(u32, u32)>, seconds: f32) -> Result<(Clip, Whole, bool)> {
     // the animations of the file without their values, which `takes` does not read
     let heads = heads(d)?;
     let bare = heads.iter().map(|h| Ok(Animation { frames: 0, duration: 0.0, tracks: tracks(d, h.0)?, slots: Vec::new() })).collect::<Result<Vec<_>>>()?;
-    let part: HashSet<usize> = takes(&bare).unwrap_or_default().into_iter().zip(&heads).filter(|(t, _)| anim == take_name(stem, *t)).map(|(_, h)| h.0).collect();
+    let part: HashSet<usize> = takes(&bare).unwrap_or_default().into_iter().zip(&heads).filter(|(t, _)| named(anim, &take_name(stem, *t))).map(|(_, h)| h.0).collect();
     let (mut best, mut why) = (None, "it has none");
     for c in old {
         let (w, fixed) = match plays(d, c.at)? {
@@ -132,18 +153,25 @@ fn most_like(d: &[u8], stem: &str, old: &[Clip], anim: &str, bones: &HashSet<(u3
                 continue;
             }
         };
-        let mut hit = 0;
+        let (mut hit, mut still) = (0, false);
         for &(_, x) in &w.entries {
             hit += tracks(d, x)?.iter().filter(|t| bones.contains(&(t.0, t.1))).count();
+            still |= u16_at(d, x + 0x14)? < 2;
         }
-        let rank = (c.name() == anim, w.entries.iter().any(|e| part.contains(&e.1)), hit, fixed.is_none());
-        if best.as_ref().is_none_or(|(r, b, ..): &(_, &Clip, _, _)| rank > *r || rank == *r && c.path < b.path) {
-            best = Some((rank, c, w, fixed));
+        let own = f32_at(d, w.clip + 0x78)?;
+        if still || own <= 0.0 {
+            why = "one of its animations is a single frame";
+            continue;
+        }
+        let rank = (c.name().eq_ignore_ascii_case(anim), named(anim, c.name()), w.entries.iter().any(|e| part.contains(&e.1)), hit);
+        let off = (own - seconds).abs();
+        if best.as_ref().is_none_or(|(r, o, b, ..): &(_, f32, &Clip, _, _)| rank > *r || rank == *r && (off < *o || off == *o && c.path < b.path)) {
+            best = Some((rank, off, c, w, fixed.is_some()));
         }
     }
-    let (rank, c, w, fixed) = best.with_context(|| format!("no clip of the file can be copied: {why}"))?;
-    ensure!(rank.2 > 0, "no clip of the file moves a bone that the glTF animation {anim} does");
-    Ok((c.clone(), w, fixed))
+    let (rank, _, c, w, piece) = best.with_context(|| format!("no clip of the file can be copied: {why}"))?;
+    ensure!(rank.3 > 0, "no clip of the file moves a bone that the glTF animation {anim} does");
+    Ok((c.clone(), w, piece))
 }
 
 fn tracks(d: &[u8], x: usize) -> Result<Vec<(u32, u32, u32)>> {
@@ -212,6 +240,8 @@ fn copy(b: &mut Block, like: &Clip, w: &Whole, name: &str) -> Result<Whole> {
             }
             k += 1;
         };
+        // the entry has the key of what it plays too
+        b.v[e2 + 8..e2 + 12].copy_from_slice(&key.to_le_bytes());
         let path = b.append(format!("pack:/{short}.anim\0").as_bytes());
         b.point(x2 - 0x10 + 0x30, path);
         let mut node = [key.to_le_bytes(), [0; 4]].concat();
@@ -393,7 +423,8 @@ fn events(b: &mut Block, old: &[Clip], new: &[(usize, usize)]) -> Result<()> {
     Ok(())
 }
 
-/// Puts the glTF animation `anim` of `glb` in the new clip `w`, and gives it sequences of its own.
+/// Puts the glTF animation `anim` of `glb` in the new clip `w`, and gives it sequences of its own. The clip plays them from start
+/// to end, also when the one it is a copy of plays a piece: what the glTF does not have, as the root motion, is that piece's.
 fn values(b: &mut Block, done: &mut Added, w: &Whole, anim: &str, glb: &[u8], size: &mut usize) -> Result<()> {
     let (mut heads, mut old) = (Vec::new(), Vec::new());
     for &(_, x) in &w.entries {
@@ -403,9 +434,26 @@ fn values(b: &mut Block, done: &mut Added, w: &Whole, anim: &str, glb: &[u8], si
         old.push(a);
     }
     let mut new = old.clone();
-    let own = done.fixed.is_none().then_some(done.seconds);
-    (_, done.missing, done.other, done.notes) = from_glb(glb, &mut new, anim, own)?;
-    b.values(&heads, &old, &new, done.other.filter(|_| own.is_some()).map(|s| (s, w)))?;
+    if done.piece {
+        for (a, &(e, _)) in new.iter_mut().zip(&w.entries) {
+            *a = piece(a, f32_at(&b.v, e + 0x28)?, f32_at(&b.v, e + 0x2C)?)?;
+        }
+    }
+    (_, done.missing, done.other, done.notes) = from_glb(glb, &mut new, anim, Some(done.seconds))?;
+    let mut to = done.other;
+    if done.piece {
+        // `convert --clip` writes the whole animations: a glTF as long as one of them goes with all of it
+        if let Some(s) = to.filter(|s| old.iter().any(|a| (s - a.duration).abs() <= SAME_LENGTH)) {
+            new = old.iter().map(|a| piece(a, 0.0, s)).collect::<Result<_>>()?;
+            (_, done.missing, _, done.notes) = from_glb(glb, &mut new, anim, Some(s))?;
+            done.all = true;
+        }
+        for &(e, _) in &w.entries {
+            b.v[e + 0x28..e + 0x2C].fill(0);
+        }
+        to = to.or(Some(done.seconds));
+    }
+    b.values(&heads, &old, &new, to.map(|s| (s, w)))?;
     for (x, seqs) in &heads {
         own_sequences(b, *x, seqs)?;
     }
@@ -429,7 +477,8 @@ fn own_sequences(b: &mut Block, x: usize, shared: &[usize]) -> Result<()> {
 pub(crate) mod tests {
     use super::*;
     use crate::clip::tests::{body_and_fingers, one_clip, slower, three_bones};
-    use crate::clip::{add_to_glb, animations, f32_at};
+    use crate::clip::{add_to_glb, animations};
+    use serde_json::json;
 
     fn to(o: usize) -> [u8; 8] {
         (0x5000_0000 + o as u64).to_le_bytes()
@@ -587,6 +636,7 @@ pub(crate) mod tests {
             for k in 0..2 {
                 let (a, name) = (by * i + 0x300 + 0x80 * k, if k == 0 { name.to_string() } else { format!("{name}_{}", k + 1) });
                 let key = joaat(&name);
+                put(&mut d, by * i + 0x200 + 0x38 * k + 8, &key.to_le_bytes());
                 put(&mut d, a + 0x10, &2u32.to_le_bytes());
                 put(&mut d, a + 0x18, &to(dict));
                 named(&mut d, a + 0x30, &format!("pack:/{name}.anim"));
@@ -639,7 +689,7 @@ pub(crate) mod tests {
         out
     }
 
-    /// What the clip at `at` plays and says: all of it but its name and its places.
+    /// What the clip at `at` plays and says: all of it but its name, its animations' and its places.
     fn content(d: &[u8], at: usize) -> Vec<Vec<u8>> {
         let mut out = Vec::new();
         for (p, size) in LISTS {
@@ -654,7 +704,7 @@ pub(crate) mod tests {
         if let Ok((w, _)) = plays(d, at).unwrap() {
             out.push(d[w.list + 8..w.list + 0x18].to_vec());
             for (e, x) in w.entries {
-                out.push([&d[e + 8..e + 0x10], &d[e + 0x18..e + 0x38], &d[x + 0x10..x + 0x20], &d[x + 0x30..x + 0x40]].concat());
+                out.push([&d[e + 0xC..e + 0x10], &d[e + 0x18..e + 0x38], &d[x + 0x10..x + 0x20], &d[x + 0x30..x + 0x40]].concat());
                 out.push(ptr(d, e + 0x10).map_or(Vec::new(), |m| d[m..m + 16 * u16_at(d, e + 0x18).unwrap() as usize].to_vec()));
                 out.push(tracks(d, x).unwrap().iter().flat_map(|t| [t.0, t.1, t.2]).flat_map(u32::to_le_bytes).collect());
                 for h in sequences(d, x).unwrap().unwrap() {
@@ -665,12 +715,15 @@ pub(crate) mod tests {
         out
     }
 
-    /// What holds for each `.zcd` of the game: its tables, each name with its own key, the number of entries that play an
+    /// What holds for each `.zcd` of the game: its tables, each name with its own key, also in the entries that play it, the number of entries that play an
     /// animation, events in one block, and nothing with a pointer in it in two places. Returns its clips.
     fn sound(d: &[u8]) -> Vec<Clip> {
         let all = clips(d).unwrap();
         let mut once = HashSet::new();
         let mut own = |what: &str, at: Option<usize>| if let Some(at) = at { assert!(once.insert(at), "{what} at 0x{at:x} is in two places") };
+        let items = ptr(d, 0x70).unwrap();
+        let i = (0..u16_at(d, 0x78).unwrap() as usize).find(|i| d[items + 16 * i + 12] == 1).unwrap();
+        let anims = crate::animdict::read(d, ptr(d, items + 16 * i).unwrap()).unwrap().anims;
         let mut used = std::collections::HashMap::new();
         for c in &all {
             assert_eq!((joaat(c.name()), int(d, c.at + 0x58), int(d, c.at + 0x5C)), (c.key, c.key, c.dict), "{}", c.path);
@@ -685,13 +738,12 @@ pub(crate) mod tests {
                     own("a map", ptr(d, e + 0x10));
                     if let Some(a) = ptr(d, e) {
                         *used.entry(a).or_insert(0) += 1;
+                        let path = &anims.iter().find(|n| n.1 == a + 0x10).unwrap().0;
+                        assert_eq!(int(d, e + 8), joaat(path.rsplit('/').next().unwrap().trim_end_matches(".anim")), "the entry of {} that plays {path}", c.path);
                     }
                 }
             }
         }
-        let items = ptr(d, 0x70).unwrap();
-        let i = (0..u16_at(d, 0x78).unwrap() as usize).find(|i| d[items + 16 * i + 12] == 1).unwrap();
-        let anims = crate::animdict::read(d, ptr(d, items + 16 * i).unwrap()).unwrap().anims;
         let mut keys = HashSet::new();
         for (path, x) in &anims {
             keys.insert(joaat(path.rsplit('/').next().unwrap().trim_end_matches(".anim")));
@@ -752,7 +804,7 @@ pub(crate) mod tests {
         for name in ["walk", "wave"] {
             assert_eq!(content(&out, find(&after, name).at), content(&d, find(&before, name).at), "{name}");
         }
-        assert_eq!((&made[0].like[..], made[0].other, made[0].fixed, made[0].missing.len(), made[0].notes.len()), ("walk", None, None, 0, 0));
+        assert_eq!((&made[0].like[..], made[0].other, made[0].piece, made[0].missing.len(), made[0].notes.len()), ("walk", None, false, 0, 0));
         assert_eq!(content(&out, find(&after, "strut").at), content(&d, find(&before, "walk").at), "unedited, the copy has the same bytes");
         assert_eq!(find(&after, "strut").path, "pack:/strut.clip");
         // the events of the file's own list lead to it
@@ -784,7 +836,7 @@ pub(crate) mod tests {
         let mut d = d;
         let [(e, _), (of, x)] = [wave, find(&before, "walk").at].map(|c| plays(&d, c).unwrap().unwrap().0.entries[0]);
         let own = ptr(&d, e).unwrap() + 0x10;
-        let played = d[of..of + 8].to_vec();
+        let played = d[of..of + 12].to_vec();
         put(&mut d, e, &played);
         put(&mut d, x, &3u32.to_le_bytes());
         put(&mut d, own, &1u32.to_le_bytes());
@@ -795,37 +847,128 @@ pub(crate) mod tests {
     }
 
     /// Which clip a new one is a copy of: the one named like the glTF animation, or that plays what `convert` gave that name,
-    /// or that moves the most of its bones.
+    /// or that moves the most of its bones, and of those the one of nearly its length. Blender cuts names at 63 bytes.
     #[test]
     fn a_new_clip_is_a_copy_of_the_most_alike() {
         let d = two();
         let all = clips(&d).unwrap();
         let bones = |names: &[&str]| names.iter().map(|n| (joaat(n), ROTATION)).collect::<HashSet<_>>();
-        let like = |anim: &str, names: &[&str]| most_like(&d, "made@up", &all, anim, &bones(names)).map(|b| b.0.name().to_string());
+        let like = |anim: &str, names: &[&str]| most_like(&d, "made@up", &all, anim, &bones(names), 1.0).map(|b| b.0.name().to_string());
         assert_eq!(like("new", &["skel_a", "skel_w"]).unwrap(), "wave");
         assert_eq!(like("new", &["skel_a", "skel_f"]).unwrap(), "walk");
         assert_eq!(like("new", &["skel_a"]).unwrap(), "walk", "the first by name");
         assert_eq!(like("wave", &["skel_a", "skel_f"]).unwrap(), "wave", "its name counts more than its bones");
         assert_eq!(like("2#made@up", &["skel_a", "skel_f"]).unwrap(), "wave", "the second that `convert` writes");
+        assert_eq!(like("Wave", &["skel_a", "skel_f"]).unwrap(), "wave", "a capital");
+        let long = "gameplay@locomotion@female_generic@carry@heavy@standing@one_hand@lh@run";
+        let cut = &format!("2#{long}")[..63];
+        assert_eq!(most_like(&d, long, &all, cut, &bones(&["skel_a", "skel_f"]), 1.0).unwrap().0.name(), "wave", "what `convert` writes, cut");
+        let mut renamed = all.clone();
+        for c in &mut renamed {
+            c.path = format!("pack:/{}_{long}.clip", c.name());
+        }
+        let cut = &format!("wave_{long}")[..63];
+        assert!(most_like(&d, "made@up", &renamed, cut, &bones(&["skel_a", "skel_f"]), 1.0).unwrap().0.name().starts_with("wave"), "a clip's name, cut");
+        assert!(!named(&cut[..59], &format!("wave_{long}")), "a short name is not a cut one");
+        // of two that move the same bones
+        let mut d = d.clone();
+        plays_from(&mut d, find(&all, "wave").at, 0.5, &[(0.0, 0.5), (0.0, 0.5)]);
+        for (seconds, name) in [(1.2, "walk"), (0.6, "wave")] {
+            assert_eq!(most_like(&d, "made@up", &all, "new", &bones(&["skel_a"]), seconds).unwrap().0.name(), name);
+        }
+        // one that holds a single frame, or lasts no time, has nothing to copy, also under the name that was asked for
+        let of = |d: &[u8]| most_like(d, "made@up", &all, "wave", &bones(&["skel_a"]), 0.5).map(|c| c.0.name().to_string());
+        assert_eq!(of(&d).unwrap(), "wave");
+        let (wave, walk) = (find(&all, "wave").at, find(&all, "walk").at);
+        let mut none = d.clone();
+        put(&mut none, wave + 0x78, &[0; 4]);
+        assert_eq!(of(&none).unwrap(), "walk");
+        for (clip, left) in [(wave, Some("walk")), (walk, None)] {
+            let x = plays(&d, clip).unwrap().unwrap().0.entries[1].1;
+            put(&mut d, x + 0x14, &[1, 0]);
+            assert_eq!(of(&d).as_deref().ok(), left);
+        }
+        assert!(of(&d).unwrap_err().to_string().contains("one of its animations is a single frame"));
+        // a file of several dictionaries has each one's name in the paths
+        let c = Clip { at: 0, dict: joaat("made@up"), key: 0, path: "pack:/made@up/walk.clip".into() };
+        assert_eq!([c.dictionary("mega_made"), c.dictionary("Made@up"), Clip { dict: 5, ..c.clone() }.dictionary("mega_made")], ["made@up", "Made@up", "0x00000005"]);
         let e = like("new", &["skel_other"]).unwrap_err().to_string();
         assert!(e.contains("no clip of the file moves a bone"), "{e}");
     }
 
-    /// A clip that plays a part of its animations can be copied too, and the copy keeps its length.
+    /// Lets the clip at `clip` play its animations from and to the seconds of `spans`, in `seconds`.
+    fn plays_from(d: &mut [u8], clip: usize, seconds: f32, spans: &[(f32, f32)]) {
+        let w = plays(d, clip).unwrap().unwrap().0;
+        for (&(e, _), &(from, to)) in w.entries.iter().zip(spans) {
+            put(d, e + 0x10, &[0; 0xC]);
+            put(d, e + 0x28, &[from, to, (to - from) / seconds].map(f32::to_le_bytes).concat());
+        }
+        for at in [clip + 0x78, w.list + 0x10] {
+            put(d, at, &seconds.to_le_bytes());
+        }
+    }
+
+    /// Most clips of the game play a piece of an animation that others play too. The copy of one plays all of the glTF's, from its
+    /// start to its end, and what the glTF does not have (here the ped's own movement) is that piece's over the new time.
     #[test]
-    fn a_copy_of_a_part_keeps_its_length() {
+    fn a_copy_of_a_piece_plays_all_of_the_gltf() {
         let mut d = two();
-        let all = clips(&d).unwrap();
-        let (e, _) = plays(&d, find(&all, "walk").at).unwrap().unwrap().0.entries[0];
-        put(&mut d, e + 0x28, &0.25f32.to_le_bytes());
-        let (s, _) = body_and_fingers();
-        let glb = slower(&glb_of(&d, find(&all, "walk").at, "walk", Some(s)), 2.0);
-        let mut b = Block::new(&d, d.len()).unwrap();
-        let made = add_all(&mut b, "walk", &[("part".into(), glb)]).unwrap();
-        assert!(made[0].fixed.unwrap().contains("only a part") && made[0].other.is_some());
-        let out = b.done();
-        let after = sound(&out);
-        assert_eq!(f32_at(&out, find(&after, "part").at + 0x78).unwrap(), s);
+        let walk = find(&clips(&d).unwrap(), "walk").at;
+        let (s, whole) = (4.0f32 / 3.0, animations(&d).unwrap());
+        let glb = glb_of(&d, walk, "walk", Some(s));
+        let as_convert = add_to_glb(&three_bones(), &whole[..2], "walk", None).unwrap().0;
+        // the body from its frame 15 to 35, the fingers from their frame 3 to 10: each at a place of its own
+        plays_from(&mut d, walk, 2.0 / 3.0, &[(0.5, 7.0 / 6.0), (0.3, 1.0)]);
+        sound(&d);
+        let mut still = whole[..2].to_vec();
+        for a in &mut still {
+            let row = a.slots[30.min(a.frames - 1)].clone();
+            a.slots.fill(row);
+        }
+        let still = add_to_glb(&three_bones(), &still, "walk", None).unwrap().0;
+        // (the glTF, its length when it is another, the clip's, frames, all of the animation, the body's frames of the root motion
+        // at the start and the end, the frame of the glTF's last pose)
+        for (glb, other, seconds, frames, all, mover, pose) in [
+            (slower(&glb, 1.5), Some(2.0), 2.0, [61, 21], false, [15, 35], 40),
+            (slower(&glb, 0.5), None, 2.0 / 3.0, [21, 8], false, [15, 35], 40),
+            (as_convert, Some(1.4), 1.4, [43, 15], true, [0, 40], 40),
+            (still, None, 2.0 / 3.0, [21, 8], false, [15, 35], 30),
+        ] {
+            let mut b = Block::new(&d, d.len()).unwrap();
+            let made = add_all(&mut b, "walk", &[("part".into(), glb)]).unwrap();
+            let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+            assert!((made[0].piece, made[0].all) == (true, all) && made[0].other.is_some() == other.is_some() && near(made[0].other.unwrap_or(0.0), other.unwrap_or(0.0)), "{:?}", made[0].other);
+            let out = b.done();
+            let after = sound(&out);
+            for name in ["walk", "wave"] {
+                let at = find(&after, name).at;
+                assert_eq!(content(&out, at), content(&d, at), "{name}");
+            }
+            let c = find(&after, "part").at;
+            let w = plays(&out, c).unwrap().unwrap().0;
+            assert!(near(f32_at(&out, c + 0x78).unwrap(), seconds) && near(f32_at(&out, w.list + 0x10).unwrap(), seconds));
+            let made: Vec<_> = w.entries.iter().map(|&(e, x)| {
+                let a = animation(&out, x).unwrap();
+                assert_eq!((f32_at(&out, e + 0x28).unwrap(), f32_at(&out, e + 0x2C).unwrap()), (0.0, a.duration), "from the start to the end");
+                assert!(near(f32_at(&out, e + 0x30).unwrap(), a.duration / seconds) && a.duration > seconds - 1e-3);
+                a
+            }).collect();
+            assert_eq!([made[0].frames, made[1].frames], frames);
+            let same = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(a, b)| near(*a, *b) || a.is_nan() && b.is_nan());
+            // skel_a's rotation is the glTF's, the root motion the clip's
+            for (f, m) in [(0, mover[0]), (made[0].frames - 1, mover[1])] {
+                assert!(same(&made[0].slots[f][8..16], &whole[0].slots[m][8..16]), "the root motion in frame {f}");
+            }
+            assert!(same(&made[0].slots[made[0].frames - 1][..8], &whole[0].slots[pose][..8]), "the last pose");
+            let first = if mover == [15, 35] && pose == 30 { 30 } else { 0 };
+            assert!(same(&made[0].slots[0][..8], &whole[0].slots[first][..8]), "the first pose");
+        }
+        // what a clip shows of an animation, held after its end
+        let a = piece(&whole[1], 1.2, 1.6).unwrap();
+        assert_eq!((a.frames, a.duration, &a.slots[2], &a.slots[4]), (5, 0.4, &whole[1].slots[14], &whole[1].slots[14]));
+        for (from, to) in [(1.0, 1.0), (-1.0, 1.0), (f32::NAN, 1.0), (0.0, f32::INFINITY)] {
+            assert!(piece(&whole[1], from, to).is_err(), "{from} to {to}");
+        }
     }
 
     /// What can't be added says why.
@@ -860,11 +1003,16 @@ pub(crate) mod tests {
     }
 
     /// With VICERPF_GAME_DIR: a copy of a clip of each of the game's files is as the clip is, and the file's own are as they were.
+    /// Each animation that `convert` writes finds a clip that plays it. A glTF of what a clip shows comes back as a clip that shows
+    /// the same, from its start to its end.
     #[test]
     #[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
     fn a_clip_is_added_to_the_games_files() {
         let Some((dir, ctx)) = crate::tests::game() else { return };
         let (mut files, mut added, mut whys) = (0, 0, std::collections::BTreeMap::new());
+        let (mut from_gltf, mut pieces, mut others, mut taken) = (0, 0, 0, 0);
+        let nodes = ["skel_pelvis", "skel_spine0", "skel_spine1", "skel_spine2", "skel_spine3", "skel_neck_1", "skel_head", "skel_l_upperarm", "skel_l_hand", "skel_r_hand", "skel_l_thigh", "skel_l_foot", "skel_r_foot"];
+        let model = crate::clip::whole_glb(json!({ "asset": { "version": "2.0" }, "nodes": nodes.map(|n| json!({ "name": n })) }), Vec::new()).unwrap();
         for archive in ["ingame/gameplay/locomotion/clip_female_generic.rpf", "ingame/gameplay/interaction_ped/clip_interaction_ped.rpf", "ingame/scripted/clip_businesses.rpf"] {
             let (a, _) = ctx.open(&format!("{}/anim.rpf/anim/{archive}", dir.display())).unwrap();
             for e in a.entries.iter().filter(|e| e.virt > 0 && ctx.name(e).ends_with(".zcd")) {
@@ -898,9 +1046,73 @@ pub(crate) mod tests {
                     assert_eq!(content(&out[..nv], c.at), content(v, c.at), "{file}: {}", c.path);
                 }
                 added += 1;
+
+                // each animation that `convert` writes, with its name as Blender cuts it
+                let stem = file.rsplit('/').next().unwrap().trim_end_matches(".zcd");
+                let heads = heads(v).unwrap();
+                let bare: Vec<_> = heads.iter().map(|h| Animation { frames: 0, duration: 0.0, tracks: tracks(v, h.0).unwrap(), slots: Vec::new() }).collect();
+                let of = takes(&bare).unwrap();
+                for t in 0..=of.iter().copied().max().unwrap() {
+                    let name = take_name(stem, t);
+                    let name = &name[..name.len().min(63)];
+                    let bones = bare.iter().zip(&of).filter(|(_, o)| **o == t).flat_map(|(a, _)| a.tracks.iter().map(|t| (t.0, t.1))).filter(|t| [ROTATION, TRANSLATION].contains(&t.1)).collect();
+                    let Ok((like, w, _)) = most_like(v, stem, &before, name, &bones, 1.0) else { continue };
+                    let plays_it = w.entries.iter().any(|(_, x)| heads.iter().zip(&of).any(|(h, o)| h.0 == *x && *o == t));
+                    assert!(plays_it || named(name, like.name()), "{file}: {name} is a copy of {}", like.path);
+                    taken += 1;
+                }
+
+                // a glTF of what the clip shows
+                let seconds = f32_at(v, c.at + 0x78).unwrap();
+                let shows = |c: &Clip| plays(v, c.at).unwrap().unwrap().0.entries.iter().map(|&(e, x)| piece(&animation(v, x).unwrap(), f32_at(v, e + 0x28).unwrap(), f32_at(v, e + 0x2C).unwrap()).unwrap()).collect::<Vec<_>>();
+                let shown = shows(c);
+                let Ok((glb, _)) = add_to_glb(&model, &shown, c.name(), Some(seconds)) else {
+                    *whys.entry("none of the model's bones").or_insert(0) += 1;
+                    continue;
+                };
+                let mut b = Block::new(&d, v.len()).unwrap();
+                let made = match add_all(&mut b, stem, &[("made_up_new_clip".into(), glb)]) {
+                    Ok(m) => m.into_iter().next().unwrap(),
+                    Err(e) => {
+                        *whys.entry(Box::leak(format!("{e:#}").into_boxed_str())).or_insert(0) += 1;
+                        continue;
+                    }
+                };
+                let out = b.done();
+                let nv = out.len() - (d.len() - v.len());
+                assert_eq!(out[nv..], d[v.len()..], "{file}: the other block");
+                assert_eq!(crate::clip::cut_sequence(&out, nv), None, "{file}");
+                let after = sound(&out[..nv]);
+                for c in &before {
+                    assert_eq!(content(&out[..nv], c.at), content(v, c.at), "{file}: {}", c.path);
+                }
+                let new = after.iter().find(|n| n.name() == "made_up_new_clip").unwrap();
+                let like = before.iter().find(|n| n.name() == made.like && n.dict == new.dict).unwrap();
+                assert!(like.name().eq_ignore_ascii_case(c.name()), "{file}: {} for {}", like.path, c.path);
+                assert_eq!(new.dictionary(stem), made.dict);
+                let long = f32_at(&out, new.at + 0x78).unwrap();
+                assert!((long - seconds).abs() <= SAME_LENGTH, "{file}: {long} seconds, and {} has {seconds}", c.path);
+                let w = plays(&out, new.at).unwrap().unwrap().0;
+                pieces += made.piece as usize;
+                from_gltf += 1;
+                for (i, &(e, x)) in w.entries.iter().enumerate() {
+                    let a = animation(&out, x).unwrap();
+                    assert_eq!((f32_at(&out, e + 0x28).unwrap(), f32_at(&out, e + 0x2C).unwrap()), (0.0, a.duration), "{file}: {}", c.path);
+                    if like.at != c.at || made.all {
+                        others += (i == 0) as usize;
+                        continue;
+                    }
+                    let was = &shown[i];
+                    assert_eq!((a.frames, &a.tracks), (was.frames, &was.tracks), "{file}: {}", c.path);
+                    let off = a.slots.iter().zip(&was.slots).flat_map(|(a, b)| a.chunks(4).zip(b.chunks(4))).map(|(a, b)| {
+                        let by = |s: f32| a.iter().zip(b).map(|(a, b)| if a.is_nan() && b.is_nan() { 0.0 } else { (a - s * b).abs() }).fold(0f32, |m, v| if v.is_nan() { f32::INFINITY } else { m.max(v) });
+                        by(1.0).min(by(-1.0)) / b.iter().fold(1f32, |m, v| m.max(v.abs()))
+                    }).fold(0f32, f32::max);
+                    assert!(off < 0.01, "{file}: {}, animation {i}: {off} off", c.path);
+                }
             }
         }
-        println!("{files} files, a clip added to {added}; the others: {whys:?}");
-        assert!(added > 100);
+        println!("{files} files, a clip added to {added}, and to {from_gltf} from a glTF ({pieces} of them copies of a piece, {others} without a look at the values); {taken} animations of `convert` found their clip; the others: {whys:?}");
+        assert!(added > 100 && from_gltf > 100 && pieces > 100 && taken > 100);
     }
 }
