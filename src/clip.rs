@@ -916,9 +916,10 @@ mod tests {
 
     /// Tracks and frames of a ped that turns and walks along y while a bone turns too: the mover's x and z stand still,
     /// its rotation turns about z, and `turn` is how far the bone goes. With `still` the ped stays where it is. Another
-    /// bone's place stands still, so there are three static floats in one before the mover's.
+    /// bone's place stands still, so there are three static floats in one before the mover's. The mover's two kinds are
+    /// written out, so that `MOVER` in the wrong order is seen.
     fn walk(turn: f32, still: bool) -> (Vec<(u32, u32, u32)>, Vec<Vec<f32>>) {
-        let tracks = vec![(9, ROTATION, 0), (10, TRANSLATION, 2), (0, MOVER[0], 2), (0, MOVER[1], 0), (8, TRANSLATION, 2)];
+        let tracks = vec![(9, ROTATION, 0), (10, TRANSLATION, 2), (0, 0x7E58_C0A0, 2), (0, 0x103C_A38A, 0), (8, TRANSLATION, 2)];
         let rows = (0..40).map(|f| {
             let (a, w, y) = (turn * f as f32, if still { 0.2 } else { 0.01 * f as f32 }, if still { 0.5 } else { 0.03 * f as f32 });
             vec![a.sin(), 0.0, 0.0, a.cos(), 3.0, 4.0, 5.0, f32::NAN, 0.25, y, -0.5, f32::NAN, 0.0, 0.0, w.sin(), w.cos(), 1.0, 2.0, 0.1 * f as f32, f32::NAN]
