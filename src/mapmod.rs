@@ -240,6 +240,13 @@ struct Mod {
     counts: [usize; 6],
 }
 
+/// Reads a `.ymap` or a `.ytyp`. One in XML is looked at for its size first.
+fn read_map(p: &Path) -> Result<ymap::File> {
+    let xml = p.extension().is_some_and(|e| e.eq_ignore_ascii_case("xml"));
+    ensure!(!xml || std::fs::metadata(p)?.len() <= ymap::MOST_XML, "it is larger than {} MB: that is no map", ymap::MOST_XML >> 20);
+    ymap::read(&std::fs::read(p)?)
+}
+
 impl Mod {
     fn read(folder: &Path, skip: &[String]) -> Result<Mod> {
         let mut files = modpack::files(folder).with_context(|| folder.display().to_string())?;
@@ -297,7 +304,7 @@ impl Mod {
                     continue;
                 }
                 "ymap" | "ytyp" => {
-                    match std::fs::read(&path).map_err(Into::into).and_then(|b| ymap::read(&b)) {
+                    match read_map(&path) {
                         Ok(ymap::File::Map(x)) => m.maps.push(x),
                         Ok(ymap::File::Types(t)) => t.archetypes.into_iter().for_each(|a| {
                             m.types.entry(a.name).or_insert(a);
@@ -2311,5 +2318,33 @@ mod tests {
         assert_eq!(stem("bar", "v_1_wall"), "bar_v_1_wall");
         assert_eq!(stem("bar", "wall (2)"), format!("bar_{:08x}", joaat("wall (2)")));
         assert_eq!(stem("bar", &"x".repeat(60)).len(), 12);
+    }
+
+    #[test]
+    fn a_map_as_xml_counts_without_its_twin() {
+        let d = std::env::temp_dir().join(format!("vicerpf-mapmod-xml-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("stream")).unwrap();
+        let map = |of: &str| format!("<CMapData><entities>{}</entities></CMapData>", of.split(' ').map(|n| format!("<Item type=\"CEntityDef\"><archetypeName>{n}</archetypeName><position x=\"0\" y=\"0\" z=\"0\" /><rotation x=\"0\" y=\"0\" z=\"0\" w=\"1\" /></Item>")).collect::<String>());
+        let types = |of: &str| format!("<CMapTypes><archetypes><Item type=\"CBaseArchetypeDef\"><name>{of}</name><lodDist value=\"70\" /></Item></archetypes></CMapTypes>");
+        std::fs::write(d.join("a.ymap.xml"), map("wall wall")).unwrap();
+        std::fs::write(d.join("B.YMAP.XML"), map("door")).unwrap();
+        std::fs::write(d.join("a.ytyp.xml"), types("wall")).unwrap();
+        std::fs::write(d.join("read.xml"), "<a />").unwrap();
+        let placed = |m: &Mod| m.maps.iter().flat_map(|x| &x.entities).map(|e| e.archetype).collect::<Vec<_>>();
+        let m = Mod::read(&d, &[]).unwrap();
+        assert_eq!(placed(&m), ["door", "wall", "wall"].map(joaat));
+        assert_eq!((m.types[&joaat("wall")].lod, m.counts, m.broken.len()), (70.0, [0, 0, 2, 1, 0, 0], 0));
+        // the same map in the game's own form, in another folder: the XML of it is left out, the other stays
+        let mut made = Made::default();
+        let e = made.put("CEntityDef", thing(joaat("wall"), [1.0, 2.0, 3.0], u32::MAX));
+        let root = made.put("CMapData", vec![("entities", V::P(vec![e]))]);
+        std::fs::write(d.join("stream/A.ymap"), made.file(root)).unwrap();
+        let m = Mod::read(&d, &[]).unwrap();
+        assert_eq!((placed(&m), m.counts), (["door", "wall"].map(joaat).to_vec(), [0, 0, 2, 1, 0, 0]));
+        // one that is too large is not read, and says so
+        std::fs::File::create(d.join("large.ymap.xml")).unwrap().set_len(ymap::MOST_XML + 1).unwrap();
+        assert_eq!(Mod::read(&d, &[]).unwrap().broken, [("large.ymap.xml".to_string(), "it is larger than 64 MB: that is no map".to_string())]);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }

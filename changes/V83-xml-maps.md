@@ -1,0 +1,1 @@
+- `gta5 addon-map`, `gta5 map` and `gta5 place` read GTA V maps saved as XML, `.ymap.xml` and `.ytyp.xml`. When a map is there in both forms, the XML one is left out. Not tried in the game yet, and not yet on a file from another tool.

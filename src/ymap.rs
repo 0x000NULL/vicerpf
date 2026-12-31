@@ -10,7 +10,7 @@
 use crate::world::R;
 use crate::ytd;
 use anyhow::{bail, ensure, Context, Result};
-use roxmltree::{Document, Node};
+use roxmltree::{Document, Node, ParsingOptions};
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
@@ -27,8 +27,13 @@ const MOST: usize = 1 << 20;
 /// The largest XML file that is read.
 pub const MOST_XML: u64 = 64 << 20;
 
+/// The most elements, texts and comments of an XML file. A map of 10000 things has about 600000.
+const MOST_NODES: u32 = 1 << 22;
+
 /// What a placement file says, by the names of its structures and fields.
 trait Says {
+    /// Whether a field may be left out and then has the game's default. The game's own form lists every field of a structure.
+    const SPARSE: bool;
     /// a structure in it
     type At: Copy;
 
@@ -54,9 +59,9 @@ trait Says {
         Ok(self.floats::<1>(s, name)?[0])
     }
 
-    /// The number `name`, or what the game takes when the file has none.
+    /// The number `name`, or `none` when XML leaves it out.
     fn f32_or(&self, s: Self::At, name: &str, none: f32) -> Result<f32> {
-        if self.has(s, name) { self.f32(s, name) } else { Ok(none) }
+        if Self::SPARSE && !self.has(s, name) { Ok(none) } else { self.f32(s, name) }
     }
 }
 
@@ -206,6 +211,7 @@ impl<'a> Meta<'a> {
 }
 
 impl Says for Meta<'_> {
+    const SPARSE: bool = false;
     type At = At;
 
     fn is(&self, s: At, name: &str) -> bool {
@@ -313,13 +319,25 @@ fn items<'a, 'i: 'a>(s: Node<'a, 'i>, name: &str) -> impl Iterator<Item = Node<'
     child(s, name).into_iter().flat_map(|l| l.children().filter(|c| c.has_tag_name("Item")))
 }
 
-fn text_in<'a>(n: Node<'a, '_>) -> &'a str {
-    n.text().unwrap_or("").trim()
+/// The text in `n`, also what stands after a comment.
+fn text_in<'a>(n: Node<'a, '_>) -> Cow<'a, str> {
+    let mut parts = n.children().filter(|c| c.is_text()).filter_map(|c| c.text());
+    let first = parts.next().unwrap_or("");
+    match parts.next() {
+        None => first.trim().into(),
+        Some(second) => [first, second].into_iter().chain(parts).collect::<String>().trim().to_string().into(),
+    }
+}
+
+/// The words of a list that is only text.
+fn words(t: &str) -> impl Iterator<Item = &str> {
+    t.split(|c: char| c == ',' || c.is_ascii_whitespace()).filter(|t| !t.is_empty())
 }
 
 /// The hash of a name, or the hash that a tool wrote because it didn't know the name.
 fn hash_of(name: &str) -> u32 {
-    let hash = name.strip_prefix("hash_").or(name.strip_prefix("0x")).filter(|h| h.len() == 8);
+    let after = |start: &str| name.get(..start.len()).filter(|n| n.eq_ignore_ascii_case(start)).map(|_| &name[start.len()..]);
+    let hash = after("hash_").or(after("0x")).filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()));
     hash.and_then(|h| u32::from_str_radix(h, 16).ok()).unwrap_or_else(|| if name.is_empty() { 0 } else { vicerpf_core::hash::joaat(name) })
 }
 
@@ -345,9 +363,22 @@ const LISTED: [(&str, &str, &[&str]); 2] = [
     ("assetType", "ASSET_TYPE_", &["UNINITIALIZED", "FRAGMENT", "DRAWABLE", "DRAWABLEDICTIONARY", "ASSETLESS"]),
 ];
 
+/// The fields that are a number. The others that `u32` reads are a name.
+const NUMBERS: [&str; 12] = [
+    "flags", "parentIndex", "numChildren", "floorId", "exteriorVisibiltyDepth", "roomFrom", "roomTo", "mirrorPriority", "opacity", "audioOcclusion",
+    "mloFlags", "timeFlags",
+];
+
+/// The point in a row of text: three numbers, and a fourth in some tools' files.
+fn point(name: &str, t: &str) -> Result<[f32; 3]> {
+    let mut of = words(t);
+    Ok([real(name, of.next())?, real(name, of.next())?, real(name, of.next())?])
+}
+
 /// The XML form. A number is `<flags value="32" />`, a point `<position x="1" y="2" z="3" />`, a name is the text itself, and
 /// a list has an `<Item>` each, or for numbers and corners only text.
 impl<'a, 'i: 'a> Says for &'a Document<'i> {
+    const SPARSE: bool = true;
     type At = Node<'a, 'i>;
 
     fn is(&self, s: Self::At, name: &str) -> bool {
@@ -364,15 +395,17 @@ impl<'a, 'i: 'a> Says for &'a Document<'i> {
 
     fn u32(&self, s: Self::At, name: &str) -> Result<u32> {
         let Some(n) = child(s, name) else { return Ok(0) };
-        if let Some(v) = n.attribute("value") {
-            return whole(v.trim()).with_context(|| format!("{name} holds \"{v}\", which is not a whole number"));
+        let t = n.attribute("value").map_or_else(|| text_in(n), |v| v.trim().into());
+        if n.has_attribute("value") || NUMBERS.contains(&name) {
+            let v = whole(&t).with_context(|| format!("{name} holds \"{t}\", which is not a whole number"))?;
+            ensure!(name != "numChildren" || v <= i32::MAX as u32, "{name} is {t}, and a count is never below 0");
+            return Ok(v);
         }
-        let t = text_in(n);
         if let Some((_, start, names)) = LISTED.iter().find(|l| l.0 == name && !t.is_empty()) {
             let at = t.strip_prefix(start).and_then(|t| names.iter().position(|n| *n == t)).map(|i| i as u32);
-            return at.or_else(|| whole(t)).with_context(|| format!("{name} is \"{t}\", which GTA V does not have"));
+            return at.or_else(|| whole(&t)).with_context(|| format!("{name} is \"{t}\", which GTA V does not have"));
         }
-        Ok(hash_of(t))
+        Ok(hash_of(&t))
     }
 
     fn floats<const N: usize>(&self, s: Self::At, name: &str) -> Result<[f32; N]> {
@@ -400,25 +433,26 @@ impl<'a, 'i: 'a> Says for &'a Document<'i> {
 
     fn numbers(&self, s: Self::At, name: &str) -> Result<Vec<u32>> {
         let Some(l) = child(s, name) else { return Ok(Vec::new()) };
-        let of = |t: &str| whole(t).with_context(|| format!("{name} holds \"{t}\", which is not a whole number"));
+        // the one list of names. A number where a name belongs is a hash.
+        let named = name == "defaultEntitySets";
+        let of = |t: &str| match named {
+            true => Ok(hash_of(t)),
+            false => whole(t).with_context(|| format!("{name} holds \"{t}\", which is not a whole number")),
+        };
         let mut items = items(s, name).peekable();
         if items.peek().is_some() {
-            return items.map(|i| i.attribute("value").map_or_else(|| Ok(hash_of(text_in(i))), |v| of(v.trim()))).collect();
+            return items.map(|i| i.attribute("value").map_or_else(|| of(&text_in(i)), |v| whole(v.trim()).map_or_else(|| of(v.trim()), Ok))).collect();
         }
-        text_in(l).split([' ', '\t', '\r', '\n', ',']).filter(|t| !t.is_empty()).map(of).collect()
+        words(&text_in(l)).map(of).collect()
     }
 
     fn points(&self, s: Self::At, name: &str) -> Result<Vec<[f32; 3]>> {
         let Some(l) = child(s, name) else { return Ok(Vec::new()) };
         let mut items = items(s, name).peekable();
         if items.peek().is_some() {
-            return items.map(|i| Ok([real(name, i.attribute("x"))?, real(name, i.attribute("y"))?, real(name, i.attribute("z"))?])).collect();
+            return items.map(|i| if i.has_attribute("x") { Ok([real(name, i.attribute("x"))?, real(name, i.attribute("y"))?, real(name, i.attribute("z"))?]) } else { point(name, &text_in(i)) }).collect();
         }
-        // a line each, with a fourth number in some tools' files
-        text_in(l).lines().filter(|r| !r.trim().is_empty()).map(|r| {
-            let mut of = r.split([' ', '\t', ',']).filter(|t| !t.is_empty());
-            Ok([real(name, of.next())?, real(name, of.next())?, real(name, of.next())?])
-        }).collect()
+        text_in(l).lines().filter(|r| !r.trim().is_empty()).map(|r| point(name, r)).collect()
     }
 
     fn text(&self, s: Self::At, name: &str) -> Result<String> {
@@ -426,15 +460,27 @@ impl<'a, 'i: 'a> Says for &'a Document<'i> {
     }
 }
 
+/// The byte order of a file saved as UTF-16, which has a mark or starts with a `<`, and how long the mark is.
+fn utf16(d: &[u8]) -> Option<(fn([u8; 2]) -> u16, usize)> {
+    match d {
+        [0xFF, 0xFE, ..] => Some((u16::from_le_bytes, 2)),
+        [0xFE, 0xFF, ..] => Some((u16::from_be_bytes, 2)),
+        [b'<', 0, ..] => Some((u16::from_le_bytes, 0)),
+        [0, b'<', ..] => Some((u16::from_be_bytes, 0)),
+        _ => None,
+    }
+}
+
 /// The text of an XML file. A tool or an editor can have saved it as UTF-16.
 fn text_of(d: &[u8]) -> Result<Cow<'_, str>> {
     ensure!(d.len() as u64 <= MOST_XML, "it is larger than {} MB: that is no map", MOST_XML >> 20);
-    let wide = |of: fn([u8; 2]) -> u16| String::from_utf16_lossy(&d[2..].chunks_exact(2).map(|c| of([c[0], c[1]])).collect::<Vec<_>>());
-    Ok(match d {
-        [0xFF, 0xFE, ..] => wide(u16::from_le_bytes).into(),
-        [0xFE, 0xFF, ..] => wide(u16::from_be_bytes).into(),
-        _ => String::from_utf8_lossy(d.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(d)),
-    })
+    if let Some((of, mark)) = utf16(d) {
+        let (pairs, rest) = d[mark..].as_chunks::<2>();
+        let text = String::from_utf16(&pairs.iter().map(|&c| of(c)).collect::<Vec<_>>()).ok().filter(|_| rest.is_empty());
+        return Ok(text.context("the UTF-16 text in it is damaged")?.into());
+    }
+    let d = d.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(d);
+    Ok(std::str::from_utf8(d).ok().context("its text is not UTF-8: save it as UTF-8")?.into())
 }
 
 /// One thing that stands somewhere: in the world, or in an interior by the interior's own axes.
@@ -545,6 +591,7 @@ pub struct Types {
 }
 
 /// What a placement file is.
+#[derive(Debug)]
 pub enum File {
     Map(Map),
     Types(Types),
@@ -560,7 +607,7 @@ fn entity<M: Says>(m: &M, s: M::At) -> Result<Entity> {
         rotation: m.floats(s, "rotation")?,
         scale: [m.f32_or(s, "scaleXY", 1.0)?, m.f32_or(s, "scaleZ", 1.0)?],
         flags: m.u32(s, "flags")?,
-        parent: Some(m.u32(s, "parentIndex")?).filter(|&p| p != u32::MAX && m.has(s, "parentIndex")),
+        parent: Some(m.u32(s, "parentIndex")?).filter(|&p| p != u32::MAX && (!M::SPARSE || m.has(s, "parentIndex"))),
         lod: m.f32_or(s, "lodDist", -1.0)?,
         child_lod: m.f32_or(s, "childLodDist", -1.0)?,
         level: m.u32(s, "lodLevel")?,
@@ -662,14 +709,14 @@ fn archetype<M: Says>(m: &M, s: M::At) -> Result<Archetype> {
 /// Whether a file is text, so XML when it is a placement file.
 fn is_xml(d: &[u8]) -> bool {
     let d = d.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(d);
-    d.iter().find(|c| !c.is_ascii_whitespace()) == Some(&b'<') || d.starts_with(&[0xFF, 0xFE]) || d.starts_with(&[0xFE, 0xFF])
+    d.iter().find(|c| !c.is_ascii_whitespace()) == Some(&b'<') || utf16(d).is_some()
 }
 
 /// Reads a `.ymap` or a `.ytyp`, the game's own form or XML.
 pub fn read(d: &[u8]) -> Result<File> {
     if is_xml(d) {
         let text = text_of(d)?;
-        let doc = Document::parse(&text).context("the XML in it is damaged")?;
+        let doc = Document::parse_with_options(&text, ParsingOptions { nodes_limit: MOST_NODES, ..Default::default() }).context("the XML in it is damaged")?;
         let root = doc.root_element();
         return file(&&doc, root);
     }
@@ -1218,5 +1265,198 @@ pub mod tests {
         let house = m.put("CMloArchetypeDef", vec![("name", V::N(1)), ("rooms", V::P(vec![room; 3_000]))]);
         let root = m.put("CMapTypes", vec![("archetypes", V::P(vec![house]))]);
         assert!(refused(&m.file(root)).contains("items: it is damaged"));
+    }
+
+    /// The entity that `thing` makes, as XML.
+    fn thing_xml(kind: &str, archetype: &str, at: [i32; 3], parent: i32, more: &str) -> String {
+        format!(
+            r#"<Item type="{kind}"><archetypeName>{archetype}</archetypeName><flags value="32" /><guid value="0" /><position x="{}" y="{}" z="{}" /><rotation x="0" y="0" z="0.6" w="0.8" /><scaleXY value="1.5" />
+            <scaleZ value="2" /><parentIndex value="{parent}" /><lodDist value="500" /><childLodDist value="0" /><lodLevel>LODTYPES_DEPTH_ORPHANHD</lodLevel><numChildren value="0" /><priorityLevel>PRI_REQUIRED</priorityLevel><extensions />{more}</Item>"#,
+            at[0], at[1], at[2]
+        )
+    }
+
+    /// The map of `a_map`, as XML. `more` goes at the end.
+    fn a_map_xml(more: &str) -> String {
+        let of = [
+            thing_xml("CEntityDef", "hash_00001234", [1, 2, 3], -1, ""),
+            thing_xml("CEntityDef", "hash_00001234", [4, 5, 6], 0, ""),
+            thing_xml("CMloInstanceDef", "hash_00000099", [7, 8, 9], -1, "<defaultEntitySets><Item>hash_000000AB</Item></defaultEntitySets>"),
+        ];
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<CMapData>
+  <name>hash_00000007</name><parent /><flags value="0" />
+  <entities>{}</entities>
+  <carGenerators itemType="CCarGen"><Item><position x="0" y="0" z="0" /></Item><Item><position x="0" y="0" z="0" /></Item></carGenerators>
+  <boxOccluders itemType="BoxOccluder" />{more}
+</CMapData>"#,
+            of.concat()
+        )
+    }
+
+    /// The types of `an_interior`, as XML: its lists of numbers and of corners as `Item`s or as text.
+    fn an_interior_xml(as_items: bool, room_entity: i32, portal_to: i32) -> String {
+        let list = |l: &[i32]| l.iter().map(|n| if as_items { format!("<Item value=\"{n}\" />") } else { format!("\n   {n}") }).collect::<String>();
+        let corners = ["0, 0, 0", "0, 0, 2", "1, 0, 2", "1, 0, 0"].map(|c| if as_items { format!("<Item>{c}</Item>\n") } else { format!("{}\n", c.replace(',', "")) }).concat();
+        let (a, b) = (thing_xml("CEntityDef", "hash_00000011", [0; 3], -1, ""), thing_xml("CEntityDef", "hash_00000022", [1; 3], -1, ""));
+        let of = |kind: &str, name: &str, asset: &str, more: &str| {
+            format!(
+                r#"<Item type="{kind}"><lodDist value="150" /><flags value="0" /><bbMin x="0" y="0" z="0" /><bbMax x="0" y="0" z="0" /><bsCentre x="0" y="0" z="0" /><bsRadius value="0" /><name>{name}</name>
+                <textureDictionary>hash_00000077</textureDictionary><clipDictionary /><drawableDictionary /><physicsDictionary /><assetType>ASSET_TYPE_{asset}</assetType><assetName>{name}</assetName><extensions />{more}</Item>"#
+            )
+        };
+        let house = format!(
+            r#"<mloFlags value="0" /><entities>{a}{b}</entities>
+            <rooms itemType="CMloRoomDef">
+              <Item><name>limbo</name><bbMin x="0" y="0" z="0" /><bbMax x="0" y="0" z="0" /><timecycleName /><flags value="0" /><floorId value="0" /><exteriorVisibiltyDepth value="-1" /><attachedObjects /></Item>
+              <Item><name>hall</name><bbMin x="-1" y="-2" z="-3" /><bbMax x="1" y="2" z="3" /><timecycleName /><flags value="0" /><floorId value="2" /><exteriorVisibiltyDepth value="3" /><attachedObjects>{}</attachedObjects></Item>
+            </rooms>
+            <portals itemType="CMloPortalDef"><Item><roomFrom value="1" /><roomTo value="{portal_to}" /><flags value="0" /><mirrorPriority value="4" /><opacity value="100" /><audioOcclusion value="6" />
+              <corners>{corners}</corners><attachedObjects>{}</attachedObjects></Item></portals>
+            <entitySets itemType="CMloEntitySet"><Item><name>hash_00000033</name><locations>{}</locations><entities>{b}</entities></Item></entitySets><timeCycleModifiers />"#,
+            list(&[0, room_entity]),
+            list(&[0]),
+            list(&[1])
+        );
+        let l = [of("CBaseArchetypeDef", "hash_00000011", "DRAWABLE", ""), of("CTimeArchetypeDef", "hash_00000022", "DRAWABLE", "<timeFlags value=\"255\" />"), of("CMloArchetypeDef", "hash_00000099", "ASSETLESS", &house)];
+        format!("<CMapTypes><extensions /><archetypes>{}</archetypes><name>hash_00000005</name><dependencies /></CMapTypes>", l.concat())
+    }
+
+    /// Everything that is read from a file.
+    fn all_of(d: &[u8]) -> String {
+        format!("{:?}", read(d).unwrap())
+    }
+
+    #[test]
+    fn a_map_as_xml_is_the_same_map() {
+        let (m, root) = a_map();
+        assert_eq!(all_of(a_map_xml("").as_bytes()), all_of(&m.file(root)));
+    }
+
+    #[test]
+    fn types_as_xml_are_the_same_types() {
+        let game = all_of(&an_interior(1, 0));
+        for as_items in [true, false] {
+            assert_eq!(all_of(an_interior_xml(as_items, 1, 0).as_bytes()), game, "items: {as_items}");
+        }
+        // other ways to write the corners and the numbers
+        let x = an_interior_xml(true, 1, 0);
+        for (is, other) in [("<Item>0, 0, 2</Item>", "<Item x=\"0\" y=\"0\" z=\"2\" />"), ("<Item>0, 0, 2</Item>", "<Item>0 0 2 7</Item>"), ("<Item value=\"1\" />", "<Item>1</Item>")] {
+            assert!(x.contains(is));
+            assert_eq!(all_of(x.replace(is, other).as_bytes()), game, "{other}");
+        }
+        for (room, portal) in [(2, 0), (1, 2), (-1, 0), (1, -1)] {
+            assert_eq!(refused(an_interior_xml(false, room, portal).as_bytes()), refused(&an_interior(room as u32, portal as u32)));
+        }
+    }
+
+    /// A field that is not there is 0 in the game's own form, and the game's default in XML, which can leave it out.
+    #[test]
+    fn only_xml_leaves_a_field_out() {
+        let entity = |d: &[u8]| match read(d).unwrap() {
+            File::Map(m) => m.entities[0].clone(),
+            File::Types(_) => panic!("not a map"),
+        };
+        let mut m = Made::default();
+        let e = m.put("CEntityDef", vec![("archetypeName", V::N(0x1234)), ("position", V::F(vec![0.0; 3])), ("rotation", V::F(vec![0.0, 0.0, 0.0, 1.0]))]);
+        let root = m.put("CMapData", vec![("entities", V::P(vec![e]))]);
+        let of = |e: Entity| (e.archetype, e.scale, e.lod, e.child_lod, e.parent);
+        assert_eq!(of(entity(&m.file(root))), (0x1234, [0.0; 2], 0.0, 0.0, Some(0)));
+        assert_eq!(of(entity(b"<CMapData><entities><Item type=\"CEntityDef\"><archetypeName>hash_1234</archetypeName><position x=\"0\" y=\"0\" z=\"0\" /><rotation x=\"0\" y=\"0\" z=\"0\" w=\"1\" /></Item></entities></CMapData>")), (0x1234, [1.0; 2], -1.0, -1.0, None));
+    }
+
+    #[test]
+    fn a_name_in_xml_is_its_hash() {
+        let j = vicerpf_core::hash::joaat;
+        for (t, h) in [("hash_00001234", 0x1234), ("hash_1234", 0x1234), ("HASH_abCD", 0xABCD), ("0xABCD", 0xABCD), ("hash_FFFFFFFF", u32::MAX), ("", 0), ("Prop_Bench", j("prop_bench")), ("1234", j("1234")),
+            ("hash_123456789", j("hash_123456789")), ("hash_+123", j("hash_+123")), ("hash_", j("hash_")), ("hash_bench", j("hash_bench")), ("0x", j("0x")), ("h\u{e9}h\u{e9}h\u{e9}", j("h\u{e9}h\u{e9}h\u{e9}"))]
+        {
+            assert_eq!(hash_of(t), h, "{t}");
+        }
+        let archetype = |t: &str| match read(a_map_xml("").replacen("hash_00001234", t, 1).as_bytes()).unwrap() {
+            File::Map(m) => m.entities[0].archetype,
+            File::Types(_) => 0,
+        };
+        assert_eq!(archetype(" <!-- the old one --> prop_<!-- no -->bench\n"), j("prop_bench"));
+        // the sets of an interior that are on, both ways, by name and by hash
+        let sets = |t: &str| match read(a_map_xml("").replace("<Item>hash_000000AB</Item>", t).as_bytes()).unwrap() {
+            File::Map(m) => m.entities[2].interior.clone(),
+            File::Types(_) => None,
+        };
+        let is = Some(vec![j("bar"), 0xAB]);
+        assert_eq!(sets("<Item>bar</Item><Item>hash_000000AB</Item>"), is);
+        assert_eq!(sets("\n bar\n hash_000000AB\n"), is);
+        assert_eq!(sets("<Item value=\"bar\" /><Item value=\"171\" />"), is);
+        assert_eq!(sets(""), Some(vec![]));
+    }
+
+    #[test]
+    fn a_damaged_xml_is_refused() {
+        let (map, types) = (a_map_xml(""), an_interior_xml(false, 1, 0));
+        for (i, _) in map.char_indices().step_by(7).filter(|(i, _)| *i > 0) {
+            assert!(read(&map.as_bytes()[..i]).is_err(), "cut at {i}");
+        }
+        let with = |x: &str, is: &str, other: &str| {
+            assert!(x.contains(is), "{is}");
+            refused(x.replacen(is, other, 1).as_bytes())
+        };
+        for (is, other, says) in [
+            ("<flags value=\"32\" />", "<flags value=\"x\" />", "flags holds \"x\", which is not a whole number"),
+            ("<flags value=\"32\" />", "<flags />", "flags holds \"\", which is not a whole number"),
+            ("<flags value=\"32\" />", "<flags>many</flags>", "flags holds \"many\", which is not a whole number"),
+            ("<flags value=\"32\" />", "<flags value=\"99999999999\" />", "flags holds \"99999999999\", which is not a whole number"),
+            ("<parentIndex value=\"-1\" />", "<parentIndex value=\"-3000000000\" />", "parentIndex holds \"-3000000000\", which is not a whole number"),
+            ("<numChildren value=\"0\" />", "<numChildren value=\"-1\" />", "numChildren is -1, and a count is never below 0"),
+            ("<position x=\"1\"", "<position x=\"NaN\"", "position holds \"NaN\", which is not a number"),
+            ("<position x=\"1\"", "<position x=\"inf\"", "position holds \"inf\", which is not a number"),
+            ("<position x=\"1\"", "<position", "position lacks a number"),
+            ("<lodDist value=\"500\" />", "<lodDist value=\"1e40\" />", "lodDist holds \"1e40\", which is not a number"),
+            ("LODTYPES_DEPTH_ORPHANHD", "LODTYPES_DEPTH_FAR", "lodLevel is \"LODTYPES_DEPTH_FAR\", which GTA V does not have"),
+        ] {
+            assert_eq!(with(&map, is, other), format!("entity 0: {says}"), "{other}");
+        }
+        assert!(with(&types, "0 0 2\n", "0 0\n").ends_with("corners lacks a number"));
+        assert!(with(&types, "\n   0\n   1", "\n   0\n   wall").ends_with("attachedObjects holds \"wall\", which is not a whole number"));
+        assert!(with(&types, "ASSET_TYPE_DRAWABLE", "ASSET_TYPE_CAR").ends_with("assetType is \"ASSET_TYPE_CAR\", which GTA V does not have"));
+        assert!(refused(b"<html><body>404</body></html>").contains("holds a structure html"));
+        assert!(refused(b"<CMapData><entities>").starts_with("the XML in it is damaged"));
+    }
+
+    #[test]
+    fn xml_can_be_saved_in_other_encodings() {
+        // a letter that is not ASCII, in a name nothing reads
+        let x = a_map_xml("<block><name>caf\u{e9}</name></block>");
+        let is = all_of(x.as_bytes());
+        let wide = |of: fn(u16) -> [u8; 2], mark: &str| format!("{mark}{x}").encode_utf16().flat_map(of).collect::<Vec<u8>>();
+        for of in [u16::to_le_bytes as fn(u16) -> [u8; 2], u16::to_be_bytes] {
+            for mark in ["\u{feff}", ""] {
+                assert_eq!(all_of(&wide(of, mark)), is);
+            }
+            let mut odd = wide(of, "\u{feff}");
+            odd.push(0);
+            assert_eq!(refused(&odd), "the UTF-16 text in it is damaged");
+        }
+        assert_eq!(all_of(format!("\u{feff}{x}").as_bytes()), is);
+        let latin: Vec<u8> = x.chars().map(|c| c as u8).collect();
+        assert_eq!(refused(&latin), "its text is not UTF-8: save it as UTF-8");
+    }
+
+    #[test]
+    fn an_xml_that_grows_is_refused() {
+        // each of these is ten of the one before
+        let more: String = (1..9).map(|i| format!("<!ENTITY a{i} \"{}\">", format!("&a{};", i - 1).repeat(10))).collect();
+        let bomb = format!("<!DOCTYPE CMapData [<!ENTITY a0 \"0123456789\">{more}]><CMapData><name>&a8;</name></CMapData>");
+        assert!(refused(bomb.as_bytes()).starts_with("the XML in it is damaged"));
+        let outside = "<!DOCTYPE CMapData [<!ENTITY f SYSTEM \"file:///C:/Windows/win.ini\">]><CMapData><name>&f;</name></CMapData>";
+        assert!(refused(outside.as_bytes()).starts_with("the XML in it is damaged"));
+        // elements in elements, deeper than a stack goes
+        let deep = format!("<CMapData>{}{}</CMapData>", "<a>".repeat(200_000), "</a>".repeat(200_000));
+        assert!(read(deep.as_bytes()).is_ok_and(|f| matches!(f, File::Map(_))));
+        let many = format!("<CMapData>{}</CMapData>", "<a/>".repeat(MOST_NODES as usize));
+        assert!(refused(many.as_bytes()).starts_with("the XML in it is damaged"));
+        let mut large = b"<CMapData>".to_vec();
+        large.resize(MOST_XML as usize + 1, b' ');
+        assert_eq!(refused(&large), "it is larger than 64 MB: that is no map");
     }
 }

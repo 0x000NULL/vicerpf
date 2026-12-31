@@ -2121,7 +2121,7 @@ vicerpf gta5 addon-map "C:\Mods\my place" --game "C:\Games\GTA6" --name my_place
 ```
 
 1. Take the mod's `.ymap`, `.ytyp`, `.ydr`, `.yft`, `.ytd` and `.ybn` files out of its `.rpf` into one folder. Folders
-   inside it are read too.
+   inside it are read too. A map as `.ymap.xml` and `.ytyp.xml` works as well. That is not tried in the game yet.
 2. Pick a spot with room for it, and run the command. `--at` is where it goes, and `--turn` turns it, in degrees. The
    point of the GTA V map that lands there is the middle of the map at its lowest height, or the one you give with
    `--from`.
@@ -2350,7 +2350,8 @@ from a `.ybn`. The other ways in are only tested offline.
 - GTA V stores names as numbers. The command knows a name when a file next to the one you give it has that name, and
   shows the number when not.
 - A rotation is shown as the file stores it. For a model in a `.ymap` that is the inverse of how it stands.
-- It reads GTA V's compiled files (resource version 2), up to 64 MB once inflated. It does not read XML ones.
+- It reads GTA V's compiled files (resource version 2), up to 64 MB once inflated, and `.ymap.xml` and
+  `.ytyp.xml` files of up to 64 MB. The names in an XML file are shown as they are.
 
 `vicerpf gta5 place place.ymap place.ytyp --game <game> --name <name> --at x,y,z -o <folder>` writes GTA VI placement
 files: `<name>.ztyp` with the kinds of model, and `<name>.zmap` with where each one stands. An interior also gets a room
