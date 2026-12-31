@@ -1125,7 +1125,8 @@ pub(crate) mod tests {
                 std::fs::write(&edit, format!("edit no{}", tries % 10)).unwrap();
                 wait(800);
             }
-            std::fs::rename(out.join("pack/s"), dir.join("mine/s")).unwrap();
+            // (`live` has the archive open until the edit is on the disk)
+            mods::patiently(|| std::fs::rename(out.join("pack/s"), dir.join("mine/s"))).unwrap();
             mods::tests::link(&dir.join("mine/s"), &out.join("pack/s"));
             wait(1000);
             std::fs::write(&edit, b"mistaken").unwrap();
