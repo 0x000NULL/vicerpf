@@ -1,6 +1,6 @@
 # GTA 5 mods in GTA 6: what converts, what doesn't
 
-GTA V mods don't run in GTA VI as they are. Cars, vans, bikes, peds, guns, maps and handling can be converted. Scripts can't, and it's all early.
+GTA V mods don't run in GTA VI as they are. Cars, vans, bikes, helicopters, planes, boats, peds, guns, maps and handling can be converted. Scripts can't, and it's all early.
 
 The easy way is the window: drop the mod, press one button and start the game. [Add a GTA 5 mod to GTA 6 in the window](gta5-window.md) shows it. Since 0.12.0.
 
@@ -9,7 +9,8 @@ The easy way is the window: drop the mod, press one button and start the game. [
 | Add-on car | Yes, as a new car: [Add a GTA 5 car to GTA 6](gta5-cars.md). Since 0.10.0, but the guide needs 0.11.0. | Three cars, driven |
 | Add-on van | Yes, as a new van: [Add a GTA 5 van or motorbike to GTA 6](gta5-bikes-vans.md). Since 0.11.0. | One van, driven |
 | Add-on motorbike | Yes, as a new bike, on the same page. Since 0.11.0. | Two bikes, driven. An earlier build of one stood on its nose the first time it was spawned. |
-| Truck, trailer, boat or aircraft | Not yet. The commands take cars, vans and motorbikes. | |
+| Helicopter, plane or boat | Yes, as a new one, with the commands: [Car commands](gta5-car-commands.md#gta5-addon). Not in the window yet. Since 0.20.0. | Not yet. It's only checked against the files. |
+| Truck, trailer or quad | Not yet. | |
 | Add-on ped | Yes, as a new ped: [Add a GTA 5 ped to GTA 6](gta5-peds.md). Since 0.11.0. | 30 peds, spawned in one run |
 | Map mod | Yes, at a spot you pick: [Add a GTA 5 map mod to GTA 6](gta5-maps.md). Since 0.11.0. | One garage. Also a house and a footbridge made step by step. |
 | One model that doesn't move | Yes, in the place of a prop the game has: [Props](gta5-props.md). Since 0.10.0. | A few models |

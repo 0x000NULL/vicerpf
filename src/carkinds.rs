@@ -162,7 +162,10 @@ impl Kind {
         }
         // a truck that can swim has a screw too
         let wheels = first("wheel_").is_some();
-        let (kind, _) = SIGNS.iter().find(|(k, signs)| !(*k == Kind::Boat && wheels) && signs.iter().any(|s| first(s).is_some()))?;
+        // so does a quad or a truck, and a rudder behind it. That alone makes no plane of them
+        let swims = ["static_prop", "moving_prop", "handlebars", "wheel_lm"].iter().any(|s| first(s).is_some());
+        let sign = |s: &str| first(s).is_some() && !(s == "rudder" && swims);
+        let (kind, _) = SIGNS.iter().find(|(k, signs)| !(*k == Kind::Boat && wheels) && signs.iter().any(|s| sign(s)))?;
         let r = kind.row();
         let why = match r.bones.iter().find(|b| !bones.clone().any(|n| n == **b)) {
             Some(lacks) => format!("no bone {lacks}"),
@@ -469,6 +472,12 @@ mod tests {
         // a plane on floats is one too, and only its fit says that it can't be converted
         assert_eq!(Kind::of_bones(["elevator_l", "rudder", "prop_1"].into_iter()), Some(Kind::Plane));
         assert_eq!(Kind::of_bones(["static_prop", "rudder", "handlebars"].into_iter()), Some(Kind::Boat));
+        // a quad and a truck that can swim are no planes, and with a part that flies they still are
+        for one in ["handlebars", "wheel_lm1", "static_prop", "moving_prop"] {
+            assert_eq!(Kind::almost(["wheel_lf", "rudder", one].into_iter()), None, "{one}");
+            assert!(Kind::almost(["wheel_lf", "rudder", "prop_1", one].into_iter()).is_some_and(|w| w.starts_with("it looks like a plane")), "{one}");
+        }
+        assert!(Kind::almost(["wheel_lf", "rudder"].into_iter()).is_some_and(|w| w.contains("no bone elevator_l")));
         assert_eq!((Kind::one_of("7"), Kind::one_of("12")), (Some("a motorbike"), None));
         assert_eq!(listed(|r| r.many.into()), "cars, motorbikes, helicopters, planes and boats");
         assert_eq!([and(&["a"]), and(&["a", "b", "c"]), and::<&str>(&[])], ["a", "a, b and c", ""]);
