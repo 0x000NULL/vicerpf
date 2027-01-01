@@ -128,6 +128,7 @@
   "Some of its pictures are left out: only PNG pictures inside the file are shown.": "Bazı resimleri gösterilmiyor: yalnızca dosyanın içindeki PNG resimleri gösterilir.",
   "This file has no animation.": "Bu dosyada animasyon yok.",
   "This is not a .glb file. In Blender, export as glTF 2.0 and pick the format glTF Binary (.glb).": "Bu bir .glb dosyası değil. Blender'da glTF 2.0 olarak dışa aktar ve glTF Binary (.glb) biçimini seç.",
+  "This model takes the graphics card too long to draw. Close other programs that use it, or try one with fewer triangles.": "Ekran kartının bu modeli çizmesi çok uzun sürüyor. Onu kullanan diğer programları kapat ya da daha az üçgeni olan bir model dene.",
   "{i} of {n}": "{i} / {n}",
   "In": "Konum:",
   "in {folder}": "konum: {folder}",

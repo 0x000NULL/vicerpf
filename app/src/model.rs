@@ -7,6 +7,7 @@ use crate::{gpu, Texts};
 use eframe::egui;
 use eframe::egui_wgpu;
 use std::collections::HashSet;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 
@@ -78,13 +79,22 @@ impl ModelView {
             }
         });
         // (one with animations of its own stands as at the start of the first)
-        canvas(ui, &mut self.eye, &m, frame(m.lo, m.hi), (0, 0.0), &HashSet::new());
+        canvas(ui, t, &mut self.eye, &m, frame(m.lo, m.hi), (0, 0.0), &HashSet::new());
     }
 }
 
 /// `scene` in the space `ui` has left, turned by dragging and zoomed by the wheel. `about` is what is in view at `zoom` 1: a middle and how
 /// far around it. `now` is the animation and its second. `off` is what of a ped is left out.
-pub(crate) fn canvas(ui: &mut egui::Ui, eye: &mut Eye, scene: &Arc<Scene>, about: ([f32; 3], f32), now: (usize, f32), off: &HashSet<&str>) {
+pub(crate) fn canvas(ui: &mut egui::Ui, t: &Texts, eye: &mut Eye, scene: &Arc<Scene>, about: ([f32; 3], f32), now: (usize, f32), off: &HashSet<&str>) {
+    if scene.slow.load(Relaxed) {
+        ui.colored_label(egui::Color32::LIGHT_RED, t.t("This model takes the graphics card too long to draw. Close other programs that use it, or try one with fewer triangles."));
+        if ui.button(t.t("Try again")).clicked() {
+            // (from near it there is more to draw)
+            eye.zoom = eye.zoom.max(1.0);
+            scene.slow.store(false, Relaxed);
+        }
+        return;
+    }
     let (rect, resp) = ui.allocate_exact_size(ui.available_size().max(egui::vec2(1.0, 1.0)), egui::Sense::drag());
     let d = resp.drag_delta();
     eye.yaw -= d.x * 0.01;
@@ -96,7 +106,8 @@ pub(crate) fn canvas(ui: &mut egui::Ui, eye: &mut Eye, scene: &Arc<Scene>, about
     let ppp = ui.ctx().pixels_per_point();
     let px = [(rect.width() * ppp).round().max(1.0) as u32, (rect.height() * ppp).round().max(1.0) as u32];
     let [r, g, b, _] = ui.visuals().extreme_bg_color.to_array().map(|c| c as f64 / 255.0);
-    ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, picture(scene, eye, about, now, off, px, [r, g, b])));
+    let window = Some(ui.ctx().clone());
+    ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, gpu::Draw { window, ..picture(scene, eye, about, now, off, px, [r, g, b]) }));
 }
 
 /// What `canvas` shows, `px` large.
@@ -104,12 +115,25 @@ pub(crate) fn picture(scene: &Arc<Scene>, eye: &Eye, about: ([f32; 3], f32), now
     let view = eye.view(about.0, about.1, px);
     let (bones, shaped) = (scene.pose(now.0, now.1), scene.shaped(now.0, now.1));
     let shown = scene.shown(off, &bones, &view.vp, view.pixel);
-    gpu::Draw { scene: scene.clone(), shown, bones, shaped, view, px, bg }
+    gpu::Draw { scene: scene.clone(), shown, bones, shaped, view, px, bg, window: None }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// In place of a picture that takes too long there is a line that says so, until it is asked for again.
+    #[test]
+    fn a_picture_that_takes_too_long_is_not_drawn_again() {
+        let s = Arc::new(read(crate::scene::tests::still()).unwrap());
+        let eye = Eye { yaw: 0.0, pitch: 0.0, zoom: 0.1 };
+        let mut p = crate::clip::tests::Page::new((s.clone(), eye), |(s, eye), ui| canvas(ui, &Texts::default(), eye, s, frame(s.lo, s.hi), (0, 0.0), &HashSet::new()));
+        assert!(p.frame(vec![]).is_empty());
+        s.slow.store(true, Relaxed);
+        assert!(p.frame(vec![])[0].0.starts_with("This model takes the graphics card too long to draw."));
+        p.click("Try again");
+        assert!(p.frame(vec![]).is_empty() && !s.slow.load(Relaxed) && p.v.1.zoom == 1.0);
+    }
 
     /// The time from asking for a model to its first frame: VICERPF_GAME_DIR and VICERPF_BIN set, the entry in
     /// VICERPF_APP_MODEL (else the picador), `cargo test --release -- --ignored a_model_opens --nocapture`. Opens a
