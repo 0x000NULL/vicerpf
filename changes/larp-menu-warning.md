@@ -1,0 +1,1 @@
+- `vicerpf mod check`, `pack` and `install` warn when a mod changes the pause menu in a way that leaves it empty under larp. The wiki's page "A mod doesn't work" says what to do about it.
