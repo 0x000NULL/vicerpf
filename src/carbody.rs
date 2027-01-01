@@ -343,6 +343,18 @@ pub(crate) fn kind_in(p: &Path) -> Result<Option<Option<Kind>>> {
     file(p).and_then(of).with_context(|| p.display().to_string())
 }
 
+/// What the vehicle in the file `p` has or lacks that stops it, for the end of a sentence. None when its bones don't say.
+pub(crate) fn stops(p: &Path) -> Option<String> {
+    let bones = yft::bones(&file(p).ok()?).ok()?;
+    let at = places(&bones);
+    match Kind::of_bones(at.keys().copied()) {
+        Some(Kind::Plane) => gear(&at, "it").err(),
+        Some(_) => axles(&at, "it").err(),
+        None => return Kind::almost(at.keys().copied()),
+    }
+    .map(|e| format!("{e:#}"))
+}
+
 /// The one of `names` whose axles are as far apart as `base`, or the nearest to it.
 pub(crate) fn closest(base: f64, names: &[&'static str]) -> Option<&'static str> {
     let off = |name: &str| named(name).map_or(f64::MAX, |d| (d.wheelbase - base).abs());

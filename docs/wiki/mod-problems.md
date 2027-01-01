@@ -44,7 +44,7 @@ Close the game and try again. While the game runs, Windows doesn't let vicerpf c
 
 ## The disk is full
 
-vicerpf makes a copy of each archive a mod changes. A mod that changes a sound can need 28.5 GB, because that's how big `audio.rpf` is. A new car needs about 2 GB, or 6 GB in 0.16.0 and older. The space has to be free on the drive with your mods folder.
+vicerpf makes a copy of each archive a mod changes. A mod that changes a sound can need 28.5 GB, because that's how big `audio.rpf` is. A new car needs about 2 GB, or 4 GB when it has liveries. In 0.16.0 and older it needs 6 GB. The space has to be free on the drive with your mods folder.
 
 ## The game stops when it starts
 

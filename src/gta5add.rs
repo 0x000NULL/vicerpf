@@ -311,12 +311,19 @@ fn no_room(on: &str, need: u64, have: Option<u64>) -> Option<String> {
     have.filter(|h| *h < need * GB).map(|h| fill(if h < GB { say::LITTLE_ROOM } else { say::ROOM }, &[("drive", on), ("need", &need.to_string()), ("have", &(h / GB).to_string())]))
 }
 
-fn room_for(root: &Path, wants: &[Want]) -> Result<()> {
-    let need = wants.iter().map(|w| match w.item.from {
+/// The GB that adding `from` can need. Half of a vehicle's are for its liveries: they go in two of the game's texture stores,
+/// which are written again.
+fn gigabytes(from: &Source) -> u64 {
+    match from {
+        Source::Vehicle { .. } => 4,
         Source::Ped { .. } => 3,
-        Source::Vehicle { .. } | Source::Handling { .. } => 2,
+        Source::Handling { .. } => 2,
         Source::Map { .. } => 1,
-    });
+    }
+}
+
+fn room_for(root: &Path, wants: &[Want]) -> Result<()> {
+    let need = wants.iter().map(|w| gigabytes(&w.item.from));
     let (mods, temp) = (drive(root), std::env::temp_dir());
     let lack = no_room(&mods, need.max().unwrap_or(1), free_space(root)).or_else(|| (drive(&temp) != mods).then(|| no_room(&drive(&temp), 1, free_space(&temp))).flatten());
     lack.map_or(Ok(()), |why| Err(fail(why, None)))
@@ -1931,6 +1938,9 @@ mod tests {
         assert_eq!(no_room("C:", 6, None), None);
         assert_eq!(no_room("C:", 6, Some(6 * GB - 1)).unwrap(), "Drive C: needs 6 GB free, it has 5 GB.");
         assert_eq!(no_room("C:", 1, Some(5)).unwrap(), "Drive C: needs 1 GB free, it has less than 1 GB.");
+        let handling = Source::Handling { meta: String::new(), car: None };
+        let vehicle = Source::Vehicle { meta: None, handling: None, yft: String::new(), hi: None, model: String::new() };
+        assert_eq!((gigabytes(&handling), gigabytes(&vehicle)), (2, 4));
         assert_eq!(typed(beside([-2426.2, -5771.2, 3.12])), "-2440 -5771 4");
         assert_eq!(said(&Cancelled.into()), start());
         assert_eq!(said(&anyhow::Error::from(Refused("no".into())).context("more"))["why"], "no");

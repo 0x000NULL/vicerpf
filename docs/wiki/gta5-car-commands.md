@@ -209,7 +209,7 @@ On a motorbike, these are different too:
 | Error | What to do |
 |---|---|
 | `no vehicles.meta in it. If the car is a dlc.rpf, take its files out with OpenIV first and give that folder` | Do that. If the mod has no `vehicles.meta` at all, move the `dlc.rpf` out of the folder. See [a mod that replaces a car](#a-mod-that-replaces-a-car). |
-| `... is something else than cars, motorbikes, helicopters, planes, boats, quads, semi trucks and trailers, and only these can be converted yet` | It's a truck with more than two axles that doesn't pull a trailer, or a helicopter, plane or boat with an unusual build, such as two rotors on top. Those don't work yet. |
+| `... is something else than cars, motorbikes, helicopters, planes, boats, quads, semi trucks and trailers, and only these can be converted yet` | It's a truck with more than two axles that doesn't pull a trailer, or a helicopter, plane or boat with an unusual build, such as two rotors on top. Those don't work yet. When vicerpf knows what stops it, the end of the message says so, like `it has no bone rotor_rear`. |
 | `The directory name is invalid. (os error 267)` | You gave a file. Give the folder. |
 | `no coolcar.yft in it, the car's model.` | Copy the `.yft` files to the folder too. |
 | `... have the same name: move one of them out of the folder` | The mod has the car twice. Keep one version in the folder. |

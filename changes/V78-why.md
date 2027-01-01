@@ -1,0 +1,2 @@
+- `vicerpf gta5 addon` refuses a mod without a `vehicles.meta` when its vehicle is none of the kinds it knows. The message now ends with what stops it when vicerpf knows, for example `it has no bone rotor_rear`.
+- The window asks for 4 GB of free space before it adds a new vehicle. It asked for 2, which wasn't enough for one with liveries.

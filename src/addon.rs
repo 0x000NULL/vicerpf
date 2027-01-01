@@ -9,7 +9,7 @@ use crate::{carbody, gta5, mods, Ctx};
 use anyhow::{bail, ensure, Context, Result};
 use roxmltree::{Document, Node};
 use serde_json::json;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use vicerpf_core::hash::joaat;
 use vicerpf_core::write;
@@ -355,7 +355,7 @@ fn only_body(dir: &Path, car: Option<&str>, unused: Vec<PathBuf>, unread: &mut V
     if archives.iter().any(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("dlc.rpf"))) {
         return Ok(None);
     }
-    let (mut kinds, mut other) = (BTreeMap::new(), BTreeSet::new());
+    let (mut kinds, mut other) = (BTreeMap::new(), BTreeMap::new());
     for p in files(dir, "yft")? {
         let Some(stem) = p.file_stem().and_then(|s| s.to_str()).map(str::to_ascii_lowercase) else { continue };
         if stem.ends_with("_hi") || kinds.contains_key(&stem) {
@@ -363,7 +363,7 @@ fn only_body(dir: &Path, car: Option<&str>, unused: Vec<PathBuf>, unread: &mut V
         }
         match carbody::kind_in(&p) {
             Ok(Some(None)) => {
-                other.insert(stem);
+                other.insert(stem, p);
             }
             Ok(Some(Some(k))) => {
                 kinds.insert(stem, k);
@@ -376,9 +376,12 @@ fn only_body(dir: &Path, car: Option<&str>, unused: Vec<PathBuf>, unread: &mut V
         if !archives.is_empty() {
             return Ok(None);
         }
-        let other: Vec<_> = other.into_iter().collect();
-        ensure!(other.is_empty(), "{}: {} is something else than {}, and only these can be converted yet", dir.display(), other.join(", "), carkinds::listed(|r| r.many.into()));
-        return Ok(None);
+        if other.is_empty() {
+            return Ok(None);
+        }
+        let whys: String = other.iter().filter_map(|(stem, p)| Some(format!(". {stem}: {}", carbody::stops(p)?))).collect();
+        let names: Vec<_> = other.into_keys().collect();
+        bail!("{}: {} is something else than {}, and only these can be converted yet{whys}", dir.display(), names.join(", "), carkinds::listed(|r| r.many.into()));
     }
     let names: Vec<String> = kinds.keys().cloned().collect();
     let model = pick(&names, car, dir)?;
@@ -1037,6 +1040,10 @@ mod tests {
         has(why(source(&d, None)), &["no vehicles.meta in it. ", "OpenIV"]);
         put(&d.join("x/big.yft"), only_bones(&six));
         has(why(source(&d, None)), &["big is something else than cars, motorbikes, helicopters, planes, boats, quads, semi trucks and trailers"]);
+        // one that only looks like a kind says which part it lacks
+        put(&d.join("x/flyer.yft"), only_bones(&[four[0], ("rotor_main", 0, [0.0, 0.0, 2.0])]));
+        has(why(source(&d, None)), &["big, flyer is something else than cars", "converted yet. flyer: it looks like a helicopter, and it has no bone rotor_rear"]);
+        std::fs::remove_file(d.join("x/flyer.yft")).unwrap();
         put(&d.join("x/oldcar_mods.rpf"), "x");
         has(why(source(&d, None)), &["no vehicles.meta in it", "take its files out with OpenIV"]);
         put(&d.join("x/OldCar.yft"), only_bones(&four));

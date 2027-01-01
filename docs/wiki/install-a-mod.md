@@ -11,7 +11,7 @@ Since 0.10.0. The window of 0.9.9 and older can't install a mod's zip. For a mod
 - A PC with Windows 10 or 11.
 - GTA VI for Xbox Series, version 1.0.2.1. It already has to run in your launcher, the program you start the game with. [Launchers](launchers.md) lists them.
 - A mod for vicerpf, as a `.zip`. [Which mods work](#which-mods-work) says how to tell.
-- Free space on the drive with your mods folder. vicerpf makes a copy of each game archive the mod changes. An archive is one big file with many game files in it. A small picture mod can need 200 MB, a new car about 2 GB, and a mod that changes sounds 28.5 GB. In 0.16.0 and older a new car needs about 6 GB.
+- Free space on the drive with your mods folder. vicerpf makes a copy of each game archive the mod changes. An archive is one big file with many game files in it. A small picture mod can need 200 MB, a new car about 2 GB, or 4 GB with liveries, and a mod that changes sounds 28.5 GB. In 0.16.0 and older a new car needs about 6 GB.
 
 ## Get vicerpf
 
@@ -89,7 +89,7 @@ These need mod loader v0.2.6 or newer. With an older one a new car doesn't work,
 
 ### A new car
 
-Install the zip in the window like any other mod. Keep about 2 GB free. In 0.16.0 and older it's about 6 GB. The game has room for 350 cars, and 23 of those places are free. Two mods can't add a car with the same name.
+Install the zip in the window like any other mod. Keep about 2 GB free, or 4 GB when the car has liveries. In 0.16.0 and older it's about 6 GB. The game has room for 350 cars, and 23 of those places are free. Two mods can't add a car with the same name.
 
 ### New peds
 
