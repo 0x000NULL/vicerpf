@@ -952,7 +952,9 @@ UTF-8. A refusal names the file and says what to give instead.
   follow no bones, and was not tried in the game yet. A mesh of a ped's part (a `.zdd` of clothes, a hat or hair) can have
   other faces too, with the same limits and its texture coordinates between -4 and 4. It follows the bones its weights
   say, as far as the part's model lists them. A vertex without such a weight gets the weights of the closest old one, which
-  is a guess, and a note says how many did. Nor was this tried in the game yet. A mesh left out or added, another material, another skeleton or
+  is a guess, and a note says how many did. 201 of the game's heads are refused, because their vertices also say how the face
+  moves. In some other parts the vertices have numbers beside their bones too. What they do isn't known, the new vertices don't have them, and a
+  note says how many are gone. Nor was this tried in the game yet. A mesh left out or added, another material, another skeleton or
   a moved bone is refused, and the message says what to do.
   Keep the number and the order of a mesh's UV maps, or only the first: a file with one of the others gone is refused.
   Tried in the game with one stock car whose second UV set was changed: it loads and draws. Sets 3 and 4 were not tried there.
