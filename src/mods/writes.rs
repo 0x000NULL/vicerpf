@@ -324,6 +324,21 @@ mod tests {
             assert_eq!(archives(goes(&ctx, &g, &root, &a_car(&dir, "vrtwo"))), again, "{lines}");
             // a mod in another archive leaves them alone
             assert_eq!(archives(goes(&ctx, &g, &root, &a_mod(&dir, "plain", &[("a.rpf/hello.txt", b"x")]))), ["new rpf/a.rpf"], "{lines}");
+            // one with a sound goes into the same archives, whether the game has its sounds or not
+            for with in [false, true] {
+                if with {
+                    crate::carsounds::tests::audio(&ctx, &g);
+                }
+                let (name, like) = (format!("vrsound{with}"), crate::carsounds::like("a_car").to_string());
+                let src = a_car(&dir, &name);
+                let file = format!("{}/{name}/{}", crate::newcar::METADATA, crate::carsounds::FILE);
+                std::fs::create_dir_all(src.join(&file).parent().unwrap()).unwrap();
+                std::fs::write(src.join(&file), like).unwrap();
+                let mut of = read_json(&src.join(MANIFEST)).unwrap();
+                of["files"].as_array_mut().unwrap().push(json!(file));
+                write_json(&src.join(MANIFEST), &of).unwrap();
+                assert_eq!(archives(goes(&ctx, &g, &root, &src)), again, "{lines} {with}");
+            }
             std::fs::remove_dir_all(&dir).unwrap();
         }
     }

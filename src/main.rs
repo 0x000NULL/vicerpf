@@ -13,6 +13,7 @@ mod carbody;
 mod carcage;
 mod carkinds;
 mod carplates;
+mod carsounds;
 mod carwheels;
 mod carwrite;
 mod catalog;

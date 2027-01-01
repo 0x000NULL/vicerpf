@@ -3863,6 +3863,8 @@ fn walk_reads(ctx: &Ctx, a: &vicerpf_core::rpf::Archive, orig: Option<&vicerpf_c
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::carsounds;
+    use vicerpf_core::hash::joaat;
 
     thread_local! {
         /// The notes of this thread, as printed.
@@ -8447,6 +8449,105 @@ pub(crate) mod tests {
         a_mod(dir, name, &[(&newcar::content_file(), &serde_json::to_vec(&patch).unwrap()), (&format!("data.rpf/{name}.txt"), name.as_bytes()), (&format!("stream/{name}.zft"), &a_stream(1, 16))])
     }
 
+    /// `a_car_mod` with `sound` in the file that names the vehicle it sounds like.
+    pub(crate) fn a_sounding_car(dir: &Path, name: &str, sound: &str) -> PathBuf {
+        let src = a_car_mod(dir, name);
+        let file = format!("{}/{name}/{}", newcar::METADATA, carsounds::FILE);
+        std::fs::create_dir_all(src.join(&file).parent().unwrap()).unwrap();
+        std::fs::write(src.join(&file), sound).unwrap();
+        let mut m = read_json(&src.join(MANIFEST)).unwrap();
+        m["files"].as_array_mut().unwrap().push(json!(file));
+        write_json(&src.join(MANIFEST), &m).unwrap();
+        src
+    }
+
+    /// The names (joaat) of the cars whose sound the game would load from the mods folder.
+    fn sounds_seen(ctx: &Ctx, root: &Path) -> Vec<u32> {
+        use vicerpf_core::{hash::name64, rpf::Archive};
+        let set = reads_entry(ctx, &root.join("rpf/common.rpf"), modpack::CHANGE_SET).map(|b| String::from_utf8(b).unwrap()).unwrap_or_default();
+        let script = Archive::open(&ctx.exe, &root.join("rpf/script.rpf")).ok();
+        let sounds = script.as_ref().and_then(|a| Some((a, a.entries.iter().find(|e| e.name == name64(carsounds::ARCHIVE.trim_end_matches(".rpf")))?)));
+        // the one is never there without the other
+        assert_eq!(set.matches(carsounds::ARCHIVE).count(), sounds.is_some() as usize, "{set}");
+        sounds.map(|(a, e)| carsounds::tests::names(ctx, &a.nested(&ctx.exe, e, "sounds").unwrap())).unwrap_or_default()
+    }
+
+    /// The sound of an added car comes and goes with the car. A stop at any step leaves a game that starts, and without the
+    /// cars the folder is as it was.
+    #[test]
+    fn added_cars_bring_their_sound() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-carsounds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (ctx, g) = small_game(&dir, 1);
+        carsounds::tests::audio(&ctx, &g);
+        let (root, game_was) = (dir.join("mods"), snapshot(&g));
+        install(&ctx, &g, &root, &a_mod(&dir, "plain", &[("a.rpf/hello.txt", b"x")]), false).unwrap();
+        let stock = unlocked(&root);
+        let seen = |want: &[&str]| {
+            let mut all: Vec<u32> = want.iter().map(|n| joaat(n)).collect();
+            all.sort();
+            assert_eq!(sounds_seen(&ctx, &root), all, "{want:?}");
+        };
+        let put = |src: &Path| install(&ctx, &g, &root, src, false).map(drop).unwrap();
+        let like = |name: &str, car: &str| a_sounding_car(&dir, name, &carsounds::like(car).to_string());
+        at_every_stop(&ctx, &root, &dir, "first car", || put(&like("vrone", "a_car")));
+        seen(&["vrone"]);
+        at_every_stop(&ctx, &root, &dir, "second car", || put(&like("vrtwo", "a_van")));
+        seen(&["vrone", "vrtwo"]);
+        // one without the file changes nothing for the others
+        put(&a_car_mod(&dir, "vrthree"));
+        seen(&["vrone", "vrtwo"]);
+        at_every_stop(&ctx, &root, &dir, "off", || off::turn_off(&ctx, &g, &root, "vrone", None).map(drop).unwrap());
+        seen(&["vrtwo"]);
+        off::turn_on(&ctx, &g, &root, "vrone").unwrap();
+        seen(&["vrone", "vrtwo"]);
+        // a mod that has only the sound of another mod's car
+        let file = format!("{}/vrthree/{}", newcar::METADATA, carsounds::FILE);
+        put(&a_mod(&dir, "voice", &[(&file, carsounds::like("a_car").to_string().as_bytes())]));
+        seen(&["vrone", "vrthree", "vrtwo"]);
+        assert_eq!(cars_seen(&ctx, &root, "all"), (["vrone", "vrtwo", "vrthree"].map(String::from).to_vec(), true));
+        // one whose file can't be read does not go in
+        let was = unlocked(&root);
+        let e = format!("{:#}", install(&ctx, &g, &root, &a_sounding_car(&dir, "vrbad", "{}"), false).err().unwrap());
+        assert!(e.contains("sound.json") && e.contains("it has to be"), "{e}");
+        assert!(unlocked(&root) == was);
+        uninstall(&ctx, &g, &root, "voice").unwrap();
+        uninstall(&ctx, &g, &root, "vrthree").unwrap();
+        uninstall(&ctx, &g, &root, "vrone").unwrap();
+        seen(&["vrtwo"]);
+        at_every_stop(&ctx, &root, &dir, "last out", || uninstall(&ctx, &g, &root, "vrtwo").map(drop).unwrap());
+        seen(&[]);
+        let now = unlocked(&root);
+        assert!(now.iter().map(|f| &f.0).eq(stock.iter().map(|f| &f.0)));
+        assert!(now.iter().zip(&stock).all(|(a, b)| a.0.ends_with("mods.json") || a.1 == b.1));
+        assert!(snapshot(&g) == game_was);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Without the game's sounds, and where the cars go into the whole `packs.rpf`, a car goes in as one without the file does.
+    #[test]
+    fn a_car_whose_sound_cannot_go_in_goes_in_without_it() {
+        for lines in [1, 0] {
+            let dir = std::env::temp_dir().join(format!("vicerpf-carsilent-{lines}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let (ctx, g) = small_game(&dir, lines);
+            if lines == 0 {
+                carsounds::tests::audio(&ctx, &g);
+            }
+            let built = ["a_car_mod", "a_sounding_car"].map(|with| {
+                let root = dir.join(with);
+                let src = if with == "a_car_mod" { a_car_mod(&dir, "vrone") } else { a_sounding_car(&dir, "vrone", &carsounds::like("a_car").to_string()) };
+                install(&ctx, &g, &root, &src, false).unwrap();
+                assert_eq!((cars_seen(&ctx, &root, with), sounds_seen(&ctx, &root)), ((vec!["vrone".to_string()], lines == 1), vec![]));
+                snapshot(&root.join("rpf"))
+            });
+            assert!(built[0] == built[1], "{lines}");
+            let e = format!("{:#}", install(&ctx, &g, &dir.join("bad"), &a_sounding_car(&dir, "vrbad", "{"), false).err().unwrap());
+            assert!(e.contains("sound.json"), "{lines}: {e}");
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
     fn reads_entry(ctx: &Ctx, archive: &Path, name: &str) -> Option<Vec<u8>> {
         let a = vicerpf_core::rpf::Archive::open(&ctx.exe, archive).ok()?;
         let e = a.entries.iter().find(|e| ctx.names_entry(name, e))?;
@@ -8782,10 +8883,12 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let (ctx, g) = small_game(&dir, 1);
         let root = dir.join("mods");
-        let cars = ["vrone", "vrtwo"].map(|n| a_car_mod(&dir, n));
+        carsounds::tests::audio(&ctx, &g);
+        let cars = ["vrone", "vrtwo"].map(|n| a_sounding_car(&dir, n, &carsounds::like("a_van").to_string()));
         for c in &cars {
             install(&ctx, &g, &root, c, false).unwrap();
         }
+        assert_eq!(sounds_seen(&ctx, &root).len(), 2);
         let shared = a_mod(&dir, "shared", &[("script.rpf/scripts.txt", b"live"), ("common.rpf/common.txt", b"live")]);
         let own = a_mod(&dir, "own", &[(&format!("common.rpf/{}", modpack::CHANGE_SET), b"<a/>")]);
         let both = vec!["vrone".to_string(), "vrtwo".into()];

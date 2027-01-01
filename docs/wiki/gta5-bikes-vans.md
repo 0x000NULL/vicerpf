@@ -82,7 +82,7 @@ vicerpf gta5 addon my-ride --to double --name mybike --shown "My Bike" --game "D
 It takes less than a minute. For a bike you should see something like this:
 
 ```
-mymod: mybike, from coolbike on double, shown as My Bike, 18 files
+mymod: mybike, from coolbike on double, shown as My Bike, 19 files
 ...
 will look wrong: the wheels are the donor's
 will look wrong: the bike is 106% of its own size, so that its wheels sit on the double's
@@ -106,7 +106,7 @@ vicerpf mod check "D:\Games\GTA6" mymod --mods "%LOCALAPPDATA%\larp\mods"
 You should see `0 errors`:
 
 ```
-18 files: 0 errors, 6 warnings
+19 files: 0 errors, 6 warnings
 ```
 
 The six warnings say `no such entry, so it is added`. That is right for a new van or bike.
@@ -189,7 +189,7 @@ What was tried: one van on the `boxville` and two motorbikes on the `double` hav
 Both:
 
 - The tuning parts are the donor's.
-- The sound is probably not the donor's. A copied car, boat, helicopter and plane got the game's default sound settings. We haven't checked a bike.
+- The sound is the donor's, [since next](gta5-car-commands.md#the-sound-of-a-new-car). In 0.19.0 and older the game gives a new one its default sound settings.
 - The collision is the donor's too. That is the shape the game uses when something hits it. You can walk through some places, or bump into nothing.
 - Badges, decals, dials and liveries are missing, and all paint has one color.
 - Extra parts that GTA V shows only on some are all there at once.

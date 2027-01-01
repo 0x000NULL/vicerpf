@@ -2496,7 +2496,7 @@ vicerpf mod install <game folder> mymod
   `<model>_hi.yft` can be anywhere in it. `<model>` is the add-on's own model name. If it has only a `dlc.rpf`, take the
   files out with OpenIV first.
 - A mod that replaces one of GTA V's cars has the `.yft` files and no `vehicles.meta`. It becomes a new car too. Only the
-  body is the mod's. The handling, seats and everything else but the sound are those of the car that `--to` names, also when the
+  body is the mod's. The handling, seats, sound settings and everything else are those of the car that `--to` names, also when the
   mod has a `handling.meta`. Its name is the one of the `.yft`, so give it another with `--name`. The command goes by the
   bones in the `.yft`: it takes cars with four wheels, motorbikes, helicopters, planes, boats, semi trucks with three axles and trailers with one. It stops at any other count of axles, and at one with front wheels
   and the hitch of a trailer (`attach_male`). It also stops when there is a `dlc.rpf` in the folder, because the whole car can be in it. Any other
@@ -2537,7 +2537,7 @@ These carry over:
 These don't:
 
 - its own collision, tuning parts and textures. The new car has the stock car's.
-- its own sound. The new car doesn't get the stock car's either, see [New cars](#new-cars).
+- its own sound. The new car gets a copy of the stock car's sound settings, see [New cars](#new-cars).
 - its liveries. The new car has none, and none of the stock car's wraps either.
 - on a motorbike, the `double`'s shop parts that have a model, such as mudguards and exhausts. They are made for its own
   body, so the shop doesn't offer them for the new bike.
@@ -2572,8 +2572,16 @@ vicerpf mod install <game folder> mycar
   drops the pictures with the car they came with, and it crashed when two cars had pictures of the same name. In the game
   a copy of `banshee` kept its stripes, also after the stock one was gone. The wrap of a copied motorbike hasn't been seen
   yet.
-- The new car doesn't get the stock car's sound settings. The game looks them up by the car's name, finds none for a new name and
-  takes its default ones for that kind. We haven't checked what they sound like.
+- The new car gets a copy of the stock car's sound settings. The game looks them up by the car's name, and takes its default ones
+  for a name that has none. So the mod has `<name>/sound.json` beside the new car's data files, with `{"like": "banshee"}` in it.
+  `mod install` copies the settings of that stock car from the game's `audio.rpf` under the new name, for all added cars together.
+  They go into one small archive, `vicerpf/addon/vicerpf_sounds.rpf` in `script.rpf`, and the change set that names the car lists
+  loads it. `audio.rpf` stays as it is. Not tried in the game yet.
+- To give the car the sound of another stock car, change the name in `sound.json`. To use settings you made yourself (a new item in
+  the audio settings, see [Mods](#mods)), delete `sound.json` and its line in `files` of `vicerpf-mod.json`, because its copy counts
+  first. A name the game has no sound settings for gives a warning, and the car gets the default ones.
+- `mod pack`, and an install that rebuilds the whole `packs.rpf`, leave the sound out and say so. A car that an older vicerpf made
+  has no `sound.json`. Add one, or make the car again.
 - The new car always has the stock car's first layout. The game picks one of a stock car's layouts each time, so the two
   can spawn with a different colour or wrap.
 - The mod folder has the new car's data files (up to six), its lines in three lists of `vehiclecontent.zmt`, its handling

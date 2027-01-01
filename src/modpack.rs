@@ -179,6 +179,8 @@ pub struct Report {
     add: Vec<(String, write::Change)>,
     /// the next archive `rebuild` writes is `CHANGES`, and its lists are to name these copies
     point: Small,
+    /// and load the added cars' sounds (`carsounds::ARCHIVE`), which are in `add` of `SCRIPT`
+    sounds: bool,
     /// what the entries of `add` are copies of
     copies: Small,
     /// every file an install would write, or why that can't be told (`mods::writes`). None: nobody asked
@@ -616,7 +618,7 @@ fn inside(ctx: &Ctx, a: &Archive, nested: &BTreeMap<usize, Vec<(Vec<String>, Pat
 /// applied to it, a raw file after edits replaces them. In one mod the raw file goes first, whatever the names are.
 fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Option<&mut dyn std::io::Write>, r: &mut Report) -> Result<usize> {
     let ours: Vec<_> = r.add.iter().map(|c| (c.0.clone(), (c.1.name, c.1.ty))).collect();
-    let point = std::mem::take(&mut r.point);
+    let (point, sounds) = (std::mem::take(&mut r.point), std::mem::take(&mut r.sounds));
     // each file names an entry of `a` (the longest run of its parts that does), or one inside a nested archive
     let mut changes: Vec<(String, write::Change)> = std::mem::take(&mut r.add);
     // whole-file replacements by entry, with the file's path; kept until the edits are known
@@ -699,6 +701,15 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
                     match find(stem) {
                         Some(i) => converted.entry(i).or_default().push((crate::patch::SUFFIX.to_string(), file)),
                         None => r.errors.push(format!("{path}: a patch for {stem}, which is not in the game")),
+                    }
+                    continue;
+                }
+                // (`parts` takes them out where they are for the sounds of cars in the small way)
+                if let Some(car) = crate::carsounds::car_of(&path) {
+                    match crate::carsounds::read(&file) {
+                        Err(e) => r.errors.push(format!("{path}: {e:#}")),
+                        Ok(_) if out.is_some() => r.warnings.push(format!("{path}: the sound of an added car goes in only with `vicerpf mod install`, in the small way, so it is left out and {car} gets the game's default sound")),
+                        Ok(_) => {}
                     }
                     continue;
                 }
@@ -834,7 +845,7 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
     }
     r.warnings.extend(other_level_files(ctx, a, &models, |i| given.contains(&i)));
     if point.cars {
-        point_at_copy(ctx, a, &mut changes, &edits, r.stored)?;
+        point_at_copy(ctx, a, &mut changes, &edits, r.stored, sounds)?;
     }
     if !point.levels.is_empty() {
         point_at_levels(ctx, a, &mut changes, &edits, r.stored, &point.levels)?;
@@ -1625,7 +1636,7 @@ impl Small {
     /// The part of it whose copy has the path `path` in the game.
     fn of(&self, path: &str) -> Small {
         let is = |copy: &str| path.strip_prefix(SCRIPT).and_then(|p| p.strip_prefix('/')) == Some(copy);
-        Small { cars: self.cars && is(COPY), levels: self.levels.iter().filter(|x| is(&copy_path(x))).cloned().collect() }
+        Small { cars: self.cars && (is(COPY) || is(crate::carsounds::ARCHIVE)), levels: self.levels.iter().filter(|x| is(&copy_path(x))).cloned().collect() }
     }
 }
 
@@ -1676,8 +1687,8 @@ fn car_lists() -> &'static str {
 }
 
 /// Changes the one line of the change set in `a` (`CHANGES`) that names the game's car lists: it names their copy. The
-/// change set can be one a mod changed already (in `changes`).
-fn point_at_copy(ctx: &Ctx, a: &Archive, changes: &mut Vec<(String, write::Change)>, edits: &write::Edits, stored: bool) -> Result<()> {
+/// change set can be one a mod changed already (in `changes`). With `sounds` it loads the added cars' sounds too.
+fn point_at_copy(ctx: &Ctx, a: &Archive, changes: &mut Vec<(String, write::Change)>, edits: &write::Edits, stored: bool, sounds: bool) -> Result<()> {
     let e = a.entries.iter().find(|e| ctx.names_entry(CHANGE_SET, e)).ok_or_else(no_cars)?;
     let key = (e.name, e.ty);
     ensure!(!edits.delete.contains(&key) && !edits.rename.iter().any(|r| r.0 == key), no_cars());
@@ -1689,7 +1700,10 @@ fn point_at_copy(ctx: &Ctx, a: &Archive, changes: &mut Vec<(String, write::Chang
     let (old, new) = (format!("$(target)/{}", car_lists()), format!("$(target)/{COPY}"));
     let at: Vec<usize> = bytes.windows(old.len()).enumerate().filter(|(_, w)| w.eq_ignore_ascii_case(old.as_bytes())).map(|(i, _)| i).collect();
     let [at] = at[..] else { bail!(no_cars()) };
-    let bytes = [&bytes[..at], new.as_bytes(), &bytes[at + old.len()..]].concat();
+    let mut bytes = [&bytes[..at], new.as_bytes(), &bytes[at + old.len()..]].concat();
+    if sounds {
+        bytes = crate::carsounds::item(&bytes, at).ok_or_else(no_cars)?;
+    }
     match given {
         Some(i) => changes[i].1.bytes = bytes,
         None => changes.push((format!("{}/{}", a.label, ctx.name(e)), write::Change { virt: None, name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: e.ty == Some(0) || stored })),
@@ -1832,16 +1846,18 @@ struct Parts {
     /// the files that go into a copy of the car lists, and those that go into copies of archives in `LEVELS`
     cars: Vec<(Vec<String>, PathBuf)>,
     levels: BTreeMap<String, Vec<(Vec<String>, PathBuf)>>,
+    /// the added cars' sounds, as an archive (`carsounds::archive`)
+    sounds: Option<Vec<u8>>,
     /// what those copies are of
     copies: Small,
     /// the game's `LEVELS`, when there is a copy from it
     stock: Option<Archive>,
 }
 
-fn parts(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, small: &Small) -> Result<Parts> {
-    let (mut plan, left) = plan(game, files);
+fn parts(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, small: &Small, stored: bool) -> Result<Parts> {
+    let (mut plan, mut left) = plan(game, files);
     ensure!(!plan.is_empty(), NOTHING);
-    let cars = if small.cars { take_cars(&mut plan) } else { Vec::new() };
+    let mut cars = if small.cars { take_cars(&mut plan) } else { Vec::new() };
     let levels = take_levels(&mut plan, &small.levels);
     let copies = Small { cars: !cars.is_empty(), levels: levels.keys().cloned().collect() };
     if copies.any() {
@@ -1856,20 +1872,23 @@ fn parts(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, small: &Small) -
     let alone = |x: &str| copy_path(x) != COPY && levels.keys().filter(|y| copy_path(y) == copy_path(x)).count() == 1;
     let no: BTreeSet<String> = levels.keys().filter(|x| level_entry(ctx, stock.as_ref(), x).is_none() || !alone(x)).cloned().collect();
     ensure!(no.is_empty(), NoLine(Small { cars: false, levels: no }));
-    Ok(Parts { plan, left, cars, levels, copies, stock })
+    let (sounds, silent) = crate::carsounds::archive(ctx, game, &crate::carsounds::take(&mut cars), stored)?;
+    left.extend(silent);
+    Ok(Parts { plan, left, cars, levels, sounds, copies, stock })
 }
 
 /// The archives and stores `build_as` writes for the same `files` and `small`, or the same `NoLine` error, and nothing is
 /// written. For copies it goes through the two archives they change as the build does, without the copies' contents.
 pub fn would_build(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, small: &Small) -> Result<Vec<String>> {
     let folders = folders(&files);
-    let Parts { plan, copies, levels, stock, .. } = parts(ctx, game, files, small)?;
+    let Parts { plan, copies, levels, sounds, stock, .. } = parts(ctx, game, files, small, false)?;
     for key in [CHANGES, SCRIPT].into_iter().filter(|_| copies.any()) {
         let (archive, _, files) = &plan[key];
         let mut r = Report { folders: folders.clone(), copies: copies.clone(), ..Report::default() };
         if key == CHANGES {
-            r.point = copies.clone();
+            (r.point, r.sounds) = (copies.clone(), sounds.is_some());
         } else {
+            r.add.extend(sounds.iter().map(|b| crate::carsounds::entry(ctx, b.clone())));
             if copies.cars {
                 let (packs, i) = stock_cars(ctx, game)?;
                 r.add.push(as_copy(ctx, &packs.entries[i], COPY, Vec::new()));
@@ -1905,7 +1924,8 @@ fn settled(last: &mut Option<std::thread::ScopedJoinHandle<Result<()>>>) -> Resu
 #[allow(clippy::too_many_arguments)]
 fn build_from(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, stored: bool, goes: Dest, small: &Small, real: Option<&Path>) -> Result<Vec<Built>> {
     let folders = folders(&files);
-    let Parts { mut plan, left, mut cars, mut levels, copies, stock } = parts(ctx, game, files, small)?;
+    let Parts { mut plan, left, mut cars, mut levels, mut sounds, copies, stock } = parts(ctx, game, files, small, stored)?;
+    let with_sounds = sounds.is_some();
     let in_stock = |x: &str| level_entry(ctx, stock.as_ref(), x);
     print_warnings(&Report { warnings: left, ..Report::default() });
     let mut built: Vec<Built> = Vec::new();
@@ -1921,7 +1941,7 @@ fn build_from(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path,
             make_folder(&dest, game, &rel, goes, &mut made)?;
             let mut r = Report { stored, folders: folders.clone(), copies: copies.clone(), ..Report::default() };
             if key == CHANGES {
-                r.point = copies.clone();
+                (r.point, r.sounds) = (copies.clone(), with_sounds);
             }
             let n = files.len();
             let tmp = crate::mods::partial(&dest);
@@ -1936,6 +1956,7 @@ fn build_from(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path,
             }
             let mut more = 0;
             if key == SCRIPT {
+                r.add.extend(sounds.take().map(|b| crate::carsounds::entry(ctx, b)));
                 let mut all = Vec::new();
                 if copies.cars {
                     all.push(car_copy(ctx, game, std::mem::take(&mut cars), stored, &folders)?);

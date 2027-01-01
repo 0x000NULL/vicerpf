@@ -1,6 +1,6 @@
 # Add a GTA 5 car to GTA 6
 
-Yes, you can bring a GTA 5 car to GTA 6. vicerpf turns a GTA V add-on car into a new car, and the game's own cars stay as they are. It's early. Badges, liveries and the car's own sound are missing, and the wheels and tuning parts come from a GTA VI car. Check [the limits](#limits) first.
+Yes, you can bring a GTA 5 car to GTA 6. vicerpf turns a GTA V add-on car into a new car, and the game's own cars stay as they are. It's early. Badges, liveries and the car's own sound are missing, and the wheels, sound and tuning parts come from a GTA VI car. Check [the limits](#limits) first.
 
 Don't want to type commands? [The window](gta5-window.md) does it with one button. Since 0.12.0.
 
@@ -96,7 +96,7 @@ vicerpf gta5 addon my-car --to banshee --name mycar --shown "My Car" --game "D:\
 It takes less than a minute. You should see something like this:
 
 ```
-mymod: mycar, from coolcar on banshee, shown as My Car, 18 files
+mymod: mycar, from coolcar on banshee, shown as My Car, 19 files
 ...
 will look wrong: the wheels are the donor's, at the places and in the sizes of the car's own
 will look wrong: the collision of the body is the donor's, so you can hit or walk through places where the two cars differ
@@ -119,7 +119,7 @@ vicerpf mod check "D:\Games\GTA6" mymod --mods "%LOCALAPPDATA%\larp\mods"
 You should see `0 errors`:
 
 ```
-18 files: 0 errors, 6 warnings
+19 files: 0 errors, 6 warnings
 ```
 
 The six warnings say `no such entry, so it is added`. That is right for a new car.
@@ -207,7 +207,7 @@ What will be different from the car in GTA V:
 
 - The wheels are the banshee's, in the size and at the places of your car's wheels.
 - The tuning parts are the banshee's.
-- The sound is not the banshee's. The game gives a new name its default sound settings. We haven't checked what they sound like.
+- The sound is the banshee's, [since next](gta5-car-commands.md#the-sound-of-a-new-car). In 0.19.0 and older the game gives the car its default sound settings.
 - The collision is the banshee's too. That is the shape the game uses when something hits the car. You can walk through some places, or bump into nothing.
 - Badges, decals, dials, liveries and wraps are missing, and all paint has one color.
 - Tail lamps stay dark or glow weakly at night. Small red lights show instead. Turn signals, brake lights and reverse lights haven't been tested.

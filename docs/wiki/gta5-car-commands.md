@@ -128,7 +128,7 @@ vicerpf gta5 addon my-car --to banshee --name mycar --shown "My Car" --game "D:\
 ```
 
 ```
-mymod: mycar, from coolcar on banshee, shown as My Car, 18 files
+mymod: mycar, from coolcar on banshee, shown as My Car, 19 files
 carried over: 28 values of my-car\data\vehicles.meta
 carried over: 13 values of my-car\data\handling.meta
 body: my-car\stream\coolcar.yft, my-car\stream\coolcar_hi.yft
@@ -151,7 +151,7 @@ vicerpf mod check "D:\Games\GTA6" mymod
 vicerpf mod install "D:\Games\GTA6" mymod --mods "%LOCALAPPDATA%\larp\mods"
 ```
 
-The check ends with `18 files: 0 errors, 6 warnings`. The six say `no such entry, so it is added`. That is right for a new car.
+The check ends with `19 files: 0 errors, 6 warnings`. The six say `no such entry, so it is added`. That is right for a new car.
 
 ### What it writes
 
@@ -159,6 +159,7 @@ The check ends with `18 files: 0 errors, 6 warnings`. The six say `no such entry
 |---|---|
 | `stream\mycar.zft`, `mycar_mid.zft`, `mycar_hi.zft` | The model from far, from the middle and from close by. |
 | `packs.rpf\packs\base\data\vehicles\vehicle_metadata.rpf\mycar\` | Six data files of the car, each with a small `.like` file. |
+| `packs.rpf\packs\base\data\vehicles\vehicle_metadata.rpf\mycar\sound.json` | The stock car it takes its sound from. Since next. |
 | `packs.rpf\packs\base\data\vehicles\vehicle_metadata.rpf\vehiclecontent.zmt.patch.json` | Adds the car to the game's list. |
 | `data.rpf\data\vehiclehandling.zmt.patch.json` | Its handling. |
 | `data.rpf\data\lang\american_final.rpf\global.json` | The name players see. |
@@ -174,8 +175,8 @@ Our test car, van and bike came to 45, 23 and 30 MB.
 | the places and sizes of a car's four wheels | the look of the wheels |
 | the places of the number plates | textures |
 | class, plate type, wheel type and most flags | collision, the shape the game uses when something hits the car |
-| 13 handling values, the same as [`gta5 handling`](#gta5-handling) | tuning parts |
-| the color, if you give `--colour` | liveries, wraps and the sound (missing) |
+| 13 handling values, the same as [`gta5 handling`](#gta5-handling) | tuning parts, and the sound since next |
+| the color, if you give `--colour` | liveries and wraps (missing) |
 
 ### Limits
 
@@ -249,7 +250,7 @@ Since 0.19.0 it also takes a helicopter, a plane or a boat. We tried two helicop
 | a boat | `squalo` | |
 | a jet ski | `seashark` | Handlebars. |
 
-These keep their own size. The lights and collision are the donor's. So are a helicopter's seats. A new one made with [`gta5 addon`](#gta5-addon) doesn't get the donor's sound settings. The game gives it its default ones. We haven't checked what they sound like. The front seats of a plane or a boat go to its own places. Wheels under a helicopter are left out.
+These keep their own size. The lights and collision are the donor's. So are a helicopter's seats. A new one made with [`gta5 addon`](#gta5-addon) gets the donor's [sound](#the-sound-of-a-new-car) too, since next. The front seats of a plane or a boat go to its own places. Wheels under a helicopter are left out.
 
 Two things look wrong in the game:
 
@@ -573,11 +574,11 @@ vicerpf car copy caddy2 mycaddy --shown "My Caddy" --game "D:\Games\GTA6" --mods
 ```
 
 ```
-mymod: mycaddy, a copy of caddy2, shown as My Caddy, 18 files
+mymod: mycaddy, a copy of caddy2, shown as My Caddy, 19 files
 Put it in the game with: vicerpf mod install "D:\Games\GTA6" "mymod"
 ```
 
-**It writes** the same files as [`gta5 addon`](#what-it-writes), with the game's own model. Check and install it the same way. `mod check` says `18 files: 0 errors, 6 warnings`.
+**It writes** the same files as [`gta5 addon`](#what-it-writes), with the game's own model. Check and install it the same way. `mod check` says `19 files: 0 errors, 6 warnings`.
 
 **Limits**
 
@@ -585,7 +586,7 @@ Put it in the game with: vicerpf mod install "D:\Games\GTA6" "mymod"
 - The game has 327 cars and room for 23 more.
 - Installing writes `data.rpf`, `common.rpf` and `script.rpf` again. Have about 2 GB free. When a mod or a game update changed the line in `common.rpf` that names the game's car lists, it writes `packs.rpf` again and says so. 0.16.0 and older always do that. It needs about 6 GB.
 - The copy keeps the stock car's wraps, the pictures that go over the whole body. Since 0.12.0. In the game a copy of the banshee kept its stripes, also after the stock one was gone. We haven't seen the wrap of a copied motorbike yet. A copy made with 0.11.0 or older has no wraps. To get them, uninstall it and make it again in a new folder.
-- The copy doesn't have the stock car's sound settings. The game gives a new name its default ones. We haven't checked what they sound like.
+- The copy has the stock car's [sound](#the-sound-of-a-new-car), since next.
 - The copy always has the stock car's first layout. The game picks one of a stock car's layouts each time it spawns. So the two can have another color or wrap.
 - Copies of the banshee and the double took yellow paint like the stock ones. We only tried yellow.
 - Copies of a car, a bike, a truck, a boat and a helicopter have been driven in the game without a crash.
@@ -601,9 +602,24 @@ Put it in the game with: vicerpf mod install "D:\Games\GTA6" "mymod"
 | `mymod already holds something: give -o a new folder, or empty that one yourself` | Do one of the two. |
 | an error that ends with `pick another car to copy` | See [below](#which-cars-you-can-build-on). |
 
+## The sound of a new car
+
+Since next, a new car gets a copy of the sound settings of the GTA VI car it's built on. The copy goes in when you install the mod. Not tried in the game yet.
+
+The mod folder has a file `sound.json` for it, in the folder with the new car's name:
+
+```json
+{"like": "banshee"}
+```
+
+- To give the car another sound, put the name of another GTA VI car there. Then install the mod again.
+- If you made [sound settings of your own](convert.md#four-more-kinds-since-0170) for the car, delete `sound.json`. Also delete its line in `vicerpf-mod.json`. Otherwise the copy is used and yours aren't.
+- A car you made with 0.19.0 or older has no `sound.json`, so it has the game's default sound settings. Make the car again in a new folder to get the sound.
+- Only `vicerpf mod install` puts the sound in. `vicerpf mod pack` leaves it out and says so. So does an install that has to write `packs.rpf` again.
+
 ## Which cars you can build on
 
-The donor is the GTA VI car that the new one is built on. It gives the wheels, seats, collision and tuning parts. It doesn't give its sound: the game uses its default sound settings for a new name.
+The donor is the GTA VI car that the new one is built on. It gives the wheels, seats, collision and tuning parts. Since next, it gives its [sound](#the-sound-of-a-new-car) too.
 
 | Donor | For | Option | Wheelbase | What was tried in the game |
 |---|---|---|---|---|

@@ -664,6 +664,117 @@ fn with_items(d: &[u8], s: &Settings, new: &[New]) -> Result<(Vec<u8>, Vec<Vec<u
     Ok((out, names))
 }
 
+/// A file of its own for new items, each a copy of an item of `d`: pairs of the new name and the name it starts as. It has
+/// only the groups and the names those use, so the game can load it beside `d` and nothing in `d` has to change.
+pub fn own_file(d: &[u8], new: &[(String, String)]) -> Result<Vec<u8>> {
+    ensure!(!new.is_empty(), "a file needs at least one item");
+    let s = read(d)?;
+    let at: HashMap<u32, usize> = s.items.iter().enumerate().map(|(n, i)| (i.hash, n)).collect();
+    let mut seen = HashMap::new();
+    let mut items = Vec::new();
+    for (name, like) in new {
+        let hash = joaat(name);
+        ensure!(!at.contains_key(&hash), "the game has settings for {name} already");
+        if let Some(other) = seen.insert(hash, name) {
+            bail!("{other} and {name} are the same name to the game");
+        }
+        items.push(New { name: hash, name64: name64(name), like: *at.get(&joaat(like)).with_context(|| format!("the game has no settings for {like}"))? });
+    }
+    only_last(&with_items(d, &s, &items)?.0, items.len())
+}
+
+/// The file `d` with only the last `count` of its items.
+fn only_last(d: &[u8], count: usize) -> Result<Vec<u8>> {
+    let s = read(d)?;
+    let version = TYPES.iter().find(|t| t.0 == s.number).unwrap().2;
+    let put = |out: &mut Vec<u8>, w: &[u32]| out.extend(w.iter().flat_map(|w| w.to_le_bytes()));
+    let items = &s.items[s.items.len().checked_sub(count).context("there are not that many items")?..];
+    // where each item starts in `d` and in the new file, both as a place in a list has it
+    let mut data = ITEMS.to_le_bytes().to_vec();
+    let mut to = Vec::new();
+    for i in items {
+        data.resize(data.len().next_multiple_of(4), 0);
+        to.push(data.len() + PLACE);
+        data.extend(i.data);
+    }
+    let moved = |p: usize| -> Option<usize> {
+        let n = items.partition_point(|i| i.at <= p).checked_sub(1)?;
+        (p < items[n].at + items[n].data.len()).then(|| p - items[n].at + to[n])
+    };
+
+    let mut left = &d[s.groups_at.end..];
+    let unread = part(&mut left)?;
+    // what this part says is not known, so only the one that says nothing can go along
+    ensure!(unread.iter().all(|b| *b == 0), "the part after the groups is not empty");
+    let index: Vec<(u32, u32)> = words(records(&mut left, 8)?).chunks_exact(2).filter_map(|r| Some((r[0], (moved(r[1] as usize + PLACE)? - PLACE) as u32))).collect();
+    let mut index64 = Vec::new();
+    if has_name64(s.number) {
+        for r in words(records(&mut left, 12)?).chunks_exact(3) {
+            if let Some(at) = moved(r[2] as usize + PLACE) {
+                index64.extend([r[0], r[1], (at - PLACE) as u32]);
+            }
+        }
+    }
+    let list = |left: &mut &[u8]| -> Result<Vec<u32>> { Ok(words(records(left, 4)?).into_iter().filter_map(|p| moved(p as usize)).map(|p| p as u32).collect()) };
+    // the number a place holds, in the order of the places, gets the next number of the new file
+    let number = |data: &mut [u8], places: &[u32], empty: Option<u32>| -> Result<Vec<u32>> {
+        let mut used: Vec<u32> = Vec::new();
+        for p in places {
+            let at = *p as usize - PLACE;
+            let old = u32_at(data, at)?;
+            if Some(old) != empty {
+                let n = used.iter().position(|u| *u == old).unwrap_or_else(|| { used.push(old); used.len() - 1 });
+                data[at..at + 4].copy_from_slice(&(n as u32).to_le_bytes());
+            }
+        }
+        Ok(used)
+    };
+    let (a, b) = (list(&mut left)?, list(&mut left)?);
+    let c = if version >= 4 { list(&mut left)? } else { Vec::new() };
+    let groups = number(&mut data, &c, Some(u32::MAX))?;
+    let (mut names, mut uses) = (Vec::new(), Vec::new());
+    if version >= 7 {
+        records(&mut left, 8)?;
+        uses = list(&mut left)?;
+        names = number(&mut data, &uses, None)?;
+    }
+
+    let mut out = d[..4].to_vec();
+    put(&mut out, &[u32::try_from(data.len())?]);
+    out.extend(&data);
+    let mut part = vec![groups.len() as u32];
+    let mut next = 0;
+    for g in &groups {
+        let len = s.groups[*g as usize].len() as u32;
+        part.extend([next, len]);
+        next += len;
+    }
+    part.extend(groups.iter().flat_map(|g| &s.groups[*g as usize]));
+    put(&mut out, &[4 * part.len() as u32]);
+    put(&mut out, &part);
+    put(&mut out, &[unread.len() as u32]);
+    out.extend(unread);
+    put(&mut out, &[index.len() as u32]);
+    index.iter().for_each(|r| put(&mut out, &[r.0, r.1]));
+    if has_name64(s.number) {
+        put(&mut out, &[index64.len() as u32 / 3]);
+        put(&mut out, &index64);
+    }
+    for l in [&a, &b].into_iter().chain((version >= 4).then_some(&c)) {
+        put(&mut out, &[l.len() as u32]);
+        put(&mut out, l);
+    }
+    if version >= 7 {
+        put(&mut out, &[names.len() as u32]);
+        names.iter().map(|n| s.names[*n as usize]).for_each(|n| put(&mut out, &[n.0, n.1]));
+        put(&mut out, &[uses.len() as u32]);
+        put(&mut out, &uses);
+    }
+    let new = read(&out)?;
+    ensure!(new.items.len() == count, "the new file has {} items and not {count}", new.items.len());
+    Ok(out)
+}
+
 fn item_edits(s: &Settings, n: usize, new: &Value, groups: &[Vec<u32>], used: &mut BTreeSet<usize>, out: &mut Vec<Edit>) -> Result<()> {
     let old = &s.items[n];
     let known = value(old.data).filter(|_| s.number == AUDIO_CONFIG);
@@ -860,7 +971,7 @@ pub fn apply(d: &[u8], edits: &[Edit]) -> Result<Vec<u8>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn list(out: &mut Vec<u8>, size: usize, w: &[u32]) {
@@ -1161,10 +1272,15 @@ mod tests {
 
     /// A made-up GameObjects file: two cars of kind 9 with their own hash at 8, two names, a group and a place without one,
     /// and an item of kind 1 between them that ends at an odd place and has its own name64.
-    fn cars() -> Vec<u8> {
+    pub(crate) fn cars() -> Vec<u8> {
         let car = |name: &str, parts: [u32; 2], group: u32| -> Vec<u8> { [9, 0xAAAA_AA80, joaat(name), parts[0], group, u32::MAX, parts[1]].iter().flat_map(|w: &u32| w.to_le_bytes()).collect() };
         let short = [&[1, 0][..], &name64("a_thing").to_le_bytes(), &[5; 3]].concat();
         objects(&[("a_car", car("a_car", [0, 1], 0)), ("a_van", car("a_van", [1, 1], 1)), ("a_thing", short)], &[12 + 16, 12 + 20, 40 + 16, 40 + 20], &[12 + 12, 12 + 24, 40 + 12, 40 + 24])
+    }
+
+    /// Where the part after the groups of the settings `d` says something, when its one byte does.
+    pub(crate) fn after_groups(d: &[u8]) -> usize {
+        read(d).unwrap().groups_at.end + 4
     }
 
     /// A GameObjects file with these items, and the places in them of groups and of names.
@@ -1206,6 +1322,85 @@ mod tests {
         let places = |mut p: Vec<u32>| { p.sort_unstable(); p };
         assert_eq!(places(rows.iter().map(|r| r.1).collect()), places(long.iter().map(|r| r.1).collect()));
         long.iter().map(|r| (r.1 as usize + PLACE, r.0)).collect()
+    }
+
+    /// A file of only new items: each is the item it starts as, with its own name, and it has no more groups and names than those use.
+    #[test]
+    fn a_file_of_its_own_for_new_items() {
+        let odd = cars();
+        let mut d = odd.clone();
+        let at = read(&odd).unwrap().groups_at.end + 4;
+        d[at] = 0;
+        let s = read(&d).unwrap();
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        let out = own_file(&d, &[pair("My_Van", "a_van")]).unwrap();
+        let g = read(&out).unwrap();
+        let (van, new) = (&s.items[1], &g.items[0]);
+        assert_eq!((g.items.len(), new.hash, new.at, &new.uses), (1, joaat("my_van"), 4 + PLACE, &van.uses));
+        // the van's group is the second of the game's file and the first here, and it names one thing twice
+        assert_eq!((&van.groups, &new.groups, &g.groups), (&vec![(16, 1)], &vec![(16, 0)], &vec![s.groups[1].clone()]));
+        assert_eq!(g.names, [(joaat("horn"), 2)]);
+        assert!(g.kept.contains(&(new.at + 20)), "the place without a group");
+        assert_eq!(new.data[8..12], joaat("my_van").to_le_bytes());
+        assert_eq!(indexes(&out, &g), HashMap::from([(new.at, name64("my_van"))]));
+
+        // three, of two kinds, and the one that ends at an odd place is not the last
+        let out = own_file(&d, &[pair("z_thing", "a_thing"), pair("my_van", "a_van"), pair("my_car", "a_car")]).unwrap();
+        let g = read(&out).unwrap();
+        assert_eq!(g.items.iter().map(|i| (i.hash, i.at % 4)).collect::<Vec<_>>(), ["z_thing", "my_van", "my_car"].map(|n| (joaat(n), 0)));
+        assert_eq!((g.items[0].data[2..10].to_vec(), g.groups.len(), g.names.len()), (name64("z_thing").to_le_bytes().to_vec(), 2, 2));
+        assert_eq!((&g.items[1].uses, &g.items[2].uses), (&s.items[1].uses, &s.items[0].uses));
+        for (new, old) in [(1, 1), (2, 0)] {
+            let names = |s: &Settings, i: usize| s.items[i].groups.iter().map(|g| s.groups[g.1 as usize].clone()).collect::<Vec<_>>();
+            assert_eq!(names(&g, new), names(&s, old));
+        }
+        assert_eq!(indexes(&out, &g).len(), 3);
+
+        for (new, why) in [(vec![], "at least one"), (vec![pair("a_van", "a_car")], "already"), (vec![pair("x", "nothing")], "no settings for nothing"), (vec![pair("x", "a_car"), pair("X", "a_van")], "the same name")] {
+            let e = own_file(&d, &new).unwrap_err().to_string();
+            assert!(e.contains(why), "{e}");
+        }
+        // what is not known does not go along
+        assert!(own_file(&odd, &[pair("x", "a_car")]).unwrap_err().to_string().contains("not empty"));
+    }
+
+    /// Every vehicle of the game's own file, alone and all together. VICERPF_AUDIO_581 is that file.
+    #[test]
+    #[ignore = "needs the game's settings of its vehicles (VICERPF_AUDIO_581)"]
+    fn own_files_of_the_games_vehicles() {
+        let Ok(path) = std::env::var("VICERPF_AUDIO_581") else { return };
+        let d = std::fs::read(path).unwrap();
+        let s = read(&d).unwrap();
+        let names = |s: &Settings, i: &Item| i.groups.iter().map(|g| s.groups[g.1 as usize].clone()).collect::<Vec<_>>();
+        let all: Vec<&Item> = s.items.iter().filter(|i| [9u16, 14, 21, 66, 72, 73].contains(&u16::from_le_bytes([i.data[0], i.data[1]]))).collect();
+        assert!(all.len() > 300, "{}", all.len());
+        let new: Vec<New> = all.iter().enumerate().map(|(n, i)| {
+            let name = format!("own_car_{n}");
+            New { name: joaat(&name), name64: name64(&name), like: s.items.iter().position(|o| o.at == i.at).unwrap() }
+        }).collect();
+        for part in new.chunks(60).chain([&new[..1], &new[..]]) {
+            let out = only_last(&with_items(&d, &s, part).unwrap().0, part.len()).unwrap();
+            let g = read(&out).unwrap();
+            assert_eq!(indexes(&out, &g).len(), part.len());
+            for (new, n) in g.items.iter().zip(part) {
+                let old = &s.items[n.like];
+                assert_eq!((new.hash, new.data.len(), &new.uses, names(&g, new)), (n.name, old.data.len(), &old.uses, names(&s, old)));
+                // the own name, and nothing else but the numbers of names and groups, differs
+                let places: Vec<usize> = new.uses.iter().map(|u| u.0).chain(new.groups.iter().map(|g| g.0)).collect();
+                let differ: Vec<usize> = (0..old.data.len()).step_by(4).filter(|o| !places.contains(o) && new.data[*o..*o + 4] != old.data[*o..*o + 4]).collect();
+                assert_eq!(differ, [8], "{:08X}", old.hash);
+            }
+            println!("{} vehicles: {} bytes, {} groups, {} names", part.len(), out.len(), g.groups.len(), g.names.len());
+        }
+        // five cars have only the name of another item, and so has a copy of them
+        for (n, like) in ["airmule", "train", "metrotrain2", "metromule", "traincar2"].into_iter().enumerate() {
+            let out = own_file(&d, &[("own_car".to_string(), like.to_string())]).unwrap();
+            let (g, old) = (read(&out).unwrap(), s.items.iter().find(|i| i.hash == joaat(like)).unwrap());
+            let new = &g.items[0];
+            assert_eq!((g.items.len(), new.hash, new.data.len(), &new.uses), (1, joaat("own_car"), 8, &old.uses), "{like}");
+            assert_eq!((&new.data[..4], new.uses.len(), g.names.len()), (&[218, 0, 0, 0][..], 1, 1), "{like}");
+            println!("{n} {like}: {:08X}", new.uses[0].1);
+        }
     }
 
     /// A new item starts as a copy of another: its data, names, groups and places, with its own name in it and in both indexes.

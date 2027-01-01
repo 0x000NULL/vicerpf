@@ -2,7 +2,7 @@
 //! and models under a name of its own. The functions on bytes take one file each, so another source of cars can use them.
 
 use crate::modpack::resource_file;
-use crate::{catalog, lang, mods, pso, Ctx};
+use crate::{carsounds, catalog, lang, mods, pso, Ctx};
 use anyhow::{bail, ensure, Context, Result};
 use rayon::prelude::*;
 use roxmltree::{Document, Node};
@@ -787,6 +787,7 @@ pub fn package(donor: &Donor, new: &str, shown: &str, own: Option<&Own>) -> Resu
         files.insert(format!("{METADATA}/{new}/{file}.zmt"), bytes);
         files.insert(format!("{METADATA}/{new}/{file}.zmt.like"), (like + "\n").into_bytes());
     }
+    files.insert(format!("{METADATA}/{new}/{}", carsounds::FILE), pretty(&carsounds::like(from))?);
     let need = own.map_or(&[][..], |o| &o.records[..]);
     let mut handling = handling_patch(&donor.handling, from, &handling_name(donor)?, need, new).context(HANDLING)?;
     if let (Some(own), Some(p)) = (own, handling["patches"].as_array_mut()) {
@@ -1732,7 +1733,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let p = package(&donor(), "vrcar1", "The \"Fast\" One", None).unwrap();
         let m = "packs.rpf/packs/base/data/vehicles/vehicle_metadata.rpf";
-        let mut want: Vec<String> = ["vehiclecontent.zmt.patch.json", "vrcar1/vehicleclass.zmt", "vrcar1/vehicleclass.zmt.like", "vrcar1/vehicleinfo.zmt", "vrcar1/vehicleinfo.zmt.like"].map(|f| format!("{m}/{f}")).into();
+        let mut want: Vec<String> = ["vehiclecontent.zmt.patch.json", "vrcar1/vehicleclass.zmt", "vrcar1/vehicleclass.zmt.like", "vrcar1/sound.json", "vrcar1/vehicleinfo.zmt", "vrcar1/vehicleinfo.zmt.like"].map(|f| format!("{m}/{f}")).into();
         want.extend(["data.rpf/data/vehiclehandling.zmt.patch.json", "data.rpf/data/lang/american_final.rpf/global.json", "stream/vrcar1.zft", "stream/vrcar1_mid.zft", "stream/vrcar1_hi.zft"].map(String::from));
         want.sort();
         assert_eq!(p.files.keys().cloned().collect::<Vec<_>>(), want);
@@ -1745,7 +1746,7 @@ pub(crate) mod tests {
             p.write(&out, "1.0.2.1").unwrap();
             let (manifest, _) = (mods::manifest(&out).unwrap(), ());
             assert_eq!(manifest["cars"], json!([{ "name": "vrcar1", "shown": "The \"Fast\" One", "class": 6 }]));
-            assert_eq!((manifest["build"].as_str(), manifest["files"].as_array().unwrap().len()), (Some("1.0.2.1"), 10));
+            assert_eq!((manifest["build"].as_str(), manifest["files"].as_array().unwrap().len()), (Some("1.0.2.1"), 11));
             assert_eq!(std::fs::read(out.join("stream/vrcar1_hi.zft")).unwrap(), donor().models[2].1);
         }
         // one that holds something, and a file, stay as they are
