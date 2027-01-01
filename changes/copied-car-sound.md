@@ -1,0 +1,1 @@
+- The docs, the help and the window said a new car, boat, helicopter or plane from `gta5 addon` or `car copy` has the sound of the one it's built on. It doesn't. The game gives a new name its default sound settings. We haven't checked what they sound like.

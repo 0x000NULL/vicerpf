@@ -300,7 +300,7 @@
   "The spot needs three numbers: x y z.": "位置需要三个数字：x y z。",
   "The vicerpf command can do more.": "vicerpf 命令能做更多。",
   "The voice and behavior are those of the GTA VI ped.": "声音和行为来自 GTA VI 的人物。",
-  "The wheels, sound and tuning parts are those of the {car}.": "车轮、声音和改装件来自 {car}。",
+  "The wheels and tuning parts are those of the {car}.": "车轮和改装件来自 {car}。",
   "There are {n} mods in this file": "这个文件里有 {n} 个模组",
   "Things from GTA V itself that the mod only points to are missing.": "模组只是引用的 GTA V 自带物体会缺失。",
   "This can't be added to GTA VI.": "这个无法添加到 GTA VI。",

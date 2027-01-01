@@ -1921,8 +1921,8 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   missing. Two bikes made this way have been driven in the game. An earlier build of one stood on its nose
   the first time it was spawned, and that is not fixed yet.
 - A helicopter goes on the `maverick`, a plane on the `shamal` or the `duster`, and a boat on the `squalo` or the
-  `seashark`. None of these has been tried in the game yet. They keep their own size. The lights, collision and
-  sound are the donor's, badges and decals are missing, and all paint has one colour.
+  `seashark`. None of these has been tried in the game yet. They keep their own size. The lights and collision are
+  the donor's, badges and decals are missing, and all paint has one colour.
 - A helicopter stands on the donor's skids' height, with the pilot's seat where the donor has it. Its rotors turn at its
   own hubs. It needs one rotor on top and one at the tail, on the bones `rotor_main` and `rotor_rear`. One with two rotors
   on top or without one at the tail stops with an error. The seats are the donor's. Wheels under a helicopter are left out,
@@ -2527,7 +2527,7 @@ vicerpf mod install <game folder> mymod
   `<model>_hi.yft` can be anywhere in it. `<model>` is the add-on's own model name. If it has only a `dlc.rpf`, take the
   files out with OpenIV first.
 - A mod that replaces one of GTA V's cars has the `.yft` files and no `vehicles.meta`. It becomes a new car too. Only the
-  body is the mod's. The handling, seats, sound and everything else are those of the car that `--to` names, also when the
+  body is the mod's. The handling, seats and everything else but the sound are those of the car that `--to` names, also when the
   mod has a `handling.meta`. Its name is the one of the `.yft`, so give it another with `--name`. The command goes by the
   bones in the `.yft`: it takes cars with four wheels, motorbikes, helicopters, planes, boats, quads, trucks with two axles,
   semi trucks with three, and trailers with one or two. It stops at any other count of axles, and at one with front wheels
@@ -2575,7 +2575,8 @@ These carry over:
 
 These don't:
 
-- its own collision, tuning parts, sound and other textures. The new car has the stock car's.
+- its own collision, tuning parts and other textures. The new car has the stock car's.
+- its own sound. The new car doesn't get the stock car's either, see [New cars](#new-cars).
 - the stock car's wraps. The new car has none of them.
 - its liveries, when the car that `--to` names has no wrap in the shop, when the pictures are not in the folder, or when
   no corner of them is clear in all of them. The command says which. The car is made without them then.
@@ -2610,12 +2611,14 @@ vicerpf mod install <game folder> mycar
 - The first name is a stock car's model name. The second is the new car's: 1 to 15 of `a-z`, `0-9` and `_`.
 - `--shown` is the name players see. Without it they see the new car's name. It goes into the English
   text table only, so a game in another language doesn't show it.
-- The new car has the same model, sound and parts as the stock one. It has one kit and one layout of it. It gets a car
+- The new car has the same model and parts as the stock one. It has one kit and one layout of it. It gets a car
   record, a kit, a layout, class items, handling and a shown name of its own.
 - It has the stock car's wraps too. The wraps, the parts they are in and their pictures get names of the new car. The game
   drops the pictures with the car they came with, and it crashed when two cars had pictures of the same name. In the game
   a copy of `banshee` kept its stripes, also after the stock one was gone. The wrap of a copied motorbike hasn't been seen
   yet.
+- The new car doesn't get the stock car's sound settings. The game looks them up by the car's name, finds none for a new name and
+  takes its default ones for that kind. We haven't checked what they sound like.
 - The new car always has the stock car's first layout. The game picks one of a stock car's layouts each time, so the two
   can spawn with a different colour or wrap.
 - The mod folder has the new car's data files (up to six), its lines in three lists of `vehiclecontent.zmt`, its handling

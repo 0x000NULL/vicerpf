@@ -300,7 +300,7 @@
   "The spot needs three numbers: x y z.": "L'endroit a besoin de trois nombres : x y z.",
   "The vicerpf command can do more.": "La commande vicerpf peut en faire plus.",
   "The voice and behavior are those of the GTA VI ped.": "La voix et le comportement sont ceux du ped de GTA VI.",
-  "The wheels, sound and tuning parts are those of the {car}.": "Les roues, le son et les pièces de tuning sont ceux de : {car}.",
+  "The wheels and tuning parts are those of the {car}.": "Les roues et les pièces de tuning sont celles de : {car}.",
   "There are {n} mods in this file": "Il y a {n} mods dans ce fichier",
   "Things from GTA V itself that the mod only points to are missing.": "Les éléments de GTA V auxquels le mod ne fait que renvoyer manquent.",
   "This can't be added to GTA VI.": "Ceci ne peut pas être ajouté à GTA VI.",

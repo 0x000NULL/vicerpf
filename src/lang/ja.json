@@ -300,7 +300,7 @@
   "The spot needs three numbers: x y z.": "場所には3つの数字が必要です: x y z。",
   "The vicerpf command can do more.": "vicerpf コマンドならもっと多くのことができます。",
   "The voice and behavior are those of the GTA VI ped.": "声と行動は GTA VI のペッドのものです。",
-  "The wheels, sound and tuning parts are those of the {car}.": "ホイール、音、チューニングパーツは {car} のものです。",
+  "The wheels and tuning parts are those of the {car}.": "ホイールとチューニングパーツは {car} のものです。",
   "There are {n} mods in this file": "このファイルには {n} 個のMODがあります",
   "Things from GTA V itself that the mod only points to are missing.": "MODが参照しているだけの GTA V の物はありません。",
   "This can't be added to GTA VI.": "これは GTA VI に追加できません。",

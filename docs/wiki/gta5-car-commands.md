@@ -115,7 +115,7 @@ It takes a folder. The files can be anywhere in it:
 
 A mod that puts its model in the place of one of GTA V's cars has `.yft` files and no `vehicles.meta`. Since 0.13.0, it becomes a new car, and no car of the game is replaced. We tried three in the game: a four-door car, a two-door car and a motorbike. All three drive.
 
-- Only the body comes from the mod. The car drives, sounds and seats people like the donor, also when the mod has a `handling.meta`.
+- Only the body comes from the mod. The car drives and seats people like the donor, also when the mod has a `handling.meta`.
 - It takes cars with four wheels and motorbikes, and since 0.19.0 also helicopters, planes, boats, quads, semi trucks and trailers. It stops at other trucks with more than two axles. A truck with two axles counts as a car. Give it `--to mule`. Only the cars and motorbikes were tried in the game.
 - The mod can't say if it is a van. Use `--to boxville` for one.
 - The files are named after GTA V's car, so give yours a name with `--name` and `--shown`.
@@ -174,8 +174,8 @@ Our test car, van and bike came to 45, 23 and 30 MB.
 | the places and sizes of a car's four wheels | the look of the wheels |
 | the places of the number plates | textures |
 | class, plate type, wheel type and most flags | collision, the shape the game uses when something hits the car |
-| 13 handling values, the same as [`gta5 handling`](#gta5-handling) | sound and tuning parts |
-| the color, if you give `--colour` | the wraps of the GTA VI car (missing) |
+| 13 handling values, the same as [`gta5 handling`](#gta5-handling) | tuning parts |
+| the color, if you give `--colour` | the wraps and the sound of the GTA VI car (missing) |
 | [liveries](gta5-cars.md#liveries), since 0.19.0 | |
 
 ### Limits
@@ -248,7 +248,7 @@ Since 0.19.0 it also takes a helicopter, a plane or a boat. We haven't tried one
 | a boat | `squalo` | |
 | a jet ski | `seashark` | Handlebars. |
 
-These keep their own size. The lights, collision and sound are the donor's. So are a helicopter's seats. The front seats of a plane or a boat go to its own places. Wheels under a helicopter are left out.
+These keep their own size. The lights and collision are the donor's. So are a helicopter's seats. A new one made with [`gta5 addon`](#gta5-addon) doesn't get the donor's sound settings. The game gives it its default ones. We haven't checked what they sound like. The front seats of a plane or a boat go to its own places. Wheels under a helicopter are left out.
 
 | Option | Default | What it does |
 |---|---|---|
@@ -579,6 +579,7 @@ Put it in the game with: vicerpf mod install "D:\Games\GTA6" "mymod"
 - The game has 327 cars and room for 23 more.
 - Installing writes `data.rpf`, `common.rpf` and `script.rpf` again. Have about 2 GB free. When a mod or a game update changed the line in `common.rpf` that names the game's car lists, it writes `packs.rpf` again and says so. 0.16.0 and older always do that. It needs about 6 GB.
 - The copy keeps the stock car's wraps, the pictures that go over the whole body. Since 0.12.0. In the game a copy of the banshee kept its stripes, also after the stock one was gone. We haven't seen the wrap of a copied motorbike yet. A copy made with 0.11.0 or older has no wraps. To get them, uninstall it and make it again in a new folder.
+- The copy doesn't have the stock car's sound settings. The game gives a new name its default ones. We haven't checked what they sound like.
 - The copy always has the stock car's first layout. The game picks one of a stock car's layouts each time it spawns. So the two can have another color or wrap.
 - Copies of the banshee and the double took yellow paint like the stock ones. We only tried yellow.
 - Copies of a car, a bike, a truck, a boat and a helicopter have been driven in the game without a crash.
@@ -596,7 +597,7 @@ Put it in the game with: vicerpf mod install "D:\Games\GTA6" "mymod"
 
 ## Which cars you can build on
 
-The donor is the GTA VI car that the new one is built on. It gives the wheels, seats, collision, sound and tuning parts.
+The donor is the GTA VI car that the new one is built on. It gives the wheels, seats, collision and tuning parts. It doesn't give its sound: the game uses its default sound settings for a new name.
 
 | Donor | For | Option | Wheelbase | What was tried in the game |
 |---|---|---|---|---|

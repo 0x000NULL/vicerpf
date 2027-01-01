@@ -300,7 +300,7 @@
   "The spot needs three numbers: x y z.": "Для места нужны три числа: x y z.",
   "The vicerpf command can do more.": "Команда vicerpf умеет больше.",
   "The voice and behavior are those of the GTA VI ped.": "Голос и поведение — как у педа из GTA VI.",
-  "The wheels, sound and tuning parts are those of the {car}.": "Колёса, звук и детали тюнинга — от {car}.",
+  "The wheels and tuning parts are those of the {car}.": "Колёса и детали тюнинга — от {car}.",
   "There are {n} mods in this file": "Модов в этом файле: {n}",
   "Things from GTA V itself that the mod only points to are missing.": "Нет объектов из самой GTA V, на которые мод только ссылается.",
   "This can't be added to GTA VI.": "Это нельзя добавить в GTA VI.",

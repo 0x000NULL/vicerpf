@@ -1881,7 +1881,7 @@ mod tests {
         assert!(whole.iter().any(|l| l == say::LAMPS));
         bike.kind = "bike";
         let bike = differs(&want(&bike, &json!({})).unwrap(), None, Lacks::default());
-        assert_eq!(bike, [say::PLAIN_COLOR, say::NO_LIVERIES, "The wheels, sound and tuning parts are those of the banshee.", "It drives like the banshee. A handling file in the mod isn't used."]);
+        assert_eq!(bike, [say::PLAIN_COLOR, say::NO_LIVERIES, "The wheels and tuning parts are those of the banshee.", "It drives like the banshee. A handling file in the mod isn't used."]);
     }
 
     #[test]

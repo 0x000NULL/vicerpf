@@ -57,7 +57,7 @@ data/vehicles.meta  file, 5570 bytes
 
 Your names and numbers are different. If you see these files only with `dlc.rpf/` in front of them, take them out first. [The car is in a dlc.rpf](gta5-cars.md#the-car-is-in-a-dlcrpf) shows how. Put them in `my-ride`.
 
-If there is no `vehicles.meta` anywhere, the mod only replaces one of GTA V's own. It becomes a new one too, since 0.13.0. Only its body comes along. The handling, seats and sound are those of the one you build it on. We tried three in the game: a four-door car, a two-door car and a motorbike. All three drive.
+If there is no `vehicles.meta` anywhere, the mod only replaces one of GTA V's own. It becomes a new one too, since 0.13.0. Only its body comes along. The handling and seats are those of the one you build it on. We tried three in the game: a four-door car, a two-door car and a motorbike. All three drive.
 
 ## 3. Convert it
 
@@ -190,7 +190,8 @@ What was tried: one van on the `boxville` and two motorbikes on the `double` hav
 
 Both:
 
-- The sound and the tuning parts are the donor's.
+- The tuning parts are the donor's.
+- The sound is probably not the donor's. A copied car, boat, helicopter and plane got the game's default sound settings. We haven't checked a bike.
 - The collision is the donor's too. That is the shape the game uses when something hits it. You can walk through some places, or bump into nothing.
 - Badges, decals and dials are missing, and all paint has one color. [Liveries](gta5-cars.md#liveries) come along since 0.19.0.
 - Extra parts that GTA V shows only on some are all there at once.

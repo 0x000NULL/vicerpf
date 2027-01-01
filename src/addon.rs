@@ -1015,10 +1015,10 @@ mod tests {
         assert!(plane[1].contains("the new plane has none") && plane[2].contains("how it flies"), "{plane:?}");
         assert!(boat[0].contains("wake") && boat[1].contains("the new boat has none") && boat[2].contains("in the water"), "{boat:?}");
         let l = rest("banshee", Kind::Car, false);
-        assert!(l[0].ends_with("sound: banshee's are used") && !l[0].contains("liveries"), "{}", l[0]);
-        assert_eq!(l[1], "liveries and wraps: the new car has none");
+        assert!(l[0].ends_with("colours: banshee's are used") && !l[0].contains("sound"), "{}", l[0]);
+        assert_eq!(l[1], "liveries, wraps and sound settings: the new car has none");
         // one with liveries of its own still has none of the donor's wraps
-        assert_eq!(rest("banshee", Kind::Car, true)[1], "banshee's wraps: the new car has none");
+        assert_eq!(rest("banshee", Kind::Car, true)[1], "banshee's wraps and sound settings: the new car has none");
         assert_eq!(l.len(), 2);
     }
 

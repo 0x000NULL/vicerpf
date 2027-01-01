@@ -161,7 +161,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum CarCmd {
     /// Write a mod that adds one of the game's cars again under a new name, with its own handling, class and shown
-    /// name and the same models, sound and parts; every car of the game stays as it is
+    /// name and the same models and parts; every car of the game stays as it is
     Copy {
         /// The car to copy, by its model name (banshee)
         car: String,
@@ -543,8 +543,8 @@ enum Gta5Cmd {
         game: Option<PathBuf>,
     },
     /// Write a mod that adds a GTA V add-on car, motorbike, helicopter, plane or boat as a new one: its converted body, its own
-    /// handling and the values of its vehicles.meta, on a copy of one of the game's cars, which lends its seats, wheels, parts and sound. A mod that replaces a
-    /// car has only the body, so everything else is the game car's
+    /// handling and the values of its vehicles.meta, on a copy of one of the game's cars, which lends its seats, wheels and parts. A mod that replaces a
+    /// car has only the body, so everything else but the sound is the game car's
     Addon {
         /// The car's folder, with its .yft and .meta files anywhere in it
         dir: PathBuf,

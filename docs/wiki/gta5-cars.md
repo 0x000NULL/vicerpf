@@ -1,6 +1,6 @@
 # Add a GTA 5 car to GTA 6
 
-Yes, you can bring a GTA 5 car to GTA 6. vicerpf turns a GTA V add-on car into a new car, and the game's own cars stay as they are. It's early. Badges are missing, and the wheels, sound and tuning parts come from a GTA VI car. Check [the limits](#limits) first.
+Yes, you can bring a GTA 5 car to GTA 6. vicerpf turns a GTA V add-on car into a new car, and the game's own cars stay as they are. It's early. Badges and the car's own sound are missing, and the wheels and tuning parts come from a GTA VI car. Check [the limits](#limits) first.
 
 Don't want to type commands? [The window](gta5-window.md) does it with one button. Since 0.12.0.
 
@@ -30,7 +30,7 @@ The examples use larp and a game in `D:\Games\GTA6`. Put your own folders there.
 - **About 2 GB of free space** on the drive with your mods folder, and 2 GB more when the car has [liveries](#liveries). In 0.16.0 and older it's about 6 GB.
 - **A free place for the car.** GTA VI has room for 23 more cars.
 
-A mod that only replaces one of GTA V's cars has no `vehicles.meta`. It becomes a new car too, since 0.13.0. Only its body comes along. The handling, seats and sound are those of the car you build it on. An add-on version of the same car is better, if the mod's page has one. We tried three in the game: a four-door car, a two-door car and a motorbike. All three drive.
+A mod that only replaces one of GTA V's cars has no `vehicles.meta`. It becomes a new car too, since 0.13.0. Only its body comes along. The handling and seats are those of the car you build it on. An add-on version of the same car is better, if the mod's page has one. We tried three in the game: a four-door car, a two-door car and a motorbike. All three drive.
 
 A van or a motorbike has [its own page](gta5-bikes-vans.md).
 
@@ -223,7 +223,8 @@ Three of the GTA V cars we tested have clear windows, and their plates sit on th
 What will be different from the car in GTA V:
 
 - The wheels are the banshee's, in the size and at the places of your car's wheels.
-- The sound and the tuning parts are the banshee's.
+- The tuning parts are the banshee's.
+- The sound is not the banshee's. The game gives a new name its default sound settings. We haven't checked what they sound like.
 - The collision is the banshee's too. That is the shape the game uses when something hits the car. You can walk through some places, or bump into nothing.
 - Badges, decals and dials are missing, and all paint has one color. The banshee's own wraps aren't in the shop for it. Its [liveries](#liveries) come along since 0.19.0.
 - Tail lamps stay dark or glow weakly at night. Small red lights show instead. Turn signals, brake lights and reverse lights haven't been tested.

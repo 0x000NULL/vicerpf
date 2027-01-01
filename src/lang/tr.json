@@ -300,7 +300,7 @@
   "The spot needs three numbers: x y z.": "Konum için üç sayı gerekir: x y z.",
   "The vicerpf command can do more.": "vicerpf komutu daha fazlasını yapabilir.",
   "The voice and behavior are those of the GTA VI ped.": "Ses ve davranış GTA VI'daki yaya karakterine (ped) aittir.",
-  "The wheels, sound and tuning parts are those of the {car}.": "Tekerlekler, ses ve modifiye parçaları {car} aracına aittir.",
+  "The wheels and tuning parts are those of the {car}.": "Tekerlekler ve modifiye parçaları {car} aracına aittir.",
   "There are {n} mods in this file": "Bu dosyada {n} mod var",
   "Things from GTA V itself that the mod only points to are missing.": "Modun yalnızca referans verdiği GTA V'e ait içerikler eksiktir.",
   "This can't be added to GTA VI.": "Bu GTA VI'ya eklenemez.",
