@@ -62,7 +62,7 @@ Any other change stops `mod pack` with an error. What most of the bytes mean isn
 
 ## Two more kinds, after 0.19.0
 
-These go back in too. They haven't been tried in the game yet.
+These go back in too. An edited face shape has been tried in the game, on one face. Edited motions haven't been tried there yet.
 
 | In the game | You get | What you can change |
 |---|---|---|
