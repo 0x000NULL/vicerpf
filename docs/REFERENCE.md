@@ -1768,7 +1768,8 @@ The commands below do one kind each and have more options. The map one also take
 
 `vicerpf gta5 handling handling.meta --game <game folder> -o <mod folder>` converts every car of a GTA V handling.meta
 that GTA VI has too. With `--to banshee` in place of `--game` it puts one car's handling on the GTA VI car you name.
-Both write a patch of `data.rpf/data/vehiclehandling.zmt` into the mod folder.
+Both write a patch of `data.rpf/data/vehiclehandling.zmt` into the mod folder. If you used it in 0.19.0 or older, take
+that mod out first, then run it again with 0.19.1 or newer, with a new folder after `-o`, and install the new one.
 
 Seen in game under larp (2026-12-22), on the banshee: the game has the file's `fInitialDriveMaxFlatVel`, mass, brake force, traction
 bias, low-speed traction loss, steering lock and handbrake force. Seven values it doesn't change were read too, and
@@ -2514,7 +2515,7 @@ vicerpf mod install <game folder> mymod
 - `--to` is the game's car to build on: `banshee` for a car, `feroci` for a car with four doors, `boxville` for a van,
   `double` for a motorbike, `maverick` for a helicopter, `shamal` for a plane, `duster` for a plane with a tail wheel,
   `squalo` for a boat, `seashark` for a jet ski, `hauler` for a semi truck or `trailerboats2` for a trailer with a single axle. On the `hauler` and `trailerboats2` the body is sized to the donor's axles, and it is refused when it would be
-  under 75% or over 135% of its own size. One or two of each kind were tried in the game. The trailer hasn't been pulled there yet. The feroci's rear doors opened on the one car we tested in the game. `stanier` still works, but it isn't right
+  under 75% or over 135% of its own size. One or two of each kind were tried in the game. The trailer wasn't pulled in 0.19.0's tests. If you made a trailer, a plane or a helicopter with 0.19.0, take it out first, then convert it again with 0.19.1 or newer and install the new one. The feroci's rear doors opened on the one car we tested in the game. `stanier` still works, but it isn't right
   yet (see `gta5 body`). With `--body` it can be any car without a folding roof. Pick the one closest in size then,
   with the same doors.
 - The body is made the same way as `gta5 body` above makes it, from `<model>.yft` and `<model>_hi.yft`. The stock

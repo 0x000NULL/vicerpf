@@ -94,7 +94,7 @@ For 0.16.0 this was a test build of that version. The game's pause menu and thre
 - A mod under darner, by us. Players told us that replaced speech plays there, and that mods load from a `mods` folder in the game folder.
 - Mods on a PS5.
 - Whether a sound you add plays. Replaced ones do.
-- What's new in 0.19.0: a shorter or longer clip, a clip under a new name, `.yft` props and the list of models to export for a GTA V map, the lamps of a converted bike from far away, and a plate with `car copy`. Nobody has fired a converted gun, pulled a converted trailer, or listened to the audio item or a new car.
+- What's new in 0.19.0: a shorter or longer clip, a clip under a new name, `.yft` props and the list of models to export for a GTA V map, the lamps of a converted bike from far away, and a plate with `car copy`. In 0.19.0's tests nobody fired a converted gun, pulled a converted trailer, or listened to the audio item or a new car.
 - 0.19.0 under a launcher other than larp, and a start of the game after a car was uninstalled with it.
 - What's new in 0.18.0: a mod's own pack that goes in with the mod, added files and edited map data with the small install, the make of a car from GTA V, and the edge of a new picture for a leaf or a fence.
 - 0.18.0 under a launcher other than larp, and a start of the game after a car was uninstalled with it.

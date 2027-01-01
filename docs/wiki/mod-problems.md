@@ -75,7 +75,7 @@ If the mod's file isn't in the list, the game most likely didn't get to it. The 
 
 ## The pause menu is empty under larp
 
-Since next, vicerpf warns about this when you check, pack or install such a mod.
+Since 0.19.1, vicerpf warns about this when you check, pack or install such a mod.
 
 larp adds a row of its own to the pause menu, "Settings PC". It does that in two of the game's files, `pause_menu\screens\root\pause_menu_main.zmt` and `pause_menu\main_flow.zmt`, which are in `data.rpf\data\ui\ui_content.rpf`. It knows them by their first 4096 bytes. If a mod changes one of them further down, larp still takes it for the game's, and the game only gets the first part of it. This was read from larp's code of December 13. One test of ours had an empty menu. We only know this from larp. VIctory doesn't have such a row, and we haven't looked at VODKA and darner.
 

@@ -6,6 +6,8 @@ Don't want to type commands? [The window](gta5-window.md) does it with one butto
 
 Type the commands on this page in the vicerpf folder. [Open a command line](install-from-a-command-line.md#open-a-command-line) shows how.
 
+If you did this with 0.19.0 or older, uninstall that mod first. Then do it again with 0.19.1 or newer, with a new folder for `-o`, and install the new one.
+
 Look at the mod's license first. Many authors don't allow you to share a converted copy.
 
 ## Bring over a car's handling
