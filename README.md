@@ -8,7 +8,7 @@
 |---|---|
 | ![The vicerpf window with a model open in 3D](https://vicehook.com/vicerpf/screenshots/window-model.png) | ![The vicerpf window with a map file open as XML](https://vicehook.com/vicerpf/screenshots/window-xml.png) |
 
-[中文说明](README.zh-CN.md)
+[Français](README.fr.md) | [中文说明](README.zh-CN.md)
 
 vicerpf is an OpenIV-style tool for GTA VI's RPF9 archives (Xbox Series 1.0.2.1). It has a desktop window and a
 command line program. You use them to extract, search, mount, convert and repack game files. It decrypts the archive
