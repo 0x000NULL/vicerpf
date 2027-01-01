@@ -158,7 +158,7 @@ The names of the game's own cars are in [the car list](https://vicehook.com/car-
 
 ## Liveries
 
-Since 0.20.0. When the mod's car has liveries, each one is a wrap in the shop of the new car, called "Livery 1", "Livery 2" and so on. It takes up to 32, and the car has the first one on. We haven't looked at them in the game yet.
+Since 0.19.0. When the mod's car has liveries, each one is a wrap in the shop of the new car, called "Livery 1", "Livery 2" and so on. It takes up to 32, and the car has the first one on. We haven't looked at them in the game yet.
 
 There is nothing to turn on. Leave the mod's `.ytd` files in the folder, the pictures are in them. The first one is mostly in the car's own file, and the others can be in one like `mycar_tuning.ytd`. In a tuned car the first one is often blank, so pick another one in the shop. The command then prints a line like this:
 
@@ -220,7 +220,7 @@ What will be different from the car in GTA V:
 - The wheels are the banshee's, in the size and at the places of your car's wheels.
 - The sound and the tuning parts are the banshee's.
 - The collision is the banshee's too. That is the shape the game uses when something hits the car. You can walk through some places, or bump into nothing.
-- Badges, decals and dials are missing, and all paint has one color. The banshee's own wraps aren't in the shop for it. Its [liveries](#liveries) come along since 0.20.0.
+- Badges, decals and dials are missing, and all paint has one color. The banshee's own wraps aren't in the shop for it. Its [liveries](#liveries) come along since 0.19.0.
 - Tail lamps stay dark or glow weakly at night. Small red lights show instead. Turn signals, brake lights and reverse lights haven't been tested.
 - On two of the cars we tested the driver's door doesn't open right. The door panel stays shut and the inner parts swing out.
 - The rear doors of a four-door car stay shut, because the banshee has none. The feroci has rear doors, so use `--to feroci` for a four-door car. They opened on the one car we tested in the game.

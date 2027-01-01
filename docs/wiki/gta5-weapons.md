@@ -2,7 +2,7 @@
 
 Give one of the game's guns the looks of a GTA V gun, with its pictures and its magazine.
 
-Since next. It's only checked against the files. We haven't tried it in the game yet.
+Since 0.19.0. It's only checked against the files. We haven't tried it in the game yet.
 
 Type the commands on this page in the vicerpf folder. [Open a command line](install-from-a-command-line.md#open-a-command-line) shows how.
 
@@ -51,6 +51,6 @@ The check warns about each new picture. That's fine here. The install writes abo
 
 | Command | Use it for | Since |
 |---|---|---|
-| `vicerpf gta5 weapon` | A GTA V gun in the place of one of the game's guns | Since next |
+| `vicerpf gta5 weapon` | A GTA V gun in the place of one of the game's guns | Since 0.19.0 |
 
 `vicerpf gta5 weapon --help` prints its options. [The reference](../REFERENCE.md) has every detail.

@@ -2,7 +2,7 @@
 
 Give Jason or Lucia a top, trousers or shoes out of a GTA V clothes mod.
 
-Since next. It's only checked against the files. We haven't tried it in the game yet.
+Since 0.19.0. It's only checked against the files. We haven't tried it in the game yet.
 
 Type the commands on this page in the vicerpf folder. [Open a command line](install-from-a-command-line.md#open-a-command-line) shows how.
 
@@ -60,6 +60,6 @@ Wear the garment in the game to see it.
 
 | Command | Use it for | Since |
 |---|---|---|
-| `vicerpf gta5 clothes` | A GTA V top, trousers or shoes in the place of one of the game's garments | Since next |
+| `vicerpf gta5 clothes` | A GTA V top, trousers or shoes in the place of one of the game's garments | Since 0.19.0 |
 
 `vicerpf gta5 clothes --help` prints its options. [The reference](../REFERENCE.md) has every detail.

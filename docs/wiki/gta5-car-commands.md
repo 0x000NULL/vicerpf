@@ -116,7 +116,7 @@ It takes a folder. The files can be anywhere in it:
 A mod that puts its model in the place of one of GTA V's cars has `.yft` files and no `vehicles.meta`. Since 0.13.0, it becomes a new car, and no car of the game is replaced. We tried three in the game: a four-door car, a two-door car and a motorbike. All three drive.
 
 - Only the body comes from the mod. The car drives, sounds and seats people like the donor, also when the mod has a `handling.meta`.
-- It takes cars with four wheels and motorbikes, and since 0.20.0 also helicopters, planes, boats, quads, semi trucks and trailers. It stops at other trucks with more than two axles. A truck with two axles counts as a car. Give it `--to mule`. Only the cars and motorbikes were tried in the game.
+- It takes cars with four wheels and motorbikes, and since 0.19.0 also helicopters, planes, boats, quads, semi trucks and trailers. It stops at other trucks with more than two axles. A truck with two axles counts as a car. Give it `--to mule`. Only the cars and motorbikes were tried in the game.
 - The mod can't say if it is a van. Use `--to boxville` for one.
 - The files are named after GTA V's car, so give yours a name with `--name` and `--shown`.
 - A `dlc.rpf` in the folder stops it, because the whole car can be in there. Take its files out with OpenIV, and then move the `dlc.rpf` out of the folder. Any other `.rpf` is skipped, and the result names it.
@@ -176,7 +176,7 @@ Our test car, van and bike came to 45, 23 and 30 MB.
 | class, plate type, wheel type and most flags | collision, the shape the game uses when something hits the car |
 | 13 handling values, the same as [`gta5 handling`](#gta5-handling) | sound and tuning parts |
 | the color, if you give `--colour` | the wraps of the GTA VI car (missing) |
-| [liveries](gta5-cars.md#liveries), since 0.20.0 | |
+| [liveries](gta5-cars.md#liveries), since 0.19.0 | |
 
 ### Limits
 
@@ -234,11 +234,11 @@ On a motorbike, these are different too:
 
 Puts the body of a GTA V car on a car GTA VI has. You get the three model files and nothing else.
 
-Use it to put a GTA V car's body on one of the game's own cars, or to make models for a new car that you set up yourself. It's new in 0.10.0. The boxville and the double are donors since 0.11.0. The blazer4, the mule, the hauler and the two trailers are new in 0.20.0.
+Use it to put a GTA V car's body on one of the game's own cars, or to make models for a new car that you set up yourself. It's new in 0.10.0. The boxville and the double are donors since 0.11.0. The blazer4, the mule, the hauler and the two trailers are new in 0.19.0.
 
 It takes the car's `.yft`. A car needs four wheels, on the bones `wheel_lf`, `wheel_rf`, `wheel_lr` and `wheel_rr`. A motorbike needs `wheel_lf` and `wheel_lr`. A quad needs the same four as a car. A semi truck needs those four and the hitch, `attach_female`. A trailer needs its hitch, `attach_male`, and `wheel_lr` and `wheel_rr`.
 
-Since 0.20.0 it also takes a helicopter, a plane or a boat. We haven't tried one in the game yet.
+Since 0.19.0 it also takes a helicopter, a plane or a boat. We haven't tried one in the game yet.
 
 | It is | It goes on | What it needs |
 |---|---|---|

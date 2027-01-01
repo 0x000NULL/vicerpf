@@ -80,7 +80,7 @@ Most downloaded maps are still refused. We tried 17, and since 0.14.0, 7 go in a
 - 2 are `.xml` files made for a mod menu.
 - 1 changes a building that's already in GTA V.
 
-Since 0.20.0 the window also takes a map saved as `.ymap.xml` and `.ytyp.xml`. We haven't tried one in the game yet.
+Since 0.19.0 the window also takes a map saved as `.ymap.xml` and `.ytyp.xml`. We haven't tried one in the game yet.
 
 A map that does go in isn't the same as in GTA V either:
 

@@ -26,14 +26,14 @@ It writes `mint_sign_biohazard_01a.zdr.glb`, in the same folders as in the game.
 
 Don't add or remove a mesh, a material or a bone, and don't move the bones. vicerpf refuses a model like that and says what's wrong.
 
-- **Props (`.zdr`):** since 0.20.0, a mesh can have any triangles you like. So you can use loop cuts, extrude, delete and merge, or [put in another model](#use-a-new-shape). We haven't tried this in the game yet.
-- **Ped parts (`.zdd`) and cars (`.zft`):** keep the same triangles in the same order. So don't use loop cuts, extrude, delete or merge. In 0.19.0 and older that goes for props too.
+- **Props (`.zdr`):** since 0.19.0, a mesh can have any triangles you like. So you can use loop cuts, extrude, delete and merge, or [put in another model](#use-a-new-shape). We haven't tried this in the game yet.
+- **Ped parts (`.zdd`) and cars (`.zft`):** keep the same triangles in the same order. So don't use loop cuts, extrude, delete or merge. In 0.18.0 and older that goes for props too.
 
 To change its textures, use the PNG files from [Textures](textures.md). The pictures inside the `.glb` don't go back in.
 
 ## Use a new shape
 
-Since 0.20.0, a prop (`.zdr`) takes your own model as it is, with any number of triangles up to the limits below.
+Since 0.19.0, a prop (`.zdr`) takes your own model as it is, with any number of triangles up to the limits below.
 
 1. [Get the prop out](#get-a-model-out) and import its `.glb` in Blender.
 2. Import your own model too, and put it where the prop is.
@@ -52,7 +52,7 @@ Since 0.20.0, a prop (`.zdr`) takes your own model as it is, with any number of 
 
 ### Use fit
 
-`vicerpf fit` does it without Blender, and it's the way in 0.19.0 and older. It puts your own model in the place of one in the game. The game's model is the donor. It needs at least as many triangles as yours, so pick one with plenty.
+`vicerpf fit` does it without Blender, and it's the way in 0.18.0 and older. It puts your own model in the place of one in the game. The game's model is the donor. It needs at least as many triangles as yours, so pick one with plenty.
 
 ```bat
 vicerpf convert "D:\Games\GTA6\levels.rpf\levels\americas\props\roadside\am_billboards.rpf\prefab_am_billboard_l_18a.zdr" -o donor

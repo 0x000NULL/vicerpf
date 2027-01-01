@@ -18,7 +18,7 @@ You get files like `000_00919f1e.opus`. The first number is the sound's place in
 
 | Command | What it does |
 |---|---|
-| `vicerpf sounds` | Lists the sounds of a pack with their length, and the length of the face animation of a spoken line. `-r` also goes into the archives in an archive. It only reads. Since next. |
+| `vicerpf sounds` | Lists the sounds of a pack with their length, and the length of the face animation of a spoken line. `-r` also goes into the archives in an archive. It only reads. Since 0.19.0. |
 
 ```bat
 vicerpf sounds "D:\Games\GTA6\pack\story000\story000.rpf\audio\sfx\story000.speech.player.rpf\jason_ai_main_jl.awc"

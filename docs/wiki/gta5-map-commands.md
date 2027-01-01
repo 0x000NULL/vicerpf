@@ -40,7 +40,7 @@ Turns a GTA V map mod into one more place in GTA VI, as a pack and a package. Si
 vicerpf gta5 addon-map my-map --game "D:\Games\GTA6" --name my_place --at=-2436,-5771,3.2 -o my_place
 ```
 
-**Input:** a folder with the mod's `.ymap`, `.ytyp`, `.ydr`, `.yft`, `.ytd` and `.ybn` files. Folders in it are read too. When two files have the same name, the first one counts. After 0.19.0 it also reads `.ymap.xml` and `.ytyp.xml`, up to 64 MB each. When the same file is there in both forms, the `.xml` one is left out. It doesn't look inside an `.rpf` or `.oiv`.
+**Input:** a folder with the mod's `.ymap`, `.ytyp`, `.ydr`, `.yft`, `.ytd` and `.ybn` files. Folders in it are read too. When two files have the same name, the first one counts. Since 0.19.0 it also reads `.ymap.xml` and `.ytyp.xml`, up to 64 MB each. When the same file is there in both forms, the `.xml` one is left out. It doesn't look inside an `.rpf` or `.oiv`.
 
 | Option | Default | Values |
 |---|---|---|
@@ -209,7 +209,7 @@ An entity is one placed thing. An archetype is the description of a model. A por
 
 - A model has a name only when its file is in the same folder. Otherwise you see its number, as in `339 0x771EF3D3`.
 - Parked cars, grass, lights and occluders, the shapes that hide what is behind them, are only counted.
-- It reads the files as they are in the mod, up to 64 MB unpacked. After 0.19.0 it also reads `.ymap.xml` and `.ytyp.xml`, up to 64 MB each.
+- It reads the files as they are in the mod, up to 64 MB unpacked. Since 0.19.0 it also reads `.ymap.xml` and `.ytyp.xml`, up to 64 MB each.
 
 **Errors**
 
@@ -225,7 +225,7 @@ Turns `.ymap` and `.ytyp` files into GTA VI's `.zmap`, `.ztyp` and `.zmt`, at a 
 vicerpf gta5 place my-map\garage.ymap my-map\garage.ytyp --game "D:\Games\GTA6" --name my_place --at=-2436,-5771,3.2 -o placed
 ```
 
-**Input:** all the `.ymap` and `.ytyp` files of the map at once, in the folder with the models. The names come from the files there. After 0.19.0 it also takes `.ymap.xml` and `.ytyp.xml`. Give each map in one form only, because it places everything you give it.
+**Input:** all the `.ymap` and `.ytyp` files of the map at once, in the folder with the models. The names come from the files there. Since 0.19.0 it also takes `.ymap.xml` and `.ytyp.xml`. Give each map in one form only, because it places everything you give it.
 
 | Option | Default | Values |
 |---|---|---|

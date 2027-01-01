@@ -190,7 +190,7 @@ Both:
 
 - The sound and the tuning parts are the donor's.
 - The collision is the donor's too. That is the shape the game uses when something hits it. You can walk through some places, or bump into nothing.
-- Badges, decals and dials are missing, and all paint has one color. [Liveries](gta5-cars.md#liveries) come along since 0.20.0.
+- Badges, decals and dials are missing, and all paint has one color. [Liveries](gta5-cars.md#liveries) come along since 0.19.0.
 - Extra parts that GTA V shows only on some are all there at once.
 - Some cars and bikes have no plate.
 - Dark parts, like a seat or the engine, can still take the color of the body. We didn't see it on the two cars and the bike we tried last. On the bike, a hose and a small cap that should be black came out nearly white.
@@ -210,7 +210,7 @@ A motorbike:
 - How it leans, and its wheelies and stoppies, are the double's.
 - If the bike has no simple model for far away, it has no glass and no lamps from a distance.
 
-A helicopter, a plane or a boat needs the [commands](gta5-car-commands.md#gta5-body). A quad (`--to blazer4`), a truck with two axles (`--to mule`), a semi truck (`--to hauler`) and a trailer (`--to trailers` with two axles, `--to trailerboats2` with one) need them too. That's new in 0.20.0 and not tried in the game yet. Another truck with more than two axles doesn't work yet. [What converts and what doesn't](from-gta5.md) has the list.
+A helicopter, a plane or a boat needs the [commands](gta5-car-commands.md#gta5-body). A quad (`--to blazer4`), a truck with two axles (`--to mule`), a semi truck (`--to hauler`) and a trailer (`--to trailers` with two axles, `--to trailerboats2` with one) need them too. That's new in 0.19.0 and not tried in the game yet. Another truck with more than two axles doesn't work yet. [What converts and what doesn't](from-gta5.md) has the list.
 
 ## Next
 

@@ -49,7 +49,7 @@ Put the edited file in your mod under the name `convert` gave it.
 
 These go back in too. You can change what the table says, and add or take out what kind of ground a piece is. In the audio settings you can also add a list of names at the end of `groups`. You can't add or take out anything else. None of them has been tried in the game yet.
 
-You can add items to the audio settings too. Since next. Put them at the end of `items`: `{"name": "my_car", "like": "banshee"}` is a copy of `banshee` under a new name. It starts from the game's own `banshee`, so your changes to `banshee` in the same file aren't in `my_car`. The audio config can't have new items. Not tried in the game yet.
+You can add items to the audio settings too. Since 0.19.0. Put them at the end of `items`: `{"name": "my_car", "like": "banshee"}` is a copy of `banshee` under a new name. It starts from the game's own `banshee`, so your changes to `banshee` in the same file aren't in `my_car`. The audio config can't have new items. Not tried in the game yet.
 
 | In the game | You get | What you can change |
 |---|---|---|
