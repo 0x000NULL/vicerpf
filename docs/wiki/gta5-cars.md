@@ -134,7 +134,7 @@ Close the game first. Then type:
 vicerpf mod install "D:\Games\GTA6" mymod --mods "%LOCALAPPDATA%\larp\mods"
 ```
 
-It writes more than 5 GB to your mods folder, so give it time. It took 25 seconds on our PC, and a slow drive needs longer. At the end you should see a line like this:
+It writes about 2 GB to your mods folder, so give it time. In 0.16.0 and older it's more than 5 GB. At the end you should see a line like this:
 
 ```
 installed mycar (1 of 1 in load order)
@@ -201,6 +201,8 @@ When a step stops with `error:`, look for the text here. Your own names are in i
 
 What was tried: three add-on cars made with `gta5 addon`, on the banshee, have been driven in the game. That was under larp, with a test version of the mod loader. Your car can still go wrong in a way we haven't seen.
 
+For 0.19.0 we tried four cars and a van, made with test builds. Two four-door cars stayed whole after hits, and their doors, hood and trunk opened right. [Tested in the game](tested-in-game.md#each-kind-of-change) has the list.
+
 Three of the GTA V cars we tested have clear windows, and their plates sit on the body, front and back. Their head lamps light the road at night, but dimmer than the banshee's. The paint is even on three of the GTA V cars we tested. Changing their color hasn't been tested with this version.
 
 What will be different from the car in GTA V:
@@ -210,12 +212,13 @@ What will be different from the car in GTA V:
 - The sound is not the banshee's. The game gives a new name its default sound settings. We haven't checked what they sound like.
 - The collision is the banshee's too. That is the shape the game uses when something hits the car. You can walk through some places, or bump into nothing.
 - Badges, decals, dials, liveries and wraps are missing, and all paint has one color.
-- Tail lamps stay dark or glow weakly at night. Small red lights show instead. Turn signals, brake lights and reverse lights haven't been tested.
-- On two of the cars we tested the driver's door doesn't open right. The door panel stays shut and the inner parts swing out.
+- Since 0.19.0 each lamp sits where your car has it, but it's much dimmer than on the game's own cars. On two two-door cars the light was beside or below the lamp, and the tail and brake lamps of one of them stayed dark. On one four-door car the turn signals were weak in front and dark at the back. Reverse lights haven't been tested. In 0.18.0 and older, tail lamps stay dark or glow weakly and small red lights show instead.
+- A lamp on the trunk lid stays in place when the trunk opens.
+- In 0.18.0 and older the driver's door of two cars we tested didn't open right. The door panel stayed shut and the inner parts swung out. Convert such a car again.
 - The rear doors of a four-door car stay shut, because the banshee has none. The feroci has rear doors, so use `--to feroci` for a four-door car. They opened on the one car we tested in the game.
-- The hood, trunk and doors can open around the wrong spot. The command prints how far off they are.
+- Since 0.19.0 the hood, trunk and doors open around your car's own hinges. A hood with its hinge at the other end keeps the banshee's. The command says which ones do. In 0.18.0 and older all of them open around the banshee's hinges.
 - Extra parts that GTA V shows only on some cars are all there at once.
-- Some cars and bikes have no plate.
+- Since 0.19.0 the new car has a number plate when the car it's built on can have one. Before that, a car on the feroci never had one.
 - Dark parts, like a seat or the engine, can still take the color of the body. We didn't see it on the two cars and the bike we tried last. On the bike, a hose and a small cap that should be black came out nearly white.
 - The car can come out bigger or smaller, so that its wheels fit. One test car came out at 139% of its size. The command prints the number.
 - If the mod has no `handling.meta`, the car drives like the banshee.

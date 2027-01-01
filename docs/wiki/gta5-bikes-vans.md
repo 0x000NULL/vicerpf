@@ -121,7 +121,7 @@ Close the game first. Then type:
 vicerpf mod install "D:\Games\GTA6" mymod --mods "%LOCALAPPDATA%\larp\mods"
 ```
 
-It writes more than 5 GB to your mods folder, so give it time. It took 25 seconds on our PC, and a slow drive needs longer. At the end you should see a line like this:
+It writes about 2 GB to your mods folder, so give it time. In 0.16.0 and older it's more than 5 GB. At the end you should see a line like this:
 
 ```
 installed myvan (1 of 1 in load order)
@@ -193,15 +193,15 @@ Both:
 - The collision is the donor's too. That is the shape the game uses when something hits it. You can walk through some places, or bump into nothing.
 - Badges, decals, dials and liveries are missing, and all paint has one color.
 - Extra parts that GTA V shows only on some are all there at once.
-- Some cars and bikes have no plate.
+- Since 0.19.0 it has a number plate when the donor can have one. A bike without a plate of its own gets it under its tail lamp.
 - Dark parts, like a seat or the engine, can still take the color of the body. We didn't see it on the two cars and the bike we tried last. On the bike, a hose and a small cap that should be black came out nearly white.
 - Without a `handling.meta` in the mod, it drives like the donor.
 
 A van:
 
 - The wheels look like the boxville's, at the places and in the sizes of your van's. We haven't driven a van with its wheels moved like that yet.
-- The doors open around the boxville's hinges. On our test van the front doors were about 9 cm off.
-- One van we tested has no plate, and its windows have blue streaks. Its big head lamps and its round tail lamps stay dark at night.
+- Since 0.19.0 the doors open around the van's own hinges. We tried that in the game on two cars, not on a van. In 0.18.0 and older they open around the boxville's, and on our test van the front doors were about 9 cm off.
+- One van we made with an older version had no plate and blue streaks in its windows. Its big head lamps and its round tail lamps stayed dark at night. In 0.19.0's test the head lamps of a van lit up, and it had a plate. Its lamps are much dimmer than on the game's own vans.
 
 A motorbike:
 
@@ -209,7 +209,7 @@ A motorbike:
 - The rider sits where they sit on the double. Hands and feet can miss the handlebars and the pegs.
 - The handlebars and the swingarm turn around the double's points. On our test bike they were 6.5 and 7 cm off.
 - How it leans, and its wheelies and stoppies, are the double's.
-- If the bike has no simple model for far away, it has no glass and no lamps from a distance.
+- Since 0.19.0 the bike keeps its lamps when you see it from far away. We haven't tried that in the game yet.
 
 A helicopter, a plane or a boat needs the [commands](gta5-car-commands.md#gta5-body). A semi truck (`--to hauler`) and a trailer with one axle (`--to trailerboats2`) need them too. That's new in 0.19.0. We tried one of each in the game, but we haven't pulled the trailer yet. A quad or a trailer with two axles can't be converted in this version yet. The command takes a truck with two axles for a car. It doesn't stop, but it isn't made for that. Another truck with more than two axles doesn't work yet. [What converts and what doesn't](from-gta5.md) has the list.
 
