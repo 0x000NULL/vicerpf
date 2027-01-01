@@ -180,6 +180,19 @@ struct Rotor {
     two: bool,
 }
 
+/// How large the donor's blur gets on a rotor whose blades are always drawn: too small to see. With its own blades there too
+/// it would be drawn twice.
+const NO_BLUR: f64 = 0.001;
+
+impl Rotor {
+    /// Where the donor's rotor goes, and how large what it has on it gets: as long as the new blades, or nothing to see.
+    fn place(&self) -> carwheels::Rotor {
+        let axis = |k| k == self.turns.around;
+        let size = |k| if !self.two { NO_BLUR } else if axis(k) { 1.0 } else { self.long / self.was };
+        carwheels::Rotor { name: self.turns.hub, to: self.hub, up: std::array::from_fn(|k| if axis(k) { self.up } else { 0.0 }), size: std::array::from_fn(size) }
+    }
+}
+
 /// The rotor that a bone of the original is on, and whether it is drawn while that turns fast. A part of it on a bone with
 /// another name goes with the bone it hangs on.
 fn rotor(bones: &[Bone], i: usize, list: &[Turns]) -> Option<(usize, bool)> {
@@ -2177,7 +2190,7 @@ fn convert(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, stock: Vec<(V
     };
     // these move before the body is written, as that makes what the donor has on its rotors as large as the new ones
     if !fit.rotors.is_empty() {
-        let rotors: Vec<_> = fit.rotors.iter().map(|r| carwheels::Rotor { name: r.turns.hub, to: r.hub, up: std::array::from_fn(|k| if k == r.turns.around { r.up } else { 0.0 }), size: std::array::from_fn(|k| if k == r.turns.around { 1.0 } else { r.long / r.was }) }).collect();
+        let rotors: Vec<_> = fit.rotors.iter().map(Rotor::place).collect();
         carwheels::rotors(&mut files, &rotors).with_context(|| format!("the donor's {} could not be moved", if donor.kind == Kind::Plane { "propeller" } else { "rotors" }))?;
     }
     let mut turning = Vec::new();
@@ -2662,7 +2675,7 @@ fn looks_flying(donor: &Donor, done: &Done) -> Vec<String> {
         let which = ["tail rotor", "propeller", "main rotor"][r.turns.around];
         out.push(format!("the {which} turns at the original's own hub, with blades of {:.1} m", r.long));
         if !r.two {
-            out.push(format!("the blades of the {which} are fixed to its hub, so they stay visible when it turns fast"));
+            out.push(format!("the blades of the {which} are fixed to its hub, so they stay visible when it turns fast, and it has no blur"));
         }
     }
     if !done.shut.is_empty() {
@@ -2726,6 +2739,7 @@ fn left(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, done: &Done) -> 
         if Some(s) == closest {
             let why = |s: &str| match s {
                 _ if s.starts_with(PLATE) => "the game puts its own number plates on",
+                "vehicle_blurredrotor" if !done.fit.rotors.is_empty() && !done.fit.rotors.iter().any(|r| r.two) => "its slow blades are always there",
                 "vehicle_blurredrotor" if !done.fit.rotors.is_empty() => "the donor's own blur is used, in the size of the original's blades",
                 _ => "the donor has no place for it",
             };
@@ -3540,6 +3554,22 @@ mod tests {
         let text = looks(squalo, &d, false).join("\n");
         has(&text, &["two boats differ", "the wake is the donor's", "light of each lamp is where the squalo has it"]);
         assert!(!text.contains("wheel") && !text.contains("propeller") && !text.contains("plate"), "{text}");
+    }
+
+    /// The donor's blur gets as long as the new blades. On a rotor whose blades are always there it can't be seen.
+    #[test]
+    fn a_rotor_with_four_blades_has_no_blur() {
+        let (bones, drawn) = stock_helicopter();
+        let places = |blades: &[[f32; 2]]| fit_helicopter(&helicopter(blades), &carkinds::FLYERS[0], &bones, &drawn).unwrap().rotors.iter().map(|r| (r.place(), r.long / r.was)).collect::<Vec<_>>();
+        for (main, blades) in [(true, &TWO[..]), (false, &[[0.0, 5.0], [0.0, -5.0], [5.0, 0.0], [-5.0, 0.0]])] {
+            let of = places(blades);
+            assert_eq!((of[0].0.name, of[0].0.to, of[1].0.to), ("ROTOR_MAIN", [0.0, 0.5, 1.5], [0.0, -4.5, 0.5]));
+            assert!((of[0].0.up[2] - 0.25).abs() < 0.01 && of[0].0.up[..2] == [0.0; 2], "{:?}", of[0].0.up);
+            let (grown, tail) = (of[0].1, of[1].1);
+            assert_eq!(of[0].0.size, if main { [grown, grown, 1.0] } else { [NO_BLUR; 3] });
+            // the tail has two blades on both
+            assert_eq!(of[1].0.size, [1.0, tail, tail]);
+        }
     }
 
     /// The blur of the donor's rotor stays, and a file that has lost it is refused.

@@ -1929,6 +1929,8 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   own hubs. It needs one rotor on top and one at the tail, on the bones `rotor_main` and `rotor_rear`. One with two rotors
   on top or without one at the tail stops with an error. The seats are the donor's. Wheels under a helicopter are left out,
   because the donor has skids, so it stands on what is lowest without them.
+  A rotor with more than two blades shows its own blades at any speed. It has no blur, because the donor's blur has two
+  blades. That has not been tried in the game yet.
 - A plane with a wheel under its nose goes on the `shamal`, a jet. If it has propellers, they stand still. A plane with a
   wheel at its tail and one propeller goes on the `duster`, and its propeller turns. One with a tail wheel and two
   propellers stops with an error, and so does a plane on floats or skids. The donor's three wheels go where the plane has
