@@ -608,7 +608,9 @@ What it writes depends on what the entry holds:
 - Moving cloth and hair (`.zsm`) go to `<entry>.json`, and to `<entry>.glb` when there is something to draw. Hair and ropes are lines, cloth is a
   mesh and a coarser one, and the shapes that cloth bumps into are boxes, spheres and capsules. A cloth mesh has `_INVERSE_MASS` on
   each vertex, where 0 is a point that is held, and its vertex maps by their hash (`_E4DF46D5`, and `_E4DF46D5_2` for a second one of the same name). Small rigs, such as an ear or a mudguard, only have the JSON. Which file goes with which model is in the
-  five `.zsmam` files, which go to JSON: `model` is its name64, and `cloth` and `others` are name64s of `.zsm` files. For reading only.
+  five `.zsmam` files, which go to JSON: `model` is its name64, and `cloth` and `others` are name64s of `.zsm` files. Those five are for reading only.
+  `weight` is the mass of a mesh, of the ropes or of a rig, `mass` that of each point (`null` for a held one), and each row of `lengths` is
+  a link: two points and the length between them at rest. An edited `.zsm.json` goes back (below).
 - The pieces of a fragment (`.zft`: a prop that breaks, a vehicle, a ped's body) go to `<entry>.json`, beside its model's `.glb`. It has the
   `mass` and whether there is a `damaged_model`. Each of the `groups` is what comes off in one piece: its `bone`, its `parent` (a number in the same list), its
   `strength` (what it takes to break it off, null when it never does), its `health`, the `least_damage` that counts, its `joint` and its
@@ -1067,6 +1069,17 @@ UTF-8. A refusal names the file and says what to give instead.
   mask's two ends. The other cells of a tile are in one or two groups, and each group holds one value, so all its cells change together or it is an error
   that names two pixels. 986 of the game's 1,476 masks are one value all over, 16 more have two, and 474 have cells with a value of their own.
   A bit that none of the game's masks use gets a note. An unedited one gives back the entry's own bytes. Not tried in the game yet.
+- `<entry>.json`, cloth, ropes, small rigs and shapes (`.zsm`): the numbers written in place, at the same file size. Any other change is an error
+  that names its place. You can change these:
+  - Cloth and ropes: the `weight` of `mesh`, `coarse` and `ropes`, or their `mass` point by point, and the third number of a row of `lengths`.
+    A new `weight` gives each point the same share as before. A new `mass` changes `weight` with it. The second copy of each mass and the number
+    in each link that goes with its masses and its length are written too. A point with `null` is held. It stays held, and no other can become it.
+  - A small rig: `weight`, the `mass` of a body, and the `min` and `max` of a joint, in radians from -6.3 to 6.3.
+  - Shapes that cloth bumps into: `centre`, `rotation` (its squares have to add up to 1) and `sizes`. The box in `half` follows the sizes.
+    A size that its kind does not use stays, and so do the sizes of the kinds that are not known.
+  Nothing goes back into hair or into the two solid boxes. How stiff and how damped it is stays too, because no field was tied to that.
+  The model that you see is another file and does not change. The `.glb` is only to look at. An unedited JSON gives back the entry's own
+  bytes. A JSON of 0.19.0 or older lacks `weight`, `mass` and `lengths` and is an error: convert the entry again. Not tried in the game yet.
 - `<entry>.json`, audio settings (`.dat<number>.rel`): you can change these, and any other change is an error:
   - The `value` of an audio config item. A text can have up to 63 bytes.
   - The `name` in `uses`, so an item plays or uses another one. It has to be of the type that `in` says. vicerpf does not check

@@ -15,6 +15,8 @@
 //! - `<entry>.json` (data tables, `.zdatb`): texts, places, scripts and bytes, written in place, `tables::datb_apply`.
 //! - `<entry>.json` (navmesh, `.znv`): the kinds and distances of polygons and the heights of links, written in place,
 //!   `navmesh::apply`. The `<entry>.glb` beside it is only to look at.
+//! - `<entry>.json` (cloth, ropes, small rigs and shapes, `.zsm`): masses, lengths, angles and shapes, written in place,
+//!   `clothback::apply`. The `<entry>.glb` beside it is only to look at.
 //! - `<entry>.xml` (PSIN data, or a PSO resource that is not a text table): values, written in place,
 //!   `pso::apply`.
 //! - `<entry>.xml` (RBF0 data): the file written again from the XML, `rbf::apply`.
@@ -193,6 +195,16 @@ fn converted(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
                 edits.extend(crate::navmesh::edits(data, virt as usize, &utf8(&read(p)?, p)?).with_context(|| format!("{name}: {}", p.display()))?);
             }
             crate::navmesh::apply(data, virt as usize, &edits).with_context(|| name.to_string())
+        }
+        _ if virt > 0 && name.ends_with(&platform.ext("sm")) && files.iter().any(|f| f.0 == ".json") && files.iter().all(|f| [".json", ".glb"].contains(&f.0.as_str())) => {
+            for (_, p) in files.iter().filter(|f| f.0 == ".glb") {
+                eprintln!("warning: {name}: {} is only to look at, so nothing is taken from it: the changes come from the .json", p.display());
+            }
+            let mut edits = Vec::new();
+            for (_, p) in files.iter().filter(|f| f.0 == ".json") {
+                edits.extend(crate::clothback::edits(data, virt as usize, &utf8(&read(p)?, p)?).with_context(|| format!("{name}: {}", p.display()))?);
+            }
+            crate::clothback::apply(data, virt as usize, &edits).with_context(|| name.to_string())
         }
         _ if virt > 0 && name.ends_with(&platform.ext("mmd")) && !files.is_empty() && files.iter().all(|f| f.0 == ".json") => {
             let (block, rest) = data.split_at_checked(virt as usize).with_context(|| format!("{name}: shorter than its virtual block"))?;
@@ -431,6 +443,31 @@ mod tests {
             assert_eq!((new.len(), crate::surfacemask::read(&new).unwrap().parts), (d.len(), m.parts.clone()));
         }
         assert!(entry(&[], pf, &d, "x/m.zmsk", 0, &files[1..]).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The JSON of a `.zsm` goes back into the entry, also with the model beside it, and what is wrong with one comes with the entry.
+    #[test]
+    fn a_cloth_goes_back() {
+        let (d, pf) = (crate::cloth::tests::made_cloth(), &vicerpf_core::platform::XBOX_SERIES);
+        let dir = std::env::temp_dir().join(format!("vicerpf-cloth-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let virt = d.len() as u64;
+        let v: serde_json::Value = serde_json::from_str(&crate::cloth::to_json(&crate::cloth::read(&d, d.len()).unwrap(), &crate::psin::Dict(&|_| None))).unwrap();
+        let made = |way: &str, x: f64| {
+            let mut v = v.clone();
+            *v.pointer_mut(way).unwrap() = x.into();
+            let (p, glb) = (dir.join("flag.zsm.json"), dir.join("flag.zsm.glb"));
+            std::fs::write(&p, v.to_string()).unwrap();
+            std::fs::write(&glb, "").unwrap();
+            entry(&[], pf, &d, "x/flag.zsm", virt, &[(".json".to_string(), p), (".glb".to_string(), glb)])
+        };
+        assert!(made("/mesh/weight", 1.0).unwrap() == d);
+        let new = made("/mesh/weight", 2.0).unwrap();
+        let crate::cloth::Kind::Cloth(c) = crate::cloth::read(&new, d.len()).unwrap().kind else { panic!() };
+        assert_eq!((new.len(), c.meshes[0].particles.weight, c.meshes[1].particles.weight), (d.len(), 2.0, 1.0));
+        let err = format!("{:#}", made("/mesh/faces", 7.0).unwrap_err());
+        assert!(err.starts_with("x/flag.zsm: ") && err.contains("mesh/faces: this cannot be changed"), "{err}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

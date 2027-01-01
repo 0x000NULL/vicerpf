@@ -30,6 +30,8 @@ pub struct Particles {
     pub points: Vec<[f32; 4]>,
     /// The two points and the length at rest.
     pub links: Vec<(u16, u16, f32)>,
+    /// The mass of all of them together.
+    pub weight: f32,
 }
 
 pub struct Mesh {
@@ -105,7 +107,8 @@ pub struct Shape {
 }
 
 pub struct Rig {
-    pub bodies: Vec<[f32; 4]>,
+    /// Its bodies.
+    pub particles: Particles,
     /// One a body in all but one file.
     pub bones: Vec<u32>,
     pub joints: Vec<Joint>,
@@ -301,7 +304,7 @@ fn particles(f: &mut File, o: usize) -> Result<(Particles, usize)> {
     }
     let turns = f32s(rows[9]);
     ensure!(turns.chunks_exact(4).all(|q| (q.iter().map(|x| x * x).sum::<f32>() - 1.0).abs() < 0.02), "a link's rotation is none");
-    Ok((Particles { points, links }, turns.len() / 4))
+    Ok((Particles { points, links, weight: f32_at(f.d, o + 0x118)? }, turns.len() / 4))
 }
 
 /// Up to eight bones and weights for each point, or a u16 for each, with the bones there are.
@@ -584,7 +587,7 @@ const TABLES: [(usize, usize, Option<(usize, usize)>); 11] = [
 
 fn rig(f: &mut File) -> Result<Rig> {
     let (particles, _) = particles(f, 0x28)?;
-    let bodies = particles.points;
+    let bodies = &particles.points;
     let n = bodies.len();
     ensure!(n > 0 && bodies.iter().all(|b| b[3] >= 0.0), "{n} bodies, or one of no mass");
     let (mut bones, mut joints, mut others) = (vec![], vec![], vec![]);
@@ -620,7 +623,7 @@ fn rig(f: &mut File) -> Result<Rig> {
         f.once.take(to(4)?, 8 * r[9] as usize, "last table")?;
         others.push((0x218, r[8] as usize));
     }
-    Ok(Rig { bodies, bones, joints, others })
+    Ok(Rig { particles, bones, joints, others })
 }
 
 fn solid(f: &mut File) -> Result<Solid> {
@@ -645,11 +648,20 @@ fn numbers(v: &[f32]) -> Value {
 pub fn to_json(a: &Asset, dict: &crate::psin::Dict) -> String {
     let name = |h: u32| (dict.0)(h).unwrap_or_else(|| format!("0x{h:08X}"));
     let names = |b: &mut dyn Iterator<Item = u32>| -> Value { b.map(&name).collect() };
+    let mass = |i: f32| if i > 0.0 { number(1.0 / i) } else { Value::Null };
+    // the numbers that go back into the file (src/clothback.rs)
+    let back = |v: &mut Value, p: &Particles| {
+        v["weight"] = number(p.weight);
+        v["mass"] = p.points.iter().map(|x| mass(x[3])).collect();
+        v["lengths"] = p.links.iter().map(|l| json!([l.0, l.1, number(l.2)])).collect();
+    };
     let of = |m: &Mesh| {
         let p = &m.particles;
         let lists: Vec<Value> = m.lists.iter().map(|(h, l)| json!({ "name": name(*h), "vertices": l })).collect();
-        json!({ "vertices": p.points.len(), "fixed": p.points.iter().filter(|x| x[3] == 0.0).count(), "faces": m.faces.len(), "links": p.links.len(),
-            "bones": names(&mut m.bones.iter().copied()), "maps": names(&mut m.maps.iter().map(|x| x.0)), "lists": lists })
+        let mut v = json!({ "vertices": p.points.len(), "fixed": p.points.iter().filter(|x| x[3] == 0.0).count(), "faces": m.faces.len(), "links": p.links.len(),
+            "bones": names(&mut m.bones.iter().copied()), "maps": names(&mut m.maps.iter().map(|x| x.0)), "lists": lists });
+        back(&mut v, p);
+        v
     };
     let mut v = match &a.kind {
         Kind::Cloth(c) => {
@@ -657,6 +669,7 @@ pub fn to_json(a: &Asset, dict: &crate::psin::Dict) -> String {
             if !c.ropes.points.is_empty() {
                 let (points, links) = (c.ropes.points.len(), c.ropes.links.len());
                 v["ropes"] = json!({ "count": points - links, "points": points, "bones": names(&mut c.rope_bones.iter().copied()) });
+                back(&mut v["ropes"], &c.ropes);
             }
             v
         }
@@ -691,16 +704,15 @@ pub fn to_json(a: &Asset, dict: &crate::psin::Dict) -> String {
             json!({ "kind": "shapes", "shapes": s.shapes.iter().map(shape).collect::<Vec<_>>(), "groups": groups })
         }
         Kind::Rig(r) => {
-            let mass = |i: f32| if i > 0.0 { number(1.0 / i) } else { Value::Null };
-            let bodies: Vec<Value> = r.bodies.iter().enumerate().map(|(i, b)| {
+            let bodies: Vec<Value> = r.particles.points.iter().enumerate().map(|(i, b)| {
                 let mut v = json!({ "place": numbers(&b[..3]), "mass": mass(b[3]) });
-                if r.bones.len() == r.bodies.len() {
+                if r.bones.len() == r.particles.points.len() {
                     v["bone"] = name(r.bones[i]).into();
                 }
                 v
             }).collect();
             let joints: Vec<Value> = r.joints.iter().map(|j| json!({ "bodies": j.bodies, "min": numbers(&j.min), "max": numbers(&j.max) })).collect();
-            let mut v = json!({ "kind": "rig", "bodies": bodies, "joints": joints });
+            let mut v = json!({ "kind": "rig", "weight": number(r.particles.weight), "bodies": bodies, "joints": joints });
             for (o, n) in &r.others {
                 v["not_read"][format!("+{o:X}")] = (*n).into();
             }
@@ -879,7 +891,7 @@ pub fn models_json(models: &[Used]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A file that starts with its root. Everything else goes after it.
@@ -942,7 +954,7 @@ mod tests {
         (serde_json::from_slice(&glb[20..20 + n]).unwrap(), glb[28 + n..].to_vec())
     }
 
-    fn made_shapes() -> Vec<u8> {
+    pub(crate) fn made_shapes() -> Vec<u8> {
         let mut m = Made::new(5, 0x50);
         let mut shapes = vec![];
         // a box a quarter turn around z, and a capsule on a bone
@@ -1005,21 +1017,20 @@ mod tests {
         assert!((0..good.len()).all(|n| read(&good[..n], n).is_err()));
     }
 
-    #[test]
-    fn a_sheet_of_cloth_gives_a_mesh() {
+    /// The links two by two in eights. The rest of an eight goes from 0 to 0.
+    fn made_links(eights: &[&[u16]]) -> Vec<u8> {
+        let link = |two: &[u16], y: f32| [shorts(two), floats(&[1.0, 0.0]), half_floats(&[y]), shorts(&[0])].concat();
+        eights.iter().flat_map(|e| (0..8).flat_map(|k| e.get(2 * k..2 * k + 2).map_or_else(|| link(&[0, 0], 0.0), |two| link(two, 100.0)))).collect()
+    }
+
+    /// Two meshes, each a square that hangs from two corners.
+    fn made_sheet() -> Made {
         let mut m = Made::new(2, 0x7A0);
         for o in [0x28, 0x2C8] {
-            // a square that hangs from two corners
             let points = [[0.0, 0.0, 1.0, 0.0], [1.0, 0.0, 1.0, 0.0], [1.0, 0.0, 0.0, 2.0], [0.0, 0.0, 0.0, 2.0]];
             m.small(o, 4, &floats(&points.concat()));
-            let mut links = vec![];
-            for two in [[0u16, 1, 2, 3], [1, 2, 3, 0]] {
-                for k in 0..8 {
-                    links.extend(shorts(if k < 2 { &two[2 * k..2 * k + 2] } else { &[0, 0] }));
-                    links.extend([floats(&[1.0]), vec![0; 8]].concat());
-                }
-            }
-            m.small(o + 0x10, 16, &links);
+            m.small(o + 0x10, 16, &made_links(&[&[0, 1, 2, 3], &[1, 2, 3, 0]]));
+            m.put(o + 0x118, &floats(&[1.0]));
             m.array(o + 0x130, 4, &[0; 88]);
             for k in 0..4 {
                 m.array(o + 0x140 + 16 * k, 8, &[0; 16]);
@@ -1033,6 +1044,41 @@ mod tests {
             m.array(o + 0x258, 72, &floats(&(0..9).flat_map(row).collect::<Vec<f32>>()));
             m.put(o + 0x290, &shorts(&[4]));
         }
+        m
+    }
+
+    /// The same with a rope of three points that hangs from its first.
+    pub(crate) fn made_cloth() -> Vec<u8> {
+        let mut m = made_sheet();
+        let points = [[0.0, 0.0, 2.0, 0.0], [0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 0.0, 0.5]];
+        m.small(0x588, 3, &floats(&points.concat()));
+        m.small(0x598, 16, &made_links(&[&[0, 1], &[1, 2]]));
+        m.small(0x618, 2, &floats(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]));
+        m.put(0x588 + 0x118, &floats(&[3.0]));
+        m.array(0x6B8, 3, &[0; 18]);
+        m.array(0x6C8, 8, &[0; 16]);
+        m.array(0x6D8, 8, &[0; 16]);
+        let row = |k: usize| (0..8).map(move |i: usize| [0, 1, 2, 9, 9, 9, 3].get(k).filter(|&&c| i < 3 && c < 4).map_or(0.0, |&c| points[i][c]));
+        m.array(0x740, 56, &floats(&(0..7).flat_map(row).collect::<Vec<f32>>()));
+        m.0
+    }
+
+    /// Two bodies and the joint between them.
+    pub(crate) fn made_rig() -> Vec<u8> {
+        let mut m = Made::new(1, 0x240);
+        m.small(0x28, 2, &floats(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.5]));
+        m.small(0x38, 8, &made_links(&[&[0, 1]]));
+        m.put(0x28 + 0x118, &floats(&[3.0]));
+        let bone = |h: u32| [vec![0; 0x24], words(&[h]), vec![0; 0x18]].concat();
+        m.array(0x158, 2, &[bone(7), bone(8)].concat());
+        let joint = [floats(&[-0.5, -0.5, -0.5, 0.0, 0.5, 0.5, 0.5, 0.0]), vec![0; 0x3C], shorts(&[0, 1]), vec![0; 0x10]].concat();
+        m.array(0x178, 1, &joint);
+        m.0
+    }
+
+    #[test]
+    fn a_sheet_of_cloth_gives_a_mesh() {
+        let m = made_sheet();
         let read_it = |d: &[u8]| read(d, d.len());
         let a = read_it(&m.0).unwrap();
         let v = json_of(&a);
@@ -1113,7 +1159,7 @@ mod tests {
             let a = read(d, virt)?;
             let mut mine = vec![];
             match &a.kind {
-                Kind::Rig(r) => mine.extend([("rigs", 1), ("rigs, bodies", r.bodies.len())]),
+                Kind::Rig(r) => mine.extend([("rigs", 1), ("rigs, bodies", r.particles.points.len())]),
                 Kind::Cloth(c) => mine.extend([("cloth", 1), ("cloth, faces", c.meshes[0].faces.len()), ("cloth, with ropes", !c.ropes.points.is_empty() as usize)]),
                 Kind::Hair(h) => mine.extend([("hair", 1), ("hair, strands", h.points.len() / h.each), ("hair, points", h.points.len())]),
                 Kind::Solid(_) => mine.push(("box", 1)),
