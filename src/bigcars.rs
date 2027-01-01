@@ -94,14 +94,17 @@ fn axles_of(donor: &Donor) -> usize {
     }
 }
 
+fn axles_in(at: &HashMap<&str, [f64; 3]>) -> usize {
+    // a wheel with a right one only is no axle of its own
+    at.keys().filter(|n| **n == "wheel_lf" || **n == "wheel_lr" || n.starts_with("wheel_lm")).count()
+}
+
 /// Stops when a body with the bones `at` can't go on `donor`: another count of axles, a hitch where the donor has none, or
 /// a size too far from the donor's. `base` is what is between its axles.
 pub(crate) fn fits(donor: &Donor, at: &HashMap<&str, [f64; 3]>, base: f64) -> Result<()> {
     let count = |n: usize| if n == 1 { "one axle".to_string() } else { format!("{n} axles") };
-    ensure!(donor.kind == Kind::Trailer || !at.contains_key("attach_male"), "it has front wheels and the hitch of a trailer (attach_male), and no donor has both");
-    // a wheel with a right one only is no axle of its own
-    let has = at.keys().filter(|n| **n == "wheel_lf" || **n == "wheel_lr" || n.starts_with("wheel_lm")).count();
-    let takes = axles_of(donor);
+    ensure!(donor.kind == Kind::Trailer || !["attach_male", "wheel_lf"].iter().all(|b| at.contains_key(b)), "it has front wheels and the hitch of a trailer (attach_male), and no donor has both");
+    let (has, takes) = (axles_in(at), axles_of(donor));
     if has != takes {
         let other = BIG.iter().find(|d| d.kind == donor.kind && d.kind != Kind::Car && axles_of(d) == has);
         let more = match other {
@@ -138,13 +141,14 @@ fn area([a, b, c]: [[f32; 3]; 3]) -> f32 {
     (0..3).map(|i| u[(i + 1) % 3] * v[(i + 2) % 3] - u[(i + 2) % 3] * v[(i + 1) % 3]).map(|n| n * n).sum::<f32>().sqrt()
 }
 
-/// The nearest of `all` that a body with the bones `at` fits on. When none fits, why the nearest doesn't.
+/// The nearest of `all` that a body with the bones `at` fits on. When none fits, why the nearest
+/// with as many axles doesn't.
 pub(crate) fn nearest(mut all: Vec<&'static Donor>, at: &HashMap<&str, [f64; 3]>, base: f64) -> Result<&'static Donor> {
     all.sort_by(|a, b| (a.wheelbase - base).abs().total_cmp(&(b.wheelbase - base).abs()));
     if let Some(d) = all.iter().find(|d| fits(d, at, base).is_ok()) {
         return Ok(d);
     }
-    let d = all.first().context("nothing can take it")?;
+    let d = all.iter().find(|d| axles_of(d) == axles_in(at)).or(all.first()).context("nothing can take it")?;
     fits(d, at, base).map(|()| *d)
 }
 
@@ -261,6 +265,10 @@ mod tests {
         assert!(["trailers", "trailerboats2"].iter().all(|d| carbody::check_donor(d).is_ok()));
         assert_eq!(refused("trailers", &one, 9.5), "this has one axle and the trailers has 2 axles: trailerboats2 can take it");
         assert_eq!(refused("trailerboats2", &two, 6.0), "this has 2 axles and the trailerboats2 has one axle: trailers can take it");
+        // when none fits, the one that is named is not one that refuses it too
+        let e = |bones, base| format!("{:#}", nearest(all(), &places(bones), base).err().unwrap());
+        assert!(e(&two, 6.5).starts_with("it would be 146% of its own size on the trailers"), "{}", e(&two, 6.5));
+        assert!(e(&one, 9.0).starts_with("it would be 67% of its own size on the trailerboats2"), "{}", e(&one, 9.0));
         // no hitch, three axles, and wheels at the front
         assert_eq!(read(&one[1..].to_vec()), None);
         let three = with(two.clone(), &["wheel_lm2", "wheel_rm2"]);

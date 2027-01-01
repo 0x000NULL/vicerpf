@@ -230,11 +230,14 @@ fn is_bike(of: &HashMap<&str, [f64; 3]>) -> bool {
 /// What holds a trailer: its hitch, and its rear wheels.
 const HITCHED: [&str; 3] = ["attach_male", "wheel_lr", "wheel_rr"];
 
+/// Whether it has its hitch where others have the front wheels, as a trailer does.
+fn is_hitched(of: &HashMap<&str, [f64; 3]>) -> bool {
+    HITCHED.iter().all(|n| of.contains_key(n)) && !of.contains_key("wheel_lf") && !of.contains_key("wheel_rf")
+}
+
 /// The wheels, the front ones first, and what is between the axles.
 fn axles(of: &HashMap<&str, [f64; 3]>, whose: &str) -> Result<(Vec<(&'static str, [f64; 3])>, f64)> {
-    // a trailer has its hitch where others have the front wheels
-    let trailer = HITCHED.iter().all(|n| of.contains_key(n)) && !of.contains_key("wheel_lf") && !of.contains_key("wheel_rf");
-    let names: &[&'static str] = if trailer { &HITCHED } else if is_bike(of) { &TWO_WHEELS } else { &WHEELS };
+    let names: &[&'static str] = if is_hitched(of) { &HITCHED } else if is_bike(of) { &TWO_WHEELS } else { &WHEELS };
     let mut wheels = Vec::new();
     for &name in names {
         let at = of.get(name).with_context(|| format!("{whose} has no bone {name}: only cars with four wheels, bikes with two and trailers with a hitch can be fitted"))?;
@@ -2362,7 +2365,11 @@ fn choose(car: &yft::Body, asked: Option<&str>) -> Result<(&'static Donor, Strin
     }
     // one that is none of the kinds is still tried on what has as many wheels
     let known = kind_of(&at);
-    let kind = known.unwrap_or(if is_bike(&at) { Kind::Bike } else { Kind::Car });
+    let kind = known.unwrap_or(match () {
+        _ if is_bike(&at) => Kind::Bike,
+        _ if is_hitched(&at) => Kind::Trailer,
+        _ => Kind::Car,
+    });
     if let Some(asked) = asked {
         let d = named(asked)?;
         // what it is can only be said of one that is a kind of its own: a quad is no car
@@ -3087,6 +3094,17 @@ mod tests {
             t
         };
         assert_eq!(pick(hitched(1.0), None).unwrap(), "trailerboats2");
+        // one with three axles hears about its axles, whatever it is asked to go on, and one with front wheels about its hitch
+        let mut three = hitched(1.0);
+        three.extend(["wheel_lm1", "wheel_rm1", "wheel_lm2", "wheel_rm2"].map(|n| bone(n, Some(0), [1.0, -1.2, 0.25])));
+        for asked in [None, Some("trailers")] {
+            let e = format!("{:#}", pick(three.clone(), asked).unwrap_err());
+            assert!(e.starts_with("this has 3 axles and the trailer") && !e.contains("front wheels"), "{e}");
+        }
+        let mut both = chassis(1.4, -1.4, 0.8);
+        both.push(bone("attach_male", Some(0), [0.0, 3.0, 1.0]));
+        let e = format!("{:#}", pick(both, None).unwrap_err());
+        assert!(e.starts_with("it has front wheels and the hitch of a trailer"), "{e}");
         let f = fit(&places(&hitched(1.0)), &places(&hitched(2.0))).unwrap();
         assert!(f.shift[2].abs() < 1e-6 && f.wheels.len() == 3, "{:?}", f.shift);
         // a new car takes no donor with a folding roof

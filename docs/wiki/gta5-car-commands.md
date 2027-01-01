@@ -305,7 +305,9 @@ With `--name` the last line is `the files have a new name, so the game needs met
 - A body in place of one of the game's own cars is not tried in the game yet.
 - A car made with loose files can come out black. A converted prop did.
 - The same car came out at 100% on the banshee, 106% on the zion2 and 136% on the boxville. Pick the donor with the closest wheelbase.
-- The wheels go to the car's own places, with its own sizes. A motorbike's stay where the double has them.
+- The wheels go to the car's own places, with its own sizes. A motorbike's stay where the double has them. A trailer's stay where the donor has them, 15 and 22 cm off on the two we converted. So did the wheels of the one semi truck we converted, 2 to 3 cm off.
+- A quad, a truck or a trailer is sized to the donor's axles. It's refused when it would be under 75% or over 135% of its own size on the `blazer4`, `mule`, `hauler`, `trailers` or `trailerboats2`.
+- A vehicle with front wheels and the hitch of a trailer (`attach_male`) is refused.
 - An axle that two wheels share stays where the donor has it, and only the wheels move. Both of the boxville's axles are like that.
 - The limits on triangles, file size, doors and extras are the same as for [`gta5 addon`](#gta5-addon).
 
@@ -618,8 +620,8 @@ The donor is the GTA VI car that the new one is built on. It gives the wheels, s
 | `double` | The rider's place, the collision and how it leans stay the double's. |
 | `blazer4` | The rider's place, the handlebars' hinge and the collision stay the blazer4's. |
 | `mule` | You have to ask for it. The cargo doors stay shut, and the collision is the mule's, so a truck with another box has walls in the wrong place. |
-| `hauler` | The middle axle and the hitch stay the hauler's. |
-| `trailers`, `trailerboats2` | The trailer sits on its wheels, and the hitch stays at the donor's height. So the front can sit too high or too low on the truck. |
+| `hauler` | The middle axle and the hitch stay the hauler's. On the one we converted all wheels did, 2 to 3 cm off. |
+| `trailers`, `trailerboats2` | The wheels stay the donor's, 15 and 22 cm off on the two we converted. The trailer sits on them, and the hitch stays at the donor's height. So the front can sit too high or too low on the truck. |
 | `stanier` | The commands take it, but they don't list it. The windows couldn't be seen, and hits move the wheels more than on the game's own car. The banshee looks better. |
 
 For `gta5 body` without `--name`, write the files to the donor's archive folder. It is in `levels.rpf\levels\americas\vehicles\` in the mod folder:
