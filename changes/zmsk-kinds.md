@@ -1,1 +1,1 @@
-- The docs now say which ground each bit of a surface mask (`.zmsk`) stands for, from snow (bit 0) to wet sand (bit 10). The code and the game's own list say so, it is not checked in the game yet.
+- The docs now say which ground each bit of a surface mask (`.zmsk`) stands for, from snow (bit 0) to wet sand (bit 10). The code and the game's own list say so. Mud and sand are checked in the game, the other nine are not.

@@ -560,7 +560,7 @@ What it writes depends on what the entry holds:
 - Surface masks (`.zmsk`, one for each 512 m tile of the map) go to `<entry>.png`, 16-bit grey with a pixel for each
   4 m cell and north at the top, and to `<entry>.json` with the same numbers and the tile's place. Each bit of a cell is a
   kind of deep surface. The bits are snow (0), quicksand (1), mud (2), scree (3), sand (4), dirt (5), algae (6), plastic (7), pom (8), gravel trap (9) and wet sand (10),
-  by the game's code and one of its files. Not every name is checked in the game. An edited PNG goes back ("Writing", below); the JSON is only to look at.
+  by the game's code and one of its files. Mud and sand are checked in the game, the other nine are not. An edited PNG goes back ("Writing", below); the JSON is only to look at.
 - Face shapes (`.zfid`) go to `<entry>.json`: an offset in metres for each vertex of the head model that all faces share.
   The offsets are by row. A player's head says each vertex's row in vertex stream 20, and other heads take it by their
   texture coordinates (`docs/FORMAT.md`, "Face shapes"). There is no model of the face yet. An edited JSON goes back
