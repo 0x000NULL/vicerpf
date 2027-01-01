@@ -719,10 +719,15 @@ What it writes depends on what the entry holds:
   brow. The game has them for 201 heads, for `+hi` and the level without a suffix. The other heads and `+lo` have none,
   and the command says so. The names of the expressions are not in the game's files, so they only have their numbers. With
   `--join` the head of the whole ped gets them. `pack` and `patch` read the head's own shape back from such a file. They do not write
-  changed expressions. The format is in FORMAT.md, "The graph of a head".
+  changed expressions. With `--clip` too, a clip that has a face moves the expressions: the glTF animation gets their weights for every frame.
+  Only the skin moves: the bones of the jaw, teeth, tongue and eyes stay still, so a mouth opens over teeth that do not move.
+  Clips with a face are in `anim.rpf/anim/ingame/clip_face.rpf`. What the game adds by itself, such as breathing or a person's own
+  face style, is not in it. The format is in FORMAT.md, "The graph of a head" and "The formula program".
 
   ```
   vicerpf convert packs.rpf/packs/base/models/metapeds_cutscene_a_f.rpf/cs_ali_head_fr1_afr_000_m_full+hi.zdd -o out --face
+  vicerpf convert packs.rpf/packs/base/models/metapeds_cutscene_a_f.rpf/cs_ali_head_fr1_afr_000_m_full+hi.zdd -o out --face \
+    --clip anim.rpf/anim/ingame/clip_face.rpf/face@face_human@lucia@items@brushingteeth@intro@jawopen.zcd
   ```
 
   `--clip <entry>` adds an animation clip (`.zcd` of anim.rpf, or a cutscene's `.zad`) to each model it writes, as a glTF animation

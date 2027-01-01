@@ -4,7 +4,7 @@
 //!   duration at +0x18, the name at +0x20, the sequences at +0x40 with their count at +0x48, the tracks at +0x50
 //!   with theirs at +0x58), each sampled at its own rate over the same time: (frames - 1) / duration.
 //! - A track is 12 bytes: the bone (joaat of its lowercase name), the kind (joaat: `bonerotation`,
-//!   `bonetranslation`, ...) and the format (0 quaternion, 2 vec3, 4 float). Track i owns slots 4i to 4i+3.
+//!   `bonetranslation`, ...) and the format (0 quaternion, 2 vec3, 3 vec2, 4 float). Track i owns slots 4i to 4i+3.
 //! - A sequence: a 32-byte header (frames at +0x1A, frame length at +0x1C, frame data at +0x20 + the u32 at
 //!   +0x0C), the channel data from +0x20, the frames, then 11 u16 counts and a list of slots for each channel
 //!   type (each list padded to a multiple of 4). Types: 0 static quaternion (w rebuilt), 1 static vec3, 2 static
@@ -886,12 +886,54 @@ pub(crate) fn cut_name(n: &str, want: &str) -> bool {
 /// glTF's (y up) as `convert` turns the bones, each quaternion kept in the hemisphere of the frame before it.
 /// `own` is the seconds of a `.zcd` with one clip (`length`): all its parts then end with it. Returns the new file and how
 /// many channels went in.
+#[cfg(test)]
 pub fn add_to_glb(glb: &[u8], anims: &[Animation], name: &str, own: Option<f32>) -> Result<(Vec<u8>, usize)> {
     add_to_ped(glb, anims, name, own, false)
 }
 
 /// `add_to_glb`, and with `hips` the root's tracks too, for a ped that plays the clip in the window.
 pub fn add_to_ped(glb: &[u8], anims: &[Animation], name: &str, own: Option<f32>, hips: bool) -> Result<(Vec<u8>, usize)> {
+    add_with(glb, anims, name, own, hips, &mut |_| Ok(None))
+}
+
+/// The animations of `anims` whose face tracks `rig` takes, together where no two have the same track, each with the glTF
+/// animation it goes in: that of its bones (`takes`) where no other face is in it, else the first without one.
+fn faces<'a>(anims: &'a [Animation], takes: &[usize], rig: &crate::face::Rig) -> std::collections::BTreeMap<usize, Vec<&'a Animation>> {
+    let mut used: std::collections::BTreeMap<usize, (std::collections::HashSet<u32>, Vec<&Animation>)> = Default::default();
+    for (a, &take) in anims.iter().zip(takes) {
+        let mine: std::collections::HashSet<u32> = a.tracks.iter().filter(|t| rig.takes(t)).map(|t| t.0).collect();
+        if mine.is_empty() || a.frames == 0 {
+            continue;
+        }
+        let free = |i: &usize| used.get(i).is_none_or(|u| u.0.is_disjoint(&mine));
+        let i = Some(take).filter(free).unwrap_or_else(|| (0..).find(free).unwrap_or(take));
+        let u = used.entry(i).or_default();
+        u.0.extend(mine);
+        u.1.push(a);
+    }
+    used.into_iter().map(|(i, u)| (i, u.1)).collect()
+}
+
+/// The seconds of the frames of the one of `parts` with the most, and the weights of the expressions at each. A part with
+/// other frames is taken between two of its own.
+fn face_weights(parts: &[&Animation], own: Option<f32>, rig: &crate::face::Rig) -> Result<(Vec<f32>, Vec<Vec<f32>>)> {
+    let due = |a: &Animation| Due::new(a.frames, a.duration, own.unwrap_or(a.duration));
+    let most = parts.iter().max_by_key(|a| a.frames).context("no face")?;
+    let times: Vec<f64> = (0..most.frames).map(|f| due(most).time(f)).collect();
+    let of: std::collections::HashMap<u32, (&Animation, usize, Due)> = parts.iter().flat_map(|a| a.tracks.iter().enumerate().filter(|(_, t)| rig.takes(t)).map(|(i, t)| (t.0, (*a, i, due(a))))).collect();
+    let weights = rig.weights(times.len(), &|f, name| {
+        let (a, i, due) = of.get(&name)?;
+        let at = due.frame(times[f]).clamp(0.0, (a.frames - 1) as f64);
+        let (k, u) = (at.floor() as usize, at.fract() as f32);
+        let (p, q) = (&a.slots[k][4 * i..4 * i + 4], &a.slots[(k + 1).min(a.frames - 1)][4 * i..4 * i + 4]);
+        Some(std::array::from_fn(|c| if u < 1e-3 { p[c] } else { p[c] + (q[c] - p[c]) * u }))
+    })?;
+    Ok((times.iter().map(|&t| t as f32).collect(), weights))
+}
+
+/// `add_to_ped`, and the faces: `rig` gives what makes the weights of a mesh with expressions (`convert --face`) by the
+/// hash it says, or none. Each such mesh gets a channel of weights for its shape keys.
+pub fn add_with(glb: &[u8], anims: &[Animation], name: &str, own: Option<f32>, hips: bool, rig: &mut dyn FnMut(u32) -> Result<Option<std::sync::Arc<crate::face::Rig>>>) -> Result<(Vec<u8>, usize)> {
     let (mut j, mut bin) = split_glb(glb)?;
     let nodes: std::collections::HashMap<u32, usize> = j["nodes"].as_array().into_iter().flatten().enumerate().filter_map(|(i, n)| Some((vicerpf_core::hash::joaat(&n["name"].as_str()?.to_ascii_lowercase()), i))).collect();
     let takes = takes(anims)?;
@@ -963,8 +1005,26 @@ pub fn add_to_ped(glb: &[u8], anims: &[Animation], name: &str, own: Option<f32>,
             channels.push(json!({ "sampler": samplers.len() - 1, "target": { "node": node, "path": path } }));
         }
     }
+    let face = anims.iter().flat_map(|a| &a.tracks).any(|t| t.1 == crate::face::TRACK);
+    // a walk needs no rig, and reading one takes four archives
+    for (mesh, hash) in if face { crate::face::meshes(&j) } else { Vec::new() } {
+        let Some(rig) = rig(hash)? else { continue };
+        let of: Vec<usize> = j["nodes"].as_array().into_iter().flatten().enumerate().filter(|(_, n)| n["mesh"].as_u64() == Some(mesh as u64)).map(|n| n.0).collect();
+        let count = j["meshes"][mesh]["weights"].as_array().map_or(0, Vec::len);
+        for (take, faces) in faces(anims, &takes, &rig) {
+            let (times, weights) = face_weights(&faces, own, &rig)?;
+            ensure!(weights.iter().all(|w| w.len() == count), "the face has {count} expressions and its graph another number");
+            let (inp, outp) = (push(&mut bin, &mut j, &times, "SCALAR", true), push(&mut bin, &mut j, &weights.concat(), "SCALAR", false));
+            if parts.len() <= take {
+                parts.resize(take + 1, Default::default());
+            }
+            let (samplers, channels) = &mut parts[take];
+            samplers.push(json!({ "input": inp, "output": outp, "interpolation": "LINEAR" }));
+            channels.extend(of.iter().map(|&node| json!({ "sampler": samplers.len() - 1, "target": { "node": node, "path": "weights" } })));
+        }
+    }
     let n = parts.iter().map(|p| p.1.len()).sum();
-    ensure!(n > 0, "none of the clip's tracks is a bone of this model");
+    ensure!(n > 0, "none of the clip's tracks is a bone of this model{}", if face { ". It moves a face: convert the model of a head with --face" } else { "" });
     let mut anims_json = j["animations"].as_array().cloned().unwrap_or_default();
     for (i, (samplers, channels)) in parts.into_iter().enumerate().filter(|(_, p)| !p.1.is_empty()) {
         anims_json.push(json!({ "name": take_name(name, i), "samplers": samplers, "channels": channels }));
@@ -1224,10 +1284,16 @@ pub fn add_to_written(ctx: &crate::Ctx, entry: &str) -> Result<()> {
             println!("note: {file} holds {} clips, and most play a piece of these animations: {}. For one of them, put its name after the file: --clip <file>/{}", names.len(), listed(&names), names[0]);
         }
     }
+    // the rigs of the faces, each read once. One that does not read is said once, and its face stays still
+    let mut rigs = std::collections::HashMap::new();
+    let mut rig = |hash: u32| Ok(rigs.entry(hash).or_insert_with(|| {
+        let read = crate::convert::GAME.get().context("no game folder").and_then(|game| crate::face::rig(&ctx.exe, game, hash));
+        read.map(std::sync::Arc::new).inspect_err(|err| eprintln!("the face stays still: {err:#}")).ok()
+    }).clone());
     let models = std::mem::take(&mut *ctx.models.lock().unwrap());
     ensure!(!models.is_empty(), "no model was written to add {name} to (one that is there is written again with --overwrite)");
     for p in models {
-        let (glb, channels) = add_to_glb(&std::fs::read(&p)?, &anims, &name, own).with_context(|| p.display().to_string())?;
+        let (glb, channels) = add_with(&std::fs::read(&p)?, &anims, &name, own, false, &mut rig).with_context(|| p.display().to_string())?;
         crate::put_new(&p, &glb, true)?;
         println!("{}: animation {name}, {channels} channels ({} parts, {:.2} s)", p.display(), anims.len(), own.unwrap_or_else(|| anims.iter().map(|a| a.duration).fold(0.0, f32::max)));
     }
@@ -1273,7 +1339,7 @@ pub(crate) mod tests {
         let mut quats = 0;
         for a in &anims {
             for (i, &(_, kind, fmt)) in a.tracks.iter().enumerate() {
-                let n = match fmt { 0 => 4, 2 => 3, _ => 1 };
+                let n = match fmt { 0 => 4, 2 => 3, 3 => 2, _ => 1 };
                 for row in &a.slots {
                     assert!(row[4 * i..4 * i + n].iter().all(|v| v.is_finite()), "track {i} has an unset slot");
                     if kind == ROTATION && fmt == 0 {
@@ -1955,6 +2021,68 @@ pub(crate) mod tests {
     /// A model with the bones of `body_and_fingers`.
     pub(crate) fn three_bones() -> Vec<u8> {
         whole_glb(json!({ "asset": { "version": "2.0" }, "nodes": [{ "name": "skel_a" }, { "name": "SKEL_B" }, { "name": "skel_f" }] }), Vec::new()).unwrap()
+    }
+
+    /// A head with the seven expressions of `face::tests::rig`, on node 1.
+    fn a_head() -> Vec<u8> {
+        whole_glb(json!({ "asset": { "version": "2.0" }, "nodes": [{ "name": "skel_a" }, { "mesh": 0 }, { "mesh": 1 }],
+            "meshes": [{ "weights": vec![0; 7], "extras": { "vicerpf": { "expressions": "0x000000AB" } } }, { "weights": [0] }] }), Vec::new()).unwrap()
+    }
+
+    /// The face tracks of a clip become weights of the head's shape keys: one channel for the parts of one face, each at
+    /// its own rate, and another animation for a second face in the file.
+    #[test]
+    fn a_clip_moves_a_face() {
+        let [bone, smile, blink] = ["skel_a", "smile", "blink"].map(vicerpf_core::hash::joaat);
+        let nan = f32::NAN;
+        let of = |tracks: Vec<(u32, u32, u32)>, slots: Vec<Vec<f32>>| Animation { frames: slots.len(), duration: 0.4, tracks, slots };
+        let face = |t: u32, v: &[f32]| of(vec![(t, crate::face::TRACK, 4)], v.iter().map(|&v| vec![v, nan, nan, nan]).collect());
+        let anims = [
+            of(vec![(bone, ROTATION, 0), (smile, crate::face::TRACK, 4)], (0..5).map(|f| vec![0.0, 0.0, 0.0, 1.0, f as f32 * 0.25, nan, nan, nan]).collect()),
+            face(blink, &[0.0, -1.0, 0.0]),
+            face(smile, &[1.0, 1.0]),
+        ];
+        let rig = std::sync::Arc::new(crate::face::tests::rig());
+        let mut asked = Vec::new();
+        let (glb, n) = add_with(&a_head(), &anims, "talk", None, false, &mut |h| { asked.push(h); Ok(Some(rig.clone())) }).unwrap();
+        assert_eq!((n, asked), (3, vec![0xAB]));
+        let (j, bin) = split_glb(&glb).unwrap();
+        let a = j["animations"].as_array().unwrap();
+        assert_eq!(a.iter().map(|a| a["name"].as_str().unwrap()).collect::<Vec<_>>(), ["talk", "2#talk"]);
+        let read_of = |j: &Value, bin: &[u8], a: &Value, c: usize| {
+            let (c, s) = (&a["channels"][c], &a["samplers"][a["channels"][c]["sampler"].as_u64().unwrap() as usize]);
+            assert_eq!((&c["target"]["node"], &c["target"]["path"], &s["interpolation"]), (&json!(1), &json!("weights"), &json!("LINEAR")));
+            (floats(j, bin, &s["input"]).unwrap(), floats(j, bin, &s["output"]).unwrap())
+        };
+        let read = |a: &Value, c: usize| read_of(&j, &bin, a, c);
+        // 5 is half the smile, 3 the blink turned around, which has a frame for two of the other's
+        let (times, w) = read(&a[0], 1);
+        assert_eq!((times.len(), w.len(), times[4]), (5, 35, 0.4));
+        let near = |i: usize, want: [f32; 5]| (0..5).for_each(|f| assert!((w[7 * f + i] - want[f]).abs() < 1e-3, "{i} at {f}: {}", w[7 * f + i]));
+        near(5, [0.0, 0.125, 0.25, 0.375, 0.5]);
+        near(3, [0.0, 0.5, 1.0, 0.5, 0.0]);
+        let (times, w) = read(&a[1], 0);
+        assert_eq!((times, w[5], w[3], w[12]), (vec![0.0, 0.4], 0.5, 0.0, 0.5));
+        // the bones go back as they did
+        let mut back = anims.clone();
+        assert_eq!(from_glb(&glb, &mut back, "talk", None).unwrap().0, 1);
+        // two people, each a body with a face: the second's face goes with its body, not in the first animation
+        let person = |t: u32| of(vec![(bone, ROTATION, 0), (t, crate::face::TRACK, 4)], vec![vec![0.0, 0.0, 0.0, 1.0, 0.5, nan, nan, nan]; 2]);
+        let mut rigs = |_| Ok(Some(rig.clone()));
+        let (glb, n) = add_with(&a_head(), &[person(smile), person(blink)], "talk", None, false, &mut rigs).unwrap();
+        let (j, bin) = split_glb(&glb).unwrap();
+        assert_eq!((n, j["animations"].as_array().unwrap().iter().map(|a| read_of(&j, &bin, a, 1).1.len()).collect::<Vec<_>>()), (4, vec![14, 14]));
+        // a body alone leaves the face as it is, and does not ask for its rig
+        let body = of(vec![(bone, ROTATION, 0)], vec![vec![0.0, 0.0, 0.0, 1.0]; 2]);
+        assert_eq!(add_with(&a_head(), &[body], "walk", None, false, &mut |_| bail!("asked")).unwrap().1, 1);
+        // without a rig there are only the bones, and a face alone says what it needs
+        assert_eq!(add_to_glb(&a_head(), &anims, "talk", None).unwrap().1, 1);
+        let e = add_to_glb(&three_bones(), &anims[1..], "talk", None).unwrap_err().to_string();
+        assert!(e.contains("convert the model of a head with --face"), "{e}");
+        let mut other = split_glb(&a_head()).unwrap();
+        other.0["meshes"][0]["weights"] = json!([0, 0]);
+        let e = add_with(&whole_glb(other.0, other.1).unwrap(), &anims, "talk", None, false, &mut |_| Ok(Some(rig.clone()))).unwrap_err().to_string();
+        assert!(e.contains("2 expressions"), "{e}");
     }
 
     /// `glb` with its keys at `by` times their seconds.

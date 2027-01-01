@@ -22,6 +22,10 @@ pub static FOUND: AtomicBool = AtomicBool::new(false);
 
 /// The field of a head setup that names the head's graph. The most detailed head's comes first, the next level's second.
 const GRAPH: &str = "_0xA280E9BD";
+/// The one that names the graph which makes the weights of the expressions from the tracks of a face, in the same order.
+const EXPRESSIONS: &str = "_0xB6E94E62";
+/// The kind of a clip's tracks that move a face.
+pub const TRACK: u32 = 0x364D_3BDB;
 /// No point of the graph moves the vertex.
 const NONE: u16 = 0xFFFF;
 /// A move of a vertex shorter than this, in metres, is left out.
@@ -68,6 +72,14 @@ fn points(r: &model::R, g: usize, n: usize) -> Result<Vec<u16>> {
     Ok(if p.iter().all(|&p| p == NONE) { Vec::new() } else { p })
 }
 
+/// The archive `n` of the base pack.
+fn packed(exe: &Exe, game: &Path, n: &str) -> Result<Archive> {
+    let packs = Archive::open(exe, &game.join("packs.rpf"))?;
+    let name = hash::name64(&format!("packs/base/{n}"));
+    let e = packs.entries.iter().find(|e| e.name == name && packs.is_archive(e)).with_context(|| format!("packs.rpf has no {n}.rpf"))?;
+    packs.nested(exe, e, &format!("{n}.rpf"))
+}
+
 /// The archives of the head setups and of their graphs, opened once a process.
 type Archives = Option<Arc<(Archive, Archive)>>;
 static ARCHIVES: Mutex<Option<Archives>> = Mutex::new(None);
@@ -75,22 +87,14 @@ static ARCHIVES: Mutex<Option<Archives>> = Mutex::new(None);
 fn archives(exe: &Exe, game: &Path) -> Archives {
     let mut a = ARCHIVES.lock().unwrap();
     a.get_or_insert_with(|| {
-        let open = || -> Result<_> {
-            let packs = Archive::open(exe, &game.join("packs.rpf"))?;
-            let nested = |n: &str| {
-                let name = hash::name64(&format!("packs/base/face_engine/{n}"));
-                let e = packs.entries.iter().find(|e| e.name == name && packs.is_archive(e)).with_context(|| format!("packs.rpf has no {n}.rpf"))?;
-                packs.nested(exe, e, &format!("{n}.rpf"))
-            };
-            Ok(Arc::new((nested("face_engine")?, nested("facial_compute_graphs")?)))
-        };
+        let open = || Ok::<_, anyhow::Error>(Arc::new((packed(exe, game, "face_engine/face_engine")?, packed(exe, game, "face_engine/facial_compute_graphs")?)));
         open().map_err(|err| eprintln!("faces: {err:#}")).ok()
     }).clone()
 }
 
-/// The graphs a head setup, given as XML, names by the hash of their name.
-fn graphs(x: &str) -> Result<Vec<u32>> {
-    let (open, close) = (format!("<{GRAPH}>"), format!("</{GRAPH}>"));
+/// The graphs a head setup, given as XML, names in `field` by the hash of their name.
+fn graphs(x: &str, field: &str) -> Result<Vec<u32>> {
+    let (open, close) = (format!("<{field}>"), format!("</{field}>"));
     x.split(&open).skip(1).map(|s| {
         let v = s.split(&close).next().unwrap_or_default().trim();
         let v = v.trim_start_matches("hash_").trim_start_matches('_').trim_start_matches("0x");
@@ -98,13 +102,23 @@ fn graphs(x: &str) -> Result<Vec<u32>> {
     }).collect()
 }
 
-/// The shape of each expression of the head `stem`, an offset for each point; `None` when the game has no setup for it.
-fn shapes(exe: &Exe, game: &Path, stem: &str, high: bool) -> Result<Option<Vec<Vec<[f32; 3]>>>> {
+/// The expressions of a head.
+struct Expressions {
+    /// The shape of each, an offset for each point.
+    shapes: Vec<Vec<[f32; 3]>>,
+    /// The hash of the name of the graph that gives their weights, when the setup names one.
+    weights: Option<u32>,
+}
+
+/// The expressions of the head `stem`; `None` when the game has no setup for it.
+fn shapes(exe: &Exe, game: &Path, stem: &str, high: bool) -> Result<Option<Expressions>> {
     let a = archives(exe, game).context("the archives of the faces do not open")?;
     let (setups, all) = &*a;
     let name = hash::name64(stem);
     let Some(e) = setups.entries.iter().find(|e| e.name == name && e.ty == Some(93)) else { return Ok(None) };
-    let named = graphs(&crate::convert::psin_xml(&setups.read(exe, e)?, &Dict(&|_| None))?)?;
+    let setup = crate::convert::psin_xml(&setups.read(exe, e)?, &Dict(&|_| None))?;
+    let named = graphs(&setup, GRAPH)?;
+    let weights = graphs(&setup, EXPRESSIONS)?.get(!high as usize).copied();
     let want = *named.get(!high as usize).context("the head's setup names no graph for this level")?;
     let read = |t: u8| {
         let e = all.entries.iter().find(|e| e.hash32 == Some(want) && e.ty == Some(t)).with_context(|| format!("no graph 0x{want:08X} of type {t}"))?;
@@ -112,7 +126,64 @@ fn shapes(exe: &Exe, game: &Path, stem: &str, high: bool) -> Result<Option<Vec<V
     };
     let (g, (k, virt)) = (crate::graph::read(&read(95)?.0)?, read(114)?);
     let (_, k) = crate::graph::constants(&k, virt)?;
-    crate::graph::shapes(&g, k).map(Some)
+    Ok(Some(Expressions { shapes: crate::graph::shapes(&g, k)?, weights }))
+}
+
+/// What turns the face tracks of a clip into the weights of a head's expressions.
+pub struct Rig {
+    graph: crate::graph::Graph,
+    constants: Vec<u8>,
+    /// The hash of the name of each track it takes, and the inputs its values go to.
+    tracks: Vec<(u32, Vec<u16>)>,
+}
+
+impl Rig {
+    /// `scheme` is the virtual block of the compute scheme of the same name as the graph.
+    pub fn new(graph: crate::graph::Graph, constants: Vec<u8>, scheme: &[u8]) -> Result<Rig> {
+        let tracks: Vec<_> = crate::graph::scheme_tracks(scheme)?.into_iter().filter(|t| t.1 == TRACK).map(|t| (t.0, t.2)).collect();
+        ensure!(tracks.iter().flat_map(|t| &t.1).all(|&v| (v as usize) < graph.inputs()), "its scheme has more values than the graph takes");
+        // no frame yet: only whether the program fits the graph, before a frame gets as many numbers as the graph says it takes
+        crate::graph::weights(&graph, &constants, &[])?;
+        Ok(Rig { graph, constants, tracks })
+    }
+
+    /// Whether a clip's track goes into it.
+    pub fn takes(&self, track: &(u32, u32, u32)) -> bool {
+        track.1 == TRACK && self.tracks.iter().any(|t| t.0 == track.0)
+    }
+
+    /// The weight of each expression in each frame. `values` gives a track's values in a frame by the hash of its name. A track the clip does not have is 0,
+    /// as in the game, and so are the parameters that the game's own code sets.
+    pub fn weights(&self, frames: usize, values: &dyn Fn(usize, u32) -> Option<[f32; 4]>) -> Result<Vec<Vec<f32>>> {
+        let inputs: Vec<Vec<f32>> = (0..frames).map(|f| {
+            let mut v = vec![0f32; self.graph.inputs()];
+            for (name, to) in &self.tracks {
+                if let Some(x) = values(f, *name) {
+                    to.iter().zip(x).filter(|(_, x)| x.is_finite()).for_each(|(&i, x)| v[i as usize] = x);
+                }
+            }
+            v
+        }).collect();
+        crate::graph::weights(&self.graph, &self.constants, &inputs)
+    }
+}
+
+/// The rig whose graph has the name hash `name`.
+pub fn rig(exe: &Exe, game: &Path, name: u32) -> Result<Rig> {
+    let (graphs, schemes) = (packed(exe, game, "compute_graphs/compute_graphs")?, packed(exe, game, "compute_graphs/compute_schemes")?);
+    let read = |a: &Archive, t: u8| {
+        let e = a.entries.iter().find(|e| e.hash32 == Some(name) && e.ty == Some(t)).with_context(|| format!("no entry 0x{name:08X} of type {t} for the weights"))?;
+        Ok::<_, anyhow::Error>((a.read(exe, e)?, e.virt as usize))
+    };
+    let (g, (k, virt), (s, scheme)) = (crate::graph::read(&read(&graphs, 95)?.0)?, read(&graphs, 114)?, read(&schemes, 99)?);
+    let k = crate::graph::constants(&k, virt)?.1.to_vec();
+    Rig::new(g, k, s.get(..scheme).context("shorter than its virtual block")?)
+}
+
+/// The meshes of a glTF that `add_to_glb` gave expressions, each with the hash of the name of the graph for their weights.
+pub fn meshes(j: &Value) -> Vec<(usize, u32)> {
+    let hash = |m: &Value| u32::from_str_radix(m["extras"]["vicerpf"]["expressions"].as_str()?.strip_prefix("0x")?, 16).ok();
+    j["meshes"].as_array().into_iter().flatten().enumerate().filter_map(|(i, m)| Some((i, hash(m)?))).collect()
 }
 
 /// `glb` with the expressions of `heads` added. Clothes and badges have numbers in the same place that mean something
@@ -122,7 +193,7 @@ pub fn add(exe: &Exe, game: &Path, glb: Vec<u8>, heads: &[Head]) -> Vec<u8> {
     let mut out = glb;
     for h in heads {
         let level = if h.high { "+hi" } else { "" };
-        let got = shapes(exe, game, &h.stem, h.high).and_then(|s| s.map(|s| Ok((s.len(), add_to_glb(&out, h, &s)?))).transpose());
+        let got = shapes(exe, game, &h.stem, h.high).and_then(|s| s.map(|s| Ok((s.shapes.len(), add_to_glb(&out, h, &s)?))).transpose());
         FOUND.fetch_or(!matches!(got, Ok(None)), Ordering::Relaxed);
         match got {
             Ok(None) => {}
@@ -137,8 +208,8 @@ pub fn add(exe: &Exe, game: &Path, glb: Vec<u8>, heads: &[Head]) -> Vec<u8> {
 }
 
 /// `glb` with `shapes` as the morph targets of the drawable of `head`: every primitive of a mesh gets one for each shape,
-/// as glTF wants. Moves shorter than `LEAST` are left out.
-fn add_to_glb(glb: &[u8], head: &Head, shapes: &[Vec<[f32; 3]>]) -> Result<Vec<u8>> {
+/// as glTF wants. Moves shorter than `LEAST` are left out. The mesh says which graph gives their weights, for `--clip`.
+fn add_to_glb(glb: &[u8], head: &Head, Expressions { shapes, weights }: &Expressions) -> Result<Vec<u8>> {
     let (mut j, mut bin) = clip::split_glb(glb)?;
     let count = shapes.first().map_or(0, Vec::len);
     let most = head.points.iter().flatten().filter(|&&p| p != NONE).max().copied().unwrap_or(0) as usize;
@@ -190,6 +261,9 @@ fn add_to_glb(glb: &[u8], head: &Head, shapes: &[Vec<[f32; 3]>]) -> Result<Vec<u
             p["targets"] = targets.into();
         }
         mesh["weights"] = vec![0.0; shapes.len()].into();
+        if let Some(w) = weights {
+            mesh["extras"]["vicerpf"]["expressions"] = format!("0x{w:08X}").into();
+        }
         mesh["extras"]["targetNames"] = (0..shapes.len()).map(|i| format!("expression {i}")).collect::<Vec<_>>().into();
     }
     j["meshes"] = meshes;
@@ -200,7 +274,7 @@ fn add_to_glb(glb: &[u8], head: &Head, shapes: &[Vec<[f32; 3]>]) -> Result<Vec<u
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use rayon::prelude::*;
     use vicerpf_core::rpf::Entry;
     use super::*;
@@ -208,6 +282,49 @@ mod tests {
     const X: [f32; 3] = [0.01, 0.0, 0.0];
     const UP: [f32; 3] = [0.0, 0.0, 0.02];
     const O: [f32; 3] = [0.0; 3];
+
+    /// A rig of the two tracks `smile` and `blink`, a and b of `graph::tests::program`, which gives seven weights.
+    pub(crate) fn rig() -> Rig {
+        use crate::graph::tests::{expressions, made_up_scheme, program};
+        let mut r = Rig::new(crate::graph::read(&expressions(24, 7)).unwrap(), program(), &made_up_scheme()).unwrap();
+        // the scheme's one track fills both
+        assert_eq!(r.tracks, [(hash::joaat("smile"), vec![0, 1])]);
+        r.tracks = vec![(hash::joaat("smile"), vec![0]), (hash::joaat("blink"), vec![1])];
+        r
+    }
+
+    #[test]
+    fn a_rig_takes_the_tracks_of_a_face() {
+        use crate::graph::tests::{expressions, made_up_scheme, program};
+        let (smile, blink) = (hash::joaat("smile"), hash::joaat("blink"));
+        let r = rig();
+        assert!(r.takes(&(smile, TRACK, 4)) && !r.takes(&(smile, clip::ROTATION, 0)) && !r.takes(&(7, TRACK, 4)));
+        // 5 is a / 2 and 3 is -b. What the clip does not have, and a value no channel sets, is 0
+        let w = r.weights(2, &|f, t| (t == smile).then_some([[0.5, f32::NAN][f], 9.0, 9.0, 9.0])).unwrap();
+        assert_eq!((w[0][5], w[0][3], w[1][5]), (0.25, 0.0, 0.0));
+        let w = r.weights(1, &|_, t| (t == blink).then_some([-0.5, 9.0, 9.0, 9.0])).unwrap();
+        assert_eq!((w[0][5], w[0][3]), (0.0, 0.5));
+        // a track of two values fills two inputs
+        let new = |s: &[u8]| Rig::new(crate::graph::read(&expressions(24, 7)).unwrap(), program(), s);
+        let both = new(&made_up_scheme()).unwrap().weights(1, &|_, _| Some([0.5, -0.5, 9.0, 9.0])).unwrap();
+        assert_eq!((both[0][5], both[0][3]), (0.25, 0.5));
+        // a track of another kind, such as a bone's, is no part of a face
+        let mut s = made_up_scheme();
+        let at = s.windows(4).position(|w| w == TRACK.to_le_bytes()).unwrap();
+        s[at] ^= 1;
+        assert!(new(&s).unwrap().tracks.is_empty());
+        // a value the graph does not have
+        let mut s = made_up_scheme();
+        let at = s[0x1B8..].windows(4).position(|w| w == [0, 0, 1, 0]).unwrap() + 0x1B8;
+        s[at] = 2;
+        assert!(format!("{:#}", new(&s).err().unwrap()).contains("more values than the graph takes"));
+        // a graph that says it takes 2 GB of them, which its program does not
+        let mut g = expressions(24, 7);
+        let at = g.windows(4).position(|w| w == 4u32.to_le_bytes()).unwrap();
+        g[at..at + 4].copy_from_slice(&0x8000_0000u32.to_le_bytes());
+        let e = Rig::new(crate::graph::read(&g).unwrap(), program(), &made_up_scheme()).err().unwrap();
+        assert!(format!("{e:#}").contains("takes 2 values and the graph 1073741824"), "{e:#}");
+    }
 
     /// A mesh of two primitives and one of another drawable, three vertices each.
     fn glb() -> Vec<u8> {
@@ -226,7 +343,9 @@ mod tests {
     fn an_expression_is_a_shape_key_of_every_primitive_of_the_head() {
         // the first shape moves point 1 along x and point 2 up, the second only point 2, the third nothing
         let shapes = vec![vec![X, UP], vec![O, X], vec![O, [1e-6, 0.0, 0.0]]];
-        let (j, bin) = clip::split_glb(&add_to_glb(&glb(), &head(vec![2, NONE, 1]), &shapes).unwrap()).unwrap();
+        let glb = add_to_glb(&glb(), &head(vec![2, NONE, 1]), &Expressions { shapes, weights: Some(0xAB) }).unwrap();
+        let (j, bin) = clip::split_glb(&glb).unwrap();
+        assert_eq!(meshes(&j), [(0, 0xAB)]);
         let (mesh, other) = (&j["meshes"][0], &j["meshes"][1]);
         assert_eq!(mesh["extras"]["targetNames"], json!(["expression 0", "expression 1", "expression 2"]));
         assert_eq!(mesh["weights"], json!([0.0, 0.0, 0.0]));
@@ -255,7 +374,7 @@ mod tests {
 
     #[test]
     fn a_head_that_does_not_fit_its_graph_is_refused() {
-        let err = |points| format!("{:#}", add_to_glb(&glb(), &head(points), &[vec![X, UP]]).unwrap_err());
+        let err = |points| format!("{:#}", add_to_glb(&glb(), &head(points), &Expressions { shapes: vec![vec![X, UP]], weights: None }).unwrap_err());
         assert!(err(vec![1, 2, 3]).contains("takes point 3 of 2"));
         assert!(err(vec![1, 0, 2]).contains("takes point 0"));
         assert!(err(vec![1, 2]).contains("2 points for 3 vertices"));
@@ -264,9 +383,9 @@ mod tests {
     #[test]
     fn a_setup_names_a_graph_for_each_level() {
         let x = |v: &str| format!("<{GRAPH}>{v}</{GRAPH}>");
-        assert_eq!(graphs(&format!("<a>{}<b>{}</b></a>", x("hash_C240E14E"), x("0x0000001F"))).unwrap(), [0xC240_E14E, 0x1F]);
-        assert!(graphs("<a/>").unwrap().is_empty());
-        assert!(graphs(&x("what")).is_err());
+        assert_eq!(graphs(&format!("<a>{}<b>{}</b></a>", x("hash_C240E14E"), x("0x0000001F")), GRAPH).unwrap(), [0xC240_E14E, 0x1F]);
+        assert!(graphs(&x("0x0000001F"), EXPRESSIONS).unwrap().is_empty());
+        assert!(graphs(&x("what"), GRAPH).is_err());
     }
 
     /// Vertices with 16 bytes in stream 20 say their point; with less, or with no point at all, there is no head.
@@ -313,8 +432,10 @@ mod tests {
                     others.fetch_add(1, Relaxed);
                     continue;
                 };
-                let far = s.iter().flatten().map(|v| v.iter().map(|x| x * x).sum::<f32>().sqrt()).fold(0f32, f32::max);
+                let far = s.shapes.iter().flatten().map(|v| v.iter().map(|x| x * x).sum::<f32>().sqrt()).fold(0f32, f32::max);
                 ensure!(far > 0.01 && far < 0.2, "an expression moves a point {far} m");
+                let rig = super::rig(&ctx.exe, &dir, s.weights.context("no graph for its weights")?)?;
+                ensure!(rig.weights(1, &|_, _| None)?[0].len() == s.shapes.len(), "its graph gives another number of weights");
                 let glb = add_to_glb(&model::glb("head", &ds, &mut |_| None)?, &h, &s)?;
                 ensure!(crate::modeledit::apply(&d, virt, &glb)? == d, "it does not come back the same");
                 levels.fetch_add(1, Relaxed);
@@ -332,5 +453,38 @@ mod tests {
         let found = found.into_inner().unwrap();
         println!("{} heads, those without both levels: {:?}", found.len(), found.iter().filter(|(_, l)| l.len() != 2 || l[0] == l[1]).collect::<Vec<_>>());
         assert!(levels > 0 && bad.is_empty());
+    }
+
+    /// With VICERPF_GAME_DIR: every animation of anim.rpf that moves a person's face gives the player heads weights, most of
+    /// them 0, and a face that nothing moves is the head as it is.
+    #[test]
+    #[ignore = "needs the game (VICERPF_GAME_DIR)"]
+    fn every_face_clip_gives_weights() {
+        let Some((dir, ctx)) = crate::tests::game() else { return };
+        let rigs: Vec<Rig> = ["a_rig_22_expressions", "a_rig_19_expressions"].iter().map(|n| super::rig(&ctx.exe, &dir, hash::joaat(n)).unwrap()).collect();
+        for r in &rigs {
+            let still = r.weights(1, &|_, _| None).unwrap();
+            assert!(still[0].iter().all(|&w| w == 0.0), "a face that nothing moves has a weight");
+        }
+        let archives = ctx.archives(&dir).unwrap();
+        let all: Vec<_> = archives.iter().filter(|a| a.label.starts_with("anim.rpf")).flat_map(|a| a.entries.iter().map(move |e| (a, e))).filter(|(_, e)| ctx.name(e).ends_with(&ctx.exe.platform.ext("cd"))).collect();
+        let done: Vec<Result<(usize, usize, f64)>> = all.par_iter().map(|(a, e)| {
+            let anims = clip::animations(&a.read(&ctx.exe, e)?)?;
+            let (mut faces, mut frames, mut on) = (0, 0, 0.0);
+            for (a, r) in anims.iter().flat_map(|a| rigs.iter().map(move |r| (a, r))) {
+                if a.tracks.iter().filter(|t| r.takes(t)).count() < 20 {
+                    continue;
+                }
+                let at = |f: usize, t: u32| a.tracks.iter().position(|x| x.0 == t && x.1 == TRACK).map(|i| std::array::from_fn(|c| a.slots[f][4 * i + c]));
+                let w = r.weights(a.frames, &at)?;
+                (faces, frames) = (faces + 1, frames + a.frames);
+                on += w.iter().map(|w| w.iter().filter(|&&w| w > 0.01).count() as f64 / w.len() as f64).sum::<f64>();
+            }
+            Ok((faces, frames, on))
+        }).collect();
+        let bad: Vec<String> = done.iter().zip(&all).filter_map(|(d, (a, e))| d.as_ref().err().map(|err| format!("{}/{}: {err:#}", a.label, ctx.name(e)))).collect();
+        let (faces, frames, on) = done.iter().flatten().fold((0, 0, 0.0), |s, d| (s.0 + d.0, s.1 + d.1, s.2 + d.2));
+        println!("{} files, {faces} faces, {frames} frames, {:.1}% of the weights over 0.01, {} failed: {bad:.2000?}", all.len(), 100.0 * on / frames as f64, bad.len());
+        assert!(faces > 0 && bad.is_empty());
     }
 }

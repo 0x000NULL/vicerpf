@@ -286,6 +286,123 @@ pub fn shapes(g: &Graph, k: &[u8]) -> Result<Vec<Vec<[f32; 3]>>> {
     (0..g.inputs()).into_par_iter().map(|i| Ok(run(g, k, &numbers, Some(i))?.chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect())).collect()
 }
 
+/// A formula program: a list of small sums on a memory of half floats, which holds the inputs, then the constants from
+/// the next multiple of 4, then what the sums give (docs/FORMAT.md, "The formula program").
+struct Formula {
+    /// The memory before the first sum, the inputs at 0.
+    memory: Vec<f32>,
+    inputs: usize,
+    /// The operation, the place of its result (of an output, its number) and the places of what it takes.
+    sums: Vec<(u8, usize, usize, usize)>,
+}
+
+/// The formula program at `at` of the constants `k`, whose numbers are at `numbers`, for a memory of `size` numbers.
+fn formula(k: &[u8], numbers: usize, at: usize, size: usize) -> Result<Formula> {
+    let p = k.get(at..).context("a program past the end of the constants")?;
+    let u16_of = |o: usize| p.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize).context("a program that runs past the end");
+    let (inputs, count) = (u16_of(0)?, u16_of(2)?);
+    let first = inputs.next_multiple_of(4);
+    ensure!(size <= 1 << 16 && first + count <= size, "{inputs} inputs and {count} numbers in a memory of {size}");
+    let mut memory = vec![0f32; size];
+    let own = numbers.checked_add(2 * count).and_then(|e| k.get(numbers..e)).context("its numbers run past the end")?;
+    memory[first..].iter_mut().zip(own.chunks_exact(2)).for_each(|(m, b)| *m = f16::from_le_bytes([b[0], b[1]]).to_f32());
+    // step by step, each over all of its 32 lanes
+    let mut steps: Vec<Vec<(u8, usize, usize, usize)>> = Vec::new();
+    for lane in 0..32 {
+        let mut o = 2 * u16_of(16 + 2 * lane)?;
+        if o == 0 {
+            continue;
+        }
+        let n = u16_of(o)?;
+        o += 2;
+        for s in 0..n {
+            if s == steps.len() {
+                steps.push(Vec::new());
+            }
+            let n = u16_of(o)?;
+            o += 2;
+            for _ in 0..n {
+                o = o.next_multiple_of(16);
+                let op = *p.get(o).context("a program that runs past the end")?;
+                let (to, count) = (u16_of(o + 1)?, u16_of(o + 3)?);
+                o += 5;
+                let takes = match op {
+                    2 | 7 | 8 | 0x0B | 0x0E => 1,
+                    3..=6 | 9 | 0x0A => 2,
+                    _ => bail!("the sum 0x{op:02X}, which no program of the game has"),
+                };
+                for i in 0..count {
+                    // an output says its number each time, a result goes 4 further than the one before
+                    let to = if op == 2 { u16_of(o)? } else { to + 4 * i };
+                    o += if op == 2 { 2 } else { 0 };
+                    let (a, b) = (u16_of(o)?, if takes == 2 { u16_of(o + 2)? } else { 0 });
+                    o += 2 * takes;
+                    ensure!(a < size && b < size && (op == 2 || to < size), "a sum past the end of its memory");
+                    steps[s].push((op, to, a, b));
+                }
+                o = o.next_multiple_of(2);
+            }
+        }
+    }
+    Ok(Formula { memory, inputs, sums: steps.concat() })
+}
+
+/// What the graph of the expressions of a face gives for each of `frames`, the inputs of one frame each: the weights of
+/// the expressions, from 0 to 1. `k` are the bytes of its constants. Such a graph is one formula program.
+pub fn weights(g: &Graph, k: &[u8], frames: &[Vec<f32>]) -> Result<Vec<Vec<f32>>> {
+    use rayon::prelude::*;
+    let [c] = &g.commands[..] else { bail!("{} commands, not one formula", g.commands.len()) };
+    ensure!(c.op.0 == 0x4E && g.types == [7, 7], "it is not a formula of half floats");
+    let place = |i: usize, buffer: usize| {
+        ensure!((c.w[i] & 7) as usize == buffer, "word {i} is in the {}", BUFFERS[(c.w[i] & 7) as usize]);
+        Ok((c.w[i] >> 3) as usize)
+    };
+    ensure!(place(1, OUTPUT)? == 0 && place(2, INPUT)? == 0, "it does not start at the first value");
+    let memory = g.scratch.checked_sub(place(5, SCRATCH)?).context("its memory is past the end")? / 2;
+    let f = formula(k, place(3, CONSTANTS)?, place(4, CONSTANTS)?, memory)?;
+    ensure!(f.inputs == g.inputs(), "the program takes {} values and the graph {}", f.inputs, g.inputs());
+    let mut set = vec![false; g.output / 2];
+    for s in f.sums.iter().filter(|s| s.0 == 2) {
+        *set.get_mut(s.1).context("it gives a value past the end of the output")? = true;
+    }
+    ensure!(set.iter().all(|&s| s), "it does not give every value");
+    let half = |x: f32| f16::from_f32(x).to_f32();
+    frames.par_iter().map(|frame| {
+        ensure!(frame.len() == f.inputs, "{} values for {} inputs", frame.len(), f.inputs);
+        let (mut m, mut out) = (f.memory.clone(), vec![0f32; set.len()]);
+        m.iter_mut().zip(frame).for_each(|(m, &x)| *m = half(x));
+        for &(op, to, a, b) in &f.sums {
+            let (a, b) = (m[a], m[b]);
+            let x = match op {
+                2 => {
+                    // the graph of the head takes it from 0 to 1
+                    out[to] = a.clamp(0.0, 1.0);
+                    continue;
+                }
+                3 => a + b,
+                4 => a - b,
+                5 => a * b,
+                6 => a / b,
+                7 => a.abs(),
+                8 => -a,
+                9 => a.min(b),
+                0x0A => a.max(b),
+                0x0B => a.sin(),
+                _ => a.sqrt(),
+            };
+            m[to] = half(x);
+        }
+        ensure!(out.iter().all(|x| x.is_finite()), "an expression without a weight");
+        Ok(out)
+    }).collect()
+}
+
+/// The tracks a scheme takes: the hash of the track's name and kind, and the inputs its values go to. The other inputs
+/// (`scheme_count`) are parameters of the game, 0 when it does not set them.
+pub fn scheme_tracks(d: &[u8]) -> Result<Vec<(u32, u32, Vec<u16>)>> {
+    Ok(scheme(d)?.input.tracks)
+}
+
 /// The buffers while a graph runs, a number for every two bytes.
 struct Memory<'a> {
     buffers: [Vec<f32>; 6],
@@ -530,7 +647,7 @@ pub fn scheme_json(d: &[u8], names: &Dict) -> Result<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const NONE: Dict = Dict(&|_| None);
@@ -621,6 +738,99 @@ mod tests {
         assert!(e.contains("more work"), "{e}");
     }
 
+    /// Constants with the numbers 0.5 and 2, and a program of two inputs over two lanes of up to three steps:
+    /// 0 is a + 0.5, 1 the sine of (a + 0.5) * b, 2 the root of |a - b|, 3 is -b, 4 the smaller of a and b, 5 a / 2 and
+    /// 6 the larger of a and b.
+    pub(crate) fn program() -> Vec<u8> {
+        let mut k: Vec<u8> = [0.5f32, 2.0].iter().flat_map(|&n| f16::from_f32(n).to_le_bytes()).collect();
+        k.resize(16, 0);
+        // memory: 0 and 1 the inputs, 4 and 5 the numbers, 8 and on the results
+        let lanes: [&[&[(u8, u16, &[u16])]]; 2] = [
+            // two at once, 4 apart. The last step takes the sine of the other lane
+            &[&[(4, 13, &[0, 1, 1, 0]), (9, 14, &[0, 1]), (0x0A, 15, &[0, 1])], &[(7, 16, &[17])], &[(0x0E, 21, &[16]), (2, 0, &[4, 14, 6, 15])], &[(2, 0, &[1, 20, 2, 21])]],
+            &[&[(3, 8, &[0, 4]), (8, 9, &[1])], &[(5, 10, &[8, 1]), (6, 11, &[0, 5])], &[(0x0B, 20, &[10]), (2, 0, &[0, 8, 3, 9, 5, 11])]],
+        ];
+        let mut p = vec![0u8; 80];
+        let u16s = |p: &mut Vec<u8>, l: &[u16]| p.extend(l.iter().flat_map(|x| x.to_le_bytes()));
+        for (i, steps) in lanes.iter().enumerate() {
+            let first = (p.len() / 2) as u16;
+            put(&mut p, 16 + 2 * i, &first.to_le_bytes());
+            u16s(&mut p, &[steps.len() as u16]);
+            for s in *steps {
+                u16s(&mut p, &[s.len() as u16]);
+                for (op, to, takes) in *s {
+                    p.resize(p.len().next_multiple_of(16), 0);
+                    let each = if matches!(op, 7 | 8 | 0x0B | 0x0E) { 1 } else { 2 };
+                    p.push(*op);
+                    u16s(&mut p, &[*to, (takes.len() / each) as u16]);
+                    u16s(&mut p, takes);
+                    p.resize(p.len().next_multiple_of(2), 0);
+                }
+            }
+        }
+        for (o, n) in [(0, 2u16), (2, 2), (4, 32), (6, 4)] {
+            put(&mut p, o, &n.to_le_bytes());
+        }
+        k.extend(p);
+        k
+    }
+
+    /// The graph of `program`, with a memory of `memory` numbers and `output` values.
+    pub(crate) fn expressions(memory: u32, output: u32) -> Vec<u8> {
+        graph(2, memory, output, &[sized(0x4E, 0x18, &[at(5, 0), at(0, 0), at(2, 0), at(2, 8), at(3, 0)])])
+    }
+
+    #[test]
+    fn a_formula_gives_the_weight_of_each_expression() {
+        let g = read(&expressions(24, 7)).unwrap();
+        let got = weights(&g, &program(), &[vec![0.0, 0.0], vec![0.25, 0.5], vec![0.75, -0.25], vec![0.1, 3.0]]).unwrap();
+        let near = |got: &[f32], want: [f32; 7]| assert!(got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-3) && got.len() == 7, "{got:?}, not {want:?}");
+        near(&got[0], [0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        near(&got[1], [0.75, 0.375f32.sin(), 0.5, 0.0, 0.25, 0.125, 0.5]);
+        // below 0 and above 1 are the ends
+        near(&got[2], [1.0, 0.0, 1.0, 0.25, 0.0, 0.375, 0.75]);
+        // in the game's half floats 0.1 is 0.09998
+        assert_eq!(got[3][4], f16::from_f32(0.1).to_f32());
+        assert_ne!(got[3][4], 0.1);
+        assert_eq!(got[3][6], 1.0);
+        // the input is one first, and then each result: 0.0625 + 1/4096 with 0.5 is between two of them
+        let x = 0.0625 + 1.0 / 4096.0;
+        assert_eq!(weights(&g, &program(), &[vec![x + 1.0 / 65536.0, 0.0]]).unwrap()[0][0], 0.5625);
+        assert_eq!(weights(&g, &program(), &[vec![x + 1.0 / 8192.0, 0.0]]).unwrap()[0][0], 0.5625 + 1.0 / 2048.0);
+    }
+
+    #[test]
+    fn a_formula_that_does_not_fit_is_refused() {
+        let err = |d: Vec<u8>, k: &[u8], n: usize| format!("{:#}", read(&d).and_then(|g| weights(&g, k, &[vec![0.0; n]])).unwrap_err());
+        let k = program();
+        assert!(err(expressions(24, 7), &k, 3).contains("3 values for 2 inputs"));
+        assert!(err(expressions(20, 7), &k, 2).contains("past the end of its memory"));
+        assert!(err(expressions(24, 6), &k, 2).contains("past the end of the output"));
+        assert!(err(expressions(24, 8), &k, 2).contains("does not give every value"));
+        assert!(err(face(), &numbers(), 2).contains("not one formula"));
+        let mut whole = expressions(24, 7);
+        whole[0x50] = 8;
+        assert!(err(whole, &k, 2).contains("not a formula of half floats"));
+        let late = graph(2, 24, 7, &[sized(0x4E, 0x18, &[at(5, 2), at(0, 0), at(2, 0), at(2, 8), at(3, 0)])]);
+        assert!(err(late, &k, 2).contains("does not start at the first value"));
+        let mut three = k.clone();
+        three[16] = 3;
+        assert!(err(expressions(24, 7), &three, 2).contains("takes 3 values and the graph 2"));
+        let none = read(&expressions(24, 7)).and_then(|g| weights(&g, &k, &[vec![f32::NAN, 0.0]])).unwrap_err();
+        assert!(none.to_string().contains("without a weight"));
+        for cut in [k.len() - 2, 100, 60, 17, 3] { // the last byte only fills up a u16
+            assert!(err(expressions(24, 7), &k[..cut], 2).contains("past the end"), "{cut}");
+        }
+        let mut other = k.clone();
+        let sum = k.windows(3).position(|b| b == [0x0B, 20, 0]).unwrap(); // the sine, whose result goes to 20
+        other[sum] = 0x0C;
+        assert!(err(expressions(24, 7), &other, 2).contains("the sum 0x0C"));
+        // a lane that says it has 65,535 steps
+        let lane = 2 * u16_at(&k, 16 + 16).unwrap() as usize + 16;
+        put(&mut other, lane, &[0xFF, 0xFF]);
+        assert!(read(&expressions(24, 7)).and_then(|g| weights(&g, &other, &[vec![0.0; 2]])).is_err());
+    }
+
     /// The game's own graphs count their values in whole eights, past the end of an odd input.
     #[test]
     fn a_count_can_go_to_the_next_whole_eight() {
@@ -644,7 +854,7 @@ mod tests {
     }
 
     /// One track of two values, one joint that turns about x and z, one parameter and the frame time.
-    fn made_up_scheme() -> Vec<u8> {
+    pub(crate) fn made_up_scheme() -> Vec<u8> {
         let mut d = vec![0u8; 0x1B8];
         for o in [0x10, 0x14] {
             put(&mut d, o, &joaat("a_scheme").to_le_bytes());
@@ -715,9 +925,18 @@ mod tests {
             let _ = constants(d, d.len().min(0x50));
             if let Ok(g) = read(d) {
                 let _ = shapes(&g, &numbers());
+                let _ = weights(&g, &program(), &[vec![0.5; g.inputs()]]);
             }
         };
-        for d in [face(), made_up_scheme()] {
+        let (g, k) = (read(&expressions(24, 7)).unwrap(), program());
+        for i in 0..k.len() {
+            for b in [0, 1, 0x7F, 0xFF] {
+                let mut k = k.clone();
+                k[i] = b;
+                let _ = weights(&g, &k, &[vec![0.5, 1.0]]);
+            }
+        }
+        for d in [face(), expressions(24, 7), made_up_scheme()] {
             for i in 0..d.len() {
                 all(&d[..i]);
                 for x in [0, 0xFF, d[i] ^ 0x80, d[i].wrapping_add(1)] {

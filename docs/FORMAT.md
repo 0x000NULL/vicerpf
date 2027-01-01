@@ -1735,6 +1735,39 @@ less one. The offset is in metres in the head's own axes. 201 heads have a setup
 them (`u_m_m_clint_head_mr1_cau_000_m_full`) only for `+hi`. On all 401 levels every number is a point of the graph. The lowest level (`+lo`) has none. Clothes and badges can have 16 bytes in stream 20
 too, but they have no setup and there the numbers mean something else. `convert --face` writes the shapes as shape keys (src/face.rs).
 
+**The formula program.** All 30 `a_rig_N_expressions` graphs are one `formula` command. Its program is in the constants: the first 40 u16
+are the head, and the code of the lanes comes after it.
+
+| u16 | in the head |
+|---|---|
+| 0, 1 | how many inputs and how many numbers |
+| 2, 3 | 32 lanes, and the most steps of a lane |
+| 8 to 39 | where each lane starts, as a u16 of the program; 0 when it is not used |
+
+A lane is u16 how many steps it has. A step is u16 how many instructions, and each of those starts on the next whole 16 bytes: u8 the
+sum, u16 the first result, u16 how many results, then the u16 arguments of each. No lane needs a result that another one gives in the
+same step, so they can run side by side. The memory holds a half float in each place: the inputs, then the numbers from the next multiple of 4, then the
+results. Result i of an instruction goes to its first place plus 4 times i.
+
+| sum | |
+|---|---|
+| 0x02 | give: pairs of an output's number and a place |
+| 0x03, 0x04, 0x05, 0x06 | a + b, a - b, a * b, a / b |
+| 0x07, 0x08 | the size of a without its sign, and -a |
+| 0x09, 0x0A | the smaller and the larger of two |
+| 0x0B | the sine of a |
+| 0x0E | the square root of a |
+
+The game's graphs have 65 formulas. None of them uses 0x07 or 0x0E. The sine is worked out from how it is used: `sin(20t - pi/2) + 1` starts at 0 and dies away,
+which no other wave does. With nothing put in, every result is 0 or less, and the head's graph clamps those to 0. `graph::weights` works
+them out.
+
+**A clip on a face.** A clip moves a face with tracks of the kind 0x364D3BDB, and the bone field is then the joaat of the control's name. The
+scheme (Type 99) of the same name as the `a_rig_N_expressions` graph says which values of the graph a track fills. The graph gives a
+weight for each expression, and the head's own graph moves the points by them. The head's setup (`.zfc`) names both: 0xA280E9BD is the head's graph,
+0xB6E94E62 the one of the weights and 0x5D3CCC68 the rig, each once for the most detailed level and once for the next. A control the clip does not have is 0.
+What the game adds by itself, such as breathing, looking around and a person's own face style, is not in a clip.
+
 #### Types 77 and 86 (zjd, zfd): dictionaries
 
 The root constructors 0x141C84AC0 (type 77, from the place function 0x145966D60 through 0x145966D80) and
@@ -1824,7 +1857,8 @@ An array is u32 count, the same count again and a pointer:
 | +0x90, +0xA0 | u16 the graph's value for each, and u8 its type, 5 (one float) in all |
 | +0xB0, +0xC0 | u16 the graph's value and u8 which special value goes in it: 0 is the time of a frame |
 
-Every value of the graph is there once (98 of 98). The names of the controls and of the expressions are not known.
+Every value of the graph is there once (98 of 98). The names of the controls and of the expressions are not known. `graph::scheme_tracks` reads the tracks, for
+`convert --face --clip`.
 
 #### Type 72 (zpt)
 
@@ -3960,7 +3994,7 @@ clip_male_generic.rpf). Offsets are in the decoded entry; pointers are 0x5000000
   0xD1E00769, `facialtranslation` 0x364D3BDB, `moverabsolutetranslation` 0x7E58C0A0, `moverabsoluterotation` 0x103CA38A,
   `moverabsolutescale` 0x39D10D6A, `moverdeltatranslation` 0x70977DD5, `moverdeltarotation` 0x70D27729,
   `moverdeltascale` 0x81F6ED4E; others not named), u32 format (0 quaternion,
-  2 vector, 4 float). Track i owns slots 4i to 4i+3.
+  2 vector, 3 two values, 4 float). Track i owns slots 4i to 4i+3.
 - A sequence: a 0x20-byte header (u32 offset of the frames from +0x20 at +0x0C, u16 frames at +0x16, u16 bytes
   a frame at +0x18, u16 words of type 5 data at +0x1A (5 and the palette's for each channel), u16 quantized bits
   a frame at +0x1C, without the 32 of each type 3 channel), the channel data from +0x20, the frames, then 11 u16

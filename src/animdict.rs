@@ -100,7 +100,7 @@ fn num(v: f32) -> String {
 
 /// Track `i`'s values: one when no frame changes it, else one for each frame.
 fn values(a: &Animation, i: usize, format: u32) -> (bool, String) {
-    let n = match format { 0 => 4, 2 => 3, _ => 1 };
+    let n = match format { 0 => 4, 2 => 3, 3 => 2, _ => 1 };
     let one = |r: &[f32]| if n == 1 { num(r[0]) } else { format!("[{}]", r.iter().map(|v| num(*v)).collect::<Vec<_>>().join(",")) };
     let rows: Vec<&[f32]> = a.slots.iter().map(|r| &r[4 * i..4 * i + n]).collect();
     let still = rows.windows(2).all(|w| w[0].iter().zip(w[1]).all(|(x, y)| x.to_bits() == y.to_bits()));
@@ -226,6 +226,13 @@ pub(crate) mod tests {
         assert!(moving.iter().enumerate().all(|(f, x)| (x - f as f64 * 0.5).abs() < 1e-3), "{moving:?}");
     }
 
+    /// Format 3 is a track of two values.
+    #[test]
+    fn a_track_of_two_values_has_both() {
+        let a = Animation { frames: 2, duration: 1.0, tracks: vec![(1, 2, 3)], slots: vec![vec![0.5, 0.25, f32::NAN, f32::NAN], vec![1.0, 2.0, f32::NAN, f32::NAN]] };
+        assert_eq!(values(&a, 0, 3), (false, "[[0.5,0.25],[1,2]]".into()));
+    }
+
     #[test]
     fn a_short_name_is_in_the_root_itself() {
         let mut d = made_up();
@@ -305,7 +312,7 @@ pub(crate) mod tests {
                 for a in &found {
                     bump(format!("{ext}: rate {:.2}", (a.frames as f32 - 1.0) / a.duration), 1);
                     for (t, &(_, kind, format)) in a.tracks.iter().enumerate() {
-                        let n = match format { 0 => 4, 2 => 3, _ => 1 };
+                        let n = match format { 0 => 4, 2 => 3, 3 => 2, _ => 1 };
                         let unset = a.slots.iter().any(|r| r[4 * t..4 * t + n].iter().any(|v| !v.is_finite()));
                         bump(format!("{ext}: tracks of kind {kind:08X} format {format}{}", if unset { ", a value not set" } else { "" }), 1);
                     }
