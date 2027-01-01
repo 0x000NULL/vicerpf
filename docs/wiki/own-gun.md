@@ -25,6 +25,8 @@ The new gun only looks different. It keeps the old one's name, damage, sound and
 | `magazine` or `mag` | The part that comes out in a reload | No |
 | `trigger` | The trigger. Its middle goes where the old gun's trigger is | Yes, or a `grip` |
 | `grip` | An empty for the place of the hand. Leave it out when there is a `trigger` | No |
+| `muzzle` | An empty at the end of the barrel, for the flash and a silencer. Without it they go to the middle of what is farthest in front | No |
+| `sight` | An empty where an optic stands. Without it an optic goes on top of the gun | No |
 
 - An object under one of these in the outliner belongs to it. So a front sight that is a child of `slide` moves with it.
 - The place for the hand is near the top of the grip, not in its middle. On `w_pi_duke_01` it is 5.0 cm behind the middle of the trigger and 2.3 cm under it. An empty that is lower puts the gun too high. From left to right it goes in the middle of the gun, else the gun is that much to the side.
@@ -78,7 +80,8 @@ With a warning it still writes the folder. The others stop it.
 
 - The slide and the trigger move only if the old gun has its own. If not, they are fixed parts of the body, and the command says so.
 - The magazine moves in a reload only if the old gun has a magazine of its own. If the old gun uses another gun's magazine, that one stays.
-- Sights, lamps, silencers and the flash of a shot stay where the old gun has them, so they can be a bit off on the new one.
+- Lamps and front grips stay about where the old gun has them, so they can be a bit off on the new one. On a shorter gun they can be in front of it.
+- We measured the places of the flash, silencers and sights in the files and haven't looked at them in the game yet.
 - From far away you get the same mesh as close up. So keep it light. Each part can have up to 65,535 triangles.
 - The material is solid. Glass and see-through places aren't.
 - Metal and plastic look the same for now. Only the roughness comes over.

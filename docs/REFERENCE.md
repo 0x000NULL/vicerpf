@@ -2242,8 +2242,16 @@ its animations, and only looks different. We tried it in the game with one gun: 
 - The game draws the cartridges of a gun itself, at places that the stock gun's parts have for them. Where one would show on
   the new gun, its place moves inside. When there is no room for it, the command says so and it can show. The places of the
   launchers (`w_lr_`) stay as they are, and so do those of a revolver's loader, which is in the hand.
-- Sights, lamps, silencers and grips with a model name of their own (not the stock gun's) stay the game's own, in the places
-  the stock gun has for them. So does the rocket that a launcher fires.
+- Sights, lamps, silencers and grips with a model name of their own (not the stock gun's) stay the game's own. So does the rocket
+  that a launcher fires.
+- The stock gun's places for the flash of a shot and for a silencer (`Wpn_VFX_Barrel`, `Wpn_VFX_Muzzle`, `WAP_Muzzle`, `WAP_Supp`)
+  go to the new gun's muzzle: the height of `Gun_Muzzle`, at the front end of the barrel's mesh, as the stock guns have it. Without that bone
+  it is the middle of what is farthest in front.
+- Its places for sights (`WAP_Rail_Optics`, `WAP_Optics`, `WAP_Scope`, `WAP_Sight_F`, `WAP_Sight_R` and the mounts) go to the top of the new
+  gun. An optic goes as far forward as `WAPScop` is, if there is one. The others stay as far forward as they are, or go to the nearest
+  place where there is a gun. A mount on the side stays. A place that can't move is named by the command.
+- We measured the places of the flash, silencers and sights in the files and haven't looked at them in the game yet.
+- The places for lamps and grips stay, or go along with the rail they are on. On a shorter gun they can be in front of it.
 - Colours, bumps and shine come from the GTA V textures (`DiffuseSampler`, `BumpSampler` and `SpecSampler`). A gun with more
   than one set of textures gets them next to each other in one picture of 1024 x 1024. The colours are up to
   2048 x 2048, the bumps and the shine up to 1024 x 1024, the largest `ttdb_props.ttpf` has a form for. When the model names no bumps or
@@ -2624,6 +2632,8 @@ animations, and only looks different. We haven't tried it in the game yet.
   top of the grip. On `w_pi_duke_01` it is 5.0 cm behind the middle of the trigger and 2.3 cm under it, and on the other pistols
   3.9 to 5.3 cm behind and 2.0 to 4.1 cm under. With neither the command stops. Sideways, the trigger or the empty goes to the middle
   of the stock gun, so the gun can stand anywhere in Blender.
+- An empty called `muzzle` is the place for the flash and a silencer, and one called `sight` the place for an optic. Without them
+  the command finds the front end and the top of the gun itself, as [`gta5 weapon`](#gta-v-mods) does.
 - It warns, with the numbers, when the gun is less than half or more than twice as long as the stock one, isn't longest along X, is
   wider than it is high, or has its magazine on the other side of the trigger than the stock gun. It still writes the folder. A gun without a trigger isn't
   checked for the last one.

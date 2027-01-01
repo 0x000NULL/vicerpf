@@ -233,11 +233,20 @@ fn read(b: &[u8]) -> Result<Own> {
         }
         Ok((!geometries.is_empty()).then(|| Model { geometries, looks, world: Vec::new(), inside: Vec::new(), left: Vec::new() }))
     };
-    let body = part(BODY)?.context("its body has no triangles")?;
+    let mut body = part(BODY)?.context("its body has no triangles")?;
     let magazine = part(MAGAZINE)?.into_iter().collect();
     let mut moving = Vec::new();
     for kind in ["slide", TRIGGER] {
         moving.extend(part(kind)?.map(|m| (kind, m)));
+    }
+    let empty = |name: &str| all.iter().find(|o| o.mesh.is_none() && is_named(&o.name, name)).map(|o| o.at);
+    let grip = empty(GRIP);
+    for name in [places::MUZZLE, places::SIGHT] {
+        body.world.extend(empty(name).map(|[x, y, z]| {
+            let mut at = IDENTITY;
+            at[12..15].copy_from_slice(&[x, y, z]);
+            (name.to_string(), at)
+        }));
     }
     let gun = Gun { body: vec![body], magazine, moving, zero: IDENTITY };
     let mut looks: Vec<Look> = Vec::new();
@@ -254,7 +263,6 @@ fn read(b: &[u8]) -> Result<Own> {
         }
         pictures.iter_mut().zip(paint.images(&gltf)?).for_each(|(all, one)| all.push(one));
     }
-    let grip = all.iter().find(|o| o.mesh.is_none() && is_named(&o.name, GRIP)).map(|o| o.at);
     Ok(Own { gun, looks, pictures, grip, left })
 }
 
@@ -576,6 +584,14 @@ mod tests {
         assert_eq!((triangles(&own.gun.body[0]), triangles(&own.gun.magazine[0])), (24, 12));
         assert_eq!(own.gun.moving.iter().map(|m| (m.0, triangles(&m.1))).collect::<Vec<_>>(), [("slide", 24), (TRIGGER, 12)]);
         assert!(close(own.grip.unwrap(), [-0.04, 0.0, -0.04]), "{:?}", own.grip);
+        // a mesh called muzzle is a part of the gun, and an empty is the place
+        assert!(own.gun.body[0].world.is_empty());
+        m.object("muzzle", None, [0.5, 0.0, 0.0], Some([[0.0; 3], [0.01; 3]]), Some(0));
+        m.object("Muzzle.002", Some(0), [0.12, 0.0, 0.04], None, None);
+        let mut with = read(&m.bytes()).unwrap().gun;
+        with.go([1.0, 0.0, 2.0]).unwrap();
+        let at = with.body[0].at(places::MUZZLE);
+        assert!(with.body[0].world.len() == 1 && close([at[12], at[13], at[14]], [1.12, 0.0, 2.04]), "{at:?}");
         let b = around(corners(&own.gun.moving[1].1)).unwrap();
         assert!(close(b[0], [-0.005, -0.003, 0.0]) && close(b[1], [0.005, 0.003, 0.02]), "{b:?}");
         assert!(close(around(corners(&own.gun.magazine[0])).unwrap()[0], [-0.05, -0.008, -0.1]));
@@ -701,6 +717,18 @@ mod tests {
                 ensure!(pictures.iter().all(|p| !p.1.is_empty()), "a picture is empty");
                 let moving: Vec<&str> = own.gun.moving.iter().map(|m| m.0).collect();
                 let f = files(&stock, to, &own.gun, &[names.clone(), names.clone()], &mut own.left)?;
+                // the front of the slide and its top, and then where the empties are
+                let from = |x: f32, z: f32| [at[0] + x, 0.0, at[2] - 0.01 + z];
+                let (n, mut wrong) = places::tests::wrong(&stock, to, &f, from(0.11, 0.04), None, from(0.0, 0.05)[2]);
+                let mut with = pistol();
+                with.object("Muzzle", None, [0.13, 0.0, 0.035], None, None);
+                with.object("sight.001", None, [-0.03, 0.0, 0.06], None, None);
+                let mut with = read(&with.bytes())?;
+                with.stand(&stock, to)?;
+                with.load(&stock, to, None)?;
+                let f2 = files(&stock, to, &with.gun, &[names.clone(), names.clone()], &mut with.left)?;
+                wrong.extend(places::tests::wrong(&stock, to, &f2, from(0.13, 0.035), Some(from(-0.03, 0.06)), from(0.0, 0.05)[2]).1);
+                ensure!(wrong.is_empty(), "{n} places, and wrong are {}", wrong.join("; "));
                 // each part draws its own triangles and no others: a box has 12, and a speck one or a few
                 let boxes = |n: usize| n * 12;
                 for suffix in FILES {

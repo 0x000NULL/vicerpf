@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use vicerpf_core::hash::{joaat, name64};
 
 pub(crate) mod own;
+mod places;
 
 /// Where the game has the models of its weapons.
 const MODELS: &str = "data.rpf/models/weapons.rpf";
@@ -873,6 +874,8 @@ fn files(stock: &Stock, to: &str, gun: &Gun, names: &[[String; 3]; 2], left: &mu
     let magazine = gun.magazine.first().map(|m| Solid::of(m, &clip));
     let both = magazine.as_ref().map(|m| Solid(body.0.iter().chain(&m.0).copied().collect()));
     let size = cartridge(to);
+    let ends = gun.body.first().and_then(|m| places::Ends::of(m, &body)).context("it has no triangles")?;
+    let mut stay: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut out = BTreeMap::new();
     for suffix in FILES {
         let Some((_, root)) = stock.files.get(&format!("{to}{suffix}")) else { bail!("the game has no {to}{suffix}") };
@@ -882,6 +885,14 @@ fn files(stock: &Stock, to: &str, gun: &Gun, names: &[[String; 3]; 2], left: &mu
             (part.1 == suffix).then_some(())?;
             Some((n, f, role(to, part.0)?))
         }).collect();
+        // the flash, the silencers and the sights go where the new gun has them
+        let mut moved: Vec<(Blocks, Role)> = parts.iter().map(|p| (p.1 .1.clone(), p.2)).collect();
+        for (i, bone, why) in ends.move_places(&root_bones, &mut moved) {
+            let part = parts[i].0;
+            stay.entry(why).or_default().insert(format!("{bone} of {}", part.strip_suffix(suffix).unwrap_or(part)));
+        }
+        let moved: Vec<(String, Blocks)> = parts.iter().zip(moved).map(|(p, (b, _))| (p.1 .0.clone(), b)).collect();
+        let parts: Vec<(&String, &(String, Blocks), Role)> = parts.iter().zip(&moved).map(|(p, m)| (p.0, m, p.2)).collect();
         // the magazine stands on the frame or the receiver
         let main = parts.iter().find(|p| p.2 == Role::Gun).with_context(|| format!("{to}{suffix} has no frame or receiver of its own"))?;
         let main_bones = main.1 .1.bones()?;
@@ -946,6 +957,10 @@ fn files(stock: &Stock, to: &str, gun: &Gun, names: &[[String; 3]; 2], left: &mu
                 Err(why) => left.push((format!("the stock {name} stays"), why)),
             }
         }
+    }
+    for (why, places) in stay {
+        let places = places.into_iter().collect::<Vec<_>>().join(", ");
+        left.push((format!("the move of {places}"), format!("{why}, so a flash, a silencer or a sight can be a bit off there")));
     }
     Ok(out)
 }
@@ -1107,7 +1122,7 @@ mod tests {
         f32::from_le_bytes(d[o..o + 4].try_into().unwrap())
     }
 
-    fn moved(x: f32, y: f32, z: f32) -> [f32; 16] {
+    pub(super) fn moved(x: f32, y: f32, z: f32) -> [f32; 16] {
         let mut m = IDENTITY;
         m[12..15].copy_from_slice(&[x, y, z]);
         m
@@ -1223,7 +1238,7 @@ mod tests {
     }
 
     /// A box as a gun without its pictures.
-    fn block(low: [f32; 3], high: [f32; 3]) -> Model {
+    pub(super) fn block(low: [f32; 3], high: [f32; 3]) -> Model {
         let mut g = triangle(0.0, [[0.0; 2]; 3]);
         g.positions = (0..8).map(|i| std::array::from_fn(|k| if i >> k & 1 == 1 { high[k] } else { low[k] })).collect();
         (g.normals, g.uvs) = (vec![[0.0, 0.0, 1.0]; 8], Some(vec![[0.0; 2]; 8]));
@@ -1232,7 +1247,7 @@ mod tests {
     }
 
     /// `part` with the bones `bones`: the name, the one it hangs on and the place in the file. None is turned.
-    fn with_bones(bones: &[(&str, i16, [f32; 3])]) -> Blocks {
+    pub(super) fn with_bones(bones: &[(&str, i16, [f32; 3])]) -> Blocks {
         let Blocks { mut d, virt } = part();
         let (records, inverse, own, names) = (GROUP + 0x80, GROUP + 0x210, GROUP + 0x350, GROUP + 0x490);
         assert!(bones.len() <= 5, "the lists have room for five");
@@ -1507,13 +1522,15 @@ mod tests {
     fn every_stock_gun_takes_a_new_one() {
         let Some((dir, ctx)) = crate::tests::game() else { return };
         let names = [["a_d", "a_n", "a_s"], ["b_d", "b_n", "b_s"]].map(|n| n.map(String::from));
-        let (mut bad, mut cartridges, mut far) = (Vec::new(), 0, 0f32);
+        let (mut bad, mut cartridges, mut places, mut far) = (Vec::new(), 0, 0, 0f32);
         for to in guns() {
             let stock = Stock::read(&ctx, &dir, to).unwrap();
             // as thick as a GTA V gun, and lower than where a stock gun's top cartridge is
             let mut gun = Gun { body: vec![block([-0.3, -0.012, -0.08], [0.4, 0.012, 0.01])], magazine: vec![block([-0.3, -0.012, -0.08], [0.4, 0.012, 0.01])], moving: Vec::new(), zero: IDENTITY };
             let mut left = Vec::new();
             gun.body[0].world.push(("Gun_Trigger".into(), moved(-0.013, 0.0, 0.009)));
+            // in front of the barrel, as GTA V has it
+            gun.body[0].world.push(("Gun_Muzzle".into(), moved(0.42, 0.0, -0.01)));
             match stock.trigger(to) {
                 Ok(at) => {
                     far = far.max((at[0] + 0.013).hypot(at[2] - 0.009));
@@ -1525,6 +1542,10 @@ mod tests {
             match files(&stock, to, &gun, &names, &mut left) {
                 Ok(f) => {
                     let models = stock.models();
+                    let by = gun.zero;
+                    let (n, wrong) = places::tests::wrong(&stock, to, &f, [0.4 + by[12], 0.0, -0.01 + by[14]], None, 0.01 + by[14]);
+                    places += n;
+                    bad.extend(wrong);
                     if let Some(size) = cartridge(to) {
                         for suffix in FILES {
                             let of = |n: &String, d: &[u8], virt: usize| (n.clone(), role(to, n.strip_suffix(suffix).unwrap_or(n)), Blocks { d: d.to_vec(), virt }.bones().unwrap_or_default());
@@ -1566,8 +1587,8 @@ mod tests {
                 Err(e) => bad.push(format!("{to}: {e:#}")),
             }
         }
-        println!("{cartridges} cartridges, the trigger is up to {far:.3} m from a GTA V pistol's");
-        assert!(bad.is_empty() && cartridges > 0, "{}", bad.join("\n"));
+        println!("{cartridges} cartridges, {places} places for a flash or a sight, the trigger is up to {far:.3} m from a GTA V pistol's");
+        assert!(bad.is_empty() && cartridges > 0 && places > 0, "{}", bad.join("\n"));
     }
 
     #[test]

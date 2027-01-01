@@ -42,7 +42,8 @@ The name and the author are in `my_pistol\vicerpf-mod.json`. You can change them
 - The new gun is one part. Its slide, bolt and trigger don't move when it fires.
 - The new magazine moves in a reload only if the old gun has a magazine of its own. If the old gun uses another gun's magazine, that one stays. The command says so. The magazines of the shotguns `w_sg_fortune_01`, `w_sg_girardi_01` and `w_sg_goodwin_01` have no bone that a reload moves.
 - Grips, stocks and other parts named after the old gun, like `w_ar_duke_01_pgrip_01`, are gone from the new one. Other guns that can take those parts lose them too. The command names those guns.
-- Sights, lamps, silencers and grips with another name stay where the old gun has them, so they can be a bit off on the new one.
+- Sights and silencers with another name are still the game's own. They go on the new gun's top and its muzzle, and so does the flash of a shot. We measured that in the files and haven't looked at it in the game yet.
+- Lamps and grips with another name stay about where the old gun has them, so they can be a bit off on the new one. On a shorter gun they can be in front of it.
 - The game draws the cartridges of a gun itself. They go inside the new gun, so you don't see them. If there is no room for them in it, the command says so and they can show. A launcher's stay where they were.
 - Glass and decals don't come over.
 - A gun with a palette gets its normal finish. The green, gold and other finishes don't come over.
