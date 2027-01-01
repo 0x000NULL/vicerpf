@@ -284,6 +284,7 @@
   "no launcher is picked yet: open Changes and pick the one you play with, so the mod goes into its mods folder": "還沒有選擇啟動器：請開啟「變更」，選擇你玩遊戲用的啟動器，這樣模組才會放進它的模組資料夾。",
   "The launcher was changed. Press Try again.": "啟動器已變更。請按「重試」。",
   "The layers did not play: {error}": "層未能播放：{error}",
+  "The map in it is an .xml file. Get the version with .ymap files.": "裡面的地圖是 .xml 檔案。請下載帶 .ymap 檔案的版本。",
   "The mod loader couldn't be downloaded. Check your internet, then press Try again.": "無法下載模組載入器。請檢查網路，然後按「重試」。",
   "The mod loader (vicerpf_mods.dll) is not in {folder}: without it the game does not use your mods. Download gets the release vicerpf names from github.com/0x000NULL/vicerpf-modloader and checks its SHA-256, or choose a loader file you have.": "模組載入器 (vicerpf_mods.dll) 不在 {folder} 中：沒有它，遊戲不會使用你的模組。「下載」會從 github.com/0x000NULL/vicerpf-modloader 取得 vicerpf 指定的版本並驗證其 SHA-256，也可以選擇你已有的載入器檔案。",
   "The mods are in {folder}": "模組位於 {folder}",

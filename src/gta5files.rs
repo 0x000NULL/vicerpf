@@ -2,12 +2,12 @@
 //! plain files, found by name: GTA V's own archives are encrypted and are not read.
 //!
 //! Most things in a mod are named by a 32-bit hash, so a file is found by the hash of its name. The folder can hold far
-//! more than a mod needs. Its `.ytyp` files, also as `.ytyp.xml`, and its gtxd files are read whole, any other file only when it is asked for.
+//! more than a mod needs. Its `.ytyp` files and its gtxd files are read whole, any other file only when it is asked for.
 
 use crate::modpack;
 use crate::ymap::{self, Archetype};
 use anyhow::{Context, Result, bail, ensure};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use vicerpf_core::hash::joaat;
 
@@ -28,23 +28,15 @@ impl Files {
     pub fn open(dir: &Path) -> Result<Files> {
         ensure!(dir.is_dir(), "--gta5 {}: that is not a folder", dir.display());
         let mut all = modpack::files(dir)?;
-        // the types saved as XML come last: one that is there in the game's own form too, and reads, is not taken twice
-        all.sort_by_cached_key(|(rel, _)| (rel.to_lowercase().ends_with(".ytyp.xml"), rel.clone()));
-        let mut read = HashSet::new();
+        all.sort();
         let mut f = Files { found: HashMap::new(), types: HashMap::new(), parents: HashMap::new(), broken: Vec::new() };
         for (rel, path) in all {
             let low = rel.to_lowercase();
-            let low = low.strip_suffix(".xml").filter(|n| n.ends_with(".ytyp")).unwrap_or(&low);
             let Some((stem, ext)) = low.rsplit('/').next().and_then(|n| n.rsplit_once('.')) else { continue };
-            let Some(kind) = KINDS.iter().copied().find(|k| *k == ext).or(gtxd(low).then_some("gtxd")) else { continue };
-            if kind == "ytyp" && read.contains(&joaat(stem)) && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("xml")) {
-                continue;
-            }
+            let Some(kind) = KINDS.iter().copied().find(|k| *k == ext).or(gtxd(&low).then_some("gtxd")) else { continue };
             if matches!(kind, "ytyp" | "gtxd") {
-                match f.add(kind, &path) {
-                    Err(e) => f.broken.push(format!("{}: {e:#}", path.display())),
-                    Ok(()) if kind == "ytyp" => _ = read.insert(joaat(stem)),
-                    Ok(()) => {}
+                if let Err(e) = f.add(kind, &path) {
+                    f.broken.push(format!("{}: {e:#}", path.display()));
                 }
             }
             f.found.entry((joaat(stem), kind)).or_default().push(path);
@@ -163,29 +155,6 @@ mod tests {
         assert_eq!(f.line(joaat("bench")), ["bench", "wood", "all"].map(joaat), "each one once, also when they go round");
         assert_eq!(f.line(5), [5]);
         assert!(f.first(joaat("two"), "ytd").is_some() && f.first(joaat("two"), "ydr").is_none());
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn types_saved_as_xml_count_too() {
-        let dir = std::env::temp_dir().join(format!("vicerpf-gta5ytyp-{}", std::process::id()));
-        _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("a")).unwrap();
-        let types = |name: &str| format!("<CMapTypes><archetypes><Item type=\"CBaseArchetypeDef\"><name>{name}</name></Item></archetypes></CMapTypes>");
-        std::fs::write(dir.join("Walls.YTYP.xml"), types("wall")).unwrap();
-        let f = Files::open(&dir).unwrap();
-        assert!(f.broken.is_empty(), "{:?}", f.broken);
-        assert_eq!(f.archetype(joaat("wall")).unwrap().map(|a| a.1), Some(dir.join("Walls.YTYP.xml").as_path()), "a folder with only that is not empty");
-        assert!(f.first(joaat("walls"), "ytyp").is_some());
-        // a second form of one file: the XML one is left out when the other reads, and is used when it does not
-        std::fs::write(dir.join("a/walls.ytyp"), types("other")).unwrap();
-        let f = Files::open(&dir).unwrap();
-        assert!(f.archetype(joaat("wall")).unwrap().is_none() && f.archetype(joaat("other")).unwrap().is_some());
-        std::fs::write(dir.join("a/walls.ytyp"), "-").unwrap();
-        let f = Files::open(&dir).unwrap();
-        assert!(f.broken.len() == 1 && f.archetype(joaat("wall")).unwrap().is_some(), "{:?}", f.broken);
-        std::fs::write(dir.join("bad.ytyp.xml"), "<CMapTypes>").unwrap();
-        assert!(Files::open(&dir).unwrap().broken.iter().any(|b| b.contains("bad.ytyp.xml")));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

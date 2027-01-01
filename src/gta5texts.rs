@@ -48,6 +48,7 @@ pub const DAMAGED: &str = "This file is damaged. Download it again.";
 /// For a file that unpacks, so a new download wouldn't help.
 pub const UNREADABLE: &str = "vicerpf can't read this car yet.";
 pub const PACKED: &str = "Unpack this .rar or .7z first, then drop the folder.";
+pub const XML_MAP: &str = "The map in it is an .xml file. Get the version with .ymap files.";
 pub const SCRIPT: &str = "It's a script, and scripts for GTA V don't run in GTA VI.";
 pub const NOTHING: &str = "No car, ped, map or handling file was found in it.";
 
@@ -119,6 +120,7 @@ pub fn all() -> impl Iterator<Item = &'static str> {
         DAMAGED,
         UNREADABLE,
         PACKED,
+        XML_MAP,
         SCRIPT,
         NOTHING,
         MAP_UNSEEN,

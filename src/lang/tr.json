@@ -284,6 +284,7 @@
   "no launcher is picked yet: open Changes and pick the one you play with, so the mod goes into its mods folder": "Henüz bir başlatıcı seçilmedi: Modun doğru mod klasörüne yerleştirilmesi için Değişiklikler sekmesini açıp kullandığınız başlatıcıyı seçin.",
   "The launcher was changed. Press Try again.": "Başlatıcı değişti. Tekrar dene düğmesine basın.",
   "The layers did not play: {error}": "Katmanlar çalınamadı: {error}",
+  "The map in it is an .xml file. Get the version with .ymap files.": "İçindeki harita .xml biçiminde. .ymap dosyalarını içeren sürümü edinin.",
   "The mod loader couldn't be downloaded. Check your internet, then press Try again.": "Mod yükleyici indirilemedi. İnternet bağlantınızı kontrol edin, ardından Tekrar dene düğmesine basın.",
   "The mod loader (vicerpf_mods.dll) is not in {folder}: without it the game does not use your mods. Download gets the release vicerpf names from github.com/0x000NULL/vicerpf-modloader and checks its SHA-256, or choose a loader file you have.": "Mod yükleyici (vicerpf_mods.dll) {folder} klasöründe yok; yükleyici olmadan oyun modlarınızı kullanmaz. İndir düğmesi, vicerpf'in belirttiği sürümü github.com/0x000NULL/vicerpf-modloader adresinden alır ve SHA-256 değerini denetler. İsterseniz elinizdeki yükleyici dosyasını seçebilirsiniz.",
   "The mods are in {folder}": "Modların yeri: {folder}",

@@ -106,8 +106,6 @@ pub(super) struct Want {
     turn: f32,
     lamps: bool,
     keep: bool,
-    /// a folder of files that the person exported from their own GTA V, for the models a map doesn't bring
-    gta5: Option<PathBuf>,
     at: [f32; 3],
 }
 
@@ -390,7 +388,6 @@ fn want(item: &Item, a: &Value) -> Result<Want> {
         turn: number(&a["turn"]).unwrap_or(0.0),
         lamps: a["lamps"].as_bool().unwrap_or(true),
         keep: a["keep"].as_bool().unwrap_or(false),
-        gta5: text("gta5").filter(|_| matches!(item.from, Source::Map { .. })).map(PathBuf::from),
         at,
         item: item.clone(),
     })
@@ -548,30 +545,6 @@ fn make(ctx: &Ctx, game: &Path, dir: &Path, root: &Path, w: &Want, peds: &Path) 
     Ok(Made { _gone: Some(gone), ..made })
 }
 
-/// Whether `dir` can be the folder with GTA V's files: one on a drive of this PC, that has nothing to do with `others`.
-fn check_folder(dir: &Path, others: &[&Path]) -> Result<()> {
-    use std::path::{Component, Prefix};
-    let share = matches!(dir.components().next(), Some(Component::Prefix(p)) if !matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)));
-    if share || !dir.is_absolute() || !dir.is_dir() {
-        return Err(fail(mapmod::FOLDER_GONE, None));
-    }
-    for o in others {
-        ensure!(mapmod::separate(dir, o)?, Fail { why: mapmod::FOLDER_APART.into(), ..Fail::default() });
-    }
-    Ok(())
-}
-
-/// The error `e` of a map that was made with GTA V's files in `dir`, which says so when they are the reason.
-fn folder_error(e: anyhow::Error, dir: &Path) -> anyhow::Error {
-    if let Some(o) = e.downcast_ref::<mapmod::OnlyStock>() {
-        return fail(mapmod::FOLDER_LACKS, Some(o.models.join(", ")));
-    }
-    match crate::gta5files::Files::open(dir) {
-        Err(_) => fail(mapmod::FOLDER_EMPTY, Some(crate::shown(dir))),
-        Ok(_) => e,
-    }
-}
-
 /// Converts `w` with the commands' code into the folder `out`. `dir` has the mod's files in `in`, `root` is a mods folder to keep
 /// clear of, and `work` a folder for this one alone. The error beside it is why a map that was made should not be used.
 fn one(ctx: &Ctx, game: &Path, dir: &Path, root: Option<&Path>, w: &Want, work: &Path, out: &Path) -> Result<(Made, Option<anyhow::Error>)> {
@@ -616,8 +589,7 @@ fn one(ctx: &Ctx, game: &Path, dir: &Path, root: Option<&Path>, w: &Want, work: 
                 let p = under(&from, path.rsplit(['/', '\\']).next().unwrap_or(path))?;
                 std::fs::write(&p, b).with_context(|| format!("writing {}", p.display()))?;
             }
-            let mapmod::Added { refuse, go, lacks } = mapmod::addon(ctx, &mapmod::Ask { folder: &from, game, gta5: w.gta5.as_deref(), name: &w.name, at: w.at, from: None, turn: w.turn, skip: &[], lamps: &[], no_lamps: !w.lamps, whole_ground: false, out })
-                .map_err(|e| w.gta5.iter().fold(e, |e, dir| folder_error(e, dir)))?;
+            let mapmod::Added { refuse, go, lacks } = mapmod::addon(ctx, &mapmod::Ask { folder: &from, game, gta5: None, name: &w.name, at: w.at, from: None, turn: w.turn, skip: &[], lamps: &[], no_lamps: !w.lamps, whole_ground: false, out })?;
             // GTA V's ground under the map would lie over the whole place
             let far = refuse.iter().find(|r| r.why == mapmod::Why::TooFar);
             let why = far.or(refuse.first()).map(|r| fail(if far.is_some() { say::GROUND_FAR } else { say::FALL_THROUGH }, Some(r.text.clone())));
@@ -774,22 +746,15 @@ impl App<'_> {
         let mut wants = Vec::new();
         for a in &asked {
             let n = a["n"].as_u64().context("n: a number")? as usize;
-            // a map that only moves GTA V's own objects can be made with the files of those
-            let moves = |i: &&Item| i.why == Some(say::MOVES) && matches!(i.from, Source::Map { .. });
-            let item = items.get(n).filter(|i| i.why.is_none() || moves(i)).with_context(|| format!("there is nothing {n} to add"))?;
+            let item = items.get(n).filter(|i| i.why.is_none()).with_context(|| format!("there is nothing {n} to add"))?;
             ensure!(ns.insert(n), "{n} is there twice");
-            let w = want(item, a)?;
-            ensure!(item.why.is_none() || w.gta5.is_some(), Fail { why: say::MOVES.into(), ..Fail::default() });
-            wants.push(w);
+            wants.push(want(item, a)?);
         }
         ensure!(!wants.is_empty(), "nothing to add");
         self.launcher_known()?;
         // this page has no list to look at again
         let root = self.same_mods_root(shown).map_err(|_| Refused(say::LAUNCHER_CHANGED.into()))?;
         closed(&root)?;
-        for dir in wants.iter().filter_map(|w| w.gta5.as_deref()) {
-            check_folder(dir, &[&root, &self.game, &set.dir])?;
-        }
         let maps = wants.iter().filter(|w| w.item.kind == "map").count();
         ensure!(maps < 2, Fail { why: say::ONE_MAP.into(), ..Fail::default() });
         if maps == 1 && !replace {
@@ -1951,143 +1916,5 @@ mod tests {
         let meta = format!("\u{feff}<CHandlingDataMgr><HandlingData>{}{}{}</HandlingData></CHandlingDataMgr>", one("COOL", 1), one("OTHER", 2), one("COOL", 3));
         assert_eq!(one_car(&meta, "cool").unwrap(), format!("<CHandlingDataMgr><HandlingData>{}</HandlingData></CHandlingDataMgr>", one("COOL", 3)));
         assert!(one_car(&meta, "gone").is_err());
-    }
-
-    /// A drop with one map in it, put there as the finder will give it. `why` is what it says of the map.
-    fn a_map_in(app: &App, files: &Files, why: Option<&'static str>) -> String {
-        let id = app.g5_new().unwrap()["set"].as_str().unwrap().to_string();
-        for (p, b) in files {
-            app.g5_file(&mut &b[..], b.len() as u64, &id, p).unwrap();
-        }
-        let from = Source::Map { files: files.iter().map(|(p, _)| p.to_string()).collect() };
-        let set = app.g5_get(&id).unwrap();
-        *held(&set.items) = vec![Item { kind: "map", title: "Hall".into(), name: "hall".into(), shown: String::new(), base: String::new(), bases: &[], colour: None, secs: 5, why, from }];
-        set.say(json!({ "at": "found" }));
-        id
-    }
-
-    #[test]
-    fn a_map_that_only_moves_things_needs_a_folder() {
-        let f = stage("g5moves");
-        let app = open(&f);
-        let none = snapshot(&f.root);
-        let stock = f.dir.with_file_name(format!("{}-gta5", f.dir.file_name().unwrap().to_str().unwrap()));
-        std::fs::create_dir_all(&stock).unwrap();
-        let moves = || vec![("hall.ymap", ymap_of(&[joaat("a_wall")]))];
-        // without one it is refused as before
-        for body in [json!([{ "n": 0 }]), json!([{ "n": 0, "gta5": " " }]), json!([{ "n": 0, "gta5": 7 }])] {
-            let id = a_map_in(&app, &moves(), Some(say::MOVES));
-            let v = add(&app, &f, &id, false, body, &never);
-            assert_eq!((&v["at"], &v["why"]), (&json!("failed"), &json!(say::MOVES)), "{v}");
-        }
-        // folders that can't be it
-        let inside = f.root.join("mine");
-        std::fs::create_dir_all(&inside).unwrap();
-        let id = a_map_in(&app, &moves(), Some(say::MOVES));
-        let own = app.g5_get(&id).unwrap().dir.join("in");
-        for (dir, why) in [
-            (stock.join("none"), mapmod::FOLDER_GONE),
-            ("gta5".into(), mapmod::FOLDER_GONE),
-            (inside.clone(), mapmod::FOLDER_APART),
-            (f.dir.clone(), mapmod::FOLDER_APART),
-            (own, mapmod::FOLDER_APART),
-        ] {
-            let v = add(&app, &f, &id, false, json!([{ "n": 0, "gta5": dir }]), &never);
-            assert_eq!((&v["at"], &v["why"]), (&json!("failed"), &json!(why)), "{} {v}", dir.display());
-        }
-        #[cfg(windows)]
-        for share in [r"\\pc\share", r"\\?\UNC\pc\share"] {
-            let v = add(&app, &f, &id, false, json!([{ "n": 0, "gta5": share }]), &never);
-            assert_eq!(v["why"], mapmod::FOLDER_GONE, "{share} {v}");
-        }
-        std::fs::remove_dir_all(&inside).unwrap();
-        // a map that can't be used for another reason stays out
-        let id = a_map_in(&app, &moves(), Some(say::GENERIC));
-        let v = add(&app, &f, &id, false, json!([{ "n": 0, "gta5": stock }]), &never);
-        assert_eq!((&v["at"], &v["why"]), (&json!("failed"), &json!(say::GENERIC)), "{v}");
-        assert_eq!(snapshot(&f.root), none);
-        // with a folder it goes to the converter, and so does one for a map with models of its own
-        for why in [Some(say::MOVES), None] {
-            let id = a_map_in(&app, &moves(), why);
-            let v = add(&app, &f, &id, false, json!([{ "n": 0, "gta5": stock }]), &|d, w| {
-                assert_eq!(w.gta5.as_deref(), Some(&*stock));
-                a_map(d, w, HELLO)
-            });
-            assert_eq!(v["at"], "done", "{v}");
-            app.g5_undo(&id).unwrap();
-            assert_eq!(snapshot(&f.root), none);
-        }
-        // only a map takes one
-        let car = item(Source::Vehicle { meta: None, handling: None, yft: String::new(), hi: None, model: "car".into() });
-        assert_eq!(want(&car, &json!({ "gta5": stock })).unwrap().gta5, None);
-        std::fs::remove_dir_all(&stock).unwrap();
-        end(app, &f);
-    }
-
-    #[test]
-    fn a_folder_without_the_models_says_which() {
-        let f = stage("g5lacks");
-        std::fs::write(f.dir.join("appxmanifest.xml"), r#"<Package><Identity Name="x" Version="1.0.2.1" /></Package>"#).unwrap();
-        let app = open(&f);
-        let stock = f.dir.with_file_name(format!("{}-gta5", f.dir.file_name().unwrap().to_str().unwrap()));
-        std::fs::create_dir_all(&stock).unwrap();
-        let xml = r#"<CMapData><entities><Item type="CEntityDef"><archetypeName>a_wall</archetypeName><position x="1" y="2" z="3" /><rotation x="0" y="0" z="0" w="1" /></Item></entities></CMapData>"#;
-        let peds = f.dir.join("peds");
-        let made = |ctx: &Ctx, d: &Path, root: &Path, w: &Want| super::make(ctx, &f.dir, d, root, w, &peds);
-        let go = |gta5: Option<&Path>| {
-            let id = a_map_in(&app, &vec![("hall.ymap.xml", xml.into())], gta5.map(|_| say::MOVES));
-            let body = json!([{ "n": 0, "gta5": gta5 }]).to_string();
-            app.g5_add(&id, f.root.to_str(), false, None, body.as_bytes(), &tools(&|| bail!("no internet"), &made, &peds)).unwrap()
-        };
-        let v = go(None);
-        assert_eq!(v["why"], say::MOVES, "{v}");
-        assert!(v["details"].as_str().unwrap().contains("with --gta5: a_wall."), "{v}");
-        let v = go(Some(&stock));
-        assert_eq!(v["why"], mapmod::FOLDER_EMPTY, "{v}");
-        std::fs::write(stock.join("a_door.ydr"), crate::ydr::tests::a_ydr()).unwrap();
-        let v = go(Some(&stock));
-        assert_eq!((&v["why"], &v["details"]), (&json!(mapmod::FOLDER_LACKS), &json!("a_wall")), "{v}");
-        std::fs::remove_dir_all(&stock).unwrap();
-        end(app, &f);
-    }
-
-    /// With VICERPF_GAME_DIR: a map in XML with a model of its own, and a map that only moves a model of GTA V, are made with the
-    /// game's files, go into a mods folder and come out again.
-    #[test]
-    #[ignore = "reads the game's files"]
-    fn maps_go_in_and_out_of_a_mods_folder() {
-        let Some((game, ctx)) = crate::tests::game() else { return };
-        let f = stage("g5real");
-        // the mod it starts with belongs to a made-up game
-        mods::uninstall(&f.ctx, &f.dir.join("game"), &f.root, "first").unwrap();
-        let mut app = window(&ctx, &f.dir, true, &|_| None);
-        (app.game, app.exe) = (game.clone(), game.join("game_scarlett_master.exe"));
-        app.launcher = std::sync::RwLock::new(Launcher::open(Some(f.root.clone()), None, None, &|_| None).unwrap());
-        let none = snapshot(&f.root);
-        let stock = f.dir.join("gta5");
-        std::fs::create_dir_all(&stock).unwrap();
-        // the model has two floors, 16 m apart: the bottom and the top of the box
-        let (ydr, floor) = (crate::ydr::tests::a_ydr(), crate::zbn::tests::box_at([2.0, 3.5, 27.0], [5.0, 5.0, 8.0]));
-        std::fs::write(stock.join("a_wall.ydr"), &ydr).unwrap();
-        let xml = r#"<?xml version="1.0" encoding="UTF-8"?><CMapData><entities><Item type="CEntityDef"><archetypeName>a_wall</archetypeName><position x="1" y="2" z="3" /><rotation x="0" y="0" z="0" w="1" /></Item></entities></CMapData>"#;
-        let peds = f.dir.join("peds");
-        let packs = [
-            (vec![("a_wall.ydr", ydr), ("hall.ybn", floor.clone()), ("hall.ymap.xml", xml.into())], None),
-            (vec![("hall.ybn", floor), ("hall.ymap", ymap_of(&[joaat("a_wall")]))], Some(&stock)),
-        ].map(|(files, gta5)| {
-            let made = |ctx: &Ctx, d: &Path, root: &Path, w: &Want| super::make(ctx, &game, d, root, w, &peds);
-            let id = a_map_in(&app, &files, gta5.map(|_| say::MOVES));
-            let body = json!([{ "n": 0, "gta5": gta5 }]).to_string();
-            let v = app.g5_add(&id, f.root.to_str(), false, None, body.as_bytes(), &tools(&|| bail!("no internet"), &made, &peds)).unwrap();
-            assert_eq!(v["at"], "done", "{v}");
-            assert_eq!(installed(&f), ["hall"]);
-            let pack = std::fs::read(f.root.join(PACK)).unwrap();
-            app.g5_undo(&id).unwrap();
-            assert_eq!(snapshot(&f.root), none);
-            pack
-        });
-        // the same model at the same place, whoever brings it
-        println!("{} and {} bytes, the same: {}", packs[0].len(), packs[1].len(), packs[0] == packs[1]);
-        end(app, &f);
     }
 }

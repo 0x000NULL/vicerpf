@@ -284,6 +284,7 @@
   "no launcher is picked yet: open Changes and pick the one you play with, so the mod goes into its mods folder": "ランチャーがまだ選ばれていません。「変更」を開いて、使っているランチャーを選んでください。MODはそのMODフォルダーに入ります。",
   "The launcher was changed. Press Try again.": "ランチャーが変更されました。「再試行」を押してください。",
   "The layers did not play: {error}": "レイヤーを再生できませんでした: {error}",
+  "The map in it is an .xml file. Get the version with .ymap files.": "中のマップは .xml ファイルです。.ymap ファイルのバージョンを入手してください。",
   "The mod loader couldn't be downloaded. Check your internet, then press Try again.": "MODローダーをダウンロードできませんでした。インターネット接続を確認してから「再試行」を押してください。",
   "The mod loader (vicerpf_mods.dll) is not in {folder}: without it the game does not use your mods. Download gets the release vicerpf names from github.com/0x000NULL/vicerpf-modloader and checks its SHA-256, or choose a loader file you have.": "MODローダー (vicerpf_mods.dll) が {folder} にありません。ないと、ゲームはMODを使いません。「ダウンロード」は vicerpf が指定するリリースを github.com/0x000NULL/vicerpf-modloader から取得して SHA-256 を確認します。手元のローダーファイルを選ぶこともできます。",
   "The mods are in {folder}": "MODの場所: {folder}",

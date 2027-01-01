@@ -284,6 +284,7 @@
   "no launcher is picked yet: open Changes and pick the one you play with, so the mod goes into its mods folder": "Nenhum launcher foi escolhido ainda: abra Alterações e escolha o que você usa para jogar, para o mod ir para a pasta de mods dele.",
   "The launcher was changed. Press Try again.": "O launcher foi trocado. Aperte Tentar de novo.",
   "The layers did not play: {error}": "As camadas não tocaram: {error}",
+  "The map in it is an .xml file. Get the version with .ymap files.": "O mapa dentro dele é um arquivo .xml. Baixe a versão com arquivos .ymap.",
   "The mod loader couldn't be downloaded. Check your internet, then press Try again.": "Não foi possível baixar o carregador de mods. Verifique sua internet e aperte Tentar de novo.",
   "The mod loader (vicerpf_mods.dll) is not in {folder}: without it the game does not use your mods. Download gets the release vicerpf names from github.com/0x000NULL/vicerpf-modloader and checks its SHA-256, or choose a loader file you have.": "O carregador de mods (vicerpf_mods.dll) não está em {folder}: sem ele o jogo não usa seus mods. Baixar obtém a versão indicada pelo vicerpf em github.com/0x000NULL/vicerpf-modloader e confere o SHA-256, ou escolha um arquivo de carregador que você tenha.",
   "The mods are in {folder}": "Os mods estão em {folder}",

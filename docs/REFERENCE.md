@@ -2153,7 +2153,7 @@ vicerpf gta5 addon-map "C:\Mods\my place" --game "C:\Games\GTA6" --name my_place
 ```
 
 1. Take the mod's `.ymap`, `.ytyp`, `.ydr`, `.yft`, `.ytd` and `.ybn` files out of its `.rpf` into one folder. Folders
-   inside it are read too. A map as `.ymap.xml` and `.ytyp.xml` works as well. That is not tried in the game yet.
+   inside it are read too.
 2. Pick a spot with room for it, and run the command. `--at` is where it goes, and `--turn` turns it, in degrees. The
    point of the GTA V map that lands there is the middle of the map at its lowest height, or the one you give with
    `--from`.
@@ -2171,7 +2171,7 @@ vicerpf gta5 addon-map "C:\Mods\my place" --game "C:\Games\GTA6" --name my_place
   `.ydd` are not converted yet. The command names those files and says how often the maps place each, up to 40 of them.
   `--json` has them all under `not_converted`. A model that only a `.ytyp` has is there as its number, `0x` and 8 digits.
 - To have those too, export them from your own GTA V with a tool such as OpenIV, and give the folder with `--gta5`. It
-  reads plain `.ydr`, `.yft`, `.ytyp`, `.ytyp.xml`, `.ytd` and `.ybn` files and GTA V's gtxd files, in folders inside it too, and never GTA
+  reads plain `.ydr`, `.yft`, `.ytyp`, `.ytd` and `.ybn` files and GTA V's gtxd files, in folders inside it too, and never GTA
   V's own archives. The `.ytyp` files say which pictures and collision a model has, and the gtxd files say where the rest
   of its pictures are, so take those along. A gtxd file is named `gtxd.meta` or `gtxd.ymt`, also with something in front
   or `.xml` behind. When the command can't read one it says so, and then export it as XML. That is not checked on a real
@@ -2189,8 +2189,8 @@ vicerpf gta5 addon-map "C:\Mods\my place" --game "C:\Games\GTA6" --name my_place
   command uses neither and tells you.
 - A picture of GTA V only goes on a model whose `.ytyp` or gtxd files lead to it, or that has the name of its `.ytd`.
   Without those files more parts are grey.
-- What is still missing is listed by its name when the map is XML, else by the joaat of that. `--json` has the whole list
-  by joaat, and the files it used. If the maps place nothing else, it stops with an error that names them all. CodeWalker shows the names when you open the
+- What is still missing is listed by the joaat of its name, and `--json` has the whole list, and the files it used. If
+  the maps place nothing else, it stops with an error that names them all. CodeWalker shows the names when you open the
   `.ymap`.
 - A map made with `--gta5` has GTA V's own models and pictures in it. That is for your own game, so don't share it.
   `--gta5` is only tested offline.
@@ -2350,15 +2350,11 @@ from a `.ybn`. The other ways in are only tested offline.
 - GTA V stores names as numbers. The command knows a name when a file next to the one you give it has that name, and
   shows the number when not.
 - A rotation is shown as the file stores it. For a model in a `.ymap` that is the inverse of how it stands.
-- It reads GTA V's compiled files (resource version 2), up to 64 MB once inflated, and `.ymap.xml` and
-  `.ytyp.xml` files of up to 64 MB. The names of models that an XML file spells out are shown too,
-  in lower case.
+- It reads GTA V's compiled files (resource version 2), up to 64 MB once inflated. It does not read XML ones.
 
 `vicerpf gta5 place place.ymap place.ytyp --game <game> --name <name> --at x,y,z -o <folder>` writes GTA VI placement
 files: `<name>.ztyp` with the kinds of model, and `<name>.zmap` with where each one stands. An interior also gets a room
-file (`.zmt`) and a `.zmap` of its own. Give it all the `.ymap` and `.ytyp` files of the map at once. They can be
-`.ymap.xml` and `.ytyp.xml`, but give each one in one form only, because it places everything you give it. A model gets
-its name from the files beside them, also when they are XML. Seen in
+file (`.zmt`) and a `.zmap` of its own. Give it all the `.ymap` and `.ytyp` files of the map at once. Seen in
 game under larp (2026-12-22): a house and a footbridge stood where it put them.
 
 - `--at` is where the map goes in GTA VI. `--from` is the point of the GTA V map that lands there. Without it that's the

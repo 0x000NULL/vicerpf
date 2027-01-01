@@ -284,6 +284,7 @@
   "no launcher is picked yet: open Changes and pick the one you play with, so the mod goes into its mods folder": "Лаунчер ещё не выбран: откройте «Изменения» и выберите тот, с которым вы играете, чтобы мод попал в его папку модов.",
   "The launcher was changed. Press Try again.": "Лаунчер был изменён. Нажмите «Повторить».",
   "The layers did not play: {error}": "Слои не проиграны: {error}",
+  "The map in it is an .xml file. Get the version with .ymap files.": "Карта в нём — файл .xml. Скачайте версию с файлами .ymap.",
   "The mod loader couldn't be downloaded. Check your internet, then press Try again.": "Не удалось скачать загрузчик модов. Проверьте интернет и нажмите «Повторить».",
   "The mod loader (vicerpf_mods.dll) is not in {folder}: without it the game does not use your mods. Download gets the release vicerpf names from github.com/0x000NULL/vicerpf-modloader and checks its SHA-256, or choose a loader file you have.": "Загрузчика модов (vicerpf_mods.dll) нет в {folder}: без него игра не использует ваши моды. «Скачать» берёт релиз, указанный vicerpf, с github.com/0x000NULL/vicerpf-modloader и проверяет его SHA-256, либо выберите имеющийся файл загрузчика.",
   "The mods are in {folder}": "Моды лежат в {folder}",

@@ -213,7 +213,6 @@ fn want(c: &Convert, dir: &Path, item: Item, parts: &Parts) -> Result<Want> {
         turn: c.turn.unwrap_or(0.0),
         lamps: !c.no_lamps,
         keep: false,
-        gta5: None,
         at: c.at.map_or_else(|| at.try_into().map_err(|_| anyhow::anyhow!("the lawn has no spot")), Ok)?,
         item,
     })

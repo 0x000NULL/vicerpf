@@ -479,7 +479,7 @@ enum Gta5Cmd {
         #[arg(long, default_value_t = 0.0, value_parser = place::degrees, allow_hyphen_values = true, requires = "at")]
         turn: f32,
     },
-    /// What a GTA V map file places (.ymap), or what a .ytyp describes: models and interiors. Reads their XML form too
+    /// What a GTA V map file places (.ymap), or what a .ytyp describes: models and interiors
     Map {
         /// The .ymap and .ytyp files
         #[arg(required = true)]

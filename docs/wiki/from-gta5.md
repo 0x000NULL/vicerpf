@@ -52,7 +52,7 @@ In 0.9.9 an `.oiv` that also edits one of the game's own files stops with `an <a
 | `vehicles.meta` and `.yft` files | an add-on car, van or bike |
 | `.yft` files and no `vehicles.meta` | a car that replaces one of GTA V's. `gta5 addon` makes a new car with its body. Everything else is the GTA VI car's. Since 0.13.0. We tried three in the game: a four-door car, a two-door car and a motorbike. All three drive. [Car commands](gta5-car-commands.md#a-mod-that-replaces-a-car) has more. |
 | `.ydd` and `.ytd` files | a ped, or only [clothes](gta5-clothes.md) for one |
-| `.ymap` or `.ymap.xml` files, with `.ydr` or `.ybn` | a map |
+| `.ymap` files, with `.ydr` or `.ybn` | a map |
 | only a `handling.meta` | handling |
 | `.asi`, `.dll`, `.lua` or `.cs` | a script |
 
