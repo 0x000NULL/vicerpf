@@ -128,6 +128,7 @@
   "Some of its pictures are left out: only PNG pictures inside the file are shown.": "Some of its pictures are left out: only PNG pictures inside the file are shown.",
   "This file has no animation.": "This file has no animation.",
   "This is not a .glb file. In Blender, export as glTF 2.0 and pick the format glTF Binary (.glb).": "This is not a .glb file. In Blender, export as glTF 2.0 and pick the format glTF Binary (.glb).",
+  "This model takes the graphics card too long to draw. Close other programs that use it, or try one with fewer triangles.": "This model takes the graphics card too long to draw. Close other programs that use it, or try one with fewer triangles.",
   "{i} of {n}": "{i} of {n}",
   "In": "In",
   "in {folder}": "in {folder}",
