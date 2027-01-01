@@ -2392,8 +2392,14 @@ fn choose(car: &yft::Body, asked: Option<&str>) -> Result<(&'static Donor, Strin
         ensure!(d.kind == kind || known.is_some(), "{} can't be the donor: it is {}, and this is not one", d.name, d.kind.row().one);
         if d.kind != kind {
             // a trailer with two axles doesn't go on the one with one
-            let fits = and(&donors().filter(|d| !d.folds && d.kind == kind && d.name != ROUGH && (!kind.rolls() || bigcars::same_axles(d, &at))).map(|d| d.name).collect::<Vec<_>>());
-            bail!("{} can't be the donor: it is {}, and this is {}. {fits} can take it", d.name, d.kind.row().one, kind.row().one);
+            let fits: Vec<_> = donors().filter(|d| !d.folds && d.kind == kind && d.name != ROUGH && (!kind.rolls() || bigcars::same_axles(d, &at))).map(|d| d.name).collect();
+            let open = and(&fits.iter().copied().filter(|n| !carkinds::shut(n)).collect::<Vec<_>>());
+            let fits = match (fits.is_empty(), open.is_empty()) {
+                (true, _) => "No donor has as many axles, so none can take it".to_string(),
+                (_, true) => "Nothing can take it yet".to_string(),
+                _ => format!("{open} can take it"),
+            };
+            bail!("{} can't be the donor: it is {}, and this is {}. {fits}", d.name, d.kind.row().one, kind.row().one);
         }
         if kind == Kind::Plane {
             let (on, _) = plane_donor(&at)?;
@@ -3146,6 +3152,8 @@ mod tests {
         assert!(hears(&[]).ends_with(". trailerboats2 can take it"), "{}", hears(&[]));
         let two = ["wheel_lm1", "wheel_rm1"];
         assert!(hears(&two).ends_with(". trailers can take it"), "{}", hears(&two));
+        let odd = ["wheel_lm1", "wheel_rm1", "wheel_lm3", "wheel_rm3"];
+        assert!(hears(&odd).ends_with(". No donor has as many axles, so none can take it"), "{}", hears(&odd));
         let three = ["wheel_lm1", "wheel_rm1", "wheel_lm2", "wheel_rm2"];
         assert!(hears(&three).ends_with("it is a car, and this is not one"), "{}", hears(&three));
         // one with three axles hears about its axles, whatever it is asked to go on, and one with front wheels about its hitch
