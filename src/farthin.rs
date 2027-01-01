@@ -2,7 +2,7 @@
 //! surface and of the picture apart, so a car of many small pieces stays large there. Here the corners at a place are one,
 //! so a normal or a coordinate can move a little. It isn't meant for the files up close.
 
-use crate::carbody::{cross, dot, long, sub, turned, unit, Side, Soup, SPOT};
+use crate::carbody::{cross, dot, long, sub, turned, unit, Side, Soup};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
 
@@ -175,8 +175,7 @@ impl<'a> Thinner<'a> {
         }
     }
 
-    /// The part as it is now. Each side of a place keeps its own normal, and so do the two sides of a thin part. No triangle
-    /// goes from a livery to the plain paint, because the whole picture would be on it.
+    /// The part as it is now. Each side of a place keeps its own normal, and so do the two sides of a thin part.
     pub(crate) fn soup(&self) -> Soup {
         let side = |n: [f64; 3]| -> Side {
             let axis = (0..3).fold(0, |m, i| if n[i].abs() > n[m].abs() { i } else { m });
@@ -189,14 +188,7 @@ impl<'a> Thinner<'a> {
             add(own.entry((place, side(n))).or_default(), n);
         }
         let mut out = Soup { names: self.soup.names.clone(), ..Soup::default() };
-        // the vertex whose place in the liveries corner `k` takes: that of its new place, when that is near the old one
-        let sign = |t: &[u32; 3], c: &[u32; 3], k: usize| -> Option<u32> {
-            let of = |v: u32| self.soup.signs.get(v as usize).copied().unwrap_or(SPOT);
-            let near = |a: [f64; 2], b: [f64; 2]| (0..2).all(|i| (a[i] - b[i]).abs() < 0.25);
-            let there = of(c[k]);
-            t.iter().any(|&v| of(v) != SPOT).then(|| if there != SPOT && near(there, of(t[k])) { c[k] } else { t[k] })
-        };
-        let (mut known, mut there) = (HashMap::<(u32, Side, Option<u32>), u32>::new(), BTreeSet::new());
+        let (mut known, mut there) = (HashMap::<(u32, Side), u32>::new(), BTreeSet::new());
         for (t, c) in self.soup.triangles.iter().zip(&self.triangles) {
             let Some(c) = *c else { continue };
             if long(face(self.at(c))) <= 0.0 || !there.insert(turned(c)) {
@@ -204,14 +196,11 @@ impl<'a> Thinner<'a> {
             }
             out.triangles.push(std::array::from_fn(|k| {
                 let (n, place) = (self.soup.normals[t[k] as usize], c[k] as usize);
-                let (key, sign) = ((c[k], side(n)), sign(t, &c, k));
-                let at = *known.entry((key.0, key.1, sign)).or_insert_with(|| {
+                let key = (c[k], side(n));
+                let at = *known.entry(key).or_insert_with(|| {
                     out.positions.push(self.soup.positions[place]);
                     out.normals.push(own.get(&key).copied().unwrap_or_default());
                     out.uvs.push(self.soup.uvs[place]);
-                    if !self.soup.signs.is_empty() {
-                        out.signs.push(sign.map_or(SPOT, |v| self.soup.signs[v as usize]));
-                    }
                     out.bones.push(self.soup.bones[place]);
                     out.positions.len() as u32 - 1
                 });
@@ -237,7 +226,7 @@ pub(crate) mod tests {
         let places: Vec<[f64; 3]> = (0..n * n).map(|i| [f64::from(i % n) * step, f64::from(i / n) * step, 0.0]).collect();
         let triangles = (0..(n - 1) * (n - 1)).map(|i| (i % (n - 1), i / (n - 1))).flat_map(|(x, y)| [[at(x, y), at(x + 1, y), at(x + 1, y + 1)], [at(x, y), at(x + 1, y + 1), at(x, y + 1)]]).collect();
         let n = places.len();
-        Soup { uvs: places.iter().map(|p| [p[0], p[1]]).collect(), positions: places, normals: vec![[0.0, 0.0, 1.0]; n], bones: vec![0; n], names: vec!["bodyshell".to_string()], triangles, ..Soup::default() }
+        Soup { uvs: places.iter().map(|p| [p[0], p[1]]).collect(), positions: places, normals: vec![[0.0, 0.0, 1.0]; n], bones: vec![0; n], names: vec!["bodyshell".to_string()], triangles }
     }
 
     pub(crate) fn area(s: &Soup) -> f64 {
@@ -298,39 +287,6 @@ pub(crate) mod tests {
         for (i, end) in [(0, -0.25), (0, 0.25), (1, 0.0), (1, 1.0)] {
             assert!(t.positions.iter().filter(|p| (p[i] - end).abs() < 1e-9).count() >= 2);
         }
-    }
-
-    /// The left half has a livery and the right half has none. A triangle with corners of both would show the whole picture.
-    #[test]
-    fn a_thinned_part_keeps_a_livery_and_plain_paint_apart() {
-        let (mut s, plain) = (sheet(41, 0.01), sheet(41, 0.01));
-        assert!(thinned(&s, 121).signs.is_empty());
-        let of = |p: [f64; 3]| [0.3 + p[0], 0.3 + p[1]];
-        s.signs = s.positions.iter().map(|p| of(*p)).collect();
-        let n = s.positions.len() as u32;
-        s.positions.extend(plain.positions.iter().map(|p| [p[0] + 0.4, p[1], p[2]]));
-        s.normals.extend(plain.normals);
-        s.uvs.extend(plain.uvs);
-        s.bones.extend(plain.bones);
-        s.signs.extend(vec![SPOT; n as usize]);
-        s.triangles.extend(plain.triangles.iter().map(|t| t.map(|v| v + n)));
-        let t = thinned(&s, 242);
-        assert_eq!(t.signs.len(), t.positions.len());
-        assert!((area(&t) - 0.32).abs() < 1e-9, "{}", area(&t));
-        let (mut signed, mut plain) = (0.0, 0.0);
-        for c in &t.triangles {
-            let p = c.map(|v| t.positions[v as usize]);
-            let size = 0.5 * long(cross(sub(p[1], p[0]), sub(p[2], p[0])));
-            let none = c.iter().filter(|&&v| t.signs[v as usize] == SPOT).count();
-            assert!(none == 0 || none == 3, "{none} of 3 corners are plain");
-            *if none == 3 { &mut plain } else { &mut signed } += size;
-            for &v in c.iter().filter(|_| none == 0) {
-                let (is, want) = (t.signs[v as usize], of(t.positions[v as usize]));
-                assert!((0..2).all(|i| (is[i] - want[i]).abs() < 0.1), "{is:?} {want:?}");
-            }
-        }
-        // the line between them can move by a triangle
-        assert!((signed - 0.16f64).abs() < 0.02 && (plain - 0.16f64).abs() < 0.02, "{signed} {plain}");
     }
 
     #[test]
