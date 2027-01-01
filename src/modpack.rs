@@ -1333,6 +1333,8 @@ const NOTHING: &str = "none of the files is in a folder named as an archive or t
 
 fn print_warnings(r: &Report) {
     for w in &r.warnings {
+        #[cfg(test)]
+        crate::mods::tests::said(w);
         eprintln!("warning: {w}");
     }
     for n in &r.notes {

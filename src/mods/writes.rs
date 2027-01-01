@@ -311,6 +311,18 @@ mod tests {
         m
     }
 
+    /// `a_car` that sounds like `a_car` of the game.
+    fn a_car_with_a_sound(dir: &Path, name: &str) -> PathBuf {
+        let src = a_car(dir, name);
+        let file = format!("{}/{name}/{}", crate::newcar::METADATA, crate::carsounds::FILE);
+        std::fs::create_dir_all(src.join(&file).parent().unwrap()).unwrap();
+        std::fs::write(src.join(&file), crate::carsounds::like("a_car").to_string()).unwrap();
+        let mut of = read_json(&src.join(MANIFEST)).unwrap();
+        of["files"].as_array_mut().unwrap().push(json!(file));
+        write_json(&src.join(MANIFEST), &of).unwrap();
+        src
+    }
+
     /// A car goes into a copy of the car lists, or into `packs.rpf` when the change set names those twice or not at all.
     #[test]
     fn the_check_lists_what_a_car_writes() {
@@ -329,16 +341,28 @@ mod tests {
                 if with {
                     crate::carsounds::tests::audio(&ctx, &g);
                 }
-                let (name, like) = (format!("vrsound{with}"), crate::carsounds::like("a_car").to_string());
-                let src = a_car(&dir, &name);
-                let file = format!("{}/{name}/{}", crate::newcar::METADATA, crate::carsounds::FILE);
-                std::fs::create_dir_all(src.join(&file).parent().unwrap()).unwrap();
-                std::fs::write(src.join(&file), like).unwrap();
-                let mut of = read_json(&src.join(MANIFEST)).unwrap();
-                of["files"].as_array_mut().unwrap().push(json!(file));
-                write_json(&src.join(MANIFEST), &of).unwrap();
+                let src = a_car_with_a_sound(&dir, &format!("vrsound{with}"));
                 assert_eq!(archives(goes(&ctx, &g, &root, &src)), again, "{lines} {with}");
             }
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    /// Another mod already has a file with the name of the copy of the car lists or of the cars' sounds. Its file stays, and
+    /// the car goes into `packs.rpf`.
+    #[test]
+    fn a_car_goes_in_beside_a_mod_that_has_the_name_of_a_copy() {
+        for at in [modpack::COPY, crate::carsounds::ARCHIVE] {
+            let dir = scratch("named");
+            let (ctx, g) = small_game(&dir, 1);
+            crate::carsounds::tests::audio(&ctx, &g);
+            let (ctx, root) = (json_ctx(ctx), dir.join("mods"));
+            let theirs = std::fs::read(g.join("data.rpf")).unwrap();
+            goes(&ctx, &g, &root, &a_mod(&dir, "theirs", &[(&format!("{}/{at}", modpack::SCRIPT), &theirs)]));
+            let script = std::fs::read(root.join("rpf/script.rpf")).unwrap();
+            let all = goes(&ctx, &g, &root, &a_car_with_a_sound(&dir, "vrone"));
+            assert!(all.contains(&"new rpf/packs.rpf".to_string()) && !all.iter().any(|w| w.ends_with(" rpf/common.rpf")), "{at}: {all:?}");
+            assert!(std::fs::read(root.join("rpf/script.rpf")).unwrap() == script, "{at}");
             std::fs::remove_dir_all(&dir).unwrap();
         }
     }

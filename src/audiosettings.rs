@@ -1360,6 +1360,15 @@ pub(crate) mod tests {
             let e = own_file(&d, &new).unwrap_err().to_string();
             assert!(e.contains(why), "{e}");
         }
+        // a kind that lies at any place in the game's file starts at a multiple of 4 here too
+        let short = |name: &str| (name.to_string(), [&[1, 0][..], &name64(name).to_le_bytes(), &[5; 3]].concat());
+        let (a, b) = (short("a_thing"), short("b_thing"));
+        let mut any = objects(&[(&a.0, a.1), (&b.0, b.1)], &[], &[]);
+        let at = after_groups(&any);
+        any[at] = 0;
+        assert_eq!(read(&any).unwrap().items.iter().map(|i| i.at % 4).collect::<Vec<_>>(), [0, 1]);
+        let out = own_file(&any, &[pair("y_thing", "a_thing"), pair("z_thing", "b_thing")]).unwrap();
+        assert_eq!(read(&out).unwrap().items.iter().map(|i| (i.hash, i.at % 4)).collect::<Vec<_>>(), [(joaat("y_thing"), 0), (joaat("z_thing"), 0)]);
         // what is not known does not go along
         assert!(own_file(&odd, &[pair("x", "a_car")]).unwrap_err().to_string().contains("not empty"));
     }

@@ -615,6 +615,7 @@ The mod folder has a file `sound.json` for it, in the folder with the new car's 
 - To give the car another sound, put the name of another GTA VI car there. Then install the mod again.
 - If you made [sound settings of your own](convert.md#four-more-kinds-since-0170) for the car, delete `sound.json`. Also delete its line in `vicerpf-mod.json`. Otherwise the copy is used and yours aren't.
 - A car you made with 0.19.0 or older has no `sound.json`, so it has the game's default sound settings. Make the car again in a new folder to get the sound.
+- Installing needs the new version too. 0.19.0 and older don't know `sound.json`. They don't refuse the mod, but the car gets the game's default sound settings. If you share a car, tell people which version it needs.
 - Only `vicerpf mod install` puts the sound in. `vicerpf mod pack` leaves it out and says so. So does an install that has to write `packs.rpf` again.
 
 ## Which cars you can build on

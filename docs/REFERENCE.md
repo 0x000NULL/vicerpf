@@ -2581,7 +2581,8 @@ vicerpf mod install <game folder> mycar
   the audio settings, see [Mods](#mods)), delete `sound.json` and its line in `files` of `vicerpf-mod.json`, because its copy counts
   first. A name the game has no sound settings for gives a warning, and the car gets the default ones.
 - `mod pack`, and an install that rebuilds the whole `packs.rpf`, leave the sound out and say so. A car that an older vicerpf made
-  has no `sound.json`. Add one, or make the car again.
+  has no `sound.json`. Add one, or make the car again. An older vicerpf doesn't know the file: it installs the car
+  without the sound settings and doesn't say that they're missing.
 - The new car always has the stock car's first layout. The game picks one of a stock car's layouts each time, so the two
   can spawn with a different colour or wrap.
 - The mod folder has the new car's data files (up to six), its lines in three lists of `vehiclecontent.zmt`, its handling

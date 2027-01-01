@@ -8537,13 +8537,20 @@ pub(crate) mod tests {
             let built = ["a_car_mod", "a_sounding_car"].map(|with| {
                 let root = dir.join(with);
                 let src = if with == "a_car_mod" { a_car_mod(&dir, "vrone") } else { a_sounding_car(&dir, "vrone", &carsounds::like("a_car").to_string()) };
+                SAID.take();
                 install(&ctx, &g, &root, &src, false).unwrap();
+                // the install says so, once
+                let silent = SAID.take().into_iter().filter(|s| s.contains("the game's default sound")).count();
+                assert_eq!(silent, usize::from(with == "a_sounding_car"), "{lines} {with}");
                 assert_eq!((cars_seen(&ctx, &root, with), sounds_seen(&ctx, &root)), ((vec!["vrone".to_string()], lines == 1), vec![]));
                 snapshot(&root.join("rpf"))
             });
             assert!(built[0] == built[1], "{lines}");
-            let e = format!("{:#}", install(&ctx, &g, &dir.join("bad"), &a_sounding_car(&dir, "vrbad", "{"), false).err().unwrap());
+            let bad = a_sounding_car(&dir, "vrbad", "{");
+            let e = format!("{:#}", install(&ctx, &g, &dir.join("bad"), &bad, false).err().unwrap());
             assert!(e.contains("sound.json"), "{lines}: {e}");
+            let wrong = modpack::check_report(&ctx, &g, &bad, None).unwrap().1.errors;
+            assert!(wrong.iter().any(|w| w.contains("sound.json")), "{lines}: {wrong:?}");
             std::fs::remove_dir_all(&dir).unwrap();
         }
     }
