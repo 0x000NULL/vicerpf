@@ -2336,17 +2336,24 @@ pub(crate) const FOUR_DOORS: &str = "feroci";
 
 /// The donor called `name`.
 fn named(name: &str) -> Result<&'static Donor> {
-    let names = || donors().filter(|d| d.name != ROUGH).map(|d| d.name).collect::<Vec<_>>().join(", ");
+    let names = || donors().filter(|d| d.name != ROUGH && !carkinds::shut(d.name)).map(|d| d.name).collect::<Vec<_>>().join(", ");
     donors().find(|d| d.name.eq_ignore_ascii_case(name)).with_context(|| format!("{name} can't be the donor. These can: {}", names()))
 }
 
 /// The donors of `kind` that a new vehicle can be made from, for a sentence.
 fn names(kind: Kind) -> String {
-    and(&donors().filter(|d| !d.folds && d.kind == kind && d.name != ROUGH).map(|d| d.name).collect::<Vec<_>>())
+    and(&donors().filter(|d| !d.folds && d.kind == kind && d.name != ROUGH && !carkinds::shut(d.name)).map(|d| d.name).collect::<Vec<_>>())
+}
+
+/// Stops when nothing goes on the donor `name` in this version.
+fn opened(name: &str) -> Result<()> {
+    ensure!(!carkinds::shut(name), "what goes on the {} can't be converted yet", name.to_lowercase());
+    Ok(())
 }
 
 /// Stops when `name` can't take a body and be the start of a new vehicle, before anything slow is done.
 pub fn check_donor(name: &str) -> Result<()> {
+    opened(name)?;
     let more: String = carkinds::others().map(|r| format!(", and {} for {}", names(r.kind), r.one)).collect();
     ensure!(donors().any(|d| !d.folds && d.name.eq_ignore_ascii_case(name)), "{name} can't be the donor of a new vehicle. These can: {}{more}", names(Kind::Car));
     Ok(())
@@ -2370,6 +2377,7 @@ fn choose(car: &yft::Body, asked: Option<&str>) -> Result<(&'static Donor, Strin
         _ if is_hitched(&at) => Kind::Trailer,
         _ => Kind::Car,
     });
+    ensure!(kind.row().open(), "{} can't be converted yet", kind.row().many);
     if let Some(asked) = asked {
         let d = named(asked)?;
         // what it is can only be said of one that is a kind of its own: a quad is no car
@@ -2377,6 +2385,7 @@ fn choose(car: &yft::Body, asked: Option<&str>) -> Result<(&'static Donor, Strin
         ensure!(d.kind == kind, "{} can't be the donor: it is {}, and this is {}. {} can take it", d.name, d.kind.row().one, kind.row().one, names(kind));
         if kind == Kind::Plane {
             let (on, _) = plane_donor(&at)?;
+            opened(on)?;
             ensure!(d.name == on, "{} can't be the donor: it has its third wheel at the other end. {on} can take it", d.name);
         }
         if kind.rolls() {
@@ -2416,7 +2425,7 @@ fn choose(car: &yft::Body, asked: Option<&str>) -> Result<(&'static Donor, Strin
     let mut why = if rear { "it has rear doors, and so does the car".to_string() } else { format!("its wheelbase of {:.2} m is the closest to the car's {base:.2} m", d.wheelbase) };
     if off(van) < off(d) {
         why += &format!(". If this is a van, use --donor {}", van.name);
-        if off(truck) < off(van) {
+        if off(truck) < off(van) && !carkinds::shut(truck.name) {
             why += &format!(", and for a truck --donor {}", truck.name);
         }
     }
@@ -2774,6 +2783,7 @@ fn lost(levels: &[Level]) -> f64 {
 pub fn make(exe: &Exe, yft: &Path, hi: Option<&Path>, donor: &str, game: &Path) -> Result<Made> {
     let (car, more) = (load(yft)?, hi.map(load).transpose()?);
     let (donor, _) = choose(&car, Some(donor))?;
+    opened(donor.name)?;
     let done = convert(&car, more.as_ref(), donor, stock(exe, game, donor)?).with_context(|| yft.display().to_string())?;
     let (looks, left) = (looks(donor, &done, false), left(&car, more.as_ref(), donor, &done));
     let came = Came { size: done.fit.scale, lost: lost(&done.levels) };
@@ -2786,6 +2796,7 @@ pub fn print(exe: &Exe, yft: &Path, hi: Option<&Path>, donor: Option<&str>, game
     crate::mcp::out_allowed(game, out)?;
     let (car, more) = (load(yft)?, hi.map(load).transpose()?);
     let (donor, why) = choose(&car, donor).with_context(|| yft.display().to_string())?;
+    opened(donor.name).with_context(|| yft.display().to_string())?;
     let name = name.unwrap_or(donor.name);
     // Windows takes these for devices, with any ending
     let device = matches!(name, "con" | "prn" | "aux" | "nul") || name.len() == 4 && (name.starts_with("com") || name.starts_with("lpt")) && name.as_bytes()[3].is_ascii_digit();

@@ -244,10 +244,7 @@ enum Gta5Cmd {
         /// The car's _hi.yft, which has the most detailed level
         #[arg(long)]
         hi: Option<PathBuf>,
-        /// banshee, zion2, feroci (for a car with four doors) or boxville (for a van), double for a motorbike, maverick for a
-        /// helicopter, shamal for a plane, duster for one with a tail wheel, squalo for a boat, or seashark for a jet ski. Also
-        /// mule for a truck, hauler for a semi truck, blazer4 for a quad, trailers or trailerboats2 for a trailer.
-        /// Without it vicerpf picks the one for its kind, the feroci for a car with rear doors, and the banshee or zion2 for any
+        /// banshee, zion2, feroci (for a car with four doors) or boxville (for a van), double for a motorbike, maverick for a helicopter, shamal for a plane, duster for one with a tail wheel, squalo for a boat, seashark for a jet ski. Without it vicerpf picks the one for its kind, the feroci for a car with rear doors, and the banshee or zion2 for any
         /// other car, whichever has the closer wheelbase
         #[arg(long)]
         donor: Option<String>,
@@ -505,9 +502,7 @@ enum Gta5Cmd {
     Addon {
         /// The car's folder, with its .yft and .meta files anywhere in it
         dir: PathBuf,
-        /// The game's car to build it on, by its model name: one of about the same size and doors, without a folding roof (banshee), double for a motorbike,
-        /// maverick for a helicopter, shamal or duster for a plane, and squalo or seashark for a boat. Also
-        /// mule for a truck, hauler for a semi truck, blazer4 for a quad, trailers or trailerboats2 for a trailer
+        /// The game's car to build it on, by its model name: one of about the same size and doors, without a folding roof (banshee), double for a motorbike, maverick for a helicopter, shamal for a plane, duster for one with a tail wheel, squalo for a boat, seashark for a jet ski
         #[arg(long)]
         to: String,
         /// A folder with three models you converted yourself (`mycar.zft`, `mycar_mid.zft`, `mycar_hi.zft`). Without it the
