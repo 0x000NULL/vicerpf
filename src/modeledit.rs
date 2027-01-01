@@ -29,30 +29,30 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A glTF binary read: its JSON and its first binary chunk.
-struct Gltf {
-    doc: Value,
-    bin: Vec<u8>,
+pub(crate) struct Gltf {
+    pub(crate) doc: Value,
+    pub(crate) bin: Vec<u8>,
 }
 
 /// A primitive of the file, in the game's axes with its node's transform applied.
-struct Prim {
+pub(crate) struct Prim {
     /// What the file says it is: the extras `convert` wrote, else the material's name.
     drawable: Option<usize>,
     geometry: Option<usize>,
-    material: Option<String>,
-    mesh: String,
-    positions: Vec<[f32; 3]>,
-    normals: Vec<[f32; 3]>,
-    uvs: Vec<[f32; 2]>,
+    pub(crate) material: Option<String>,
+    pub(crate) mesh: String,
+    pub(crate) positions: Vec<[f32; 3]>,
+    pub(crate) normals: Vec<[f32; 3]>,
+    pub(crate) uvs: Vec<[f32; 2]>,
     /// `TEXCOORD_1` and on, each empty where the file has none.
-    more_uvs: Vec<Vec<[f32; 2]>>,
+    pub(crate) more_uvs: Vec<Vec<[f32; 2]>>,
     indices: Vec<u32>,
     /// Its node mirrors it, so the triangles run the other way round than the file has them.
     mirrored: bool,
 }
 
 impl Gltf {
-    fn parse(b: &[u8]) -> Result<Gltf> {
+    pub(crate) fn parse(b: &[u8]) -> Result<Gltf> {
         ensure!(b.len() >= 20 && &b[..4] == b"glTF", "not a glTF binary: in Blender, export as glTF Binary (.glb)");
         let (mut doc, mut bin, mut at) = (None, None, 12);
         while at + 8 <= b.len() {
@@ -135,7 +135,7 @@ impl Gltf {
     }
 
     /// Every triangle primitive of the scene's meshes.
-    fn primitives(&self) -> Result<Vec<Prim>> {
+    pub(crate) fn primitives(&self) -> Result<Vec<Prim>> {
         let meshes = self.doc["meshes"].as_array().context("no meshes")?;
         let mut seen = BTreeSet::new();
         let mut out = Vec::new();
@@ -203,7 +203,7 @@ impl Gltf {
     }
 }
 
-const IDENTITY: [f64; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+pub(crate) const IDENTITY: [f64; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
 
 /// The determinant of the matrix without its move: less than 0 where it mirrors.
 fn determinant3(m: &[f64; 16]) -> f64 {
@@ -211,7 +211,7 @@ fn determinant3(m: &[f64; 16]) -> f64 {
 }
 
 /// `a` after `b`, 4x4 matrices by columns.
-fn mul(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
+pub(crate) fn mul(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
     let mut c = [0.0; 16];
     for col in 0..4 {
         for row in 0..4 {
@@ -222,7 +222,7 @@ fn mul(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
 }
 
 /// A node's own matrix: `matrix`, or translation, rotation (quaternion) and scale.
-fn local(n: &Value) -> [f64; 16] {
+pub(crate) fn local(n: &Value) -> [f64; 16] {
     let f = |k: &str, d: &[f64]| -> Vec<f64> { n[k].as_array().map_or(d.to_vec(), |a| a.iter().map(|v| v.as_f64().unwrap_or(0.0)).collect()) };
     let m = f("matrix", &[]);
     if let Ok(m) = <[f64; 16]>::try_from(m) {
@@ -828,7 +828,7 @@ fn check_uv_sets(p: &Prim, geo: &model::Geometry) -> Result<()> {
 }
 
 /// The primitive as a geometry, for one that is not the entry's own with other values.
-fn shape(p: &Prim, shader: usize) -> model::Geometry {
+pub(crate) fn shape(p: &Prim, shader: usize) -> model::Geometry {
     let set = |s: &Vec<[f32; 2]>| (s.len() == p.positions.len()).then(|| s.clone());
     model::Geometry {
         positions: p.positions.clone(),
