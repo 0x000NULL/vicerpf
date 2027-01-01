@@ -2359,6 +2359,14 @@ pub fn check_donor(name: &str) -> Result<()> {
     Ok(())
 }
 
+/// The donor a boat goes on, and why: a jet ski has handlebars.
+fn boat_donor<T>(at: &HashMap<&str, T>) -> (&'static str, &'static str) {
+    if at.contains_key("handlebars") {
+        return ("seashark", "it is a jet ski, and the boat has handlebars too");
+    }
+    ("squalo", "it is the one that can take the body of a boat with a hull")
+}
+
 /// The donor to use, and why.
 fn choose(car: &yft::Body, asked: Option<&str>) -> Result<(&'static Donor, String)> {
     let at = places(&car.bones);
@@ -2382,11 +2390,20 @@ fn choose(car: &yft::Body, asked: Option<&str>) -> Result<(&'static Donor, Strin
         let d = named(asked)?;
         // what it is can only be said of one that is a kind of its own: a quad is no car
         ensure!(d.kind == kind || known.is_some(), "{} can't be the donor: it is {}, and this is not one", d.name, d.kind.row().one);
-        ensure!(d.kind == kind, "{} can't be the donor: it is {}, and this is {}. {} can take it", d.name, d.kind.row().one, kind.row().one, names(kind));
+        if d.kind != kind {
+            // a trailer with two axles doesn't go on the one with one
+            let fits = and(&donors().filter(|d| !d.folds && d.kind == kind && d.name != ROUGH && (!kind.rolls() || bigcars::same_axles(d, &at))).map(|d| d.name).collect::<Vec<_>>());
+            bail!("{} can't be the donor: it is {}, and this is {}. {fits} can take it", d.name, d.kind.row().one, kind.row().one);
+        }
         if kind == Kind::Plane {
             let (on, _) = plane_donor(&at)?;
             opened(on)?;
             ensure!(d.name == on, "{} can't be the donor: it has its third wheel at the other end. {on} can take it", d.name);
+        }
+        if kind == Kind::Boat {
+            let (on, _) = boat_donor(&at);
+            let (is, this) = if on == "seashark" { ("a boat with a hull", "a jet ski") } else { ("a jet ski", "a boat with a hull") };
+            ensure!(d.name == on, "{} can't be the donor: it is {is}, and this is {this}. {on} can take it", d.name);
         }
         if kind.rolls() {
             bigcars::fits(d, &at, axles(&at, "the car")?.1)?;
@@ -2402,8 +2419,10 @@ fn choose(car: &yft::Body, asked: Option<&str>) -> Result<(&'static Donor, Strin
             let (name, why) = plane_donor(&at)?;
             return Ok((named(name)?, why.to_string()));
         }
-        Kind::Boat if at.contains_key("handlebars") => return Ok((named("seashark")?, "it is a jet ski, and the boat has handlebars too".to_string())),
-        Kind::Boat => return Ok((named("squalo")?, "it is the one that can take the body of a boat with a hull".to_string())),
+        Kind::Boat => {
+            let (name, why) = boat_donor(&at);
+            return Ok((named(name)?, why.to_string()));
+        }
         Kind::Car | Kind::Bike | Kind::Quad | Kind::Truck | Kind::Trailer => {}
     }
     let (_, base) = axles(&at, "the car")?;
@@ -3073,7 +3092,14 @@ mod tests {
         }
         let boat = |more: &str| vec![bone("chassis", None, [0.0; 3]), bone("static_prop", Some(0), [0.0; 3]), bone(more, Some(0), [0.0; 3])];
         assert_eq!((pick(boat("steeringwheel"), None).unwrap(), pick(boat("handlebars"), None).unwrap()), ("squalo", "seashark"));
-        assert_eq!(pick(boat("handlebars"), Some("squalo")).unwrap(), "squalo");
+        assert_eq!((pick(boat("steeringwheel"), Some("squalo")).unwrap(), pick(boat("handlebars"), Some("seashark")).unwrap()), ("squalo", "seashark"));
+        for (more, asked, said) in [
+            ("handlebars", "squalo", "squalo can't be the donor: it is a boat with a hull, and this is a jet ski. seashark can take it"),
+            ("steeringwheel", "seashark", "seashark can't be the donor: it is a jet ski, and this is a boat with a hull. squalo can take it"),
+        ] {
+            let e = format!("{:#}", pick(boat(more), Some(asked)).unwrap_err());
+            assert!(e.ends_with(said), "{e}");
+        }
         // what lacks a part of its kind goes on no car, also with a car's wheels
         for (more, wheels, said) in [
             (&["rotor_main"][..], true, "it looks like a helicopter, and it has no bone rotor_rear. Such helicopters can't be converted yet"),
@@ -3111,6 +3137,17 @@ mod tests {
             t
         };
         assert_eq!(pick(hitched(1.0), None).unwrap(), "trailerboats2");
+        // asked to go on a truck, it hears only of the trailer with as many axles
+        let hears = |more: &[&str]| {
+            let mut t = hitched(1.0);
+            t.extend(more.iter().map(|n| bone(n, Some(0), [1.0, -1.2, 0.25])));
+            format!("{:#}", pick(t, Some("mule")).unwrap_err())
+        };
+        assert!(hears(&[]).ends_with(". trailerboats2 can take it"), "{}", hears(&[]));
+        let two = ["wheel_lm1", "wheel_rm1"];
+        assert!(hears(&two).ends_with(". trailers can take it"), "{}", hears(&two));
+        let three = ["wheel_lm1", "wheel_rm1", "wheel_lm2", "wheel_rm2"];
+        assert!(hears(&three).ends_with("it is a car, and this is not one"), "{}", hears(&three));
         // one with three axles hears about its axles, whatever it is asked to go on, and one with front wheels about its hitch
         let mut three = hitched(1.0);
         three.extend(["wheel_lm1", "wheel_rm1", "wheel_lm2", "wheel_rm2"].map(|n| bone(n, Some(0), [1.0, -1.2, 0.25])));

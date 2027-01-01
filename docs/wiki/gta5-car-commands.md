@@ -327,6 +327,7 @@ With `--name` the last line is `the files have a new name, so the game needs met
 | `phantom can't be the donor. These can: banshee, zion2, feroci, boxville, double, maverick, shamal, duster, squalo, seashark, hauler, trailerboats2` | Pick one of those. |
 | `banshee can't be the donor: it is a car, and this is a motorbike. double can take it` | Use `--donor double`. |
 | `double can't be the donor: it is a motorbike, and this is a car. banshee, feroci and boxville can take it` | Pick a car. |
+| `squalo can't be the donor: it is a boat with a hull, and this is a jet ski. seashark can take it` | Use `--donor seashark`. |
 | `My-Car can't be the name of a car: use small letters, digits and _` | Pick another `--name`. |
 | `...\banshee_hi.zft is there already: give another folder` | Delete the old files, or give another folder. |
 | `none of its triangles have a paint shader` | The model has no part with GTA V's car paint, so there is no body to convert. On a trailer without it, the largest plain part gets the paint. |

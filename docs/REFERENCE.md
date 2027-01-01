@@ -1936,7 +1936,8 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   propellers stops with an error, and so does a plane on floats or skids. The donor's three wheels go where the plane has
   its own, in their size. The rudder, ailerons, elevators, flaps and gear doors turn around the plane's own hinges where the
   donor has the same part. The two front seats of a plane or a boat go to its own places.
-- A jet ski, which has handlebars, goes on the `seashark`. Any other boat goes on the `squalo`. The keel is at the height of the
+- A jet ski, which has handlebars, goes on the `seashark`. Any other boat goes on the `squalo`.
+  If you name the other one, it stops with an error. The keel is at the height of the
   donor's. The shape that keeps the water out of a boat is the donor's, stretched to the size of the hull. The wake is the
   donor's. Loose things of the `squalo`, like fishing rods, bags and a small light, hang in the air
   above the converted boat. It sails fine.
