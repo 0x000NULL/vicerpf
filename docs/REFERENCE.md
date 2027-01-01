@@ -583,7 +583,8 @@ What it writes depends on what the entry holds:
   For reading only.
 - Surface masks (`.zmsk`, one for each 512 m tile of the map) go to `<entry>.png`, 16-bit grey with a pixel for each
   4 m cell and north at the top, and to `<entry>.json` with the same numbers and the tile's place. Each bit of a cell is a
-  kind of deep surface. Which bit is which is not known. An edited PNG goes back ("Writing", below); the JSON is only to look at.
+  kind of deep surface. The bits are snow (0), quicksand (1), mud (2), scree (3), sand (4), dirt (5), algae (6), plastic (7), pom (8), gravel trap (9) and wet sand (10),
+  not checked in the game yet. An edited PNG goes back ("Writing", below); the JSON is only to look at.
 - Face shapes (`.zfid`) go to `<entry>.json`: an offset in metres for each vertex of the head model that all faces share.
   The offsets are by row. A player's head says each vertex's row in vertex stream 20, and other heads take it by their
   texture coordinates (`docs/FORMAT.md`, "Face shapes"). There is no model of the face yet. An edited JSON goes back
@@ -1420,6 +1421,9 @@ vicerpf hash  joaat picador                           # only that hash, bare (al
 vicerpf whatis 0x59E0FBF3 --exe game_scarlett_master.exe   # names with that hash
 vicerpf whatis -131971534                           # decimal, negative for a signed joaat
 ```
+
+`diff` compares the digests and sizes in the archives' tables and reads no contents. A file that `mod pack` or `mod install` writes back
+in its place at the same size keeps its digest, so `diff` does not show it.
 
 `refs build` reads every entry once, except those over 64 MB (resources: the virtual block, where references are)
 and records each known name it finds: as text, as the joaat of a listed name (aligned u32), or as an entry's name64

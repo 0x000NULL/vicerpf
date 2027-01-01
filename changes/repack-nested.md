@@ -1,0 +1,1 @@
+- `vicerpf repack` now stops when the folder has files for an archive inside the one you give, and names the one to give. Before, it added them to the outer archive under a name that the game never looks for.

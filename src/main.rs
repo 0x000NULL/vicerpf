@@ -2460,6 +2460,15 @@ impl Ctx {
     /// named by 16 hex digits is for the entry of that hash its extension names (several entries may share a hash,
     /// each with a type of its own), or for a new one.
     fn repack_target(&self, a: &Archive, rel: &str) -> Result<(u64, Option<u8>, Option<u32>)> {
+        // a folder named like an archive is no part of an entry's name: the file is for an entry inside that archive
+        if let Some(i) = rel.to_ascii_lowercase().find(".rpf/") {
+            let inner = &rel[..i + 4];
+            let h = inner.strip_suffix(&inner[i..]).filter(|s| s.len() == 16).and_then(|s| u64::from_str_radix(s, 16).ok()).unwrap_or_else(|| write::naming(&self.exe, inner).0);
+            if a.entries.iter().any(|e| e.name == h && a.is_archive(e)) {
+                bail!("{rel} is for an entry of {inner}, an archive inside {}. Give repack that one: {}/{inner}, and the folder {inner}. Or let `mod pack` take the whole folder", a.label, a.label);
+            }
+            bail!("{rel} is in a folder named like an archive, and {} has no archive {inner}. Give repack the folder whose files have the entries' own paths", a.label);
+        }
         let types = |fit: &[&Entry]| fit.iter().map(|e| e.ty.map_or("none".into(), |t| t.to_string())).collect::<Vec<_>>().join(", ");
         let named = write::naming(&self.exe, rel);
         let ext = rel.rsplit_once('.').map(|x| x.1.to_ascii_lowercase());
@@ -4097,6 +4106,23 @@ mod tests {
         assert_eq!((a.entries[0].name, a.entries[0].hash32), (H, None));
         assert_eq!(r.ctx.repack_target(&a, "0123456789abcdef.xml").unwrap(), (H, Some(3), Some(77)));
         assert_eq!(r.ctx.repack_target(&a, "0123456789abcdf0.xml").unwrap(), (H + 1, Some(3), None));
+    }
+
+    /// A file below a folder named like an archive is for an entry inside that archive, so it is no entry of this one.
+    #[test]
+    fn repack_refuses_files_of_an_archive_inside() {
+        let inner = Repack::new("inner", &[(H, Some(2), b"map")], &[]);
+        let bytes = std::fs::read(inner.dir.join("a.rpf")).unwrap();
+        let data = write::naming(&inner.ctx.exe, "data/x.rpf").0;
+        let all: [(u64, Option<u8>, &[u8]); 2] = [(H, Some(0), &bytes), (data, Some(0), &bytes)];
+        for (file, says) in [("0123456789abcdef.rpf/a.zmap", "an archive inside"), ("Data/x.RPF/a/b.zmap", "an archive inside"), ("common.rpf/data/a.zmap", "has no archive common.rpf")] {
+            let r = Repack::new("inside", &all, &[(file, b"new")]);
+            for only in [false, true] {
+                let e = format!("{:#}", r.run(only).unwrap_err());
+                assert!(e.contains(file) && e.contains(says), "{e}");
+            }
+            assert!(!r.dir.join("out.rpf").exists());
+        }
     }
 
     /// Where the entry meant is not known, or two files are for one entry, `repack` stops and names them.

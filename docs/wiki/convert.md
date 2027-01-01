@@ -70,7 +70,7 @@ These go back in too. They haven't been tried in the game yet.
 | Motions, `.zpm` | JSON | Which clip a motion plays and how long it is, how a point is shared between clips, and the `places` where each clip plays in full. You can't add or take out anything. |
 | Cloth, ropes, small rigs and the shapes cloth bumps into, `.zsm` | JSON, and `.glb` to look at | How heavy it is (`weight`, or `mass` point by point), how long the links between points are (`lengths`), how far a joint turns (`min` and `max`), and where a shape is and how big. You can't add or take out anything. |
 | Height map, `.zhdat` and the three `*heightmap*.dat` | PNG, 8-bit grey | The highest height of each cell. Lighter is higher. |
-| Surface mask, `.zmsk` | PNG, 16-bit grey, and JSON to look at | Which kinds of deep surface each cell has. Which bit is which kind isn't known. |
+| Surface mask, `.zmsk` | PNG, 16-bit grey, and JSON to look at | Which kinds of deep surface each cell has. From bit 0: snow, quicksand, mud, scree, sand, dirt, algae, plastic, pom, gravel trap, wet sand. Not checked in the game yet. |
 
 Height maps and surface masks: keep the size of the image and its kind of grey, or you get an error with both. A height map tells the game how high things reach in each cell. It doesn't move the ground you see or the ground you stand on. Those are other files. The file also holds the lowest height of each cell, which the PNG doesn't show. It stays, but it comes down where you put the highest below it. In a surface mask, many cells share one value, so you can only change those together. The error names two pixels that have to be the same.
 

@@ -30,6 +30,7 @@ vicerpf repack "D:\Games\GTA6\common.rpf" myfiles -o new.rpf
 - `-o` can't be the archive you read, with `--overwrite` too.
 - For `rename`, a new name without a folder stays in the same folder.
 - For `repack`, `myfiles` has the same folders as the archive, like `myfiles\data\version.txt`.
+- `repack` writes one archive. Files for an archive inside it go in with a `repack` of that one, or with `mod pack`.
 - For a file in a nested archive, the new copy is of the outermost archive.
 - For an archive that isn't in a game folder, add `--exe` with the path of `game_scarlett_master.exe`.
 
