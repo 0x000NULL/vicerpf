@@ -1,0 +1,1 @@
+- The French texts of the app were read and corrected by louyike, so French is no longer marked "machine-made" (#38).
