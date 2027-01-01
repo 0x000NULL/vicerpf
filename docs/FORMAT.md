@@ -1451,7 +1451,7 @@ Not decoded: what the first two pointers lead to, and the slots of the other fou
 
 What moves on a model by itself. All 40,019 files of build 1.0.2.1 read, and every byte that is not zero lies in a part whose place and
 size the reader knows. That does not mean every field has a known meaning. The layout is from the game's constructors and from the files.
-Nothing here was tried in the game. A file goes with a model by the lists of type 110 above, not by its own name.
+One number here was tried in the game: a flag with links 1.5 times as long (+0x10 of the points) hung longer than the same flag beside it, in one pair of two. A file goes with a model by the lists of type 110 above, not by its own name.
 
 The byte +0x1A says which of five kinds it is, and u32 +0x1C is a tag that is not known. 40,017 of them share these parts:
 
@@ -2110,7 +2110,7 @@ its values wherever it says so. An array is a pointer, u16 count, u16 room and u
 Which kinds of deep surface one 512 m tile of the map has, for each 4 m cell: the game counts each bit over a
 region, and a bit's number is a place in its list of surface kinds (0x1401EFA40). The kinds are the list `CommonDeepSurfaceParams` of
 `common.rpf/data/effects/snowtracks.xml`, counted from 0: snow (0), quicksand (1), mud (2), scree (3), sand (4), dirt (5), algae (6), plastic (7), pom (8), gravel trap (9) and wet sand (10).
-The code and that file say so; it is not checked in the game yet. All
+The code and that file say so; the names are not each checked in the game yet. The bits of a changed mask did arrive there. All
 1,476 entries of build 1.0.2.1 read. The file starts with 8 bytes:
 
 | Offset | Type | Meaning |

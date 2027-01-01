@@ -27,7 +27,7 @@ vicerpf convert "D:\Games\GTA6\data.rpf\data\lang\american_final.rpf\sfh_taxi.zl
 | Script | C text and `.asm` | No, see [Scripts](scripts.md) |
 | Collision, `.zbn` | glTF, `.glb` | No |
 | Where people can walk, `.znv` | glTF, `.glb`, and JSON | In part: the JSON, [since 0.17.0](#four-more-kinds-since-0170) |
-| Height map, `.zhdat` | PNG | Yes, [after 0.19.0](#more-kinds-after-0190) |
+| Height map, `.zhdat` | PNG | Yes, [after 0.19.1](#more-kinds-after-0191) |
 | Shader file, `.fxdb` | JSON | No |
 
 ## More kinds, since 0.15.0
@@ -60,19 +60,23 @@ You can add items to the audio settings too. Since 0.19.0. Put them at the end o
 
 Any other change stops `mod pack` with an error. What most of the bytes mean isn't known.
 
-## More kinds, after 0.19.0
+## More kinds, after 0.19.1
 
-These go back in too. They haven't been tried in the game yet.
+These go back in too. We tried them in the game on Jan 1. What we saw is under the table.
 
 | In the game | You get | What you can change |
 |---|---|---|
 | Cloth, ropes, small rigs and the shapes cloth bumps into, `.zsm` | JSON, and `.glb` to look at | How heavy it is (`weight`, or `mass` point by point), how long the links between points are (`lengths`), how far a joint turns (`min` and `max`), and where a shape is and how big. You can't add or take out anything. |
 | Height map, `.zhdat` and the three `*heightmap*.dat` | PNG, 8-bit grey | The highest height of each cell. Lighter is higher. |
-| Surface mask, `.zmsk` | PNG, 16-bit grey, and JSON to look at | Which kinds of deep surface each cell has. Which bit is which kind isn't known. |
+| Surface mask, `.zmsk` | PNG, 16-bit grey, and JSON to look at | Which kinds of deep surface each cell has. The bits are snow (1), quicksand (2), mud (4), scree (8), sand (16), dirt (32), algae (64), plastic (128), pom (256), gravel trap (512) and wet sand (1024). Add them up for more than one kind. |
 
 Height maps and surface masks: keep the size of the image and its kind of grey, or you get an error with both. A height map tells the game how high things reach in each cell. It doesn't move the ground you see or the ground you stand on. Those are other files. The file also holds the lowest height of each cell, which the PNG doesn't show. It stays, but it comes down where you put the highest below it. In a surface mask, many cells share one value, so you can only change those together. The error names two pixels that have to be the same.
 
-Cloth: `weight` is the mass of the whole piece and `mass` is that of each point. Change one of the two, not both. The mesh, the coarse mesh and the ropes each have their own. A point with `null` is held and stays held. A row of `lengths` is two points and how far apart they are at rest. Only the third number can change. This doesn't change what you see when nothing moves: that model is another file. Which numbers say how stiff the cloth is isn't known, so you can't change those yet. Nothing goes back into hair. If your JSON is from 0.19.0 or older, run `vicerpf convert` again first, because `weight`, `mass` and `lengths` are new.
+In the game, a height we changed in a `.zhdat` came back when a script asked for it. We haven't tried the three `*heightmap*.dat`. On a tile with sand, we put in mud, and the game then counted mud and no sand around the player. We couldn't tell from the pictures what that changes on screen.
+
+Cloth: `weight` is the mass of the whole piece and `mass` is that of each point. Change one of the two, not both. The mesh, the coarse mesh and the ropes each have their own. A point with `null` is held and stays held. A row of `lengths` is two points and how far apart they are at rest. Only the third number can change. This doesn't change what you see when nothing moves: that model is another file. Which numbers say how stiff the cloth is isn't known, so you can't change those yet. Nothing goes back into hair. If your JSON is from 0.19.1 or older, run `vicerpf convert` again first, because `weight`, `mass` and `lengths` are new.
+
+In the game, we made the links of two flags 1.5 times as long. One clearly hung longer than the same flag beside it. The other looked slack but not clearly longer. We haven't tried the other numbers, or clothes and cars.
 
 ## Only to look at
 

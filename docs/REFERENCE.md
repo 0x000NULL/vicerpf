@@ -584,7 +584,7 @@ What it writes depends on what the entry holds:
 - Surface masks (`.zmsk`, one for each 512 m tile of the map) go to `<entry>.png`, 16-bit grey with a pixel for each
   4 m cell and north at the top, and to `<entry>.json` with the same numbers and the tile's place. Each bit of a cell is a
   kind of deep surface. The bits are snow (0), quicksand (1), mud (2), scree (3), sand (4), dirt (5), algae (6), plastic (7), pom (8), gravel trap (9) and wet sand (10),
-  and mud and sand are checked in the game. An edited PNG goes back ("Writing", below); the JSON is only to look at.
+  by the game's code and one of its files. Not every name is checked in the game. An edited PNG goes back ("Writing", below); the JSON is only to look at.
 - Face shapes (`.zfid`) go to `<entry>.json`: an offset in metres for each vertex of the head model that all faces share.
   The offsets are by row. A player's head says each vertex's row in vertex stream 20, and other heads take it by their
   texture coordinates (`docs/FORMAT.md`, "Face shapes"). There is no model of the face yet. For reading only.
@@ -1063,12 +1063,14 @@ UTF-8. A refusal names the file and says what to give instead.
   lowest height of each cell, which stays as it is. Only where you put the highest below it, the lowest comes down to the same height, and vicerpf
   says in how many cells. A cell the file stores no height for has to stay 0. In the pause map rows can share their bytes, so
   cells that are one byte have to stay the same. The box, so how many metres a step is, stays. This changes only the map of heights: the ground you
-  see is a model and the ground you stand on is collision, and neither moves with it. An unedited one gives back the entry's own bytes. Not tried in the game yet.
+  see is a model and the ground you stand on is collision, and neither moves with it. An unedited one gives back the entry's own bytes.
+  In the game, a changed height in a `.zhdat` came back when a script asked for it. The three `*heightmap*.dat` were not tried.
 - `<entry>.png`, surface masks (`.zmsk`): the bits of each cell, written in place. The image has to be 16-bit grey, 128 x 128 pixels. The
   file stays as large as it is, which sets what can change. A cell with a value of its own takes any value from the smaller to the larger of the
   mask's two ends. The other cells of a tile are in one or two groups, and each group holds one value, so all its cells change together or it is an error
   that names two pixels. 986 of the game's 1,476 masks are one value all over, 16 more have two, and 474 have cells with a value of their own.
-  A bit that none of the game's masks use gets a note. An unedited one gives back the entry's own bytes. Not tried in the game yet.
+  A bit that none of the game's masks use gets a note. An unedited one gives back the entry's own bytes. In the game, with mud on a tile that
+  has sand, the game counted mud and no sand around the player. What changes on screen was not clear.
 - `<entry>.json`, cloth, ropes, small rigs and shapes (`.zsm`): the numbers written in place, at the same file size. Any other change is an error
   that names its place. You can change these:
   - Cloth and ropes: the `weight` of `mesh`, `coarse` and `ropes`, or their `mass` point by point, and the third number of a row of `lengths`.
@@ -1079,7 +1081,9 @@ UTF-8. A refusal names the file and says what to give instead.
     A size that its kind does not use stays, and so do the sizes of the kinds that are not known.
   Nothing goes back into hair or into the two solid boxes. How stiff and how damped it is stays too, because no field was tied to that.
   The model that you see is another file and does not change. The `.glb` is only to look at. An unedited JSON gives back the entry's own
-  bytes. A JSON of 0.19.0 or older lacks `weight`, `mass` and `lengths` and is an error: convert the entry again. Not tried in the game yet.
+  bytes. A JSON of 0.19.1 or older lacks `weight`, `mass` and `lengths` and is an error: convert the entry again.
+  In the game, a flag with links 1.5 times as long hung longer than the same flag beside it. A second pair showed no clear difference. Masses, joints, shapes,
+  clothes and cars were not tried.
 - `<entry>.json`, audio settings (`.dat<number>.rel`): you can change these, and any other change is an error:
   - The `value` of an audio config item. A text can have up to 63 bytes.
   - The `name` in `uses`, so an item plays or uses another one. It has to be of the type that `in` says. vicerpf does not check
