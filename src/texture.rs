@@ -692,7 +692,7 @@ pub fn encode_stored(header: &[u8], stored: Option<&[u8]>, img: &Image) -> Resul
 }
 
 /// A DXGI format's name (DXGI_FORMAT_ without its prefix), for the ones textures are seen in.
-pub(crate) fn dxgi_name(dxgi: u32) -> &'static str {
+fn dxgi_name(dxgi: u32) -> &'static str {
     match dxgi {
         2 => "R32G32B32A32_FLOAT",
         10 => "R16G16B16A16_FLOAT",

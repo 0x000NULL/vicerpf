@@ -890,23 +890,6 @@ UTF-8. A refusal names the file and says what to give instead.
   both. `convert --dds` of all 2,612 dictionaries and back gives each its own bytes (an ignored test);
   `mod pack` of 57 dictionaries of textures.rpf and data.rpf (387 DDS files, 92 of them BC6H) rebuilt
   each with the bytes `cat` gives of the game's.
-- `<entry>.ztd/<new name>.png` or `.dds`: a name the dictionary does not have adds a texture (src/ztdnew.rs). The other
-  textures keep their bytes and places, and the entry gets longer. `mod check` and `mod pack` warn with the
-  texture's name, size, format and number of levels, in case the name was a typo. Nothing in the game asks for a new
-  texture by itself: a model, a menu layout or a script has to name it. Not tried in the game yet.
-  - A PNG gets the format most plain textures of the dictionary have, of those a PNG can be written in (of two as
-    common, the first one in the list). A dictionary without one gives BC7_UNORM. So it is sRGB when most of the
-    others are. The levels go down to 4 pixels on the shorter side in a block format (BC1 to BC7), and to 1 x 1 in
-    a pixel format. The warning says when the format drops something, such as the colours in a one-channel format.
-  - A DDS keeps its own format, sRGB or not, and its own number of levels. Give one to choose the format.
-  - Limits: at most 4096 x 4096, the biggest the game's dictionaries have, and 512 MB of pixels in the whole
-    dictionary. In a block format both sides are multiples of 4. A size that is no power of two is fine, the game
-    has such textures too. A name is 1 to 255 letters, digits, `_`, `-` or spaces, and one that
-    differs from another only in letter case is refused, as the game has one hash for both. Arrays, cube maps and
-    volumes cannot be added.
-  - A dictionary without textures (9 of the game's) takes one too. The PS5 build's dictionaries take no new
-    texture yet.
-  - When several mods add a texture of one name, the last one is used.
 - `<entry>.wav`, or `<entry>/<NNN_hash>.wav` for one sound of a pack, when `convert` wrote a WAV for it
   (a PCM sound): the WAV's samples replace the sound's, and the header's sample count and rate follow the
   file; a loop start the new length does not reach is cleared, and the sound's peak levels are measured

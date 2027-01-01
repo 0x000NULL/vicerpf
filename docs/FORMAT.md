@@ -2251,20 +2251,6 @@ textures:
 - Each texture's pixels start at a multiple of 4 KiB.
 - The mip levels often stop when the smaller side is 4, but those in `graphics.ztd` go down to 1 x 1.
 
-What a new texture changes in a dictionary that is there (src/ztdnew.rs). Checked
-on all 2,612 dictionaries of the game, 9 of them empty: each one takes a new texture and keeps every old texture's
-header, name and pixels byte for byte. Not tried in the game yet.
-
-- The new header and name record go after the old virtual block, and the hash list and the pointer list are written
-  again after those. The old lists stay where they were and nothing points at them. Root +0x20, +0x28, +0x2A, +0x30, +0x38 and
-  +0x3A change, and no old header does.
-- The new pixels go after the old ones, at a multiple of 4 KiB. In the game's own files the pixels are in the order of
-  the hashes in most dictionaries (1,316 of 1,423 with two textures or more, in the 2,449 files looked at), so the order is not a rule.
-- The page map's +8 and +9 are counted again. When it has no room for one more slot, a new one goes at the end and
-  root +0x08 points at it. That happens with a dictionary that had no pixels: it has no physical block, 1 at
-  +0x18 like the others, +0x20 to +0x3F are 0, and its virtual block is 96 bytes.
-- The virtual size is a multiple of 16 and the physical size one of 4 KiB, in every dictionary looked at.
-
 Tile mode 5 is Gfx10 with 4 KiB tiles. Inside a tile the element number's bits, lowest first, go to x
 or y by a pattern: 16-byte blocks `yyxxyxyx`, 8-byte blocks and pixels `xyyxxyxyx`, 4-byte pixels
 `xxyyyxyxyx`, 2-byte pixels `xxxyyyxyxyx`, 1-byte pixels `xxxxyyyyyxyx` (so a tile is 16 x 16, 32 x 16,

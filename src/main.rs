@@ -123,7 +123,6 @@ mod ymap;
 mod ytd;
 mod zasd;
 mod zbn;
-mod ztdnew;
 
 use vicerpf_core::{exe, hash, names, rpf, verify, write};
 
