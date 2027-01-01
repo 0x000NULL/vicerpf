@@ -260,6 +260,8 @@ Two things look wrong in the game:
 - Loose things of the `squalo`, like fishing rods, bags and a small light, hang in the air above the converted boat. It sails fine.
 - On one of the two helicopters we tried, the blurred blades of the `maverick` showed over its own blades when these stood still.
 
+In a later test, two helicopters with GTA V's handling flew slower than the game's `maverick`, and slowly lost height with the game's pilot. We haven't tried flying one as the player.
+
 | Option | Default | What it does |
 |---|---|---|
 | `--game <folder>` | needed | The game folder. |
@@ -621,7 +623,7 @@ The donor is the GTA VI car that the new one is built on. It gives the wheels, s
 | `boxville` | vans | `gta5 addon --to`, `gta5 body --donor` | 3.57 m | One van, driven. Wheels at a van's own places are not tried in the game yet. |
 | `double` | motorbikes | `gta5 addon --to`, `gta5 body --donor` | 1.40 m | Two bikes, driven. An earlier build of one stood on its nose the first time it was spawned. |
 | `hauler` | semi trucks | `gta5 addon --to`, `gta5 body --donor` | 4.94 m | One, driven without a trailer, about as fast as the game's own. |
-| `trailerboats2` | trailers with one axle | `gta5 addon --to`, `gta5 body --donor` | 6.00 m from the hitch | One stood next to the game's own. It wasn't pulled in 0.19.0's tests. |
+| `trailerboats2` | trailers with one axle | `gta5 addon --to`, `gta5 body --donor` | 6.00 m from the hitch | One stood next to the game's own. We haven't pulled one in the game yet. |
 | `stanier` | nothing yet | `gta5 addon --to`, `gta5 body --donor` | 2.88 m | One test car. It isn't right yet. |
 
 | Donor | Known limits |

@@ -14,6 +14,7 @@ This has passed for every release since 0.5.0:
 
 | Version | Date | Mod loader |
 |---|---|---|
+| 0.19.1 | Jan 1 | v0.2.10 |
 | 0.19.0 | Jan 1 | v0.2.10 |
 | 0.18.0 | Dec 31 | v0.2.10 |
 | 0.17.1 | Dec 29 | v0.2.8 |
@@ -34,6 +35,8 @@ This has passed for every release since 0.5.0:
 | 0.6.0 | Dec 18 | v0.2.1 |
 | 0.5.0 | Dec 18 | v0.2.0 |
 
+For 0.19.1 this was our own build of the released code, on one PC and a copied save. vicerpf made no `levels.rpf` for the mod, and the game read all three models. The map and the pause menu opened. A bad package was refused, and the game closed cleanly both times. Two other runs tried trailers and aircraft with GTA V's handling. They are in the table below.
+
 For 0.19.0 this was our own build of the released code, on one PC and a copied save. vicerpf made no `levels.rpf` for the mod, and the game read all three models. The map and the pause menu opened. A bad package was refused, and the game closed cleanly both times. Nothing else that's new in 0.19.0 was part of these two runs. The table below has what earlier test builds did.
 
 For 0.18.0 this was our own build of the released code, on one PC and a copied save. vicerpf made no `levels.rpf` for the mod, and the game read all three models from the small copy. A bad package was refused, and the game closed cleanly both times. An earlier build of the preview window, `vicerpf-app.exe`, also ran once this way. It installed the mod, the game read all three models, and **Uninstall** took it out again. All the game's files were the same as before.
@@ -51,6 +54,8 @@ For 0.16.0 this was a test build of that version. The game's pause menu and thre
 | [A GTA V gun in the place of one of the game's](gta5-weapons.md) | GTA V's pistol in the place of the Duke 1922 Pistol and a micro SMG. It was in the hand, whole and with its colours. The Duke was full after a reload. It wasn't fired. | larp | Dec 31 |
 | [A GTA V helicopter, plane or boat as a new one](gta5-car-commands.md#gta5-addon) | Two helicopters, two planes, one boat and one jet ski, each next to the game's own and each with a pilot. The helicopters flew more than 200 m, the planes more than 700 m, and the boat and the jet ski drove about 200 m on the water. Take-off and landing weren't tried. Loose things of the game's `squalo` hang in the air above the boat, and the blurred blades of the `maverick` showed over those of one helicopter. | larp | Dec 31 |
 | [A GTA V semi truck or trailer as a new one](gta5-car-commands.md#gta5-addon) | A semi truck and a boat trailer, each next to the game's own. The truck drove about as fast as the game's own. The trailer wasn't pulled. | larp | Dec 31 |
+| Trailers with GTA V's handling, in 0.19.1 | A converted trailer with two axles, made with a test build. It hooked up, drove 34 m and let go like the game's own. 0.19.1 itself can't make that one yet. One of the game's own trailers was pulled too, after [`gta5 handling --game`](gta5-car-commands.md#gta5-handling). | larp | Jan 1 |
+| Aircraft with GTA V's handling, in 0.19.1 | A Maverick and a Duster from GTA V that came with a `handling.meta`, and the game's own police Maverick after `gta5 handling --game`. A pilot flew each one for 20 seconds. The two helicopters flew slower than the game's Maverick and slowly lost height. We haven't tried flying one as the player. | larp | Jan 1 |
 | [A prop with its own shape](models.md#use-a-new-shape) | Two of the game's props with a new shape from a `.glb`: a ring with a hole and a letter F. Seen from both sides, and from 68 and 75 m. The shape, the light and the picture were right. | larp | Dec 31 |
 | [A map saved as XML](gta5-maps.md) | Two small maps of our own, each a slab placed twice. They stood in the right place with the right turn and size. One got its model through `--gta5`. | larp | Dec 31 |
 | [The small install](install-a-mod.md) of 0.18.0, without a new `levels.rpf` | An edited prop, an edited building and an edited car under larp. An edited prop, an edited sign and an edited car under VODKA. | larp, VODKA | Dec 27 to 29 |
@@ -94,6 +99,9 @@ For 0.16.0 this was a test build of that version. The game's pause menu and thre
 - A mod under darner, by us. Players told us that replaced speech plays there, and that mods load from a `mods` folder in the game folder.
 - Mods on a PS5.
 - Whether a sound you add plays. Replaced ones do.
+- A converted boat trailer behind a truck. It's the only kind of trailer that 0.19.1 can make.
+- What else is new in 0.19.1: the warning about the pause menu, the stop in `repack` for files of a nested archive, and the stops for a boat or a jet ski on the wrong donor.
+- 0.19.1 under a launcher other than larp, and a start of the game with a new mod after the old one was uninstalled.
 - What's new in 0.19.0: a shorter or longer clip, a clip under a new name, `.yft` props and the list of models to export for a GTA V map, the lamps of a converted bike from far away, and a plate with `car copy`. In 0.19.0's tests nobody fired a converted gun, pulled a converted trailer, or listened to the audio item or a new car.
 - 0.19.0 under a launcher other than larp, and a start of the game after a car was uninstalled with it.
 - What's new in 0.18.0: a mod's own pack that goes in with the mod, added files and edited map data with the small install, the make of a car from GTA V, and the edge of a new picture for a leaf or a fence.
