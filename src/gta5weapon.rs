@@ -191,11 +191,11 @@ impl Blocks {
 }
 
 /// What takes a point of a gun's file to the file of the part that stands on the bone `WAP_x` of `on`, where `to` is what
-/// does that for `on` itself. The part's first bone is the `AAP_x` that goes with it.
+/// does that for `on` itself. The part's first bone is the `AAP_x` that goes with it, in large or small letters.
 fn onto(on: &[Bone], part: &[Bone], to: &[f32; 16]) -> Result<[f32; 16]> {
     let first = part.first().context("it has no bones")?;
     let name = first.name.strip_prefix("AAP_").with_context(|| format!("its first bone is {:?}, not one that says where it goes", first.name))?;
-    let bone = on.iter().find(|b| b.name.strip_prefix("WAP_") == Some(name)).with_context(|| format!("the gun has no place for {name:?}"))?;
+    let bone = on.iter().find(|b| b.name.strip_prefix("WAP_").is_some_and(|n| n.eq_ignore_ascii_case(name))).with_context(|| format!("the gun has no place for {name:?}"))?;
     let place = yft::inverse(&first.inverse_bind).context("its first bone has no usable place")?;
     Ok(then(&then(to, &bone.inverse_bind), &place))
 }
@@ -593,7 +593,7 @@ fn pictures(models: &mut [Model], stored: &[&Texture], left: &mut Vec<(String, S
     }
     let bumps = read(|l| l.bumps.as_ref(), directions);
     let shine = read(|l| l.shine.as_ref(), roughness);
-    ensure!(colours.iter().any(Option::is_some), "none of its pictures is there");
+    ensure!(colours.iter().any(Option::is_some), "none of its pictures is there: {}", looks.iter().map(|l| l.colours.as_str()).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>().join(", "));
     for l in &looks {
         for (what, of, then) in [("bumps", &l.bumps, "it is flat"), ("shine", &l.shine, "it is as rough as most of the game's guns")] {
             if of.is_none() {
@@ -663,6 +663,9 @@ impl Beside {
     }
 }
 
+/// Where the trigger of a GTA V gun is from its bone for the right hand, when it has no bone for the trigger.
+const FROM_HAND: [f32; 3] = [0.098, 0.0, 0.055];
+
 /// The models of the stock gun: its root and its parts, by name, each with the files it has.
 struct Stock {
     files: BTreeMap<String, (String, Blocks)>,
@@ -684,6 +687,18 @@ impl Stock {
         Ok(Stock { files })
     }
 
+    /// Where the trigger of the gun `gun` is.
+    fn trigger(&self, gun: &str) -> Result<[f32; 3]> {
+        let near = |n: &str| n.strip_suffix(FILES[0]).and_then(|n| role(gun, n));
+        let root = self.files.get(&format!("{gun}{}", FILES[0])).with_context(|| format!("the game has no {gun}{}", FILES[0]))?.1.bones()?;
+        let parts: Vec<(Vec<Bone>, Role)> = self.files.iter().filter_map(|(n, f)| Some((f.1.bones().ok()?, near(n)?))).collect();
+        let place = parts.iter().zip(seats(&root, &parts)).find_map(|((bones, _), seat)| {
+            let bone = bones.iter().find(|b| b.name.eq_ignore_ascii_case("Wpn_LOC_Trigger"))?;
+            Some(then(&yft::inverse(&bone.inverse_bind)?, &yft::inverse(&seat?.0[0])?))
+        });
+        place.map(|m| [m[12], m[13], m[14]]).with_context(|| format!("{gun} has no trigger"))
+    }
+
     /// The models without the levels, each once.
     fn models(&self) -> BTreeSet<&str> {
         self.files.keys().map(|n| FILES[..2].iter().find_map(|s| n.strip_suffix(s)).unwrap_or(n)).collect()
@@ -694,16 +709,45 @@ impl Stock {
 struct Gun {
     body: Vec<Model>,
     magazine: Vec<Model>,
+    /// where the zero point of its file is now
+    zero: [f32; 16],
 }
 
 impl Gun {
     /// What takes a point of the magazine's file to the gun's.
     fn clip(&self) -> Result<[f32; 16]> {
-        let clip = self.body.first().context("no model")?.at("WAPClip");
+        let body = self.body.first().context("no model")?;
+        let clip = if body.has("WAPClip") { body.at("WAPClip") } else { self.zero };
         Ok(match self.magazine.first() {
             Some(m) => then(&yft::inverse(&m.at("AAPClip")).context("its magazine has no usable place")?, &clip),
             None => clip,
         })
+    }
+
+    /// Where its trigger is. None when no bone says it.
+    fn trigger(&self) -> Option<[f32; 3]> {
+        let at = |name: &str, more: [f32; 3]| {
+            let m = self.body.iter().flat_map(|b| &b.world).find(|b| b.0.to_ascii_lowercase().starts_with(name))?.1;
+            Some(std::array::from_fn(|k| m[12 + k] + more[k]))
+        };
+        at("gun_trigger", [0.0; 3]).or_else(|| at("gun_gripr", FROM_HAND))
+    }
+
+    /// Moves the gun so that its trigger is where the stock gun has its own, as the hands go where that gun's grip is. Each
+    /// gun of the game has its own zero point. It moves forward or back and up or down, and the magazine goes with it.
+    fn seat(&mut self, stock: [f32; 3], left: &mut Vec<(String, String)>) -> Result<()> {
+        let Some(own) = self.trigger() else {
+            left.push(("the place in the hand".into(), "there is no Gun_Trigger or Gun_GripR in the model, so the gun can sit beside the hand".into()));
+            return Ok(());
+        };
+        let mut by = IDENTITY;
+        (by[12], by[14]) = (stock[0] - own[0], stock[2] - own[2]);
+        for model in &mut self.body {
+            model.geometries.iter_mut().try_for_each(|g| yft::stand(g, &by))?;
+            model.world.iter_mut().for_each(|(_, m)| *m = then(m, &by));
+        }
+        self.zero = then(&self.zero, &by);
+        Ok(())
     }
 
     /// Makes the magazine a part of the gun itself.
@@ -869,7 +913,7 @@ pub fn print(ctx: &Ctx, ydr: &Path, game: &Path, to: &str, out: &Path) -> Result
     crate::mcp::out_allowed(game, out)?;
     newcar::check_out(out)?;
     let beside = Beside::of(ydr)?;
-    let mut gun = Gun { body: beside.models("")?, magazine: beside.models("_mag1")? };
+    let mut gun = Gun { body: beside.models("")?, magazine: beside.models("_mag1")?, zero: IDENTITY };
     let mut left = Vec::new();
     for l in gun.body.iter().chain(&gun.magazine).flat_map(|m| &m.left) {
         if !left.contains(l) {
@@ -877,6 +921,7 @@ pub fn print(ctx: &Ctx, ydr: &Path, game: &Path, to: &str, out: &Path) -> Result
         }
     }
     let stock = Stock::read(ctx, game, &to)?;
+    gun.seat(stock.trigger(&to)?, &mut left)?;
     let models: Vec<&str> = stock.models().into_iter().collect();
     let Changes { weapons, also, other } = game_changes(ctx, game, &to, &models)?;
     let magazine = gun.fit_magazine(&to, models.iter().any(|m| role(&to, m) == Some(Role::Magazine)), other.as_deref(), &mut left)?;
@@ -885,12 +930,14 @@ pub fn print(ctx: &Ctx, ydr: &Path, game: &Path, to: &str, out: &Path) -> Result
     // a magazine can have its picture with the gun's, and it can be a part of the gun
     let textures = beside.textures("", &mut left)?;
     let own = if magazine { beside.textures("_mag1", &mut left)? } else { Vec::new() };
-    for (models, stored, names) in [(&mut gun.body, [&textures, &own], &names[0]), (&mut gun.magazine, [&own, &textures], &names[1])] {
+    for (part, models, stored, names) in [("", &mut gun.body, [&textures, &own], &names[0]), ("_mag1", &mut gun.magazine, [&own, &textures], &names[1])] {
         if models.is_empty() {
             continue;
         }
         let stored: Vec<&Texture> = stored.into_iter().flatten().collect();
-        for ((ext, d), name) in pictures(models, &stored, &mut left)?.into_iter().zip(names) {
+        let of = format!("{}{part}", beside.gun);
+        let all_of = pictures(models, &stored, &mut left).with_context(|| format!("{of}.ydr, with the pictures of {of}.ytd and {of}+hi.ytd beside it"))?;
+        for ((ext, d), name) in all_of.into_iter().zip(names) {
             all.insert(format!("{STORE}/{name}.{ext}"), d);
         }
     }
@@ -1233,7 +1280,7 @@ mod tests {
     #[test]
     fn a_gun_without_its_pictures_is_refused_and_a_missing_one_is_told() {
         let mut notes = Vec::new();
-        assert_eq!(pictures(&mut [model(&[("gun", Some("gun_n"), None)])], &[], &mut notes).unwrap_err().to_string(), "none of its pictures is there");
+        assert_eq!(pictures(&mut [model(&[("gun", Some("gun_n"), None)])], &[], &mut notes).unwrap_err().to_string(), "none of its pictures is there: gun");
         let notes: Vec<(&str, &str)> = notes.iter().map(|(n, why): &(String, String)| (n.as_str(), why.as_str())).collect();
         assert_eq!(notes, [("gun", "gun is not in its .ytd files"), ("gun_n", "gun_n is not in its .ytd files")]);
     }
@@ -1304,7 +1351,7 @@ mod tests {
 
     #[test]
     fn a_magazine_goes_where_the_stock_gun_can_have_one() {
-        let gun = |magazines: usize| Gun { body: (0..2).map(|_| model(&[("gun", None, None)])).collect(), magazine: (0..magazines).map(|_| Model { world: vec![("AAPClip".into(), moved(0.0, 0.0, 1.0))], ..model(&[("mag", None, None)]) }).collect() };
+        let gun = |magazines: usize| Gun { body: (0..2).map(|_| model(&[("gun", None, None)])).collect(), magazine: (0..magazines).map(|_| Model { world: vec![("AAPClip".into(), moved(0.0, 0.0, 1.0))], ..model(&[("mag", None, None)]) }).collect(), zero: IDENTITY };
         let fit = |g: &mut Gun, own, other| {
             let mut left = Vec::new();
             let is = g.fit_magazine("w_x", own, other, &mut left).unwrap();
@@ -1331,6 +1378,36 @@ mod tests {
     }
 
     #[test]
+    fn a_guns_trigger_goes_where_the_stock_one_is() {
+        let gun = |bones: &[(&str, [f32; 16])]| {
+            let body = || Model { world: bones.iter().map(|b| (b.0.to_string(), b.1)).collect(), ..model(&[("gun", None, None)]) };
+            Gun { body: vec![body(), body()], magazine: vec![Model { world: vec![("AAPClip".into(), moved(0.0, 0.0, 1.0))], ..model(&[("mag", None, None)]) }], zero: IDENTITY }
+        };
+        let was = model(&[("gun", None, None)]).geometries[0].positions[0];
+        let mut left = Vec::new();
+        // it doesn't go sideways, and the magazine comes along
+        let mut g = gun(&[("WAPClip", moved(4.0, 0.0, 3.0)), ("Gun_Trigger_Pr", moved(1.0, 0.5, 2.0))]);
+        g.seat([0.5, 0.25, 4.0], &mut left).unwrap();
+        for b in &g.body {
+            assert_eq!(b.geometries[0].positions[0], [was[0] - 0.5, was[1], was[2] + 2.0]);
+        }
+        assert_eq!((g.trigger(), g.clip().unwrap()[12..15].to_vec()), (Some([0.5, 0.5, 4.0]), vec![3.5, 0.0, 4.0]));
+        // also when no bone says where it goes
+        let mut g = gun(&[("Gun_Trigger", moved(1.0, 0.0, 2.0))]);
+        g.seat([0.5, 0.0, 4.0], &mut left).unwrap();
+        assert_eq!(g.clip().unwrap()[12..15], [-0.5, 0.0, 1.0]);
+        // the hand says it too
+        let mut g = gun(&[("gun_gripr", moved(1.0, 0.0, 1.0))]);
+        assert_eq!(g.trigger(), Some([1.098, 0.0, 1.055]));
+        g.seat([1.098, 0.0, 1.055], &mut left).unwrap();
+        assert!(left.is_empty() && g.body[0].geometries[0].positions[0] == was);
+        // with neither it stays, and that is told
+        let mut g = gun(&[]);
+        g.seat([1.0; 3], &mut left).unwrap();
+        assert_eq!((g.body[0].geometries[0].positions[0], left.len()), (was, 1));
+    }
+
+    #[test]
     fn the_other_guns_that_change_are_named() {
         let of = |w: &[&str]| w.iter().map(|w| w.to_string()).collect::<BTreeSet<_>>();
         let mut users = BTreeMap::from([("w_x".to_string(), of(&["weapon_micro"])), ("w_x_mag_01".to_string(), of(&["weapon_heavy", "weapon_micro"])), ("w_x_slide_01".to_string(), of(&["weapon_micro"])), ("w_a_mag_01".to_string(), of(&["weapon_heavy"]))]);
@@ -1349,13 +1426,21 @@ mod tests {
     fn every_stock_gun_takes_a_new_one() {
         let Some((dir, ctx)) = crate::tests::game() else { return };
         let names = [["a_d", "a_n", "a_s"], ["b_d", "b_n", "b_s"]].map(|n| n.map(String::from));
-        let (mut bad, mut cartridges) = (Vec::new(), 0);
+        let (mut bad, mut cartridges, mut far) = (Vec::new(), 0, 0f32);
         for to in guns() {
             let stock = Stock::read(&ctx, &dir, to).unwrap();
             // as thick as a GTA V gun, and lower than where a stock gun's top cartridge is
-            let gun = Gun { body: vec![block([-0.3, -0.012, -0.08], [0.4, 0.012, 0.01])], magazine: vec![block([-0.3, -0.012, -0.08], [0.4, 0.012, 0.01])] };
-            let solid = Solid::of(&gun.body[0], &IDENTITY);
+            let mut gun = Gun { body: vec![block([-0.3, -0.012, -0.08], [0.4, 0.012, 0.01])], magazine: vec![block([-0.3, -0.012, -0.08], [0.4, 0.012, 0.01])], zero: IDENTITY };
             let mut left = Vec::new();
+            gun.body[0].world.push(("Gun_Trigger".into(), moved(-0.013, 0.0, 0.009)));
+            match stock.trigger(to) {
+                Ok(at) => {
+                    far = far.max((at[0] + 0.013).hypot(at[2] - 0.009));
+                    gun.seat(at, &mut left).unwrap();
+                }
+                Err(e) => bad.push(format!("{to}: {e:#}")),
+            }
+            let solid = Solid::of(&gun.body[0], &IDENTITY);
             match files(&stock, to, &gun, &names, &mut left) {
                 Ok(f) => {
                     let models = stock.models();
@@ -1400,7 +1485,7 @@ mod tests {
                 Err(e) => bad.push(format!("{to}: {e:#}")),
             }
         }
-        println!("{cartridges} cartridges");
+        println!("{cartridges} cartridges, the trigger is up to {far:.3} m from a GTA V pistol's");
         assert!(bad.is_empty() && cartridges > 0, "{}", bad.join("\n"));
     }
 

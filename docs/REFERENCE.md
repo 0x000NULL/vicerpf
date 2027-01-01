@@ -2234,9 +2234,9 @@ its animations, and only looks different. We tried it in the game with one gun: 
   `w_sg_fortune_01`, `w_sg_girardi_01` and `w_sg_goodwin_01` have no such bone. A gun that has another gun's magazine keeps
   that one. One without any, such as a revolver or `w_sr_fortune_01`, gets it as a part of the gun, and it doesn't move. Without a
   `_mag1.ydr` the new gun shows no magazine. The command says so for a stock magazine that stays or is gone.
-- The new gun goes on the stock one's zero point, which is in another place on each gun. By the triggers in the files, most
-  pistols and revolvers are off by less than 3 cm, rifles by up to 12 and shotguns by up to 21, so a rifle or a shotgun can sit
-  away from the hand. We haven't looked at one in the game.
+- The new gun's trigger goes where the stock one has it, so its grip is in the hand. The trigger is the bone `Gun_Trigger` of
+  the `.ydr`. Without one, the command counts from `Gun_GripR`, the right hand's. With neither, the gun isn't moved, and the
+  command says so.
 - The new gun is one part. The stock gun's slide, barrel and other own parts are as good as empty: nothing moves on
   the new gun when it fires.
 - The game draws the cartridges of a gun itself, at places that the stock gun's parts have for them. Where one would show on

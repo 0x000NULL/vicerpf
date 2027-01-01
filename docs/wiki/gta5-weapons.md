@@ -10,7 +10,7 @@ Look at the mod's license first. Many authors don't allow you to share a convert
 
 ## Pick the gun to replace
 
-The new gun only looks different. It keeps the old one's name, damage, sound and animations, so pick one of the same kind.
+The new gun only looks different. It keeps the old one's name, damage, sound and animations, so pick one of the same kind. Its trigger goes where the old one has it, so the grip is in the hand.
 
 `--to` takes the name of the gun's model, like `w_pi_duke_01`. If the name is wrong, the command stops and prints a list of them.
 
@@ -37,7 +37,6 @@ The name and the author are in `my_pistol\vicerpf-mod.json`. You can change them
 
 ## Limits
 
-- Replace a pistol, a revolver or a micro SMG for now. A GTA V rifle or shotgun can sit up to 21 cm away from the hand, because each gun of the game has its own zero point and the command doesn't move the new gun to match it. Most pistols and revolvers are off by less than 3 cm. We measured this in the files and haven't looked at a rifle or a shotgun in the game.
 - The new gun is one part. Its slide, bolt and trigger don't move when it fires.
 - The new magazine moves in a reload only if the old gun has a magazine of its own. If the old gun uses another gun's magazine, that one stays. The command says so. The magazines of the shotguns `w_sg_fortune_01`, `w_sg_girardi_01` and `w_sg_goodwin_01` have no bone that a reload moves.
 - Grips, stocks and other parts named after the old gun, like `w_ar_duke_01_pgrip_01`, are gone from the new one. Other guns that can take those parts lose them too. The command names those guns.
