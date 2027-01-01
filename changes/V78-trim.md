@@ -1,0 +1,1 @@
+`vicerpf gta5 body` and `gta5 addon` no longer put dark patches with stair-shaped edges on large flat walls of trim, such as the box of a truck or a trailer. Each piece of trim now takes one place in the donor's wear and pattern. Not tried in the game yet.

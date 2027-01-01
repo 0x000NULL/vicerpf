@@ -2064,6 +2064,9 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   In the second texture set, each lamp takes the spot of the donor's lamp on the same bone. Before this the tail lamps of
   some cars were dim in the game. The new spot has not been tried there yet.
   The solid middle some rear lamps have goes with the trim, so it has the trim's colour and doesn't light up.
+- In the third and fourth texture sets, where the donor's material has its wear and its pattern, each piece of trim that
+  hangs together takes one place when the donor's own trim isn't at one place. Before this, large flat walls could get
+  dark patches with stair-shaped edges. This has not been tried in the game yet.
 - Each piece of trim that hangs together gets one panel number of the donor's trim, and never one the donor's paint
   uses more. With mixed numbers, seats and plate holders got patches in the colour of the body. The far file only
   leaves out number 0. On a bike, 20 numbers of the `double` are left out in every file. The engine had two of them, and

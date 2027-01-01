@@ -1198,8 +1198,8 @@ fn one_spot(r: &R, g: usize, job: usize, mesh: &Mesh) -> Option<Mesh> {
 /// Gives a mesh the donor's coordinates in the sets that are not the car's own. Glass and lamps take those of one vertex.
 /// Paint and trim always take one for all: on paint the donor's own coordinates are those of its stickers, and would lay
 /// pieces of them over the car. The one for paint is that of the donor's plain paint, where most of that agrees: a far
-/// file has its wheels and trim in the same geometry. In a set the donor's vertices don't agree on, each new vertex of
-/// the rest keeps that of the donor's nearest.
+/// file has its wheels and trim in the same geometry. In a set the donor's vertices don't agree on, each piece of trim
+/// takes one for all.
 fn colour(r: &R, g: usize, job: usize, mesh: &Mesh) -> Mesh {
     if let Some(out) = [GLASS, LAMPS].contains(&job).then(|| one_spot(r, g, job, mesh)).flatten() {
         return out;
@@ -1215,7 +1215,52 @@ fn colour(r: &R, g: usize, job: usize, mesh: &Mesh) -> Mesh {
     if job == PAINT {
         out.vertices.iter_mut().for_each(|v| (v.uv[1], v.colours) = (Some(PLAIN), PLAIN_COLOURS.map(Some)));
     }
+    if let (TRIM, true, Ok(donor)) = (job, second.is_none() || third.is_none(), model::geometry(r, g, 0)) {
+        let open = [(2, second.is_none()), (3, third.is_none())].into_iter().filter(|o| o.1);
+        let sets: Vec<(usize, &[[f32; 2]])> = open.filter_map(|(k, _)| Some((k, donor.more_uvs.get(k - 1)?.as_deref()?))).collect();
+        one_place(&donor.positions, &sets, &mut out);
+    }
     out
+}
+
+/// Gives each piece of a mesh that hangs together one place in the texture `sets`, which are those of the donor's vertices
+/// at `positions`. On trim they say where the donor's material has its wear and its pattern. With those of the closest
+/// vertices, the corners of one triangle can be far apart there, and a flat wall gets dark patches with stair-shaped edges.
+/// A piece takes the place that covers the most of it among the closest vertices.
+fn one_place(positions: &[[f32; 3]], sets: &[(usize, &[[f32; 2]])], mesh: &mut Mesh) {
+    let at = |v: usize| sets.iter().flat_map(move |(_, s)| s[v]);
+    let fine = |v: usize| sets.iter().all(|(_, s)| s.get(v).is_some_and(|uv| uv.iter().all(|c| c.is_finite())));
+    let (points, whose): (Vec<_>, Vec<_>) = positions.iter().enumerate().filter(|(v, _)| fine(*v)).map(|(v, p)| (p.map(f64::from), v)).unzip();
+    if sets.is_empty() || points.is_empty() {
+        return;
+    }
+    let near = Nearest::new(&points);
+    let closest: Vec<usize> = mesh.vertices.par_iter().map(|v| whose[near.find(v.position)]).collect();
+    let corners = |t: &[u32; 3]| t.map(|v| mesh.vertices[v as usize].position);
+    let pieces = joined(mesh.triangles.iter().map(corners));
+    // for each piece the area at every place, and there that of each of the donor's vertices
+    type Areas = BTreeMap<Vec<i32>, (f64, BTreeMap<usize, f64>)>;
+    let mut areas = HashMap::<usize, Areas>::new();
+    for (t, piece) in mesh.triangles.iter().zip(&pieces) {
+        let [a, b, c] = corners(t);
+        let area = long(cross(sub(b, a), sub(c, a)));
+        for v in t.map(|v| closest[v as usize]) {
+            let place = areas.entry(*piece).or_default().entry(at(v).map(|c| (c * 32.0).floor() as i32).collect()).or_default();
+            place.0 += area;
+            *place.1.entry(v).or_default() += area;
+        }
+    }
+    // the first of two that are equal, so that the same car gives the same file
+    let most = |on: Areas| {
+        let (_, on) = on.into_values().reduce(|a, b| if b.0 > a.0 { b } else { a })?;
+        on.into_iter().reduce(|a, b| if b.1 > a.1 { b } else { a }).map(|v| v.0)
+    };
+    let places: HashMap<usize, usize> = areas.into_iter().filter_map(|(piece, on)| Some((piece, most(on)?))).collect();
+    for (t, piece) in mesh.triangles.iter().zip(&pieces) {
+        for &v in t {
+            sets.iter().for_each(|(k, s)| mesh.vertices[v as usize].uv[*k] = Some(s[places[piece]].map(f64::from)));
+        }
+    }
 }
 
 /// Gives each piece of trim that hangs together one panel number, and never one of the body's. With the numbers of the
@@ -4593,6 +4638,32 @@ mod tests {
         assert_eq!(sets(&none, PAINT), first(0.125));
         // plain paint that doesn't agree on a point doesn't choose one
         assert_eq!(sets(&file(2, Some(&[2, 3])), PAINT), first(0.125));
+    }
+
+    /// With the places of the closest vertices, a flat wall got patches along the edges of its triangles.
+    #[test]
+    fn a_piece_of_trim_has_one_place_in_each_set() {
+        // the donor's vertices along a line: most of the wall is close to the second and third, which are at one place
+        let positions = [0.0, 1.0, 2.0, 3.0, 9.0, 2.0].map(|x| [x, 0.0, 0.0f32]);
+        let third = [[0.1, 0.1], [0.5, 0.5], [0.5, 0.51], [0.9, 0.9], [0.2, 0.3], [f32::NAN, 0.0]];
+        let fourth = [[0.0, 0.25], [0.0, 0.5], [0.0, 0.5], [0.0, 0.75], [0.5, 1.0], [0.0, 0.0]];
+        let vertex = |x: f64, y: f64| Vertex { position: [x, y, 0.0], uv: [None, Some([x, y]), None, None], ..cuboid([0.0; 3], [1.0; 3]).vertices[0].clone() };
+        // a wall of three squares that hang together, and a piece by itself
+        let mut mesh = Mesh { vertices: (0..4).flat_map(|x| [vertex(x as f64, 0.0), vertex(x as f64, 1.0)]).collect(), triangles: (0..3).flat_map(|i| [[2 * i, 2 * i + 1, 2 * i + 2], [2 * i + 1, 2 * i + 3, 2 * i + 2]]).collect() };
+        mesh.vertices.extend([vertex(8.0, 0.0), vertex(8.0, 1.0), vertex(9.0, 0.0)]);
+        mesh.triangles.push([8, 9, 10]);
+        let given = |sets: &[(usize, &[[f32; 2]])]| {
+            let mut out = mesh.clone();
+            one_place(&positions, sets, &mut out);
+            assert!(out.vertices.iter().zip(&mesh.vertices).all(|(a, b)| (a.uv[0], a.uv[1], a.position) == (b.uv[0], b.uv[1], b.position)) && out.triangles == mesh.triangles);
+            assert!(out.vertices[..8].iter().all(|v| v.uv == [None, v.uv[1], out.vertices[0].uv[2], out.vertices[0].uv[3]]));
+            assert!(out.vertices[8..].iter().all(|v| v.uv == [None, v.uv[1], out.vertices[8].uv[2], out.vertices[8].uv[3]]));
+            [0, 8].map(|v| [2, 3].map(|k| out.vertices[v].uv[k].map(|uv: [f64; 2]| uv.map(|c| c as f32))))
+        };
+        assert_eq!(given(&[(2, &third), (3, &fourth)]), [[Some(third[1]), Some(fourth[1])], [Some(third[4]), Some(fourth[4])]]);
+        // a set that isn't asked for stays as it was
+        assert_eq!(given(&[(3, &fourth)]), [[None, Some(fourth[1])], [None, Some(fourth[4])]]);
+        assert_eq!(given(&[]), [[None; 2]; 2]);
     }
 
     /// The spot is the one with the most area, also when more vertices are at another.
