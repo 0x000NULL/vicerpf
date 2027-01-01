@@ -59,6 +59,12 @@ jobs:
           counts=$(python tools/testparts.py count "$RUNNER_TEMP/tests.log")
           echo "$counts"
           echo "${{ matrix.os }}-${{ matrix.part }}=$counts" >> "$GITHUB_OUTPUT"
+      - if: ${{ matrix.part == 'mods' }}
+        run: |
+          fsutil fsinfo volumeinfo C: | grep -i 'file system name'
+          fsutil fsinfo volumeinfo D: | grep -i 'file system name'
+          mkdir -p /d/t && export TMP='D:\t' TEMP='D:\t'
+          cargo test --release --workspace --exclude vicerpf-py --bin vicerpf -- mods:: 2>&1 | grep 'test result'
       # the docs against the program cargo test just built (target/release/vicerpf): links, paths, tables, every command line
       - if: ${{ matrix.docs }}
         run: |
