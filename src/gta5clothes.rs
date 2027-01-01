@@ -7,11 +7,11 @@ use crate::catalog;
 use crate::model::{self, Bone, R};
 use crate::newped::{FLAT_MASK, FLAT_NORMAL, LEVELS, SKELETONS};
 use crate::ydd::{self, Part, Ped};
-use crate::{carwrite, pedmod, pedpicture, ydr, Ctx};
+use crate::{carwrite, gta5skin, pedmod, pedpicture, ydr, Ctx};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::json;
 use rayon::prelude::*;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use vicerpf_core::hash::{joaat, name64};
 use vicerpf_core::rpf::{Archive, Entry};
@@ -25,6 +25,11 @@ const KITS: &str = "packs/base/data/character_kits_streamed.zmt";
 /// More kits, a file for each: of Lucia and of Jason, with copies of some of the same records, and of the people on the
 /// street. A change goes in every one of them, because either copy can be the one that is drawn.
 const STREAMED: &str = "packs/base/data/character_kits_streamed.rpf";
+/// The skin of a man like Jason and of a woman like Lucia: the torso with the arms, and the legs with the feet.
+const SKIN: [[&str; 2]; 2] = [["hand_mr1_000_nude_cull", "feet_mr1_000_nude_cull"], ["hand_fr1_000_nude_cull", "feet_fr1_000_nude_cull"]];
+/// The textures of a model in a kit that say which skin it hides, by their role: the one of tops and trousers, and a rougher
+/// one that shoes have by itself.
+const MASKS: [&str; 2] = ["0x1A271DE4", "0x1D543995"];
 /// The names in STREAMED of the kits of Lucia and of Jason.
 const PLAYERS: [&str; 2] = ["player_story000_00", "player_story000_01"];
 
@@ -45,9 +50,10 @@ impl Kind {
     }
 }
 
-/// The garments a piece replaces when none is named, for Jason and for Lucia: ones that few other peds wear.
+/// The garments a piece replaces when none is named, for Jason and for Lucia: ones that few other peds wear and that have
+/// a mask for the skin under them. No boots or shoes that only Lucia has come with one.
 const USUAL: [(Kind, [&str; 2]); 3] = [
-    (Kind::Top, ["player_story000_01_tshirtsports_mr1_001_regular_cc_un_short", "player_story000_00_tshirtsports_fr1_000_regular_cc_un_short"]),
+    (Kind::Top, ["player_story000_01_tshirtsports_mr1_001_regular_cc_un_short", "player_story000_00_tshirtsports_fr1_001_regular_oc_un_short"]),
     (Kind::Trousers, ["player_story000_01_pantswork_mr1_000_regular_mw_long", "player_story000_00_pantsjeans_fr1_001_slim_hw_long"]),
     (Kind::Shoes, ["player_story000_01_bootschelsea_mr1_000_mid_fh", "player_story000_00_bootsankle_fr1_000_mid_mh"]),
 ];
@@ -333,12 +339,43 @@ fn picture(ab: &str) -> String {
     format!("data/ttdb/peds/ttdb_peds_{}_3.ttpf/{ab}.png", name64(ab) & 3)
 }
 
-/// The change to the kits: every record of the `models` that the kits `xml` have draws the picture `ab`, with no bumps and
-/// no shine of the stock garment.
-fn kits_patch(xml: &str, models: &[String], ab: u64) -> Option<serde_json::Value> {
-    let there = models.iter().map(|m| swapped(name64(m))).filter(|m| xml.contains(&format!("<_0x41ACF8EB hex=\"1\">{m}</_0x41ACF8EB>")));
-    let patches: Vec<_> = there.flat_map(|m| [("_0xEAD733FC", ab), ("_0xD689B17F", FLAT_NORMAL), ("_0x9D1000D8", FLAT_MASK)].map(|(field, to)| json!({ "xpath": format!("//_0xE7CB9E1B[_0x41ACF8EB='{m}']/{field}"), "set": swapped(to) }))).collect();
-    (!patches.is_empty()).then(|| json!({ "patches": patches }))
+/// What the mask of the piece in the place of `set` is called. It goes in the store that the picture `ab` is in, so that no
+/// second store has to be copied.
+fn mask_name(set: &str, ab: &str) -> String {
+    (0..).map(|i| format!("{set}_skin_{i:02}")).find(|m| name64(m) & 3 == name64(ab) & 3).unwrap_or_default()
+}
+
+/// The textures a piece has in the kits, by name64.
+#[derive(Clone, Copy)]
+struct Look {
+    ab: u64,
+    mask: u64,
+}
+
+/// The change to the kits: every record of the `models` that the kits `xml` have draws the picture of the piece, with no bumps
+/// and no shine of the stock garment, and its masks are the one of the piece. A record without a mask gets none: some forms of
+/// a garment have an empty list there, and the game hides no skin under them either.
+fn kits_patch(xml: &str, models: &[String], look: Look) -> Result<Option<serde_json::Value>> {
+    let doc = roxmltree::Document::parse(xml).context("the kits' XML")?;
+    let mut roles: HashMap<&str, BTreeSet<&str>> = HashMap::new();
+    for record in doc.descendants().filter(|n| n.has_tag_name("_0xE7CB9E1B")) {
+        let Some(model) = record.children().find(|c| c.has_tag_name("_0x41ACF8EB")).and_then(|m| m.text()) else { continue };
+        let there = record.descendants().filter(|n| n.has_tag_name("_0x6098A50E")).filter_map(|n| n.text());
+        roles.entry(model).or_default().extend(there);
+    }
+    let mut patches = Vec::new();
+    for m in models.iter().map(|m| swapped(name64(m))) {
+        let Some(roles) = roles.get(m.as_str()) else { continue };
+        let fields = [("_0xEAD733FC".to_string(), look.ab), ("_0xD689B17F".into(), FLAT_NORMAL), ("_0x9D1000D8".into(), FLAT_MASK)];
+        let masks = MASKS.iter().filter(|r| roles.contains(**r)).map(|r| (format!("_0xB70A22C1/Item[_0x6098A50E='{r}']/_0x063FA3F2/_0x7DEBA6F8"), look.mask));
+        patches.extend(fields.into_iter().chain(masks).map(|(field, to)| json!({ "xpath": format!("//_0xE7CB9E1B[_0x41ACF8EB='{m}']/{field}"), "set": swapped(to) })));
+    }
+    Ok((!patches.is_empty()).then(|| json!({ "patches": patches })))
+}
+
+/// Whether a patch of `kits_patch` has a mask in it.
+fn masked(patch: &serde_json::Value) -> bool {
+    patch["patches"].as_array().is_some_and(|p| p.iter().any(|p| p["xpath"].as_str().is_some_and(|x| x.ends_with("/_0x7DEBA6F8"))))
 }
 
 /// The patches of the kit files, by where they go in the archive of all packs.
@@ -351,7 +388,7 @@ struct Kits {
 }
 
 /// `kits_patch` for a kit file, when a record of the `models` is in it.
-fn kit_patch(ctx: &Ctx, archive: &Archive, entry: &Entry, models: &[String], ab: u64) -> Result<Option<serde_json::Value>> {
+fn kit_patch(ctx: &Ctx, archive: &Archive, entry: &Entry, models: &[String], look: Look) -> Result<Option<serde_json::Value>> {
     let bytes = archive.read(&ctx.exe, entry)?;
     // most files have none of them, and a look for their names is much faster than the XML
     let names: Vec<u64> = models.iter().map(|m| name64(m)).collect();
@@ -359,18 +396,18 @@ fn kit_patch(ctx: &Ctx, archive: &Archive, entry: &Entry, models: &[String], ab:
         return Ok(None);
     }
     let xml = crate::pso::to_xml(&bytes, entry.virt, &crate::psin::Dict(&|_| None))?.context("the kits are not PSO data")?;
-    Ok(kits_patch(&xml, models, ab))
+    kits_patch(&xml, models, look)
 }
 
-/// The patches of every kit file with a record of the `models`, so that it draws the picture `ab`.
-fn kits_patches(ctx: &Ctx, game: &Path, models: &[String], ab: u64) -> Result<Kits> {
+/// The patches of every kit file with a record of the `models`, so that it draws the piece with its textures.
+fn kits_patches(ctx: &Ctx, game: &Path, models: &[String], look: Look) -> Result<Kits> {
     let mut out = Kits::default();
     let (archive, entry) = catalog::open_top(ctx, game, "packs", KITS)?;
     let entry = entry.context("the kits are an archive")?;
-    out.players.extend(kit_patch(ctx, &archive, &entry, models, ab).context(KITS)?.map(|p| (format!("{KITS}.patch.json"), p)));
+    out.players.extend(kit_patch(ctx, &archive, &entry, models, look).context(KITS)?.map(|p| (format!("{KITS}.patch.json"), p)));
     let (archive, _) = catalog::open_top(ctx, game, "packs", STREAMED)?;
     let files: Vec<(&Entry, String)> = archive.entries.iter().map(|e| (e, ctx.name(e))).filter(|e| e.1.ends_with("kit")).collect();
-    let found = files.par_iter().map(|(e, name)| Ok(kit_patch(ctx, &archive, e, models, ab).with_context(|| format!("{STREAMED}/{name}"))?.map(|p| (*e, name, p)))).collect::<Result<Vec<_>>>()?;
+    let found = files.par_iter().map(|(e, name)| Ok(kit_patch(ctx, &archive, e, models, look).with_context(|| format!("{STREAMED}/{name}"))?.map(|p| (*e, name, p)))).collect::<Result<Vec<_>>>()?;
     let mut found: Vec<_> = found.into_iter().flatten().map(|(e, name, p)| (PLAYERS.iter().position(|n| name64(n) == e.name), format!("{STREAMED}/{name}.patch.json"), p)).collect();
     found.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
     for (player, file, patch) in found {
@@ -440,11 +477,23 @@ pub fn print(ctx: &Ctx, a: &Clothes) -> Result<()> {
     wrong.extend(ydd::no_yft(yft.as_deref()));
     wrong.extend(other_body(a.ydd, woman));
     if parts.iter().any(|p| p.name.starts_with("uppr")) {
-        wrong.push("maybe the arms: an uppr has skin of its own, and that comes on top of the skin the ped has".into());
+        wrong.push("maybe the arms: an uppr has skin of its own, and that shows in the place of the ped's own".into());
     }
+
+    // what it hides of the skin, which is another area than the stock garment's
+    let mut skin = Vec::new();
+    for part in SKIN[usize::from(woman)] {
+        let path = catalog::metaped_paths(ctx, a.game, &[name64(&format!("{part}+hi"))])?.pop().with_context(|| format!("the game has no {part}"))?;
+        let (from, name) = path.rsplit_once('/').context("no folder")?;
+        let (parts, _) = ctx.open(from)?;
+        let e = parts.entries.iter().find(|e| ctx.name(e) == name).with_context(|| format!("no {name}"))?;
+        skin.push(gta5skin::Skin::new(&model::drawables(&parts.read(&ctx.exe, e)?, e.virt as usize)?).with_context(|| part)?);
+    }
+    let (mask, hides) = gta5skin::mask(&mesh.shape, [&skin[0], &skin[1]]);
 
     // the three files with the shape, before they have a name
     let ab = format!("{set}_c0_000_ab");
+    let mask_ab = mask_name(&set, &ab);
     let from = catalog::metaped_paths(ctx, a.game, &[name64(FROM)])?.pop().context("no piece to make it from")?;
     let (pieces, _) = ctx.open(from.rsplit_once('/').context("no folder")?.0)?;
     let mut done = Vec::new();
@@ -470,12 +519,16 @@ pub fn print(ctx: &Ctx, a: &Clothes) -> Result<()> {
     let stock = model::drawables(&archive.read(&ctx.exe, first)?, first.virt as usize)?;
     let (was_low, was_high) = carwrite::bounds(stock.iter().flat_map(|d| &d.geometries).flat_map(|g| &g.positions).map(|p| p.map(f64::from)));
 
-    let kits = kits_patches(ctx, a.game, names, name64(&ab))?;
+    let kits = kits_patches(ctx, a.game, names, Look { ab: name64(&ab), mask: name64(&mask_ab) })?;
     ensure!(!kits.players.is_empty(), "no kit of the players has {set}: name another garment");
+    if !kits.players.iter().any(|k| masked(&k.1)) {
+        wrong.push(format!("the skin under it: {set} hides none in the game, so this hides none either"));
+    }
     for (file, patch) in kits.players.iter().chain(&kits.street) {
         files.push((a.out.join(format!("{top}/{file}")), serde_json::to_vec_pretty(patch)?));
     }
     files.push((a.out.join(picture(&ab)), pedpicture::png(&image)?));
+    files.push((a.out.join(picture(&mask_ab)), pedpicture::png(&mask)?));
     ydr::write_new(&files.iter().map(|(p, b)| (p.as_path(), b.clone())).collect::<Vec<_>>())?;
 
     let near = &done[1].1;
@@ -486,7 +539,7 @@ pub fn print(ctx: &Ctx, a: &Clothes) -> Result<()> {
             "out": crate::shown(a.out), "into": set, "models": written.iter().map(|w| &w.0).collect::<Vec<_>>(), "files": files.len(),
             "kits": kits.players.len() + kits.street.len(), "street_kits": kits.street.len(), "stock_shape": models.armour,
             "parts": parts.iter().map(|p| &p.name).collect::<Vec<_>>(), "vertices": near.vertices, "triangles": near.triangles, "bones": near.bones,
-            "size_cm": new, "stock_size_cm": was, "low": near.low, "high": near.high,
+            "size_cm": new, "stock_size_cm": was, "low": near.low, "high": near.high, "hides": { "torso_and_arms": hides[0], "legs_and_feet": hides[1] },
             "textures": textures.iter().map(|t| &t.1).collect::<Vec<_>>(), "texture_files": ytds.iter().map(|p| crate::shown(p)).collect::<Vec<_>>(),
             "will_look_wrong": wrong, "rougher": rougher, "left_out": left.iter().map(|(n, w)| json!({ "name": n, "why": w })).collect::<Vec<_>>(),
         }))?);
@@ -497,6 +550,7 @@ pub fn print(ctx: &Ctx, a: &Clothes) -> Result<()> {
     println!("  {} x {} x {} cm, the stock garment is {} x {} x {} cm", new[0], new[1], new[2], was[0], was[1], was[2]);
     let names: BTreeSet<&str> = textures.iter().map(|t| t.1.as_str()).collect();
     println!("  its picture is made of {}", names.into_iter().collect::<Vec<_>>().join(", "));
+    println!("  it hides {} points of the skin of the torso and arms and {} of the legs and feet", hides[0], hides[1]);
     println!("  {} kit files get the picture, {} of them of people on the street", kits.players.len() + kits.street.len(), kits.street.len());
     if !models.armour.is_empty() {
         println!("  with armour over it it keeps the stock shape: {}", models.armour.join(", "));
@@ -656,11 +710,37 @@ mod tests {
     #[test]
     fn the_kits_draw_the_picture_of_the_piece() {
         let record = |m: &str| format!("<_0xE7CB9E1B><_0x41ACF8EB hex=\"1\">{}</_0x41ACF8EB></_0xE7CB9E1B>", swapped(name64(m)));
-        let patch = kits_patch(&record("a_full"), &["a_full".into(), "a_cull_00".into()], 0x0102_0304_0506_0708).unwrap();
+        let look = Look { ab: 0x0102_0304_0506_0708, mask: 9 };
+        let patch = kits_patch(&record("a_full"), &["a_full".into(), "a_cull_00".into()], look).unwrap().unwrap();
         // the picture, then a flat one for the bumps and one for the shine
         let all: Vec<_> = [("_0xEAD733FC", "0807060504030201".to_string()), ("_0xD689B17F", swapped(FLAT_NORMAL)), ("_0x9D1000D8", swapped(FLAT_MASK))].into_iter().map(|(field, to)| json!({ "xpath": format!("//_0xE7CB9E1B[_0x41ACF8EB='{}']/{field}", swapped(name64("a_full"))), "set": to })).collect();
         assert_eq!(patch, json!({ "patches": all }));
-        assert!(kits_patch(&record("b_full"), &["a_full".into()], 1).is_none());
+        assert!(kits_patch(&record("b_full"), &["a_full".into()], look).unwrap().is_none());
+    }
+
+    /// The records of one model do not all have the same textures: the masks there are become the one of the piece, and the rest
+    /// stays.
+    #[test]
+    fn every_mask_is_the_one_of_the_piece() {
+        const OTHER: &str = "0x46E1A048";
+        let [mask, rough] = MASKS;
+        let run = |lists: &[&[&str]]| {
+            let item = |role: &&str| format!("<Item type=\"_0x00000101\"><_0x6098A50E>{role}</_0x6098A50E><_0x063FA3F2 type=\"_0x2513F6BA\"><_0x7DEBA6F8 hex=\"1\">aaaaaaaaaaaaaaaa</_0x7DEBA6F8></_0x063FA3F2></Item>");
+            let record = |m: &str, l: &[&str]| format!("<_0xE7CB9E1B><_0x41ACF8EB hex=\"1\">{}</_0x41ACF8EB><_0xEAD733FC hex=\"1\">00</_0xEAD733FC><_0xD689B17F hex=\"1\">00</_0xD689B17F><_0x9D1000D8 hex=\"1\">00</_0x9D1000D8><_0xB70A22C1 n=\"{}\">{}</_0xB70A22C1></_0xE7CB9E1B>", swapped(name64(m)), l.len(), l.iter().map(item).collect::<String>());
+            let xml = format!("<r>{}{}</r>", lists.iter().map(|l| record("a_full", l)).collect::<String>(), record("b_full", &[mask]));
+            let patch = kits_patch(&xml, &["a_full".into()], Look { ab: 1, mask: 0xBB }).unwrap().unwrap();
+            let out = crate::patch::applied(&xml, &patch);
+            let doc = roxmltree::Document::parse(&out).unwrap();
+            let text = |i: &roxmltree::Node, tag: &str| i.descendants().find(|n| n.has_tag_name(tag)).unwrap().text().unwrap().to_string();
+            let mut all: Vec<Vec<(String, bool)>> = doc.descendants().filter(|n| n.has_tag_name("_0xB70A22C1")).map(|l| l.children().filter(|i| i.is_element()).map(|i| (text(&i, "_0x6098A50E"), text(&i, "_0x7DEBA6F8") == swapped(0xBB))).collect()).collect();
+            assert_eq!(all.pop().unwrap(), [(mask.to_string(), false)], "another garment's mask changed");
+            (all, masked(&patch))
+        };
+        let (new, old) = (|r: &str| (r.to_string(), true), |r: &str| (r.to_string(), false));
+        assert_eq!(run(&[&[mask, OTHER], &[mask]]), (vec![vec![new(mask), old(OTHER)], vec![new(mask)]], true));
+        // the boots of the game: one form of them has an empty list, where nothing can be added
+        assert_eq!(run(&[&[rough], &[], &[mask, rough]]), (vec![vec![new(rough)], vec![], vec![new(mask), new(rough)]], true));
+        assert_eq!(run(&[&[OTHER], &[]]), (vec![vec![old(OTHER)], vec![]], false));
     }
 
     /// A game folder with `files` (name, type, bytes) in the archives `packs/<archive>` of `packs.rpf`, or beside those.
@@ -683,12 +763,12 @@ mod tests {
         (ctx, game)
     }
 
-    /// A kit file with a record of each of the `models`.
+    /// A kit file with a record of each of the `models`, each one in an item of a list, as in the game's.
     fn kit(models: &[&str]) -> Vec<u8> {
         let record = |m: &&str| [name64(m).to_le_bytes(), [1; 8], [2; 8], [3; 8]].concat();
         let list = [&(models.len() as u32).to_le_bytes()[..], &(models.len() as u32).to_le_bytes(), &1u64.to_le_bytes()].concat();
         let fields = [(0x41AC_F8EB, 0, 79, 0, 0), (0xEAD7_33FC, 8, 79, 0, 0), (0xD689_B17F, 16, 79, 0, 0), (0x9D10_00D8, 24, 79, 0, 0)];
-        crate::pso::tests::psin(&[(0xE7CB_9E1B, models.iter().flat_map(record).collect()), (0xF2, list)], &[(0xE7CB_9E1B, 32, &fields), (0xF2, 16, &[(0x200, 0, 92, 1, 0), (0x100, 0, 5, 0, 0xE7CB_9E1B)])], 2)
+        crate::pso::tests::psin(&[(0xF1, models.iter().flat_map(record).collect()), (0xF2, list)], &[(0xE7CB_9E1B, 32, &fields), (0xF1, 32, &[(0xE7CB_9E1B, 0, 5, 0, 0xE7CB_9E1B)]), (0xF2, 16, &[(0x200, 0, 92, 1, 0), (0x100, 0, 5, 0, 0xF1)])], 2)
     }
 
     /// The kits of the players, and those of the people on the street too.
@@ -699,7 +779,7 @@ mod tests {
             let kits = vec![(PLAYERS[0], 3, kit(&["x_full", lucia])), (PLAYERS[1], 3, kit(&[jason])), ("street_b", 3, kit(&[street, "x_full"])), ("street_a", 3, kit(&[other]))];
             let (mut ctx, game) = made_game(&dir, &[("packs/base/data/character_kits_streamed", kits)], vec![("packs/base/data/character_kits_streamed", 2, kit(&["x_full", main]))]);
             [PLAYERS[0], PLAYERS[1], "street_a", "street_b"].iter().for_each(|n| _ = ctx.names.add(n));
-            let kits = kits_patches(&ctx, &game, &["a_full".into(), "a_cull_00".into()], 1).unwrap();
+            let kits = kits_patches(&ctx, &game, &["a_full".into(), "a_cull_00".into()], Look { ab: 1, mask: 2 }).unwrap();
             [kits.players, kits.street].map(|k| k.into_iter().map(|(file, patch)| (file, patch["patches"].as_array().unwrap().len())).collect::<Vec<_>>())
         };
         let file = |n: &str| (format!("{STREAMED}/{n}.zkit.patch.json"), 3);
@@ -809,9 +889,11 @@ mod tests {
     fn stock_kits_have_the_usual_garments() {
         let Some((dir, ctx)) = crate::tests::game() else { return };
         for set in USUAL.iter().flat_map(|u| u.1) {
-            let kits = kits_patches(&ctx, &dir, &[format!("{set}_full")], 1).unwrap();
+            let kits = kits_patches(&ctx, &dir, &[format!("{set}_full")], Look { ab: 1, mask: 2 }).unwrap();
             println!("{set} {:?} and {} of the street", kits.players.iter().map(|k| &k.0).collect::<Vec<_>>(), kits.street.len());
             assert_eq!(kits.players.first().map(|k| k.0.clone()), Some(format!("{KITS}.patch.json")), "{set}");
+            let bare = set == "player_story000_00_bootsankle_fr1_000_mid_mh";
+            assert_eq!(kits.players.iter().all(|k| masked(&k.1)), !bare, "{set}");
         }
     }
 
@@ -843,7 +925,9 @@ mod tests {
             }
             assert!(files.iter().any(|f| f.ends_with(&format!("{KITS}.patch.json"))), "{set}");
             assert!(files.iter().filter(|f| f.ends_with(".zkit.patch.json")).count() > PLAYERS.len(), "{set}: no kit of the street");
-            assert!(files.contains(&picture(&format!("{set}_c0_000_ab"))), "{set}");
+            let (ab, pictures) = (format!("{set}_c0_000_ab"), files.iter().filter(|f| f.ends_with(".png")).count());
+            assert!(files.contains(&picture(&ab)) && files.contains(&picture(&mask_name(set, &ab))) && pictures == 2, "{set}");
+            assert_eq!(files.iter().filter(|f| f.ends_with(".png")).map(|f| f.rsplit_once('/').unwrap().0).collect::<BTreeSet<_>>().len(), 1, "{set}: the mask is in another store");
             println!("{set}: {} files, {} models", files.len(), models.len());
         }
         std::fs::remove_dir_all(dir).unwrap();

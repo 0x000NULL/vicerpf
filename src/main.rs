@@ -40,6 +40,7 @@ mod handling;
 mod gta5files;
 mod gta5mod;
 mod gta5prop;
+mod gta5skin;
 mod gta5weapon;
 mod gta5texts;
 mod groundcut;

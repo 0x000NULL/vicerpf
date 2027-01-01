@@ -576,6 +576,14 @@ fn change(doc: &mut Doc, op: &Value, count: bool) -> Result<()> {
     Ok(())
 }
 
+/// The PSO `xml` with the changes of `patch`, for the tests of what writes patches.
+#[cfg(test)]
+pub(crate) fn applied(xml: &str, patch: &Value) -> String {
+    let mut doc = Doc::parse(xml).unwrap();
+    patch["patches"].as_array().unwrap().iter().for_each(|op| change(&mut doc, op, true).unwrap());
+    doc.write()
+}
+
 /// Whether `op` was made for `doc`, an entry as an earlier build showed it: it puts in or expects the hex of a value
 /// that has `hex="1"` there.
 fn for_older(doc: &Doc, op: &Value) -> bool {

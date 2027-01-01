@@ -2148,9 +2148,13 @@ one piece of clothing of a GTA V mod in the place of a stock garment: a top (`jb
   The people on the street have a kit file each, and those with the garment get one too. That can be hundreds of files,
   and the command prints how many.
 - A top, trousers and shoes can go in together, each as a mod folder of its own.
-- The skin the stock garment hides stays hidden. So a piece that covers less than the garment shows a gap: pick a garment
-  that covers about as much. An `uppr` has skin of its own, and that comes on top of the skin the ped has.
-  Shorts are the same: the skin of the legs is part of the mod's own picture, so it does not match the skin of the ped.
+- The piece gets a skin mask of its own, `<garment>_skin_00` (or `_01` to `_0n`), and every kit that has the garment gets it in the
+  place of the stock one. Some forms of a garment have no mask in the game (one of the seven of Jason's Chelsea boots, and one of the two of the top behind `lucia`), and they get none here. The game draws no skin where the mask is dark: in green for the torso and the arms, in blue for the legs
+  and the feet. Skin is hidden when there is cloth within 25 cm on every way out of it, up to 45 degrees to the side, or
+  when the cloth lies under it. It is measured on the body as it stands in the file. So a piece that covers less than
+  the stock garment shows the skin there. The command prints how many points of the skin are hidden.
+  Fingers and toes share pixels of the mask with the skin of the hips, so a little of the hips stays drawn under the cloth.
+- An `uppr` has skin of its own, and that shows in the place of the ped's own. Shorts are the same: the skin of the legs is part of the mod's own picture, so it does not match the skin of the ped.
 - Hair, hats, glasses, masks, bags and other extras are refused, and so is the file of a whole ped without
   `--piece`.
 - `--piece jbib_003_u` takes one piece out of the file of a whole ped, by its name in the file. Without it the message

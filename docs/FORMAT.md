@@ -3585,8 +3585,11 @@ dictionary's or a fragment's drawables without their own roots.
     by the third UV set of the ped's skin: green is 0 where the torso and the arms are covered (`hand_fr1_000_nude_cull`, category
     0x3817131D at 0xB53667BE) and blue where the legs are (`feet_fr1_000_nude_cull`, 0x44925BFD). Three tops with long sleeves
     cover all of the arm from 0.2 to 0.4 from the middle and at most 5% of what is past 0.5, the hand; long jeans cover the legs
-    to 0.97 below the origin, which is at the hips, and short ones to 0.24. The roles 0x1D543995 and 0x46E1A048 are like it and were not
-    told apart. Of 2,756 different (part, base colour, normal map) of parts of the ped archives, the base
+    to 0.97 below the origin, which is at the hips, and short ones to 0.24. The role 0x1D543995
+    is a rougher mask of the same kind, and many garments share one. Shoes and boots have only that one, dark over the feet. The
+    records of one garment often differ in which of the two they have, and 176 garments with a mask also have a form whose list is
+    empty. Fingers and toes lie in the same pixels of a mask as skin of the hips, much smaller than a pixel, and a stock mask is light there. The role 0x46E1A048 has a value of another type and was
+    not read. Of 2,756 different (part, base colour, normal map) of parts of the ped archives, the base
     colour is in 1,309 the same black 512 x 512 stand-in (the clothes', whose shaders have no
     DiffuseTex), in 106 the part's set's `_ab` (next), 768 another store texture, and 551 in no
     store; the normal map is the set's `_muv_nm` in 1,160 and `_nm` in 412. Where a part's own
