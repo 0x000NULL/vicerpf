@@ -84,7 +84,7 @@ Face shapes: the numbers go with the head's model. If you move a point of the he
 
 The game can only draw a face a little past the plain head it's made from. For a grown man that's about 2 cm to the sides, front and back, and 3 cm up and down. A nose that goes further comes out with a flat end. `mod pack` and `mod check` tell you how many points go too far, and by how much. We saw that on one face, standing still: a nose we made 5 cm longer came out about 2 cm longer.
 
-Motions: the new clip has to be in the dictionary you name, and that dictionary has to be in the file's `dictionaries` list. Write the new clip's length in `seconds`. `mod pack` doesn't check either in the clip itself. About three in four clips of the game can't get a new length, and `mod pack` says so. Pick a new clip that is as long as the old one there. We haven't tried motions in the game yet.
+Motions: the new clip has to be in the dictionary you name, and that dictionary has to be in the file's `dictionaries` list. Write the new clip's length in `seconds`. `mod pack` doesn't check either in the clip itself. About three in four clips of the game can't get a new length, and `mod pack` says so. Pick a new clip that is as long as the old one there. When two mods change the same clip, the later one counts, and `mod pack` says so. We haven't tried motions in the game yet.
 
 ## Only to look at
 

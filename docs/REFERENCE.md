@@ -980,7 +980,7 @@ UTF-8. A refusal names the file and says what to give instead.
   on there. If nothing does, the clip keeps its length and `mod pack` says so. If the glb has several animations for the clip and one ends
   before the others, its bones wait in their last pose, and `mod pack` tells you which one. A glb in which nothing moves is a pose, and the clip holds it for its own length. In all other clips and in dictionaries
   the length stays: keys after the end are left out, the last pose is held to the end, and `mod pack` says why in a warning. The
-  motions (`.zpm`) and matchers (`.zmmd`) that use a walk have its length too, and those are not changed. In a motion you can write the new length yourself, as `seconds`. Two clips
+  motions (`.zpm`) and matchers (`.zmmd`) that use a walk have its length too, and those are not changed. In a motion you can write the new length yourself, as `seconds`, where the clip's time is one straight line. Two clips
   were tried in the game on larp, one at half and one at twice its length. Both play at the new length, and the ped turns as far
   in each loop as the clip's file says.
   Up to 0.18.0 an edited clip could have the ped's own movement (its root motion) read from the wrong place. To repair one,
@@ -1068,7 +1068,7 @@ UTF-8. A refusal names the file and says what to give instead.
   `times` and the part's `ranges` go with it by themselves. The shares of a point add up to 1, and places never go down. Two things
   cannot be changed, and `mod pack` says so: the length of a clip whose time is not one straight line, which is 122,406 of the
   game's 159,659 clips, and the name of a clip that the undecoded graph of the file has too, which is 8 of them. Any other change is an error: nothing can be added or
-  taken out, and the grids, the parameters and the layers stay. Two mods can each change a part of one file. An unedited one gives
+  taken out, and the grids, the parameters and the layers stay. Two mods can each change a part of one file. When two change the same clip, its clip, dictionary and seconds all come from the later mod, and `mod pack` says so. An unedited one gives
   back the entry's own bytes. Not tried in the game yet.
 - `<entry>.json`, face shapes (`.zfid`): the offsets written in place, in metres. The number of rows stays as it is, and an offset goes from
   -0.5 to 0.5. The game's furthest is 0.181. The game can't draw a face that goes far past the base head it is made from: a tenth of that

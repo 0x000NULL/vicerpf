@@ -4165,7 +4165,7 @@ Writing: numbers and hashes in place, so the file keeps its size. What goes toge
 
 - A clip's seconds are the clip's own length, the float at +0x78 of the clip in its dictionary. They are the same bits in all 15,078 clips
   looked up. With a time object of kind 1 the item there has them once more. The curve is `(0, 0), (seconds, seconds)` in
-  37,232 of the 37,259 clips with such a time. vicerpf changes the length of these only, in all four places.
+  37,253 of the 37,280 clips with such a time in all 8,443 files. vicerpf changes the length of these only, in all four places.
 - The range at +0x30 of weights of kind 3 is the first and the last place, in all 28,267. Places never go down.
 - The shares of a point add up to 1. 197,486 points have one clip, and 288 have two.
 - In 4 files the graph has the joaat of one of the file's clips, in 512 places together. It is the same name in all four, and

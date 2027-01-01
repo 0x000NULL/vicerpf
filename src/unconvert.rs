@@ -90,7 +90,7 @@ pub fn entry_sized(plugins: &[Box<dyn Converter>], platform: &'static Platform, 
     }
     let mut grown = None;
     let bytes = converted(plugins, platform, data, name, virt, &files, keep, &mut grown)?;
-    // new textures make both blocks longer, so the dictionary's writer says how long the virtual one is. Face shapes
+    // new textures make both blocks longer, so the dictionary's writer says how long the virtual one is. Motions and face shapes
     // keep it, and have notes
     if let Some((virt, notes)) = grown {
         return Ok(Made { bytes, virt, notes });
@@ -221,12 +221,15 @@ fn converted(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
         }
         _ if virt > 0 && name.ends_with(&platform.ext("pm")) && !files.is_empty() && files.iter().all(|f| f.0 == ".json") => {
             let (block, rest) = data.split_at_checked(virt as usize).with_context(|| format!("{name}: shorter than its virtual block"))?;
-            let mut edits = Vec::new();
+            let (mut edits, mut notes) = (Vec::new(), Vec::new());
             for (_, p) in &files {
-                edits.extend(crate::motion::edits(block, &utf8(&read(p)?, p)?).with_context(|| format!("{name}: {}", p.display()))?);
+                let new = crate::motion::edits(block, &utf8(&read(p)?, p)?).with_context(|| format!("{name}: {}", p.display()))?;
+                let lost = crate::motion::later(block, &mut edits, new).with_context(|| name.to_string())?;
+                notes.extend(lost.into_iter().map(|c| format!("{c} is changed by more than one file, so its clip, dictionary and seconds all come from the later one, {}", p.display())));
             }
             let mut out = crate::motion::apply(block, &edits).with_context(|| name.to_string())?;
             out.extend_from_slice(rest);
+            *grown = Some((virt, notes));
             Ok(out)
         }
         _ if virt > 0 && name.ends_with(&platform.ext("fid")) && !files.is_empty() && files.iter().all(|f| f.0 == ".json") => {
@@ -536,6 +539,24 @@ mod tests {
         assert!(new.len() == d.len() && new.ends_with(b"more"));
         let new: serde_json::Value = serde_json::from_str(&crate::motion::to_json(&new[..block.len()], &crate::psin::Dict(&|_| None)).unwrap()).unwrap();
         assert_eq!(new["motions"][0]["parts"][0]["weights"]["ranges"], serde_json::json!([[-9.0, 9.0]]));
+        // a clip that two files change comes from the later one as a whole: its own name, and the game's length and dictionary
+        let clip = |n: &str, f: &dyn Fn(&mut serde_json::Value)| {
+            let (mut v, p) = (old.clone(), dir.join(n));
+            f(&mut v["motions"][0]["clips"][0]);
+            std::fs::write(&p, v.to_string()).unwrap();
+            (".json".to_string(), p)
+        };
+        let both = |files: &[(String, std::path::PathBuf)]| entry_sized(&[], pf, &d, "x/walk.zpm", block.len() as u64, files, false).unwrap();
+        let jog = clip("jog.json", &|c| (c["clip"], c["seconds"]) = ("jog".into(), 0.8.into()));
+        let stroll = clip("stroll.json", &|c| c["clip"] = "stroll".into());
+        let (two, one) = (both(&[jog.clone(), stroll.clone()]), both(&[stroll.clone()]));
+        assert!(two.bytes == one.bytes && two.bytes != d && two.virt == block.len() as u64 && one.notes.is_empty());
+        assert!(two.notes.len() == 1 && two.notes[0].starts_with("pack:/walk.motion: clip 0 is changed by more than one file") && two.notes[0].ends_with("stroll.json"), "{:?}", two.notes);
+        assert!(both(&[stroll, jog.clone()]).bytes == both(&[jog.clone()]).bytes);
+        // the same change twice, or a change of something else, loses nothing
+        assert!(both(&[jog.clone(), jog.clone()]).notes.is_empty());
+        let beside = both(&[jog.clone(), file("b.json", &|p| p[1][1] = 9.into())]);
+        assert!(beside.notes.is_empty() && beside.bytes != both(&[jog]).bytes);
         let err = format!("{:#}", made(&[file("a.json", &|p| p[0][1] = "far".into())]).unwrap_err());
         assert!(err.starts_with("x/walk.zpm: ") && err.contains("a.json: ") && err.ends_with("\"far\" is not a number"), "{err}");
         std::fs::remove_dir_all(&dir).unwrap();
