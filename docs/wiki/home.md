@@ -33,10 +33,9 @@ With commands you have more options. Follow the guide for it:
 - [Add a van or motorbike](gta5-bikes-vans.md)
 - [Add a ped](gta5-peds.md), a person for the game's streets
 - [Add a map](gta5-maps.md)
-- [Put in a gun](gta5-weapons.md)
 - [Put clothes on Jason or Lucia](gta5-clothes.md)
 
-You need vicerpf 0.11.0 or newer for the first four, and 0.19.0 for guns and clothes.
+You need vicerpf 0.11.0 or newer for the first four, and 0.19.0 for clothes.
 
 ## You want to look something up
 
