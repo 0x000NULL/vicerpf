@@ -57,7 +57,7 @@ Since 0.19.0, a prop (`.zdr`) takes your own model as it is, with any number of 
 Since 0.20.0, a ped part (`.zdd`) takes your own model too. Do the same steps, with these differences.
 
 - **Weights:** they say which bones each vertex follows. Parent your model to the part's armature and give it weights for the bones that are there. In Blender, **Data Transfer** copies them from the game's mesh to yours. Do that before you delete the game's mesh.
-- **No weights:** a vertex without weights gets those the game's model has at the closest place. Meshes of one part that meet get the same ones there. That is a guess, and `mod pack` says for how many vertices it guessed. Look at how it bends in the game.
+- **No weights:** a vertex without weights gets those the game's model has at the closest place. Meshes of one part that meet get the same ones there, so give all meshes that meet weights, or none of them. That is a guess, and `mod pack` says for how many vertices it guessed. Look at how it bends in the game.
 - **Bones:** your model can only follow bones the game's part follows. A weight for another bone doesn't count.
 - **Three files:** most parts have a `+hi` and a `+lo` file next to them, for near and far. Change those too, or the game's shape comes back at another distance.
 - **Heads:** 201 of the game's heads have to keep their triangles. Each of their vertices also says how the face moves, and a new one can't. `mod pack` tells you when it's one of those. The other heads take your model, but the game keeps a face shape made for the old one, so the face can look wrong.
