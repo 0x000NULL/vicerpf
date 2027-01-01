@@ -287,7 +287,7 @@ mod tests {
             std::fs::create_dir_all(out)?;
             std::fs::write(out.join(&w.name), &w.base)?;
             let bad = make(w, out)?;
-            Ok((Made { dir: out.into(), package: out.into(), pack: None, name: w.name.clone(), came: None, go: None, lacks: Lacks::default(), _gone: None }, bad))
+            Ok((Made { dir: out.into(), package: out.into(), pack: None, name: w.name.clone(), came: None, go: None, lacks: Lacks::default(), row: Default::default(), _gone: None }, bad))
         };
         let new_car = |n: &str| if n == "coolcar" { bail!("the game has a car named coolcar: use another name") } else { newcar::check_name(n) };
         let done = all(&crate::modpack::tests::ctx(), &c, &Parts { make: &make, takers: &|_, _, _| bail!("no handling"), new_car: &new_car });

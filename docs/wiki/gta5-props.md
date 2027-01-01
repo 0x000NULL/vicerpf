@@ -4,6 +4,8 @@ Give a GTA VI prop the shape of a GTA V model, or turn the model into a `.glb` f
 
 Since 0.10.0. 0.9.9 can't do either.
 
+You don't have to replace anything. Since next, [`gta5 addon-map`](gta5-maps.md#a-mod-that-only-changes-a-prop-or-a-building) puts a mod's model in the game as a new one, at a spot you pick.
+
 Type the commands on this page in the vicerpf folder. [Open a command line](install-from-a-command-line.md#open-a-command-line) shows how.
 
 Look at the mod's license first. Many authors don't allow you to share a converted copy.
