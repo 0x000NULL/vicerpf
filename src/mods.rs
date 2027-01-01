@@ -391,6 +391,14 @@ pub fn write_loader(root: &Path, bytes: &[u8]) -> Result<PathBuf> {
     Ok(to)
 }
 
+/// What to say before the download takes the place of the loader `old`, when that is no release this vicerpf knows: it can be
+/// newer than the one at LOADER_URL.
+fn unknown_loader(root: &Path, old: Option<&[u8]>) -> Option<String> {
+    old.filter(|o| loader_version(o).is_none())?;
+    let offered = LOADERS[LOADERS.len() - 1].0;
+    Some(format!("the mod loader in {} is no release this vicerpf knows. It can be a newer one, and {offered} takes its place", root.display()))
+}
+
 /// `mod loader`: put the loader into the mods folder, from `from` or else downloaded after asking (`yes` skips the question).
 pub fn loader(root: &Path, from: Option<&Path>, yes: bool) -> Result<()> {
     let old = std::fs::read(root.join(LOADER)).ok();
@@ -400,6 +408,9 @@ pub fn loader(root: &Path, from: Option<&Path>, yes: bool) -> Result<()> {
             std::fs::read(f).with_context(|| format!("reading {}", f.display()))?
         }
         None => {
+            if let Some(w) = unknown_loader(root, old.as_deref()) {
+                eprintln!("warning: {w}");
+            }
             if !yes {
                 eprint!("Download the mod loader from {LOADER_URL} and check its SHA-256? [y/N] ");
                 let mut a = String::new();
@@ -4204,6 +4215,10 @@ pub(crate) mod tests {
         assert_eq!(loader_line(&d.join("not-there"))["loader"], false);
         std::fs::write(d.join(LOADER), a_loader("own")).unwrap();
         assert_eq!(loader_line(&d), json!({ "loader": true, "loader_version": null, "loader_offered": offered }));
+        // the download says so before it takes the place of that one, and not when there is none
+        let said = unknown_loader(&d, Some(&a_loader("own"))).unwrap();
+        assert!(said.contains(&d.display().to_string()) && said.contains(offered), "{said}");
+        assert_eq!(unknown_loader(&d, None), None);
         std::fs::remove_file(d.join(LOADER)).unwrap();
         // it can't be read, but something is there
         std::fs::create_dir(d.join(LOADER)).unwrap();

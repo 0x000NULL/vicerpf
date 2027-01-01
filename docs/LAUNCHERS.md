@@ -114,7 +114,8 @@ game's package: `data.rpf/data/lang/american_final.rpf/global.zldbmt.json`, `dat
    One more line, from 0.18.0 on, is about the mod loader:
    `{"loader": true, "loader_version": "0.2.8", "loader_offered": "0.2.11"}`. `loader` says if there is a
    `vicerpf_mods.dll` in the folder. `loader_version` is null when that file is no release this vicerpf knows, such as a
-   newer one or one you built. `loader_offered` is the one that `mod loader` puts there.
+   newer one or one you built. `loader_offered` is the one that `mod loader` puts there. From 0.20.0 on, `mod loader`
+   warns on stderr before it replaces a loader it doesn't know. With `--yes` it replaces it all the same.
    A line with no `name` is not a mod.
 6. Remove a mod with `vicerpf mod uninstall "<game folder>" <name> --mods "<mods folder>"`, move one with
    `mod order`, turn one off or on again with `mod off` and `mod on` (the same arguments as `mod uninstall`), and after a
