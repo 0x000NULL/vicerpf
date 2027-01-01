@@ -211,7 +211,7 @@ A motorbike:
 - How it leans, and its wheelies and stoppies, are the double's.
 - If the bike has no simple model for far away, it has no glass and no lamps from a distance.
 
-A helicopter or a boat needs the [commands](gta5-car-commands.md#gta5-body). A semi truck (`--to hauler`) and a trailer with one axle (`--to trailerboats2`) need them too. That's new in 0.19.0. We tried one of each in the game, but we haven't pulled the trailer yet. A plane, a jet ski, a quad or a trailer with two axles can't be converted in this version yet. The command takes a truck with two axles for a car. It doesn't stop, but it isn't made for that. Another truck with more than two axles doesn't work yet. [What converts and what doesn't](from-gta5.md) has the list.
+A helicopter, a plane or a boat needs the [commands](gta5-car-commands.md#gta5-body). A semi truck (`--to hauler`) and a trailer with one axle (`--to trailerboats2`) need them too. That's new in 0.19.0. We tried one of each in the game, but we haven't pulled the trailer yet. A quad or a trailer with two axles can't be converted in this version yet. The command takes a truck with two axles for a car. It doesn't stop, but it isn't made for that. Another truck with more than two axles doesn't work yet. [What converts and what doesn't](from-gta5.md) has the list.
 
 ## Next
 

@@ -235,8 +235,9 @@ enum Gta5Cmd {
         #[arg(short, long)]
         out: PathBuf,
     },
-    /// The body of a GTA V car, motorbike, helicopter or boat on a stock GTA VI one, the donor: its _hi, _mid and far
-    /// files, for a mod's stream folder. The donor keeps its materials and the collision of its body. The wheels of a car go where the original has them, in its sizes, and so do a helicopter's rotors. A bike's wheels stay. What is left
+    /// The body of a GTA V car, motorbike, helicopter, plane or boat on a stock GTA VI one, the donor: its _hi, _mid and far
+    /// files, for a mod's stream folder. The donor keeps its materials and the collision of its body. The wheels of a car or a
+    /// plane go where the original has them, in its sizes, and so do a helicopter's rotors. A bike's wheels stay. What is left
     /// out and what will look wrong is listed
     Body {
         /// The .yft
@@ -244,7 +245,7 @@ enum Gta5Cmd {
         /// The car's _hi.yft, which has the most detailed level
         #[arg(long)]
         hi: Option<PathBuf>,
-        /// banshee, zion2, feroci (for a car with four doors) or boxville (for a van), double for a motorbike, maverick for a helicopter, squalo for a boat. Also hauler for a semi truck, trailerboats2 for a trailer with one axle. Without it vicerpf picks the one for its kind, the feroci for a car with rear doors, and the banshee or zion2 for any
+        /// banshee, zion2, feroci (for a car with four doors) or boxville (for a van), double for a motorbike, maverick for a helicopter, shamal for a plane, duster for one with a tail wheel, squalo for a boat, seashark for a jet ski. Also hauler for a semi truck, trailerboats2 for a trailer with one axle. Without it vicerpf picks the one for its kind, the feroci for a car with rear doors, and the banshee or zion2 for any
         /// other car, whichever has the closer wheelbase
         #[arg(long)]
         donor: Option<String>,
@@ -511,17 +512,18 @@ enum Gta5Cmd {
         #[arg(long, requires = "map")]
         game: Option<PathBuf>,
     },
-    /// Write a mod that adds a GTA V add-on car, motorbike, helicopter or boat as a new one: its converted body, its own
+    /// Write a mod that adds a GTA V add-on car, motorbike, helicopter, plane or boat as a new one: its converted body, its own
     /// handling and the values of its vehicles.meta, on a copy of one of the game's cars, which lends its seats, wheels and parts. A mod that replaces a
     /// car has only the body, so everything else but the sound is the game car's
     Addon {
         /// The car's folder, with its .yft and .meta files anywhere in it
         dir: PathBuf,
-        /// The game's car to build it on, by its model name: one of about the same size and doors, without a folding roof (banshee), double for a motorbike, maverick for a helicopter, squalo for a boat. Also hauler for a semi truck, trailerboats2 for a trailer with one axle
+        /// The game's car to build it on, by its model name: one of about the same size and doors, without a folding roof (banshee), double for a motorbike, maverick for a helicopter, shamal for a plane, duster for one with a tail wheel, squalo for a boat, seashark for a jet ski. Also hauler for a semi truck, trailerboats2 for a trailer with one axle
         #[arg(long)]
         to: String,
         /// A folder with three models you converted yourself (`mycar.zft`, `mycar_mid.zft`, `mycar_hi.zft`). Without it the
-        /// car's own .yft files are converted, and --to is banshee, feroci for a car with four doors, boxville for a van, double for a motorbike, or the ones for a helicopter or a boat
+        /// car's own .yft files are converted, and --to is banshee, feroci for a car with four doors, boxville for a van, double for
+        /// a motorbike, or the ones for a helicopter, a plane or a boat
         #[arg(long)]
         body: Option<PathBuf>,
         /// The car in the folder, by its model name, when it has more than one
