@@ -1,0 +1,1 @@
+- A GTA V map whose `.ymap` or `.ytyp` is damaged now goes in from the `.ymap.xml` or `.ytyp.xml` of the same name beside it. Before, vicerpf left the good XML file out and only said that the other one does not read.
