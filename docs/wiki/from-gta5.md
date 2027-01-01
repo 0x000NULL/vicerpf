@@ -1,6 +1,6 @@
 # GTA 5 mods in GTA 6: what converts, what doesn't
 
-GTA V mods don't run in GTA VI as they are. Cars, vans, bikes, helicopters, planes, boats, peds, clothes, guns, maps and handling can be converted. Scripts can't, and it's all early.
+GTA V mods don't run in GTA VI as they are. Cars, vans, bikes, helicopters, planes, boats, peds, guns, maps and handling can be converted. Scripts can't, and it's all early.
 
 The easy way is the window: drop the mod, press one button and start the game. [Add a GTA 5 mod to GTA 6 in the window](gta5-window.md) shows it. Since 0.12.0.
 
@@ -12,7 +12,6 @@ The easy way is the window: drop the mod, press one button and start the game. [
 | Helicopter, plane or boat | Yes, as a new one, with the commands: [Car commands](gta5-car-commands.md#gta5-addon). Not in the window yet. Since 0.19.0. | Not yet. It's only checked against the files. |
 | Truck, trailer or quad | Yes, as a new one, with the commands: [Car commands](gta5-car-commands.md#gta5-addon). A truck with a hitch or with two axles, a trailer with one or two axles, a quad with four wheels. Not in the window yet. Since 0.19.0. | Not yet. It's only checked against the files. |
 | Add-on ped | Yes, as a new ped: [Add a GTA 5 ped to GTA 6](gta5-peds.md). Since 0.11.0. | 30 peds, spawned in one run |
-| One top, trousers or shoes | Yes, in the place of a garment of Jason or Lucia, with a command: [Clothes](gta5-clothes.md). Not in the window yet. Since 0.19.0. | Not yet. It's only checked against the files. |
 | Map mod | Yes, at a spot you pick: [Add a GTA 5 map mod to GTA 6](gta5-maps.md). Since 0.11.0. | One garage. Also a house and a footbridge made step by step. |
 | One model that doesn't move | Yes, in the place of a prop the game has: [Props](gta5-props.md). Since 0.10.0. | A few models |
 | Car handling | Yes, on a car the game has: [Handling](gta5-handling.md). Since 0.9.9. | One car. Seven of the values were read back. |
@@ -51,7 +50,7 @@ In 0.9.9 an `.oiv` that also edits one of the game's own files stops with `an <a
 |---|---|
 | `vehicles.meta` and `.yft` files | an add-on car, van or bike |
 | `.yft` files and no `vehicles.meta` | a car that replaces one of GTA V's. `gta5 addon` makes a new car with its body. Everything else is the GTA VI car's. Since 0.13.0. We tried three in the game: a four-door car, a two-door car and a motorbike. All three drive. [Car commands](gta5-car-commands.md#a-mod-that-replaces-a-car) has more. |
-| `.ydd` and `.ytd` files | a ped, or only [clothes](gta5-clothes.md) for one |
+| `.ydd` and `.ytd` files | a ped, or only clothes for one |
 | `.ymap` or `.ymap.xml` files, with `.ydr` or `.ybn` | a map |
 | only a `handling.meta` | handling |
 | `.asi`, `.dll`, `.lua` or `.cs` | a script |

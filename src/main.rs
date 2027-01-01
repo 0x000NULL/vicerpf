@@ -33,7 +33,6 @@ mod freespace;
 mod fxdb;
 mod garment;
 mod gta5;
-mod gta5clothes;
 mod handling;
 mod gta5files;
 mod gta5mod;
@@ -291,31 +290,6 @@ enum Gta5Cmd {
         #[arg(long)]
         to: String,
         /// The mod folder to write
-        #[arg(short, long)]
-        out: PathBuf,
-    },
-    /// Puts one piece of clothing of a GTA V mod (.ydd: a top, trousers or shoes) in the place of a stock garment, as a mod
-    /// folder for `mod pack`. Everyone who wears that garment gets it
-    Clothes {
-        /// The .ydd, with its .ytd beside it
-        ydd: PathBuf,
-        /// The game folder. It is only read
-        #[arg(long)]
-        game: PathBuf,
-        /// jason or lucia for a garment of theirs that few others wear, or the name of the garment to replace
-        #[arg(long, default_value = "jason")]
-        into: String,
-        /// The .yft with the bones of the GTA V ped it is for (mp_m_freemode_01.yft), when the .ydd has none
-        #[arg(long)]
-        yft: Option<PathBuf>,
-        /// The .ytd to use, when it isn't one beside the .ydd. With one texture in it, that is the whole picture
-        #[arg(long)]
-        ytd: Option<PathBuf>,
-        /// The piece to take when the .ydd is a whole ped, with its name in the file (jbib_003_u). Without it such a file is
-        /// refused, and the message lists its tops, trousers and shoes
-        #[arg(long)]
-        piece: Option<String>,
-        /// The mod folder to write, a new one
         #[arg(short, long)]
         out: PathBuf,
     },
@@ -1817,7 +1791,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Info { path } | Cmd::Toc { path } | Cmd::Script { path, .. } | Cmd::Convert { path, .. } | Cmd::Ls { path, .. } | Cmd::Sounds { path, .. } | Cmd::Cat { path, .. } | Cmd::Extract { path, .. } => split(path)?.0,
         Cmd::Catalog { dir, .. } | Cmd::Map { dir, .. } | Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Refs { dir, .. } | Cmd::RefsNative { dir, .. } | Cmd::Search { dir, .. } | Cmd::Gui { dir, .. } | Cmd::Mount { dir, .. } | Cmd::Mcp { dir, .. } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Textures { dir } | NamesCmd::Stats { dir, .. } } => dir.clone(),
         Cmd::Mod { cmd: ModCmd::Pack { game, .. } | ModCmd::Install { game, .. } | ModCmd::Uninstall { game, .. } | ModCmd::Off { game, .. } | ModCmd::On { game, .. } | ModCmd::Order { game, .. } | ModCmd::Redeploy { game, .. } | ModCmd::Check { game, .. } | ModCmd::Reads { game, .. } | ModCmd::Live { game, .. } } => game.clone(),
-        Cmd::Gta5 { cmd: Gta5Cmd::Prop { game, .. } | Gta5Cmd::Weapon { game, .. } | Gta5Cmd::Clothes { game, .. } } => game.clone(),
+        Cmd::Gta5 { cmd: Gta5Cmd::Prop { game, .. } | Gta5Cmd::Weapon { game, .. } } => game.clone(),
         Cmd::Lang { cmd: LangCmd::Export { game, .. } | LangCmd::Import { game, .. } } => game.clone(),
         Cmd::Car { cmd: CarCmd::Copy { game, .. } } | Cmd::Gta5 { cmd: Gta5Cmd::Addon { game, .. } | Gta5Cmd::AddonPed { game, .. } | Gta5Cmd::AddonMap { game, .. } | Gta5Cmd::Convert { game, .. } } => game.clone(),
         Cmd::Ped { cmd: PedCmd::Copy { game, .. } | PedCmd::Install { game, .. } } => game.clone(),
@@ -1844,7 +1818,6 @@ fn run(cli: Cli) -> Result<()> {
     match cli.cmd {
         Cmd::Gta5 { cmd: Gta5Cmd::Prop { ydr, game, into, out } } => gta5prop::print(&ctx, &ydr, &game, &into, &out),
         Cmd::Gta5 { cmd: Gta5Cmd::Weapon { ydr, game, to, out } } => gta5weapon::print(&ctx, &ydr, &game, &to, &out),
-        Cmd::Gta5 { cmd: Gta5Cmd::Clothes { ydd, game, into, yft, ytd, piece, out } } => gta5clothes::print(&ctx, &gta5clothes::Clothes { ydd: &ydd, game: &game, into: &into, yft: yft.as_deref(), ytd: ytd.as_deref(), piece: piece.as_deref(), out: &out }),
         Cmd::Info { path } => info(&ctx, &ctx.open(&path)?.0),
         Cmd::Lang { cmd: LangCmd::Export { game, language, out, source, overwrite } } => lang::export(&ctx, &game, &language, source.as_deref(), &out, overwrite),
         Cmd::Lang { cmd: LangCmd::Import { game, po, out, overwrite } } => lang::import(&ctx, &game, &po, &out, overwrite),
