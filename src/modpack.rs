@@ -434,7 +434,7 @@ pub(crate) const LARP_MENU: &str = "under larp the pause menu can be empty with 
 // larp knows them by the hash of their first bytes, then reads the whole file through the game's own file handle. When
 // that isn't the game's file it gives up, and the game goes on reading at the end of it
 // (crates/larp-hle/src/settings/pause.rs, commit 3384f9f). When larp is fixed, this can go
-fn larp_menus(ctx: &Ctx, a: &Archive, changes: &[write::Change]) -> Vec<usize> {
+pub(crate) fn larp_menus(ctx: &Ctx, a: &Archive, changes: &[write::Change]) -> Vec<usize> {
     let ours = LARP_MENUS.map(vicerpf_core::hash::name64);
     let cut = |c: &write::Change| {
         let Some(old) = a.entries.iter().find(|e| (e.name, e.ty) == (c.name, c.ty)).and_then(|e| a.read(&ctx.exe, e).ok()) else { return false };
