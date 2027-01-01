@@ -1150,7 +1150,7 @@ const PLAIN: [f64; 2] = [0.842, 0.83];
 /// a place in the donor's own sheet of markings, and 63 is no zone, only the paint.
 const PLAIN_COLOURS: [[u8; 4]; 2] = [[0, 0, 0, 0], [64, 128, 128, NO_ZONE]];
 
-/// The paint zone that no wrap is put on. Every stock car has it on its trim.
+/// The paint zone that no wrap is put on. The feroci and the banshee have it on their trim.
 const NO_ZONE: u8 = 63;
 
 /// The paint zone of all paint that shows the car's liveries. A wrap is only put on the zones its layout lists. The layouts

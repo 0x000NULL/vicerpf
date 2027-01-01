@@ -61,6 +61,10 @@ const HANDLING_RECORDS: &str = "_0x41C8DEC7";
 const LAYOUT_PARTS: &str = "_0xE89B8540";
 const LAYOUT_COLOUR: &str = "_0x5BDC13E3";
 const KIT_PARTS: &str = "_0x381BAF1B";
+/// A kit also names choices: items with a list of parts to pick one from.
+const KIT_CHOICES: &str = "_0xAB8E6E7D";
+const CHOICE: &str = "_0x63368D27";
+const CHOICE_PARTS: &str = "_0xBF340AAB";
 const ELEMENT_MODEL: &str = "_0x8605BF0E";
 /// The bone an element is on, and the bones of the car that are not drawn with it.
 const ELEMENT_BONE: &str = "_0x079BABA7";
@@ -76,6 +80,19 @@ const TEXTURES: [&str; 3] = ["_0x4363C5D0", "_0x8AA8268C", "_0x5985B36D"];
 /// The two stores a car's textures are in, by the lowest bit of their names' hash.
 const TEXTURE_STORES: &str = "data/ttdb/vehicles/ttdb_vehicles_loose_";
 
+/// What puts loose things on a car, like crates, bags or dirt. A part names it in the same list as its wraps.
+const LOAD: &str = "_0x8F58F964";
+/// The one a layout names without a part.
+const LAYOUT_LOAD: &str = "_0x618C23A5";
+/// The files all cars share with parts that have a load or a model. The wheels, the brakes and the plates are not here: a new
+/// car takes those from the game.
+const SHARED: [&str; 32] = [
+    "aerials", "animscript_boat_radars", "animscript_boat_winds", "bonnets", "bumper_r", "curbfeelers", "flags",
+    "intakes", "interiors", "lights_bonnet", "lights_front", "lights_roof", "lights_truckbed", "mudflaps",
+    "plaques", "police_platereaders", "policescanners", "propsets_cargo", "propsets_exterior", "propsets_interior",
+    "searchlights", "seats", "shifters", "sirens_exts", "sirens_interior", "sirens_roofs", "snorkels", "spoilers",
+    "steerings", "tow_secmotion", "towbars", "truckbeds",
+];
 /// The game's number plates and their frames are parts in a file all cars share. A layout of a car names one of each, or
 /// `NO_PLATE`, or none.
 const PLATES: &str = "_common/plates";
@@ -270,6 +287,8 @@ pub struct Own {
     pub without: Vec<u32>,
     /// the shop loses every part that has a model, but for the chassis: they are made for the donor's body
     pub bare: bool,
+    /// the body has another shape than the donor's. The loads and the parts with a model that only fit the donor's go
+    pub other_shape: bool,
     /// the car keeps the donor's wraps, under names of its own. They are made for the donor's body, so only a car with
     /// that body can have them
     pub wraps: bool,
@@ -399,6 +418,35 @@ fn plate_parts(d: &[u8]) -> Result<[HashSet<String>; 2]> {
     let (name, slot) = (tag("name"), tag("slot"));
     let of = |s: &str| list.iter().filter(|i| is(i, PART) && text(**i, &slot) == s && entries(**i, &tag("elements")).next().is_some()).map(|i| text(*i, &name).to_string()).collect();
     Ok(PLATE_SLOTS.map(of))
+}
+
+/// The names of the parts in `list` that only fit a stock car: the ones with a load, and the ones with a model other than
+/// `body`'s. With them come those in `shared`, and the choices in `list` that have one of these.
+fn stock_parts(list: &[Node], body: &str, shared: &[HashSet<String>; 2]) -> [HashSet<String>; 2] {
+    let (name, none) = (tag("name"), "0".repeat(16));
+    let loads: HashSet<_> = list.iter().filter(|i| is(i, LOAD)).map(|i| text(*i, &name)).collect();
+    let models: HashSet<_> = list.iter().filter(|i| is(i, ELEMENT) && !["", &none, body].contains(&text(**i, ELEMENT_MODEL))).map(|i| text(*i, &name)).collect();
+    [(PART_WRAPS.to_string(), loads, &shared[0]), (tag("elements"), models, &shared[1])].map(|(l, of, shared)| {
+        let names = |ty: &str, l: &str, of: &dyn Fn(&str) -> bool| -> Vec<String> {
+            let has = |i: &&Node| is(i, ty) && entries(**i, l).any(|e| of(e.text().unwrap_or("").trim()));
+            list.iter().filter(has).map(|i| text(*i, &name).to_string()).collect()
+        };
+        let mut out = shared.clone();
+        out.extend(names(PART, &l, &|n| of.contains(n)));
+        let choices = names(CHOICE, CHOICE_PARTS, &|n| out.contains(n));
+        out.extend(choices);
+        out
+    })
+}
+
+/// `stock_parts` of the files all cars share. One can name what is in another.
+fn shared_parts(files: &[String]) -> Result<[HashSet<String>; 2]> {
+    let docs = files.iter().map(|x| Ok(Document::parse(x)?)).collect::<Result<Vec<_>>>()?;
+    let mut all = Vec::new();
+    for d in &docs {
+        all.extend(items(d, ITEMS)?);
+    }
+    Ok(stock_parts(&all, "", &Default::default()))
 }
 
 /// What `layout` has to name to have a number plate, when it has none: the plate of the first of `others` with one, and
@@ -589,9 +637,10 @@ fn with_pictures(d: &[u8], new: &str, liveries: &[usize]) -> Result<Vec<u8>> {
 /// `donor`'s vehicleinfo cut to its record, its first kit that has a layout and that kit's first layout, all three
 /// under `new`'s names. Everything else in them stays the donor's, but for the wraps and what `own` changes. The wraps go,
 /// or with `own.wraps` come along: each one the car, its kit or its layout names, and the parts it is in. A layout without
-/// one of `plates` gets that of another layout of the kit. The wraps of `own.liveries` and the parts of `own.parts` are in the
+/// one of `plates` gets that of another layout of the kit. With `own.other_shape` the loads go, and so do the parts with a
+/// model that the layout names: the donor's own, and those in `shared` (`shared_parts`). The wraps of `own.liveries` and the parts of `own.parts` are in the
 /// file already, under names that stay (`with_liveries`, `with_tuning`).
-pub fn info(d: &[u8], donor: &str, new: &str, own: Option<&Own>, plates: &[HashSet<String>; 2]) -> Result<Info> {
+pub fn info(d: &[u8], donor: &str, new: &str, own: Option<&Own>, plates: &[HashSet<String>; 2], shared: &[HashSet<String>; 2]) -> Result<Info> {
     let x = xml(d)?;
     let doc = Document::parse(&x)?;
     let list = items(&doc, ITEMS)?;
@@ -605,6 +654,7 @@ pub fn info(d: &[u8], donor: &str, new: &str, own: Option<&Own>, plates: &[HashS
     let (wraps, mut without, mut chassis) = (wraps(&list), Vec::new(), None);
     // the items with a wrap that it keeps, and their new names
     let (mut wrapped, mut names) = (Vec::new(), HashMap::new());
+    let other = own.is_some_and(|o| o.other_shape);
     let liveries = own.map_or(&[][..], |o| &o.liveries);
     let parts = own.map_or(&[][..], |o| &o.parts);
     let mut mine: HashSet<String> = liveries.iter().flat_map(|l| [livery_wrap(new, l.number), livery_part(new, l.number)]).map(|n| hash(&n)).collect();
@@ -620,11 +670,12 @@ pub fn info(d: &[u8], donor: &str, new: &str, own: Option<&Own>, plates: &[HashS
             // these two have a name of their own already
             names.retain(|n, _| ![body, part].iter().any(|i| text(list[*i], &name) == *n));
         }
-        // the part stays, so a wrap in it goes on its own. A wrap in the body element stops the copy below.
+        // the part stays, so a wrap in it goes on its own, and a model made for the donor's body too. A wrap in the body
+        // element stops the copy below.
         let body = text(list[body], &name);
         for i in entries(list[part], &tag("elements")) {
             let t = i.text().unwrap_or("").trim();
-            if t != body && wraps.contains(t) && !names.contains_key(t) {
+            if t != body && (other || wraps.contains(t) && !names.contains_key(t)) {
                 e.delete(i);
             }
         }
@@ -635,10 +686,18 @@ pub fn info(d: &[u8], donor: &str, new: &str, own: Option<&Own>, plates: &[HashS
             e.set(car, f, v)?;
         }
     }
-    // Only the kit loses these. The layout has none to lose on the double, the one donor for this: its other parts there
-    // have no element or are in the game's shared files, and those are rims, tyres and the like.
+    // what only fits the donor's body: with a load, and with a model
+    let [loads, mut models] = if other { stock_parts(&list, &model_hex(donor), shared) } else { Default::default() };
+    if other {
+        models.retain(|n| !mine.contains(n));
+        if child(layout, LAYOUT_LOAD).is_some() {
+            e.set(layout, LAYOUT_LOAD, NO_NAME)?;
+        }
+    }
+    let bare = own.is_some_and(|o| o.bare);
+    // only the kit loses these
     let mut worn = Vec::new();
-    if own.is_some_and(|o| o.bare) {
+    if bare {
         worn.extend(list.iter().filter(|i| is(i, PART) && entries(**i, &tag("elements")).next().is_some()).map(|i| text(*i, &name)).filter(|n| !n.is_empty()));
     }
     // the donor's own part would hide what it has there, and that isn't there on another body
@@ -653,13 +712,15 @@ pub fn info(d: &[u8], donor: &str, new: &str, own: Option<&Own>, plates: &[HashS
         let list = child(layout, LAYOUT_PARTS).and_then(|l| l.attribute_node("n")).context("its layout has a list of parts without a length")?;
         e.0.push((list.range_value(), n.to_string()));
     }
-    for (at, l) in [(kit, KIT_PARTS), (layout, LAYOUT_PARTS)] {
+    for (at, l) in [(kit, KIT_PARTS), (kit, KIT_CHOICES), (layout, LAYOUT_PARTS)] {
         for i in entries(at, l) {
             let t = i.text().unwrap_or("").trim();
             if at == layout && !plate.is_empty() && t == NO_PLATE {
                 e.delete(i);
             } else if chassis == Some(t) {
                 e.put(i, &hash(&chassis_name(new)));
+            } else if loads.contains(t) || models.contains(t) && (at == layout || bare) {
+                e.delete(i);
             } else if wraps.contains(t) && !names.contains_key(t) || at == layout && without.contains(&t) || at == kit && worn.contains(&t) {
                 e.delete(i);
             }
@@ -1007,6 +1068,8 @@ pub struct Donor {
     pub lists: Vec<String>,
     /// the number plates and their frames of all cars, as `plate_parts` gives them
     pub plates: [HashSet<String>; 2],
+    /// the parts all cars share that only fit a stock car, as `shared_parts` gives them
+    pub shared: [HashSet<String>; 2],
     pub handling: Vec<u8>,
     /// each model as a loose file, by what its name has after the car's (`.zft`, `_mid.zft`, `_hi.zft`)
     pub models: Vec<(String, Vec<u8>)>,
@@ -1039,7 +1102,7 @@ pub fn package(donor: &Donor, new: &str, shown: &str, own: Option<&Own>) -> Resu
     if !parts.is_empty() {
         source = Cow::Owned(with_tuning(&source, from, new, parts).with_context(at)?);
     }
-    let mut info = info(&source, from, new, own, &donor.plates).with_context(at)?;
+    let mut info = info(&source, from, new, own, &donor.plates, &donor.shared).with_context(at)?;
     let class = class(&donor.class, from, new, parts).with_context(|| format!("the class file of {from}"))?;
     let mut files = BTreeMap::new();
     let pretty = |v: &Value| -> Result<Vec<u8>> { Ok((serde_json::to_string_pretty(v)? + "\n").into_bytes()) };
@@ -1258,7 +1321,14 @@ impl<'a> Game<'a> {
             Some(e) => plate_parts(&self.load(metadata, e)?).with_context(|| format!("{METADATA}/{PLATES}.zmt"))?,
             None => Default::default(),
         };
-        Ok(Donor { name, info, class, other, lists, plates, handling, models })
+        let mut shared = Vec::new();
+        for f in SHARED {
+            if let Some(e) = self.find(metadata, &format!("_common/{f}"), "mt") {
+                shared.push(self.load(metadata, e).and_then(|d| xml(&d)).with_context(|| format!("{METADATA}/_common/{f}.zmt"))?);
+            }
+        }
+        let shared = shared_parts(&shared).with_context(|| format!("the shared files of {METADATA}"))?;
+        Ok(Donor { name, info, class, other, lists, plates, shared, handling, models })
     }
 
     /// Refuses a new name the game already uses for a car, a model, an item of its file or a text.
@@ -1338,6 +1408,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::modpack::tests::archive;
     use crate::pso::tests::{psin, short, to_text};
+    use std::collections::BTreeSet;
     use std::path::PathBuf;
     use vicerpf_core::exe::Exe;
     use vicerpf_core::rpf::{COL_LOC, COL_NAME};
@@ -1351,7 +1422,7 @@ pub(crate) mod tests {
 
     /// `info` without a number plate to give.
     fn cut_info(d: &[u8], donor: &str, new: &str, own: Option<&Own>) -> Result<Info> {
-        info(d, donor, new, own, &Default::default())
+        info(d, donor, new, own, &Default::default(), &Default::default())
     }
 
     /// A data file whose root has the list `list` of `items` (type, bytes), each a block of its own.
@@ -1464,6 +1535,7 @@ pub(crate) mod tests {
             other: Vec::new(),
             lists: named_in(&content(), "fast").unwrap(),
             plates: Default::default(),
+            shared: Default::default(),
             handling: handling(),
             models: vec![(".zft".into(), model(1)), ("_mid.zft".into(), model(2)), ("_hi.zft".into(), model(3))],
         }
@@ -1561,7 +1633,7 @@ pub(crate) mod tests {
             let all: Vec<Vec<&str>> = of.iter().map(|l| [&CAR[..], l].concat()).collect();
             let mut d = body_file(&[], loose, "fast", &all.iter().map(Vec::as_slice).collect::<Vec<_>>(), ELEMENT, &["e_seat", "e_body"]);
             swap(&mut d, joaat("p_none").to_le_bytes(), num(NO_PLATE).to_le_bytes());
-            let new = info(&d, "fast", "vrcar1", own, &plates).unwrap().bytes;
+            let new = info(&d, "fast", "vrcar1", own, &plates, &Default::default()).unwrap().bytes;
             let x = xml(&new).unwrap();
             let doc = Document::parse(&x).unwrap();
             let layouts: Vec<_> = items(&doc, ITEMS).unwrap().into_iter().filter(|i| is(i, LAYOUT)).collect();
@@ -1645,7 +1717,7 @@ pub(crate) mod tests {
 
     fn an_own() -> Own {
         let handling = json!({ "xpath": "//Item[_0x93DB5464='vrcar1']/_0x00000071", "set": "99" });
-        Own { record: vec![(CLASS.into(), "3".into()), ("_0x00000071".into(), "78".into())], colour: Some(0xFFC8_1E1E), without: vec![joaat("roof")], bare: false, wraps: false, records: Vec::new(), handling: vec![handling], liveries: Vec::new(), parts: Vec::new() }
+        Own { record: vec![(CLASS.into(), "3".into()), ("_0x00000071".into(), "78".into())], colour: Some(0xFFC8_1E1E), without: vec![joaat("roof")], bare: false, other_shape: false, wraps: false, records: Vec::new(), handling: vec![handling], liveries: Vec::new(), parts: Vec::new() }
     }
 
     /// The new car's chassis part and body element have names of their own and its model, the kit and the layout name
@@ -1930,11 +2002,12 @@ pub(crate) mod tests {
         psin(&blocks, &[(0xF1, 16, top), (num(CLASS_ITEMS[0]), 112, item), (num(CLASS_ITEMS[1]), 16, other), (0xF377E8C8, 32, room), (0xA73568B2, 24, listed)], 2)
     }
 
-    /// `a_shop` with more elements: each a name, the bone it is on and the bones it hides. Their model is `fast_bump`.
+    /// `a_shop` with more elements: each a name, the bone it is on and the bones it hides. Their model is `fast_bump`. One named
+    /// `e_base` is on the chassis part beside the body, as a trailer's are.
     fn a_shop_with(parts: &[(&str, &str, &[&str], &[&str])], elements: &[(&str, &str, &[&str])]) -> Donor {
         let name = joaat("name");
         let mut lists: Vec<(u32, Vec<u8>)> = Vec::new();
-        let first = 4 + 3 + parts.len() as u64 + 1 + 2 + elements.len() as u64 + 2;
+        let first = 4 + 3 + 2 * parts.len() as u64 + 1 + 2 + elements.len() as u64 + 2 + 1;
         let mut hashes = |l: &[&str]| -> Vec<u8> {
             if l.is_empty() {
                 return vec![0; 16];
@@ -1945,10 +2018,13 @@ pub(crate) mod tests {
         let mut car = a_car("fast", 6);
         car.1.extend(words(&[joaat("fast/vehicleinfostr"), 0, 0, 0]));
         let all: Vec<_> = ["p_chassis"].into_iter().chain(parts.iter().map(|p| p.0)).collect();
-        let mut items = vec![car, (KIT, [a_kit("fast", "kit1").1, hashes(&all)].concat())];
-        items.push((LAYOUT, [a_layout("l1", "kit1").1, hashes(&all[..all.len().min(2)]), words(&[0xFF11_2233, 0])].concat()));
+        // the kit has a choice for each part too
+        let choices: Vec<_> = parts.iter().map(|p| format!("choice_{}", p.0)).collect();
+        let mut items = vec![car, (KIT, [a_kit("fast", "kit1").1, hashes(&all), hashes(&choices.iter().map(String::as_str).collect::<Vec<_>>())].concat())];
+        items.push((LAYOUT, [a_layout("l1", "kit1").1, hashes(&all[..all.len().min(2)]), words(&[0xFF11_2233, joaat("a_load")])].concat()));
         // like the game's: the list that names the wraps has other things in it on the chassis, and no wrap
-        for (n, slot, elements, on) in [("p_chassis", "chassis", &["e_body"][..], &["x_not_here", "e_horn"][..])].iter().chain(parts) {
+        let base: Vec<_> = ["e_body"].into_iter().chain(elements.iter().map(|e| e.0).filter(|n| *n == "e_base")).collect();
+        for (n, slot, elements, on) in [("p_chassis", "chassis", &base[..], &["x_not_here", "e_horn"][..])].iter().chain(parts) {
             let slot = if slot.starts_with("0x") { num(slot) } else { joaat(slot) };
             items.push((PART, [words(&[joaat(n), slot, joaat("shown"), 7]), hashes(elements), hashes(on), 5u64.to_le_bytes().to_vec(), words(&[77, 0])].concat()));
         }
@@ -1958,9 +2034,13 @@ pub(crate) mod tests {
         for (n, picture) in [("w_a", 0x5A11_0A01), ("w_b", 0x5A11_0A02)] {
             items.push((WRAP, words(&[joaat(n), picture, 9, 9, 9, 1, 0, 0])));
         }
+        items.push((LOAD, words(&[joaat("x_load"), joaat("a_load"), 0, 0])));
+        for (c, p) in choices.iter().zip(parts) {
+            items.push((CHOICE, [words(&[joaat(c), 0]), hashes(&["x_not_here", p.0])].concat()));
+        }
         let car: &[_] = &[(num(MODEL_NAME), 0, 66, 0, 0), (num(TEXTURE_NAME), 8, 66, 0, 0), (num(CAR_HANDLING), 16, 74, 0, 0), (num(GAME_NAME), 20, 74, 0, 0), (num(CLASS), 24, 21, 0, 0), (0x71, 28, 21, 0, 0), (0x200, 32, 74, 0, 0)];
-        let kit: &[_] = &[(num(KIT_CAR), 0, 34, 0, 0), (name, 8, 74, 0, 0), (num(LABEL), 12, 74, 0, 0), (0x71, 16, 21, 0, 0), (num(KIT_PARTS), 24, 92, 5, 0), (0x100, 0, 74, 0, 0)];
-        let layout: &[_] = &[(name, 0, 74, 0, 0), (num(LAYOUT_KIT), 4, 74, 0, 0), (joaat("handling"), 8, 74, 0, 0), (0x71, 12, 21, 0, 0), (num(LAYOUT_PARTS), 16, 92, 5, 0), (0x100, 0, 74, 0, 0), (num(LAYOUT_COLOUR), 32, 21, 0, 0)];
+        let kit: &[_] = &[(num(KIT_CAR), 0, 34, 0, 0), (name, 8, 74, 0, 0), (num(LABEL), 12, 74, 0, 0), (0x71, 16, 21, 0, 0), (num(KIT_PARTS), 24, 92, 5, 0), (0x100, 0, 74, 0, 0), (num(KIT_CHOICES), 40, 92, 7, 0), (0x100, 0, 74, 0, 0)];
+        let layout: &[_] = &[(name, 0, 74, 0, 0), (num(LAYOUT_KIT), 4, 74, 0, 0), (joaat("handling"), 8, 74, 0, 0), (0x71, 12, 21, 0, 0), (num(LAYOUT_PARTS), 16, 92, 5, 0), (0x100, 0, 74, 0, 0), (num(LAYOUT_COLOUR), 32, 21, 0, 0), (num(LAYOUT_LOAD), 36, 74, 0, 0)];
         let part: &[_] = &[(name, 0, 74, 0, 0), (joaat("slot"), 4, 74, 0, 0), (num(LABEL), 8, 74, 0, 0), (0x756CB465, 12, 74, 0, 0), (joaat("elements"), 16, 92, 5, 0), (0x100, 0, 74, 0, 0), (num(PART_WRAPS), 32, 92, 7, 0), (0x100, 0, 74, 0, 0), (0x5F648F4F, 48, 34, 0, 0), (0x71, 56, 21, 0, 0)];
         let element: &[_] = &[(name, 0, 74, 0, 0), (0x71, 4, 21, 0, 0), (num(ELEMENT_MODEL), 8, 34, 0, 0), (num(ELEMENT_BONE), 16, 74, 0, 0), (num(ELEMENT_HIDES), 24, 92, 5, 0), (0x100, 0, 74, 0, 0)];
         let wrap: &[_] = &[(name, 0, 74, 0, 0), (joaat("data"), 4, 74, 0, 0), (0xB13F2C2F, 8, 74, 0, 0), (joaat("layout"), 12, 74, 0, 0), (0xB5317599, 16, 21, 0, 0), (0x1C690582, 20, 1, 0, 0)];
@@ -1973,7 +2053,7 @@ pub(crate) mod tests {
             psin(&blocks, sorts, 2)
         };
         assert_eq!(items.len() as u64 + 4, first);
-        let info = file(items, lists, &[(0xF1, 16, top), (num(CAR), 48, car), (num(KIT), 40, kit), (num(LAYOUT), 40, layout), (num(PART), 64, part), (num(ELEMENT), 40, element), (num(WRAP), 32, wrap)]);
+        let info = file(items, lists, &[(0xF1, 16, top), (num(CAR), 48, car), (num(KIT), 56, kit), (num(LAYOUT), 40, layout), (num(PART), 64, part), (num(ELEMENT), 40, element), (num(WRAP), 32, wrap), (num(LOAD), 16, &[(name, 0, 74, 0, 0), (0x2850D1B3, 4, 74, 0, 0)]), (num(CHOICE), 24, &[(name, 0, 74, 0, 0), (num(CHOICE_PARTS), 8, 92, 2, 0), (0x100, 0, 74, 0, 0)])]);
         let class: &[_] = &[(name, 0, 34, 0, 0), (0x71, 8, 21, 0, 0)];
         let mut picture = vec![(name, 0, 74, 0, 0)];
         picture.extend(TEXTURES.iter().zip([8, 16, 24]).map(|(t, at)| (num(t), at, 34, 0, 0)));
@@ -1982,6 +2062,56 @@ pub(crate) mod tests {
         let one = |n: u32, keys: [u64; 3], last: u32| (NAMED, [words(&[n, 0]), keys.iter().flat_map(|k| k.to_le_bytes()).collect(), words(&[3; 13]), words(&[last, 0, 0])].concat());
         let pictures = file(vec![one(0x5A11_0A01, [1, 0, 0], 70), a_class_item(1, "fast"), one(0x5A11_0A02, [0, 1, 1], 71)], Vec::new(), &[(0xF1, 16, top), (num(CLASS_ITEMS[1]), 16, class), (num(NAMED), 96, &picture)]);
         Donor { info, other: vec![(OTHER_FILES[0].into(), pictures)], class: a_class_with(&["fast", "odd", "one", "two", "three", "four"]), ..donor() }
+    }
+
+    /// A crate of the donor's, its horn or its light bar hangs beside a body of another shape, so the car loses them all. What
+    /// stays is the chassis with the body alone, and the parts that are neither.
+    #[test]
+    fn a_body_of_another_shape_loses_the_loads_and_parts_of_the_donors() {
+        let parts: &[(&str, &str, &[&str], &[&str])] = &[("p_plain", "seat", &[], &["x_not_here"]), ("p_crate", "CARGO", &[], &["x_not_here", "x_load"]), ("p_bump", "bumper_f", &["e_bump"], &[]), ("p_ours", "CARGO", &[], &[]), ("p_theirs", "aerials", &[], &[])];
+        // the last two are in the shared files: one with a load, one with a model
+        let shared = [["p_ours"], ["p_theirs"]].map(|n| n.map(|n| hash(n)).into());
+        let made = |worn: usize, own: Own| {
+            // the layout names the first one only
+            let mut parts = parts.to_vec();
+            parts.swap(0, worn);
+            let d = Donor { shared: shared.clone(), ..a_shop_with(&parts, &[("e_bump", "chassis", &[]), ("e_base", "chassis", &[])]) };
+            let p = package(&d, "vrcar1", "Fast", Some(&own)).unwrap();
+            let info = xml(&p.files[&format!("{METADATA}/vrcar1/vehicleinfo.zmt")]).unwrap();
+            let doc = Document::parse(&info).unwrap();
+            let list = items(&doc, ITEMS).unwrap();
+            let of = |ty: &str| *list.iter().find(|i| is(i, ty)).unwrap();
+            let names = |n: Node, l: &str| entries(n, l).map(|i| i.text().unwrap().to_string()).collect::<BTreeSet<_>>();
+            // the kit's choices are those of the parts it has
+            let choices = |n: &str| names(of(KIT), KIT_PARTS).contains(&hash(n)) == names(of(KIT), KIT_CHOICES).contains(&hash(&format!("choice_{n}")));
+            assert!(parts.iter().all(|p| choices(p.0)) && !names(of(KIT), KIT_CHOICES).is_empty(), "{worn}");
+            (names(of(KIT), KIT_PARTS), names(of(LAYOUT), LAYOUT_PARTS), names(of(PART), &tag("elements")), text(of(LAYOUT), LAYOUT_LOAD).to_string())
+        };
+        let all = |n: &[&str]| n.iter().map(|n| hash(n)).collect::<BTreeSet<_>>();
+        for (i, (name, ..)) in parts.iter().enumerate() {
+            let worn = if i == 0 { all(&["vrcar1_chassis", name]) } else { all(&["vrcar1_chassis"]) };
+            // a car's shop keeps the parts with a model, and a bare one's doesn't
+            let of = made(i, Own { other_shape: true, ..Own::default() });
+            assert_eq!(of, (all(&["vrcar1_chassis", "p_plain", "p_bump", "p_theirs"]), worn.clone(), all(&["vrcar1_body"]), NO_NAME.to_string()), "{name}");
+            let of = made(i, Own { other_shape: true, bare: true, ..Own::default() });
+            assert_eq!(of, (all(&["vrcar1_chassis", "p_plain"]), worn, all(&["vrcar1_body"]), NO_NAME.to_string()), "{name}");
+            // a body of the donor's shape keeps them
+            let of = made(i, Own::default());
+            assert_eq!(of, (all(&["vrcar1_chassis", "p_plain", "p_crate", "p_bump", "p_ours", "p_theirs"]), all(&["vrcar1_chassis", name]), all(&["vrcar1_body", "e_base"]), hash("a_load")), "{name}");
+        }
+    }
+
+    /// A shared file can name a load that is in another one.
+    #[test]
+    fn shared_parts_are_those_with_a_load_or_a_model() {
+        let file = |parts: &[(&str, &str, &[&str], &[&str])]| xml(&a_shop_with(parts, &[("e_bump", "chassis", &[])]).info).unwrap();
+        let (one, two) = (file(&[("p_plain", "seat", &[], &["w_a"]), ("p_crate", "CARGO", &[], &["x_load"])]), file(&[("p_bump", "bumper_f", &["e_bump"], &[])]));
+        // the first one's loads are only in the second
+        let named = one.replace(&format!("<Item type=\"{LOAD}\">"), &format!("<Item type=\"{WRAP}\">"));
+        assert!(named != one);
+        let want = |loads: &[&str], models: &[&str]| [loads, models].map(|l| l.iter().map(|n| hash(n)).collect::<HashSet<_>>());
+        assert_eq!(shared_parts(&[named.clone(), two.clone()]).unwrap(), want(&["p_crate", "choice_p_crate"], &["p_chassis", "p_bump", "choice_p_bump"]));
+        assert_eq!(shared_parts(&[named, two.replace(LOAD, WRAP)]).unwrap(), want(&[], &["p_chassis", "p_bump", "choice_p_bump"]));
     }
 
     /// A tuning part is a shop part with one element, which has the model of that part, on the chassis, and hides what the mod
@@ -2592,6 +2722,60 @@ pub(crate) mod tests {
             println!("{} cars: {why}\n  {}", of.len(), of.join(" "));
         }
         assert!(good > 0);
+    }
+
+    /// Every stock car loses what only fits its own body when the new one has another shape, and nothing else.
+    #[test]
+    #[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
+    fn every_stock_car_loses_what_only_fits_its_own_body() {
+        let Some((dir, mut ctx)) = crate::tests::game() else { return };
+        ctx.names = vicerpf_core::names::Names::load(vicerpf_core::names::Names::default_path()).unwrap();
+        let game = Game::open(&ctx, &dir).unwrap();
+        let (name, elements) = (tag("name"), tag("elements"));
+        let (mut good, mut choices, mut bad, mut changed) = (0, 0, BTreeMap::<String, Vec<String>>::new(), Vec::new());
+        for car in game.cars().unwrap() {
+            let Ok(d) = game.donor(&car) else { continue };
+            assert!(d.shared.iter().all(|s| s.len() > 20), "the shared files have hardly any such parts");
+            let made = |other_shape| package(&d, "vrcar1", "x", Some(&Own { other_shape, ..Own::default() }));
+            let (old, new) = match made(false).and_then(|a| Ok((a, made(true)?))) {
+                Ok(of) => of,
+                Err(e) => {
+                    bad.entry(format!("{e:#}").replace(&car, "<car>")).or_default().push(car);
+                    continue;
+                }
+            };
+            let [stock, old, new] = [d.info.clone(), old.files[&format!("{METADATA}/vrcar1/vehicleinfo.zmt")].clone(), new.files[&format!("{METADATA}/vrcar1/vehicleinfo.zmt")].clone()].map(|b| xml(&b).unwrap());
+            let [stock, old, new] = [&stock, &old, &new].map(|x| Document::parse(x).unwrap());
+            let [stock, old, new] = [&stock, &old, &new].map(|x| items(x, ITEMS).unwrap());
+            let of = |l: &[Node], ty: &str, list: &str| -> Vec<String> { entries(*l.iter().find(|i| is(i, ty)).unwrap(), list).map(|i| i.text().unwrap_or("").trim().to_string()).collect() };
+            let layout = of(&new, LAYOUT, LAYOUT_PARTS);
+            assert!(layout.contains(&hash("vrcar1_chassis")), "{car}: no chassis");
+            assert_eq!(of(&new, PART, &elements), [hash("vrcar1_body")], "{car}: more than the body on the chassis");
+            assert!(new.iter().filter(|i| is(i, LAYOUT)).all(|i| child(*i, LAYOUT_LOAD).is_none_or(|l| l.text() == Some(NO_NAME))), "{car}: a load of the layout's own");
+            // why each part went, read from the stock file again
+            let why = |t: &String| {
+                let p = stock.iter().find(|i| is(i, PART) && text(**i, &name) == t);
+                let has = |l: &str, ty: &str| p.is_some_and(|p| entries(*p, l).any(|e| stock.iter().any(|i| is(i, ty) && text(*i, &name) == e.text().unwrap_or("").trim() && (ty == LOAD || !["", "0000000000000000"].contains(&text(*i, ELEMENT_MODEL))))));
+                [("its own load", has(PART_WRAPS, LOAD)), ("its own model", has(&elements, ELEMENT)), ("a shared load", d.shared[0].contains(t)), ("a shared model", d.shared[1].contains(t))].into_iter().find(|w| w.1).map(|w| w.0)
+            };
+            let (gone, stays): (Vec<_>, Vec<_>) = of(&old, LAYOUT, LAYOUT_PARTS).into_iter().filter(|t| *t != hash("vrcar1_chassis")).partition(|t| !layout.contains(t));
+            let whys: BTreeSet<_> = gone.iter().map(|t| why(t).unwrap_or_else(|| panic!("{car}: {t} went, and it has no load and no model"))).collect();
+            assert!(stays.iter().all(|t| why(t).is_none()), "{car}: {:?} stayed", stays.iter().find(|t| why(t).is_some()));
+            let kit = |l: &[Node]| of(l, KIT, KIT_PARTS).into_iter().collect::<HashSet<_>>();
+            assert!(kit(&old).difference(&kit(&new)).all(|t| why(t).is_some_and(|w| w.ends_with("load"))), "{car}: the shop lost more than loads");
+            let [before, after] = [&old, &new].map(|l| of(l, KIT, KIT_CHOICES));
+            assert!(!after.iter().any(|t| d.shared[0].contains(t)), "{car}: the shop has a choice of loads");
+            choices += before.len() - after.len();
+            good += 1;
+            if !gone.is_empty() {
+                changed.push(format!("{car} {} ({})", gone.len(), whys.into_iter().collect::<Vec<_>>().join(", ")));
+            }
+        }
+        println!("{good} cars, {} of them lose a part, {choices} choices of loads gone:\n{}", changed.len(), changed.join("\n"));
+        for (why, of) in &bad {
+            println!("{} cars: {why}\n  {}", of.len(), of.join(" "));
+        }
+        assert!(good > 200 && choices > 200);
     }
 
     /// Every stock car with a wrap in the shop takes liveries, and the others say why not.
