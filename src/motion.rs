@@ -336,6 +336,26 @@ pub fn edits(d: &[u8], text: &str) -> Result<Vec<Edit>> {
     Ok(out)
 }
 
+/// Puts the edits `new` of a later file after `edits`. A clip's name, dictionary and length belong together, so when both files change
+/// one of them, all three come from the later file. Gives each clip that lost something so, as `<motion>: clip <n>`.
+pub fn later(d: &[u8], edits: &mut Vec<Edit>, new: Vec<Edit>) -> Result<Vec<String>> {
+    let mut lost = Vec::new();
+    for o in objects(d)? {
+        for (c, a) in list(d, o + 0x60, 16)?.into_iter().enumerate() {
+            let mut places = vec![a + 8, a + 12];
+            places.extend(lengths(d, o, c).into_iter().flatten());
+            if new.iter().any(|e| places.contains(&e.0)) {
+                if edits.iter().any(|e| places.contains(&e.0) && !new.contains(e)) {
+                    lost.push(format!("{}: clip {c}", text(d, o + 0x30)?));
+                }
+                edits.retain(|e| !places.contains(&e.0));
+            }
+        }
+    }
+    edits.extend(new);
+    Ok(lost)
+}
+
 /// The file with the virtual block `d` and these edits. A range goes with its first and last place, as in all of the game's files.
 pub fn apply(d: &[u8], edits: &[Edit]) -> Result<Vec<u8>> {
     let mut out = d.to_vec();
@@ -712,18 +732,19 @@ pub(crate) mod tests {
     #[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
     fn every_motion_file_goes_back() {
         use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-        let seen: [AtomicUsize; 9] = Default::default();
+        let seen: [AtomicUsize; 10] = Default::default();
         crate::tests::every(&["pm"], |_, d, virt| {
             let d = d.get(..virt).context("shorter than its virtual block")?;
             let text = to_json(d, &Dict(&|_| None))?;
             ensure!(edits(d, &text)?.is_empty() && apply(d, &[])? == d, "it does not come back the same");
             let old: Value = serde_json::from_str(&text)?;
             // `ask` has one number of each thing changed, `want` also what goes with it
-            let (mut ask, mut want, mut n) = (old.clone(), old.clone(), [0; 9]);
+            let (mut ask, mut want, mut n) = (old.clone(), old.clone(), [0; 10]);
             let dictionaries = old["dictionaries"].as_array().context("no dictionaries")?;
             let graph = ptr(d, 0xA0).map_or(&d[..0], |g| &d[g..g + u32_at(d, 0xA8).unwrap() as usize]);
             for (m, o) in objects(d)?.into_iter().enumerate() {
                 n[0] += 1;
+                n[9] += old["motions"][m]["parts"].as_array().context("no parts")?.iter().flat_map(|p| p["times"].as_array()).flatten().filter(|t| t.is_number()).count();
                 for (c, clip) in old["motions"][m]["clips"].as_array().context("no clips")?.iter().enumerate() {
                     let h = hash(&clip["clip"])?;
                     if graph.chunks_exact(4).any(|w| w == h.to_le_bytes()) {
@@ -781,6 +802,6 @@ pub(crate) mod tests {
             seen.iter().zip(n).for_each(|(s, n)| _ = s.fetch_add(n, Relaxed));
             Ok(())
         });
-        println!("[motions, clips the graph names, clips, dictionaries, lengths not changed, lengths, shared points, other weights, weights with places]: {seen:?}");
+        println!("[motions, clips the graph names, clips, dictionaries, lengths not changed, lengths, shared points, other weights, weights with places, clips with a time of kind 1]: {seen:?}");
     }
 }
