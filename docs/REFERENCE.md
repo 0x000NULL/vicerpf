@@ -178,6 +178,7 @@ build fails, the line says why.
   **Open a .glb file…** (or a drop on the page) plays a file of your own from its bones and its morph targets (shape keys), with **Read again** for one
   you saved anew. It is only shown. The game's own clips do not move the faces yet. Pictures have to be PNG and inside the file. Tangents of
   morph targets are not read, and a file with a required extension it does not know, such as Draco, is refused.
+  A damaged file, or one with more in it than fits on a graphics card, is refused with a line that says why.
 - **Changes**: the staged files, the mod's name, version, author and description, Check, Build and install, Live,
   the installed mods with their load order and Uninstall, Redeploy all, and the mod loader (Download or Choose).
   **Install a mod...** installs downloaded .zip mods, and so does dropping them anywhere on the window, one after another.
