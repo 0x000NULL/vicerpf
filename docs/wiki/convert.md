@@ -68,12 +68,15 @@ These go back in too. They haven't been tried in the game yet.
 |---|---|---|
 | Face shape, `.zfid` | JSON | How far each point of the face is moved, in metres, up to 0.5. You can't add or take out rows. |
 | Motions, `.zpm` | JSON | Which clip a motion plays and how long it is, how a point is shared between clips, and the `places` where each clip plays in full. You can't add or take out anything. |
+| Cloth, ropes, small rigs and the shapes cloth bumps into, `.zsm` | JSON, and `.glb` to look at | How heavy it is (`weight`, or `mass` point by point), how long the links between points are (`lengths`), how far a joint turns (`min` and `max`), and where a shape is and how big. You can't add or take out anything. |
 | Height map, `.zhdat` and the three `*heightmap*.dat` | PNG, 8-bit grey | The highest height of each cell. Lighter is higher. |
 | Surface mask, `.zmsk` | PNG, 16-bit grey, and JSON to look at | Which kinds of deep surface each cell has. Which bit is which kind isn't known. |
 
 Height maps and surface masks: keep the size of the image and its kind of grey, or you get an error with both. A height map tells the game how high things reach in each cell. It doesn't move the ground you see or the ground you stand on. Those are other files. The file also holds the lowest height of each cell, which the PNG doesn't show. It stays, but it comes down where you put the highest below it. In a surface mask, many cells share one value, so you can only change those together. The error names two pixels that have to be the same.
 
 Face shapes: the numbers go with the head's model. If you move a point of the head, change its row by the same amount, or the two no longer fit. Each head has four of these files: the plain one, `_lod`, `_lod2` and `_lod3`. The last three are for the face seen from further away, so change all four.
+
+Cloth: `weight` is the mass of the whole piece and `mass` is that of each point. Change one of the two, not both. The mesh, the coarse mesh and the ropes each have their own. A point with `null` is held and stays held. A row of `lengths` is two points and how far apart they are at rest. Only the third number can change. This doesn't change what you see when nothing moves: that model is another file. Which numbers say how stiff the cloth is isn't known, so you can't change those yet. Nothing goes back into hair. If your JSON is from 0.19.0 or older, run `vicerpf convert` again first, because `weight`, `mass` and `lengths` are new.
 
 Motions: the new clip has to be in the dictionary you name, and that dictionary has to be in the file's `dictionaries` list. Write the new clip's length in `seconds`. `mod pack` doesn't check either in the clip itself. About three in four clips of the game can't get a new length, and `mod pack` says so. Pick a new clip that is as long as the old one there. When two mods change the same clip, the later one counts, and `mod pack` says so.
 
@@ -87,7 +90,8 @@ These can't go back in:
 | Pose sets, `.zpmd` | JSON |
 | Rigs and joint limits, `.zrd`, `.zjd` | JSON |
 | What moves faces, `.ztsl`, `.zcg`, `.zcps` | JSON |
-| Cloth, ropes and hair, `.zsm`, `.zsmam` | JSON, and `.glb` when there is something to draw |
+| Which cloth goes with which model, `.zsmam` | JSON |
+| Hair, `.zsm` | JSON and `.glb` |
 | Air, ground and water, `.zsp` | JSON |
 | Ray tracing, `.zbdr`, `.zbft`, `.zbdd` | JSON |
 | Doors and steering wheels of cars, `.zasd` | JSON |

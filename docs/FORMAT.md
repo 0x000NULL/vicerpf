@@ -844,7 +844,7 @@ other PSO resources) does not apply to them, and vicerpf lists them:
 | 80 to 85 | znvs, zpl, znd, zvr, zwr, znh | no entry | none | none | | |
 | 86 | zfd | a resource: a dictionary of hashes and elements (Types 77 and 86 below) | 11 resources | 0x145CA77B0, 0x1461D0160 (0x1423C2D20, at 0x1423C372E) | 0x14583ECE0 | to JSON and back (src/framefilter.rs) |
 | 87 | zas | a PSO resource: `0DRP` at +0x10 in 20 of 20, root structure ids from 1 to 36 | 15,067 resources | 0x141CA01B0, called at 0x142B8FE37; 0x1461CF6B0, written by 0x141CA01B0 | 0x142221460 | to XML and back |
-| 88 | zsm | a resource (Type 88, and Moving cloth and hair, below) | 40,019 resources, 20,046 with a physical block | 0x141DB51A0, 0x14633DA60 (0x145BAC0B0) | 0x142BAEC50 | to JSON and glTF (src/cloth.rs) |
+| 88 | zsm | a resource (Type 88, and Moving cloth and hair, below) | 40,019 resources, 20,046 with a physical block | 0x141DB51A0, 0x14633DA60 (0x145BAC0B0) | 0x142BAEC50 | to JSON and glTF (src/cloth.rs), numbers back (src/clothback.rs) |
 | 89 | zscript | a resource: a root with arrays of records (Type 89 below) | 746 resources | 0x145CD9BA0, 0x146309050 (0x1429918F0) | 0x142994AA0 | lists |
 | 90, 91, 92 | zascript, zsma, iasf | no entry | none | none | | |
 | 93 | zfc | PSIN files (20 of 20) | 211 files | 0x141CA01B0, called at 0x1459A86BE; 0x1461CF6B0, written by 0x141CA01B0 | 0x142221460 | PSIN to XML and back |
@@ -1467,7 +1467,8 @@ other at +0x568 and +0x578 (three weights and three vertices), and ropes at +0x5
 | Offset | Meaning |
 |---|---|
 | +0x00 | array of points: x, y, z and 1 / mass. 0 is a point that is held |
-| +0x10 | an array laid out the same, of links of 16 bytes: u16 and u16 two points, f32 the length at rest, 8 bytes not known. In batches of 8 with no point twice, filled up with 0, 0, 1.0 |
+| +0x10 | an array laid out the same, of links of 16 bytes: u16 and u16 two points, f32 the length at rest, f32 not known, a half and u16 a class. In batches of 8 with no point twice, filled up with 0, 0, 1.0 |
+| +0x118 | f32 the mass of all points together |
 | +0x130 | 22 bytes a vertex: steps to the nearest held point, which one it is, and neighbours |
 | +0x180, +0x1B8, +0x1F0 | bones of each vertex: 8 u32 hashes and 8 weights that add up to 255 |
 | +0x228 | named values, 0x18 bytes each: u32 name, u32 0, an array with a byte for each vertex. `E4DF46D5` is 0 at the held points in 97% of the meshes that have it, so it may be how far a point can move, a guess |
@@ -1475,6 +1476,10 @@ other at +0x568 and +0x578 (three weights and three vertices), and ropes at +0x5
 | +0x258 | nine rows of f32: x, y, z, a rotation, 1 / mass and the area of each vertex |
 | +0x268 | map of a name to a list of vertices |
 | +0x290 | four u16: how many links are edges, diagonals and bends, and one not known |
+
+The half of a link goes with the root of (mass of its one point + mass of the other) / length. Links of one class in one mesh have the same factor within 0.5% in
+21,995 of 22,033 such groups (a group can be a single link), and in all 616 groups of the ropes. It is 0 in many links and the largest half, 65504, in others, and there it
+does not follow. Every link with one held end has one of those two. The f32 before it does not follow the masses. What the two do in the game is not known. +0x258 has each 1 / mass a second time, the same bits as at +0x00.
 
 Ropes are in 1,302 files, 1,555 of them. They have an array of points and links like a mesh, the next and previous point at the root's +0x6C8 and +0x6D8, and at
 +0x720 the points that are tied to a vertex of the cloth.
@@ -1534,7 +1539,7 @@ angle in radians at +0x00 and +0x10, the two bodies at +0x5C. The other ten tabl
 **Kind 4, one solid box** (2 files, `gun_box` and `gun_box_l`): at +0x28 a record of 64 bytes with the centre, the rotation and 1 / mass, and at +0x38 its half
 sizes. These two files are the other way round: u16 count, then u16 room.
 
-Not known in any kind: which numbers say how stiff or how damped it is.
+Not known in any kind: which numbers say how stiff or how damped it is. src/clothback.rs writes masses, lengths, angles and shapes back.
 
 #### Types 101, 103 and 114 (ztsl, zfid, zcgc): a buffer
 
