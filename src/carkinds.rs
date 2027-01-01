@@ -183,6 +183,13 @@ const ROWS: &[Row] = &[
 /// How the bones start that no car has. A boat comes before a plane, as both have a rudder.
 const SIGNS: [(Kind, &[&str]); 3] = [(Kind::Helicopter, &["rotor_main", "rotor_rear"]), (Kind::Boat, &["static_prop", "moving_prop"]), (Kind::Plane, &["prop_1", "elevator_l", "rudder"])];
 
+impl Row {
+    /// Whether a donor of it takes a body in this version.
+    pub(crate) fn open(&self) -> bool {
+        self.only.is_empty() || self.only.iter().any(|d| !shut(d))
+    }
+}
+
 impl Kind {
     pub(crate) fn row(self) -> &'static Row {
         // a test looks that each kind has one
@@ -241,12 +248,12 @@ impl Kind {
 
 /// The kinds that are no car.
 pub(crate) fn others() -> impl Iterator<Item = &'static Row> {
-    ROWS.iter().filter(|r| r.kind != Kind::Car)
+    ROWS.iter().filter(|r| r.kind != Kind::Car && r.open())
 }
 
 /// `f` of each kind's row, as a list for a sentence.
 pub(crate) fn listed(f: impl Fn(&Row) -> String) -> String {
-    and(&ROWS.iter().map(f).collect::<Vec<_>>())
+    and(&ROWS.iter().filter(|r| r.open()).map(f).collect::<Vec<_>>())
 }
 
 /// "a, b and c".
@@ -256,6 +263,14 @@ pub(crate) fn and<S: AsRef<str>>(all: &[S]) -> String {
         Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
         _ => all.concat(),
     }
+}
+
+/// The donors that take no body in this version.
+const SHUT: &[&str] = &["maverick", "shamal", "duster", "squalo", "seashark", "blazer4", "mule", "hauler", "trailers", "trailerboats2"];
+
+/// Whether `donor` is one of them. The tests go on with all donors.
+pub(crate) fn shut(donor: &str) -> bool {
+    !cfg!(test) && SHUT.iter().any(|s| s.eq_ignore_ascii_case(donor))
 }
 
 /// Every donor there is.

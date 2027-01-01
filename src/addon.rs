@@ -165,6 +165,8 @@ struct Values {
 /// Stops when no new vehicle of this kind can be a copy of `donor`.
 fn takes(donor: &str, kind: Kind) -> Result<()> {
     let r = kind.row();
+    ensure!(r.open(), "{} can't be converted yet", r.many);
+    ensure!(r.only.is_empty() || !carkinds::shut(donor), "what goes on the {donor} can't be converted yet");
     ensure!(r.only.is_empty() || r.only.iter().any(|o| donor.eq_ignore_ascii_case(o)), "{} can't go on {donor} yet, only on the {}: give --to {}", r.one, carkinds::and(r.only), r.to);
     Ok(())
 }
@@ -185,6 +187,7 @@ fn values(car: &Vehicle, info: &[u8], donor: &str, bones: Option<Kind>) -> Resul
     let ty = car.text("type");
     ensure!(!ty.is_empty(), "its vehicles.meta does not say what kind it is: its <type> is empty or missing");
     let kind = Kind::of_type(ty, bones).with_context(|| format!("it is a {ty}: only {} can be converted yet", carkinds::listed(|r| format!("{} ({})", r.many, r.gta5))))?;
+    ensure!(kind.row().open(), "{} can't be converted yet", kind.row().many);
     let (donors_flags, donors_make) = lends(info, donor, kind)?;
     let mut v = Values { kind, ..Values::default() };
     let set = |v: &mut Values, field: &str, to: &str, value: String| {

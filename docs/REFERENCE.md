@@ -1910,21 +1910,7 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   handlebars and swingarm can sit a few cm off. All of the bike's extras show at once, and its badges and decals are
   missing. Two bikes made this way have been driven in the game. An earlier build of one stood on its nose
   the first time it was spawned, and that is not fixed yet.
-- A helicopter goes on the `maverick`, a plane on the `shamal` or the `duster`, and a boat on the `squalo` or the
-  `seashark`. None of these has been tried in the game yet. They keep their own size. The lights, collision and
-  sound are the donor's, badges and decals are missing, and all paint has one colour.
-- A helicopter stands on the donor's skids' height, with the pilot's seat where the donor has it. Its rotors turn at its
-  own hubs. It needs one rotor on top and one at the tail, on the bones `rotor_main` and `rotor_rear`. One with two rotors
-  on top or without one at the tail stops with an error. The seats are the donor's. Wheels under a helicopter are left out,
-  because the donor has skids, so it stands on what is lowest without them.
-- A plane with a wheel under its nose goes on the `shamal`, a jet. If it has propellers, they stand still. A plane with a
-  wheel at its tail and one propeller goes on the `duster`, and its propeller turns. One with a tail wheel and two
-  propellers stops with an error, and so does a plane on floats or skids. The donor's three wheels go where the plane has
-  its own, in their size. The rudder, ailerons, elevators, flaps and gear doors turn around the plane's own hinges where the
-  donor has the same part. The two front seats of a plane or a boat go to its own places.
-- A jet ski, which has handlebars, goes on the `seashark`. Any other boat goes on the `squalo`. The keel is at the height of the
-  donor's. The shape that keeps the water out of a boat is the donor's, stretched to the size of the hull. The wake is the
-  donor's.
+- A helicopter, a plane with a wheel under its nose, a plane with a wheel at its tail, a boat with a hull, a jet ski, a quad, a truck with two axles, a semi truck, a trailer with two axles or a trailer with one axle can't be converted in this version yet, so the `maverick`, `shamal`, `duster`, `squalo`, `seashark`, `blazer4`, `mule`, `hauler`, `trailers` and `trailerboats2` are no donors.
 - From far away only the tail lamp of a bike is a lamp, as on the stock `double`. Its other lamps look like glass there.
   The lamps can have 1,000 vertices there. What the tail lamp doesn't use of them goes to the glass.
 - `--name` gives the files a new name, for a car added next to the donor. That car needs metadata of its own, and this
@@ -2441,15 +2427,12 @@ vicerpf mod install <game folder> mymod
 - A mod that replaces one of GTA V's cars has the `.yft` files and no `vehicles.meta`. It becomes a new car too. Only the
   body is the mod's. The handling, seats, sound and everything else are those of the car that `--to` names, also when the
   mod has a `handling.meta`. Its name is the one of the `.yft`, so give it another with `--name`. The command goes by the
-  bones in the `.yft`: it takes cars with four wheels, motorbikes, helicopters, planes, boats, quads, trucks with two axles,
-  semi trucks with three, and trailers with one or two. It stops at any other count of axles, and at one with front wheels
+  bones in the `.yft`: it takes cars with four wheels and motorbikes. It stops at any other count of axles, and at one with front wheels
   and the hitch of a trailer (`attach_male`). It also stops when there is a `dlc.rpf` in the folder, because the whole car can be in it. Any other
   `.rpf` is skipped, and the result names it. We tried three in the game: a four-door car, a two-door car and a motorbike. All three drive.
+- A helicopter, a plane with a wheel under its nose, a plane with a wheel at its tail, a boat with a hull, a jet ski, a quad, a truck with two axles, a semi truck, a trailer with two axles or a trailer with one axle can't be converted in this version yet, so the `maverick`, `shamal`, `duster`, `squalo`, `seashark`, `blazer4`, `mule`, `hauler`, `trailers` and `trailerboats2` are no donors.
 - `--to` is the game's car to build on: `banshee` for a car, `feroci` for a car with four doors, `boxville` for a van,
-  `double` for a motorbike, `maverick` for a helicopter, `shamal` for a plane, `duster` for a plane with a tail wheel,
-  `squalo` for a boat, `seashark` for a jet ski, `blazer4` for a quad, `mule` for a truck with two axles, `hauler` for a
-  semi truck, `trailers` for a trailer with two axles or `trailerboats2` for one with a single axle. On these last five the
-  body is sized to the donor's axles, and it is refused when it would be under 75% or over 135% of its own size. No
+  `double` for a motorbike.  No
   helicopter, plane, boat, quad, truck or trailer has been tried in the game yet. The feroci's rear doors opened on the one car we tested in the game. `stanier` still works,
   but it isn't right yet (see `gta5 body`). With `--body` it can be any car without a folding roof. Pick the one closest in
   size then, with the same doors.
