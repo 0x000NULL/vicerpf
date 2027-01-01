@@ -502,16 +502,10 @@ impl Kept {
 /// `inside` of the dictionary at `root` of `v`.
 #[allow(clippy::type_complexity)]
 pub fn dictionary(v: &[u8], p: &[u8], root: usize) -> Result<(Vec<Texture>, Vec<(String, String)>)> {
-    some(v, p, root, |_| true)
-}
-
-/// The same, but only for the textures whose name `want` takes.
-#[allow(clippy::type_complexity)]
-pub fn some(v: &[u8], p: &[u8], root: usize, want: impl Fn(&str) -> bool) -> Result<(Vec<Texture>, Vec<(String, String)>)> {
     if u16_at(v, root + 0x38)? == 0 {
         return Ok(Default::default());
     }
-    let (found, left) = read(v, p, &[(root, None)], want)?;
+    let (found, left) = read(v, p, &[(root, None)], |_| true)?;
     if found.is_empty() {
         return Ok((Vec::new(), left));
     }

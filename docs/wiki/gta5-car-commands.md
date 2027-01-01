@@ -151,7 +151,7 @@ vicerpf mod check "D:\Games\GTA6" mymod
 vicerpf mod install "D:\Games\GTA6" mymod --mods "%LOCALAPPDATA%\larp\mods"
 ```
 
-The check ends with `18 files: 0 errors, 6 warnings`. The six say `no such entry, so it is added`. Each livery adds 2 files and 2 warnings, which say `no such texture, so it is added`. That is right for a new car.
+The check ends with `18 files: 0 errors, 6 warnings`. The six say `no such entry, so it is added`. That is right for a new car.
 
 ### What it writes
 
@@ -175,14 +175,13 @@ Our test car, van and bike came to 45, 23 and 30 MB.
 | the places of the number plates | textures |
 | class, plate type, wheel type and most flags | collision, the shape the game uses when something hits the car |
 | 13 handling values, the same as [`gta5 handling`](#gta5-handling) | sound and tuning parts |
-| the color, if you give `--colour` | the wraps of the GTA VI car (missing) |
-| [liveries](gta5-cars.md#liveries), since 0.19.0 | |
+| the color, if you give `--colour` | liveries and wraps (missing) |
 
 ### Limits
 
 - You need [mod loader](mod-loader.md) v0.2.6 or newer. vicerpf 0.11.0 and newer get one that is new enough.
 - The game has room for 23 more cars, 350 in all.
-- Installing writes `data.rpf`, `common.rpf` and `script.rpf` again. Have about 2 GB free. With liveries it can also write the two stores with the vehicles' pictures again, so have 2 GB more. When a mod or a game update changed the line in `common.rpf` that names the game's car lists, it writes `packs.rpf` again and says so. 0.16.0 and older always do that. It needs about 6 GB.
+- Installing writes `data.rpf`, `common.rpf` and `script.rpf` again. Have about 2 GB free. When a mod or a game update changed the line in `common.rpf` that names the game's car lists, it writes `packs.rpf` again and says so. 0.16.0 and older always do that. It needs about 6 GB.
 - One kind of material, like the paint, can have 65,000 triangles and 65,000 vertices in a level. When the paint has more, it uses a less detailed level. When no level fits, or it's the trim, glass or lamps, it makes that part with fewer triangles. The part gets a little rougher. What still doesn't fit is left out, so it can have holes. It says so each time.
 - A `.yft` can be 256 MB. A `.meta` file that is broken or over 4 MB is skipped, and the command names it.
 - Doors, hood and trunk open around the donor's hinges. The command prints how far off each one is.

@@ -462,9 +462,6 @@ pub(crate) struct BodyPart {
     pub lamps: Option<Vec<u8>>,
 }
 
-/// The end of the name of a car's first livery. The others count on from it.
-pub(crate) const SIGN: &str = "sign_1";
-
 /// The shader of the lamps whose vertices have the number of their lamp.
 pub(crate) const LAMPS: &str = "vehicle_lightsemissive";
 
@@ -475,10 +472,6 @@ pub(crate) struct Body {
     pub shaders: Vec<String>,
     /// The shaders that are drawn in the main colour of the body.
     pub painted: Vec<bool>,
-    /// The first livery of each shader that shows one: the texture it draws over the paint with the second coordinates.
-    pub signs: Vec<Option<String>>,
-    /// How far the pictures of the liveries were moved, in parts of their size. None when the car gets no liveries.
-    pub shift: Option<[f64; 2]>,
     /// high, med, low, vlow
     pub levels: [Vec<BodyPart>; 4],
     /// The bones of the wheels that have collision, each with the wheel's radius and half its width.
@@ -530,7 +523,6 @@ pub(crate) fn body(d: &[u8]) -> Result<Body> {
     let mut seen = Seen::default();
     let shaders: Vec<String> = file.groups[0].shaders.iter().map(|s| known(s.name, &SHADERS, "vehicle_")).collect();
     let painted = file.groups[0].shaders.iter().map(|s| s.body).collect();
-    let signs = file.groups[0].shaders.iter().map(|s| map(s, "DiffuseSampler2").filter(|t| t.to_ascii_lowercase().ends_with(SIGN)).cloned()).collect();
     let mut levels: [Vec<BodyPart>; 4] = Default::default();
     for (l, geometries) in file.body.into_iter().enumerate() {
         // the same order as in `level`: the geometries of each model, one model after the other
@@ -552,7 +544,7 @@ pub(crate) fn body(d: &[u8]) -> Result<Body> {
     }
     // a body is still a body without them
     let wheels = wheel_sizes(&r, &file.skeleton).unwrap_or_default();
-    Ok(Body { bones: file.skeleton.bones, shaders, painted, signs, shift: None, levels, wheels })
+    Ok(Body { bones: file.skeleton.bones, shaders, painted, levels, wheels })
 }
 
 fn read_blocks(r: &R) -> Result<File> {

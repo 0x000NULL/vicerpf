@@ -1,6 +1,6 @@
 # Add a GTA 5 car to GTA 6
 
-Yes, you can bring a GTA 5 car to GTA 6. vicerpf turns a GTA V add-on car into a new car, and the game's own cars stay as they are. It's early. Badges are missing, and the wheels, sound and tuning parts come from a GTA VI car. Check [the limits](#limits) first.
+Yes, you can bring a GTA 5 car to GTA 6. vicerpf turns a GTA V add-on car into a new car, and the game's own cars stay as they are. It's early. Badges and liveries are missing, and the wheels, sound and tuning parts come from a GTA VI car. Check [the limits](#limits) first.
 
 Don't want to type commands? [The window](gta5-window.md) does it with one button. Since 0.12.0.
 
@@ -27,7 +27,7 @@ The examples use larp and a game in `D:\Games\GTA6`. Put your own folders there.
 
 - **An add-on car.** That is a mod that adds a new car to GTA V. It has a file called `vehicles.meta`, the car's data, and `.yft` files, the car's model.
 - **The version for GTA V Legacy.** Files made for GTA V Enhanced don't work.
-- **About 2 GB of free space** on the drive with your mods folder, and 2 GB more when the car has [liveries](#liveries). In 0.16.0 and older it's about 6 GB.
+- **About 2 GB of free space** on the drive with your mods folder. In 0.16.0 and older it's about 6 GB.
 - **A free place for the car.** GTA VI has room for 23 more cars.
 
 A mod that only replaces one of GTA V's cars has no `vehicles.meta`. It becomes a new car too, since 0.13.0. Only its body comes along. The handling, seats and sound are those of the car you build it on. An add-on version of the same car is better, if the mod's page has one. We tried three in the game: a four-door car, a two-door car and a motorbike. All three drive.
@@ -77,7 +77,6 @@ A `dlc.rpf` is an archive, one file with many files in it. Open it with OpenIV, 
 | `vehicles.meta` | most often `common\data\levels\gta5` |
 | `handling.meta`, if there is one | most often `common\data` |
 | all `.yft` files | most often in `vehicles.rpf`, in `x64\levels\gta5\vehicles` |
-| all `.ytd` files, for the [liveries](#liveries) | in the same place as the `.yft` files |
 
 Then run `vicerpf gta5 ls my-car` again. The list shows the exact place of each file, so you can also use it to find them.
 
@@ -123,11 +122,9 @@ You should see `0 errors`:
 18 files: 0 errors, 6 warnings
 ```
 
-Each of the car's [liveries](#liveries) adds 2 files and 2 warnings. With one livery it says `20 files: 0 errors, 8 warnings`.
+The six warnings say `no such entry, so it is added`. That is right for a new car.
 
-These warnings say `no such entry, so it is added`, and for a livery `no such texture, so it is added`. That is right for a new car.
-
-A warning about the mod loader is different. Do step 6 of [Get ready](#get-ready) again then.
+A seventh warning, about the mod loader, is different. Do step 6 of [Get ready](#get-ready) again then.
 
 ## 5. Install it
 
@@ -158,20 +155,6 @@ You need something that can spawn a car by its name. ViceMenu is one way. It com
 The car should appear in front of you with you in it.
 
 The names of the game's own cars are in [the car list](https://vicehook.com/car-spawn-names.html).
-
-## Liveries
-
-Since 0.19.0. When the mod's car has liveries, each one is a wrap in the shop of the new car, called "Livery 1", "Livery 2" and so on. It takes up to 32, and the car has the first one on. We haven't looked at them in the game yet.
-
-There is nothing to turn on. Leave the mod's `.ytd` files in the folder, the pictures are in them. The first one is mostly in the car's own file, and the others can be in one like `mycar_tuning.ytd`. In a tuned car the first one is often blank, so pick another one in the shop. The command then prints a line like this:
-
-```text
-liveries: 2, in the shop, with number 1 on it. As parts for a script: mycar_wrappart_1, mycar_wrappart_2
-```
-
-If it can't bring them, it says why and makes the car without them. The usual reasons: the pictures aren't in the folder, or the car after `--to` has no wrap in the shop. The `banshee`, `feroci`, `boxville` and `double` have one.
-
-A car gets one set of liveries, the one that is on most of it. The numbers have to follow each other: with 1, 2 and 4, the car gets 1 and 2. The command names each one it leaves out, and each `.ytd` file it can't read.
 
 ## Take it out again
 
@@ -225,7 +208,7 @@ What will be different from the car in GTA V:
 - The wheels are the banshee's, in the size and at the places of your car's wheels.
 - The sound and the tuning parts are the banshee's.
 - The collision is the banshee's too. That is the shape the game uses when something hits the car. You can walk through some places, or bump into nothing.
-- Badges, decals and dials are missing, and all paint has one color. The banshee's own wraps aren't in the shop for it. Its [liveries](#liveries) come along since 0.19.0.
+- Badges, decals, dials, liveries and wraps are missing, and all paint has one color.
 - Tail lamps stay dark or glow weakly at night. Small red lights show instead. Turn signals, brake lights and reverse lights haven't been tested.
 - On two of the cars we tested the driver's door doesn't open right. The door panel stays shut and the inner parts swing out.
 - The rear doors of a four-door car stay shut, because the banshee has none. The feroci has rear doors, so use `--to feroci` for a four-door car. They opened on the one car we tested in the game.
