@@ -40,7 +40,7 @@ Turns a GTA V map mod into one more place in GTA VI, as a pack and a package. Si
 vicerpf gta5 addon-map my-map --game "D:\Games\GTA6" --name my_place --at=-2436,-5771,3.2 -o my_place
 ```
 
-**Input:** a folder with the mod's `.ymap`, `.ytyp`, `.ydr`, `.yft`, `.ytd` and `.ybn` files. Folders in it are read too. When two files have the same name, the first one counts. Since 0.19.0 it also reads `.ymap.xml` and `.ytyp.xml`, up to 64 MB each. When the same file is there in both forms, the `.xml` one is left out. It doesn't look inside an `.rpf` or `.oiv`.
+**Input:** a folder with the mod's `.ymap`, `.ytyp`, `.ydr`, `.yft`, `.ytd` and `.ybn` files. Folders in it are read too. When two files have the same name, the first one counts. Since 0.19.0 it also reads `.ymap.xml` and `.ytyp.xml`, up to 64 MB each. When the same file is there in both forms, the `.xml` one is left out. Since next, it's used when the other one doesn't read. It doesn't look inside an `.rpf` or `.oiv`.
 
 | Option | Default | Values |
 |---|---|---|

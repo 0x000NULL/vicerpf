@@ -242,15 +242,16 @@ impl<'a> Mod<'a> {
         self.files.iter().filter_map(|i| Some((*i, stem(&i.path, end)?))).collect::<Vec<_>>().into_iter()
     }
 
-    /// The files that say what stands where and what it is: each with its name and its ending. One as XML counts when there
-    /// is none of that name in the game's own form.
+    /// The files that say what stands where and what it is: each with its name and its ending. One as XML counts when none
+    /// of that name in the game's own form reads.
     fn placing(&self) -> Vec<(&'a gta5::Item, String, &'static str)> {
         let mut out: Vec<(&gta5::Item, String, &str)> = Vec::new();
         for (end, xml) in [(".ymap", ".ymap.xml"), (".ytyp", ".ytyp.xml")] {
             let own: Vec<_> = self.of(end).collect();
-            let names: HashSet<String> = own.iter().map(|o| o.1.clone()).collect();
+            let reads = |i: &gta5::Item| self.bytes.get(&i.path).is_some_and(|b| ymap::read(b).is_ok());
+            let twins: Vec<_> = self.of(xml).filter(|(i, s)| matches!(i.kind, Kind::File(_)) && !own.iter().any(|(o, n)| n == s && reads(o))).collect();
             out.extend(own.into_iter().map(|(i, s)| (i, s, end)));
-            out.extend(self.of(xml).filter(|(i, s)| matches!(i.kind, Kind::File(_)) && !names.contains(s)).map(|(i, s)| (i, s, xml)));
+            out.extend(twins.into_iter().map(|(i, s)| (i, s, xml)));
         }
         out
     }
@@ -819,8 +820,11 @@ pub(crate) mod tests {
         let got = items(&[model.clone(), ("My Map/a.ymap.xml", xml_map(&["my_wall"])), ("My Map/b.ytyp.xml", types.clone()), ("My Map/notes.xml", b"<a/>".to_vec())]);
         assert_eq!(files(got), ["My Map/a.ymap.xml", "My Map/b.ytyp.xml", "My Map/my_house.ydr"]);
         // often both forms are in the mod: only the game's own counts, or all of it would stand there twice
-        let got = items(&[model, ("My Map/xml/a.ymap.xml", xml_map(&["my_wall"])), ("My Map/a.ymap", ymap_of(&[joaat("my_house")]))]);
+        let got = items(&[model.clone(), ("My Map/xml/a.ymap.xml", xml_map(&["my_wall"])), ("My Map/a.ymap", ymap_of(&[joaat("my_house")]))]);
         assert_eq!(files(got), ["My Map/a.ymap", "My Map/my_house.ydr"]);
+        // one that does not read does not hide the other form of it
+        let got = items(&[model, ("My Map/xml/a.ymap.xml", xml_map(&["my_house"])), ("My Map/a.ymap", part(2, "nothing"))]);
+        assert_eq!(files(got), ["My Map/a.ymap", "My Map/xml/a.ymap.xml", "My Map/my_house.ydr"]);
         let loose = items(&[("a_model.ydr", part(165, "")), ("big_hall.ymap.xml", xml_map(&["a_model"]))]);
         assert_eq!((loose[0].name.as_str(), loose[0].title.as_str()), ("big_hall", "Big Hall"));
     }

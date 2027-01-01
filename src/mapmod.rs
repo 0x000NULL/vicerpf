@@ -260,6 +260,21 @@ fn read_map(p: &Path, names: &mut HashMap<u32, String>) -> Result<ymap::File> {
 }
 
 impl Mod {
+    /// Adds what a map file has. Whether it reads; one that does not goes to the broken ones.
+    fn add_map(&mut self, rel: &str, path: &Path) -> bool {
+        match read_map(path, &mut self.names) {
+            Ok(ymap::File::Map(x)) => self.maps.push(x),
+            Ok(ymap::File::Types(t)) => t.archetypes.into_iter().for_each(|a| {
+                self.types.entry(a.name).or_insert(a);
+            }),
+            Err(e) => {
+                self.broken.push((rel.to_string(), format!("{e:#}")));
+                return false;
+            }
+        }
+        true
+    }
+
     fn read(folder: &Path, skip: &[String]) -> Result<Mod> {
         let mut files = modpack::files(folder).with_context(|| folder.display().to_string())?;
         files.sort();
@@ -279,7 +294,8 @@ impl Mod {
         let mut m = Mod { skipped, ..Mod::default() };
         let mut packed = 0;
         let mut breakable = Vec::new();
-        // a map or its types as XML count when there is no file of that name in the game's own form, which often is beside it
+        // a map or its types as XML count when no file of that name in the game's own form reads, which often is beside it
+        let (mut twins, mut reads) = (Vec::new(), HashSet::new());
         let named = |rel: &str| rel.to_lowercase().rsplit('/').next().map(str::to_string).unwrap_or_default();
         let compiled: HashSet<String> = files.iter().map(|f| named(&f.0)).filter(|n| n.ends_with(".ymap") || n.ends_with(".ytyp")).collect();
         for (rel, path) in files {
@@ -287,6 +303,7 @@ impl Mod {
             if let Some(n) = low.strip_suffix(".xml").filter(|n| n.ends_with(".ymap") || n.ends_with(".ytyp")).map(str::len) {
                 low.truncate(n);
                 if compiled.contains(&named(&low)) {
+                    twins.push((named(&low), rel, path));
                     continue;
                 }
             }
@@ -316,12 +333,8 @@ impl Mod {
                     continue;
                 }
                 "ymap" | "ytyp" => {
-                    match read_map(&path, &mut m.names) {
-                        Ok(ymap::File::Map(x)) => m.maps.push(x),
-                        Ok(ymap::File::Types(t)) => t.archetypes.into_iter().for_each(|a| {
-                            m.types.entry(a.name).or_insert(a);
-                        }),
-                        Err(e) => m.broken.push((rel.clone(), format!("{e:#}"))),
+                    if m.add_map(&rel, &path) {
+                        reads.insert(named(&low));
                     }
                     if ext == "ymap" { 2 } else { 3 }
                 }
@@ -332,6 +345,11 @@ impl Mod {
                 _ => continue,
             };
             m.counts[kind] += 1;
+        }
+        for (name, rel, path) in twins {
+            if !reads.contains(&name) {
+                m.add_map(&rel, &path);
+            }
         }
         // a .ydr of the same name counts before it
         for (hash, x) in breakable {
@@ -2365,6 +2383,15 @@ mod tests {
         std::fs::write(d.join("stream/A.ymap"), made.file(root)).unwrap();
         let m = Mod::read(&d, &[]).unwrap();
         assert_eq!((placed(&m), m.counts), (["door", "wall"].map(joaat).to_vec(), [0, 0, 2, 1, 0, 0]));
+        // one in the game's own form that does not read leaves its place to the XML, counts once and is still named
+        let whole = std::fs::read(d.join("stream/A.ymap")).unwrap();
+        std::fs::write(d.join("stream/A.ymap"), &whole[..whole.len() / 2]).unwrap();
+        std::fs::write(d.join("a.ytyp"), b"no types").unwrap();
+        let m = Mod::read(&d, &[]).unwrap();
+        assert_eq!((placed(&m), m.types[&joaat("wall")].lod, m.counts), (["door", "wall", "wall"].map(joaat).to_vec(), 70.0, [0, 0, 2, 1, 0, 0]));
+        assert_eq!(m.broken.iter().map(|b| b.0.as_str()).collect::<Vec<_>>(), ["a.ytyp", "stream/A.ymap"]);
+        std::fs::write(d.join("stream/A.ymap"), &whole).unwrap();
+        std::fs::remove_file(d.join("a.ytyp")).unwrap();
         // one that is too large is not read, and says so
         std::fs::File::create(d.join("large.ymap.xml")).unwrap().set_len(ymap::MOST_XML + 1).unwrap();
         assert_eq!(Mod::read(&d, &[]).unwrap().broken, [("large.ymap.xml".to_string(), "it is larger than 64 MB: that is no map".to_string())]);
