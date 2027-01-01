@@ -102,6 +102,7 @@ Open `vicerpf_mods.log` in the mods folder with Notepad. [Is it working?](mod-lo
 | `not used:` | A loose file has a problem. The line says which file and why. |
 | `not added:` | The game refused a new loose file. It was most likely made for another version of the game. |
 | `a new model comes too late for a new car` | This loader doesn't know your game version, so new cars from loose files don't show up. Get the newest loader. |
+| `a new .ztyp isn't loaded by itself` | This loader doesn't know your game version, so a new prop that needs its own `.ztyp` doesn't show up. Get the newest loader. |
 | `the first mod's is used` | Two mods have a loose file with the same name. Only the first one works. |
 | `the raw streamer refused it` | The game didn't take a loose file from a `stream` folder. We don't know one cause for it. Check the file's name and make the file again. |
 | `path too long for the game (255 bytes)` | A loose file sits too deep in folders, so it's left out. Give the mod's folder a shorter name. |

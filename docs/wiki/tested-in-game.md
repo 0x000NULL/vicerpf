@@ -83,6 +83,9 @@ For 0.16.0 this was a test build of that version. The game's pause menu and thre
 | [A model](models.md) from glTF | Drawn 1.5 times as big | larp, VIctory | Dec 17 and 18 |
 | [A map object](map-edits.md) taken out | Gone, with its far-away versions | larp, VIctory | Dec 18 |
 | [A map object](map-edits.md) moved | Drawn 8 m higher | VIctory | Dec 18 |
+| [Loose files](loose-files.md) with mod loader 0.2.11 | One new prop and one replaced prop spawned. Two other plugins of ours had hooked the same function, one before the loader and one after it. | larp, VODKA | Jan 1 |
+| [A new loose `.ztyp`](loose-files.md#add-something-new), since mod loader 0.2.11 | A new prop spawned that only that file names. | larp | Jan 1 |
+| [A few bytes in a very large file](loose-files.md#change-a-few-bytes-in-a-very-large-file), with mod loader 0.2.11 | One of the game's waters stood 7 m higher. | larp | Jan 1 |
 | [Loose files](loose-files.md) | A bigger sign and a new prop | larp | Dec 18 |
 | [One loose file on Coroq](launchers.md#coroq) | The game's water with one height changed | Coroq | Dec 25 |
 | [Text tables](text-and-languages.md) added and taken out | The game used the added one. With one of its own taken out, those labels were empty. | VIctory, larp | Dec 17 |
@@ -99,6 +102,9 @@ For 0.16.0 this was a test build of that version. The game's pause menu and thre
 
 - Any mod under foxhound, GIMZZY's, Nerr or Kelvaroq.
 - A mod under darner, by us. Players told us that replaced speech plays there, and that mods load from a `mods` folder in the game folder.
+- Mod loader 0.2.11's fix for VODKA Continued's Native renderer, and for darner started from outside the game folder. We only checked it with a test program that stands in for the game.
+- A new loose `.ztyp` under a launcher other than larp.
+- Mod loader 0.2.11 on Coroq or larp-more-better.
 - Mods on a PS5.
 - Whether a sound you add plays. Replaced ones do.
 - A converted boat trailer behind a truck. It's the only kind of trailer that 0.19.1 can make.
