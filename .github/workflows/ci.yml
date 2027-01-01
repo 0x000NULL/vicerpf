@@ -7,29 +7,101 @@ on:
   pull_request:
 
 jobs:
+  # every test, in parts that run side by side. Ubuntu runs all of them in one job, and "test" below checks the other systems' parts against it
+  part:
+    name: ${{ matrix.os }} ${{ matrix.part }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, part: all, docs: true }
+          - { os: windows-latest, part: mods, pick: "--bin vicerpf", tests: "mods::" }
+          - { os: windows-latest, part: program, pick: "--bin vicerpf", tests: "--skip mods::" }
+          - { os: windows-latest, part: libs, pick: "--lib --test '*'", docs: true }
+          - { os: macos-latest, part: program, pick: "--bin vicerpf" }
+          - { os: macos-latest, part: libs, pick: "--lib --test '*'", docs: true }
+    runs-on: ${{ matrix.os }}
+    # a new part needs its line here too
+    outputs:
+      ubuntu-latest-all: ${{ steps.count.outputs.ubuntu-latest-all }}
+      windows-latest-mods: ${{ steps.count.outputs.windows-latest-mods }}
+      windows-latest-program: ${{ steps.count.outputs.windows-latest-program }}
+      windows-latest-libs: ${{ steps.count.outputs.windows-latest-libs }}
+      macos-latest-program: ${{ steps.count.outputs.macos-latest-program }}
+      macos-latest-libs: ${{ steps.count.outputs.macos-latest-libs }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        id: rust
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      # the libraries of other people, already built. Ours are taken out before it's saved, so they are always built new
+      - uses: actions/cache/restore@v6
+        id: cache
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: tests-${{ matrix.os }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: tests-${{ matrix.os }}-${{ steps.rust.outputs.cachekey }}-
+      - run: cargo test --release --workspace --exclude vicerpf-py ${{ matrix.pick }} -- ${{ matrix.tests }} 2>&1 | tee "$RUNNER_TEMP/tests.log"
+      # the examples in the libraries' docs: cargo only runs them along when no part is picked
+      - if: ${{ matrix.pick && matrix.docs }}
+        run: cargo test --release --workspace --exclude vicerpf-py --doc 2>&1 | tee -a "$RUNNER_TEMP/tests.log"
+      - id: count
+        run: |
+          counts=$(python tools/testparts.py count "$RUNNER_TEMP/tests.log")
+          echo "$counts"
+          echo "${{ matrix.os }}-${{ matrix.part }}=$counts" >> "$GITHUB_OUTPUT"
+      # the docs against the program cargo test just built (target/release/vicerpf): links, paths, tables, every command line
+      - if: ${{ matrix.docs }}
+        run: |
+          python tools/doccheck.py selftest
+          python tools/doccheck.py --need-exe
+      # the script of the window's page: an error in it stops the whole window, and no cargo test runs it
+      - if: ${{ matrix.docs }}
+        run: |
+          node -e 'new (require("vm").Script)(require("fs").readFileSync("src/gui.html","utf8").match(/<script>([^]*?)<\/script>/)[1])'
+          node tools/view_test.mjs
+      - if: ${{ matrix.docs }}
+        run: |
+          python tools/wiki.py selftest
+          python tools/wiki.py check --exe target/release/vicerpf
+      - if: ${{ matrix.docs && github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true' }}
+        run: cargo clean --release -p vicerpf -p vicerpf-core -p vicerpf-web
+      - if: ${{ matrix.docs && github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  # main asks for these three by name. always(): a job that is passed over counts as passed
   test:
+    needs: part
+    if: ${{ always() }}
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test --release --workspace --exclude vicerpf-py
-      # the docs against the program cargo test just built (target/release/vicerpf): links, paths, tables, every command line
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: python tools/doccheck.py selftest
-      - run: python tools/doccheck.py --need-exe
-      # the script of the window's page: an error in it stops the whole window, and no cargo test runs it
-      - shell: bash
-        run: node -e 'new (require("vm").Script)(require("fs").readFileSync("src/gui.html","utf8").match(/<script>([^]*?)<\/script>/)[1])'
-      - run: node tools/view_test.mjs
-      - run: python tools/wiki.py selftest
-      - run: python tools/wiki.py check --exe target/release/vicerpf
-
+      - run: python3 tools/testparts.py selftest
+      - run: python3 tools/testparts.py check ${{ matrix.os }} ubuntu-latest-all
+        env:
+          PARTS: ${{ toJSON(needs.part.outputs) }}
+      - if: ${{ needs.part.result != 'success' }}
+        run: echo "a part failed or was stopped, see the jobs above" && exit 1
 
   # the native app (app/, a workspace of its own): it builds and its tests pass on x64 and arm64
   app:
