@@ -1,6 +1,6 @@
 # Add a GTA 5 car to GTA 6
 
-Yes, you can bring a GTA 5 car to GTA 6. vicerpf turns a GTA V add-on car into a new car, and the game's own cars stay as they are. It's early. Badges and liveries are missing, and the wheels, sound and tuning parts come from a GTA VI car. Check [the limits](#limits) first.
+Yes, you can bring a GTA 5 car to GTA 6. vicerpf turns a GTA V add-on car into a new car, and the game's own cars stay as they are. It's early. Badges are missing, and the wheels, sound and tuning parts come from a GTA VI car. Check [the limits](#limits) first.
 
 Don't want to type commands? [The window](gta5-window.md) does it with one button. Since 0.12.0.
 
@@ -156,6 +156,18 @@ The car should appear in front of you with you in it.
 
 The names of the game's own cars are in [the car list](https://vicehook.com/car-spawn-names.html).
 
+## Liveries
+
+Since 0.20.0. When the mod's car has liveries, each one is a wrap in the shop of the new car, called "Livery 1", "Livery 2" and so on. It takes up to 32, and the car has the first one on. We haven't looked at them in the game yet.
+
+There is nothing to turn on. Leave the mod's `.ytd` files in the folder, the pictures are in them. The first one is mostly in the car's own file, and the others can be in one like `mycar_tuning.ytd`. In a tuned car the first one is often blank, so pick another one in the shop. The command then prints a line like this:
+
+```text
+liveries: 2, in the shop, with number 1 on it. As parts for a script: mycar_wrappart_1, mycar_wrappart_2
+```
+
+If it can't bring them, it says why and makes the car without them. The usual reasons: the pictures aren't in the folder, or the car after `--to` has no wrap in the shop. The `banshee`, `feroci`, `boxville` and `double` have one.
+
 ## Take it out again
 
 Close the game. Then type:
@@ -208,7 +220,7 @@ What will be different from the car in GTA V:
 - The wheels are the banshee's, in the size and at the places of your car's wheels.
 - The sound and the tuning parts are the banshee's.
 - The collision is the banshee's too. That is the shape the game uses when something hits the car. You can walk through some places, or bump into nothing.
-- Badges, decals, dials, liveries and wraps are missing, and all paint has one color.
+- Badges, decals and dials are missing, and all paint has one color. The banshee's own wraps aren't in the shop for it. Its [liveries](#liveries) come along since 0.20.0.
 - Tail lamps stay dark or glow weakly at night. Small red lights show instead. Turn signals, brake lights and reverse lights haven't been tested.
 - On two of the cars we tested the driver's door doesn't open right. The door panel stays shut and the inner parts swing out.
 - The rear doors of a four-door car stay shut, because the banshee has none. The feroci has rear doors, so use `--to feroci` for a four-door car. They opened on the one car we tested in the game.

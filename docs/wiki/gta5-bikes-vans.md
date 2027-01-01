@@ -190,7 +190,7 @@ Both:
 
 - The sound and the tuning parts are the donor's.
 - The collision is the donor's too. That is the shape the game uses when something hits it. You can walk through some places, or bump into nothing.
-- Badges, decals, dials and liveries are missing, and all paint has one color.
+- Badges, decals and dials are missing, and all paint has one color. [Liveries](gta5-cars.md#liveries) come along since 0.20.0.
 - Extra parts that GTA V shows only on some are all there at once.
 - Some cars and bikes have no plate.
 - Dark parts, like a seat or the engine, can still take the color of the body. We didn't see it on the two cars and the bike we tried last. On the bike, a hose and a small cap that should be black came out nearly white.
