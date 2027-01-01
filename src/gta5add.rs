@@ -123,6 +123,8 @@ pub(super) struct Made {
     go: Option<[f32; 3]>,
     /// what a map lacks
     lacks: Lacks,
+    /// the models that got a place next to each other, because no map of the mod places them
+    row: mapmod::InARow,
     /// a folder outside the set's, which goes when this does
     _gone: Option<Gone>,
 }
@@ -548,7 +550,7 @@ fn one(ctx: &Ctx, game: &Path, dir: &Path, root: Option<&Path>, w: &Want, work: 
         std::fs::write(&p, b).with_context(|| format!("writing {}", p.display()))?;
         Ok(p)
     };
-    let plain = || Made { dir: out.into(), package: out.into(), pack: None, name: w.name.clone(), came: None, go: None, lacks: Lacks::default(), _gone: None };
+    let plain = || Made { dir: out.into(), package: out.into(), pack: None, name: w.name.clone(), came: None, go: None, lacks: Lacks::default(), row: Default::default(), _gone: None };
     match &w.item.from {
         Source::Vehicle { meta, handling, yft, hi, model } => {
             let [y] = files(dir, [yft])?;
@@ -581,12 +583,12 @@ fn one(ctx: &Ctx, game: &Path, dir: &Path, root: Option<&Path>, w: &Want, work: 
                 let p = under(&from, path.rsplit(['/', '\\']).next().unwrap_or(path))?;
                 std::fs::write(&p, b).with_context(|| format!("writing {}", p.display()))?;
             }
-            let mapmod::Added { refuse, go, lacks } = mapmod::addon(ctx, &mapmod::Ask { folder: &from, game, gta5: w.gta5.as_deref(), name: &w.name, at: w.at, from: None, turn: w.turn, skip: &[], lamps: &[], no_lamps: !w.lamps, whole_ground: false, out })
+            let mapmod::Added { refuse, go, lacks, row } = mapmod::addon(ctx, &mapmod::Ask { folder: &from, game, gta5: w.gta5.as_deref(), name: &w.name, at: w.at, from: None, turn: w.turn, skip: &[], lamps: &[], no_lamps: !w.lamps, whole_ground: false, out })
                 .map_err(|e| w.gta5.iter().fold(e, |e, dir| folder_error(e, dir)))?;
             // GTA V's ground under the map would lie over the whole place
             let far = refuse.iter().find(|r| r.why == mapmod::Why::TooFar);
             let why = far.or(refuse.first()).map(|r| fail(if far.is_some() { say::GROUND_FAR } else { say::FALL_THROUGH }, Some(r.text.clone())));
-            Ok((Made { package: out.join("package"), pack: Some(out.join("own").join(PACK)), go, lacks, ..plain() }, why))
+            Ok((Made { package: out.join("package"), pack: Some(out.join("own").join(PACK)), go, lacks, row, ..plain() }, why))
         }
         Source::Ped { at } => {
             let to = match w.base.as_str() {
@@ -926,7 +928,7 @@ impl App<'_> {
             }
         }
         let go = (w.item.kind == "map").then(|| typed(made.go.unwrap_or_else(|| beside(w.at))));
-        Ok((json!({ "kind": w.item.kind, "title": w.item.title, "name": made.name, "base": w.base, "differs": differs(w, made.came, made.lacks), "go": go }), dir))
+        Ok((json!({ "kind": w.item.kind, "title": w.item.title, "name": made.name, "base": w.base, "differs": differs(w, made.came, made.lacks), "row": made.row.stand, "no_room": made.row.no_room, "go": go }), dir))
     }
 
     /// The converted map in the mods folder, copied so that it can go back.
@@ -1172,7 +1174,7 @@ mod tests {
 
     fn a_car(dir: &Path, w: &Want, files: &[(&str, &[u8])]) -> Result<Made> {
         let out = a_mod(&dir.join("work"), &w.name, files);
-        Ok(Made { dir: out.clone(), package: out, pack: None, name: w.name.clone(), came: None, go: None, lacks: Lacks::default(), _gone: None })
+        Ok(Made { dir: out.clone(), package: out, pack: None, name: w.name.clone(), came: None, go: None, lacks: Lacks::default(), row: Default::default(), _gone: None })
     }
 
     fn change(package: &Path, with: impl FnOnce(&mut Value)) {
@@ -1214,7 +1216,7 @@ mod tests {
             m["peds"] = json!(peds);
             m["pack"] = mods::sha256(pack.as_bytes()).into();
         });
-        Ok(Made { package: dir.join("package"), dir, pack: None, name: w.name.clone(), came: None, go: None, lacks: Lacks::default(), _gone: Some(Gone(new)) })
+        Ok(Made { package: dir.join("package"), dir, pack: None, name: w.name.clone(), came: None, go: None, lacks: Lacks::default(), row: Default::default(), _gone: Some(Gone(new)) })
     }
 
     fn never(_: &Path, w: &Want) -> Result<Made> {

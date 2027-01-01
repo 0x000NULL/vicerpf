@@ -71,6 +71,11 @@ const SHADERS: [&str; 56] = ["basic", "badges", "blurredrotor", "blurredrotor_em
     "paint7", "paint7_enveff", "paint8", "paint9", "shuts", "tire", "tire_emissive", "track", "track2", "track2_emissive",
     "track_ammo", "track_emissive", "track_siren", "vehglass", "vehglass_inner", "vehglass_crack"];
 
+/// Whether the shader of this hash is one for cars.
+pub(crate) fn of_a_car(shader: u32) -> bool {
+    SHADERS.iter().any(|n| joaat(&format!("vehicle_{n}")) == shader)
+}
+
 /// A car's bones.
 #[derive(Default)]
 pub(crate) struct Skeleton {
