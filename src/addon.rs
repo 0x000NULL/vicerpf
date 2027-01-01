@@ -1027,7 +1027,7 @@ mod tests {
         put(&d.join("x/oldcar_bumper.yft"), only_bones(&four[..1]));
         has(why(source(&d, None)), &["no vehicles.meta in it. ", "OpenIV"]);
         put(&d.join("x/big.yft"), only_bones(&six));
-        has(why(source(&d, None)), &["big is something else than cars, motorbikes, helicopters, planes and boats"]);
+        has(why(source(&d, None)), &["big is something else than cars, motorbikes, helicopters, planes, boats, quads, semi trucks and trailers"]);
         put(&d.join("x/oldcar_mods.rpf"), "x");
         has(why(source(&d, None)), &["no vehicles.meta in it", "take its files out with OpenIV"]);
         put(&d.join("x/OldCar.yft"), only_bones(&four));

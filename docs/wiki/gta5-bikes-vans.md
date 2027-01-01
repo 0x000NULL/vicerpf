@@ -210,7 +210,7 @@ A motorbike:
 - How it leans, and its wheelies and stoppies, are the double's.
 - If the bike has no simple model for far away, it has no glass and no lamps from a distance.
 
-A helicopter, a plane or a boat needs the [commands](gta5-car-commands.md#gta5-body). A truck with more than two axles or a trailer doesn't work yet. [What converts and what doesn't](from-gta5.md) has the list.
+A helicopter, a plane or a boat needs the [commands](gta5-car-commands.md#gta5-body). A quad (`--to blazer4`), a truck with two axles (`--to mule`), a semi truck (`--to hauler`) and a trailer (`--to trailers` with two axles, `--to trailerboats2` with one) need them too. That's new in 0.20.0 and not tried in the game yet. Another truck with more than two axles doesn't work yet. [What converts and what doesn't](from-gta5.md) has the list.
 
 ## Next
 

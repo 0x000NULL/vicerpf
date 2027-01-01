@@ -1,0 +1,1 @@
+`vicerpf gta5 body` now takes a GTA V semi truck too, and puts it on the stock `hauler`. `gta5 addon --to hauler` makes a new one from an add-on truck. The middle axle and the hitch stay the hauler's, and on the one we converted all wheels did. A truck with more than two axles and no hitch is refused with one sentence. Not tried in the game yet.

@@ -2529,17 +2529,21 @@ vicerpf mod install <game folder> mymod
 - A mod that replaces one of GTA V's cars has the `.yft` files and no `vehicles.meta`. It becomes a new car too. Only the
   body is the mod's. The handling, seats, sound and everything else are those of the car that `--to` names, also when the
   mod has a `handling.meta`. Its name is the one of the `.yft`, so give it another with `--name`. The command goes by the
-  bones in the `.yft`: it takes cars with four wheels, motorbikes, helicopters, planes and boats, and stops at a truck with
-  more than two axles, a trailer or a quad. It also stops when there is a `dlc.rpf` in the folder, because the whole car can be in it. Any other
+  bones in the `.yft`: it takes cars with four wheels, motorbikes, helicopters, planes, boats, quads, trucks with two axles,
+  semi trucks with three, and trailers with one or two. It stops at any other count of axles, and at one with front wheels
+  and the hitch of a trailer (`attach_male`). It also stops when there is a `dlc.rpf` in the folder, because the whole car can be in it. Any other
   `.rpf` is skipped, and the result names it. We tried three in the game: a four-door car, a two-door car and a motorbike. All three drive.
 - `--to` is the game's car to build on: `banshee` for a car, `feroci` for a car with four doors, `boxville` for a van,
   `double` for a motorbike, `maverick` for a helicopter, `shamal` for a plane, `duster` for a plane with a tail wheel,
-  `squalo` for a boat or `seashark` for a jet ski. No helicopter, plane or boat has been tried in the game yet. The feroci's rear doors opened on the one car we tested in the game. `stanier` still works,
+  `squalo` for a boat, `seashark` for a jet ski, `blazer4` for a quad, `mule` for a truck with two axles, `hauler` for a
+  semi truck, `trailers` for a trailer with two axles or `trailerboats2` for one with a single axle. On these last five the
+  body is sized to the donor's axles, and it is refused when it would be under 75% or over 135% of its own size. No
+  helicopter, plane, boat, quad, truck or trailer has been tried in the game yet. The feroci's rear doors opened on the one car we tested in the game. `stanier` still works,
   but it isn't right yet (see `gta5 body`). With `--body` it can be any car without a folding roof. Pick the one closest in
   size then, with the same doors.
 - The body is made the same way as `gta5 body` above makes it, from `<model>.yft` and `<model>_hi.yft`. The stock car's
-  wheels go to the add-on's places and sizes too. That has not been tried in the game on the boxville yet. The double's
-  wheels stay where they are. Without a `<model>_hi.yft` it uses the one there is. The command says what will look
+  wheels go to the add-on's places and sizes too. That has not been tried in the game on the boxville yet. The wheels
+  of the double and of the two trailers stay where they are, and so did the hauler's on the one semi truck we converted. Without a `<model>_hi.yft` it uses the one there is. The command says what will look
   wrong. It stops when there is no `<model>.yft`, and when two of them have the same name. It also stops at a `.yft`
   from GTA V Enhanced.
 - `--body <models>` takes models you converted yourself instead: a folder with `mycar.zft`, `mycar_mid.zft` and
