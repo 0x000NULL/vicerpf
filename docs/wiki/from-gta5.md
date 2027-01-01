@@ -1,6 +1,6 @@
 # GTA 5 mods in GTA 6: what converts, what doesn't
 
-GTA V mods don't run in GTA VI as they are. Cars, vans, bikes, helicopters, planes, boats, peds, clothes, guns, maps and handling can be converted. Scripts can't, and it's all early.
+GTA V mods don't run in GTA VI as they are. Cars, vans, bikes, helicopters, planes, boats, peds, clothes, maps and handling can be converted. Scripts can't, and it's all early.
 
 The easy way is the window: drop the mod, press one button and start the game. [Add a GTA 5 mod to GTA 6 in the window](gta5-window.md) shows it. Since 0.12.0.
 
@@ -17,7 +17,7 @@ The easy way is the window: drop the mod, press one button and start the game. [
 | One model that doesn't move | Yes, in the place of a prop the game has: [Props](gta5-props.md). Since 0.10.0. | A few models |
 | Car handling | Yes, on a car the game has: [Handling](gta5-handling.md). Since 0.9.9. | One car. Seven of the values were read back. |
 | Textures | Yes, one by one onto the game's own: [Textures](gta5-car-commands.md#gta5-textures). Since 0.10.0. | Pictures we made, on two vehicles, with an earlier build |
-| Weapon | Yes, in the place of one of the game's guns, with a command: [Weapons](gta5-weapons.md). Not in the window yet. Since 0.19.0. | Not yet. It's only checked against the files. |
+| Weapons | Not yet. | |
 | Scripts: `.asi`, `.dll`, `.lua` | No. They have to be written again for GTA VI. | |
 | Car liveries | Yes, with the car, as wraps in the shop: [Liveries](gta5-cars.md#liveries). Since 0.19.0. | Not yet |
 | Sounds and tuning parts | No. | |
@@ -61,7 +61,6 @@ In 0.9.9 an `.oiv` that also edits one of the game's own files stops with `an <a
 - **Cars, vans and bikes:** the sound and the tuning parts. The new car has those of the GTA VI car it's built on. Since 0.19.0, most liveries come along as wraps in the shop. We haven't looked at them in the game yet. The tail lamps of cars and vans stay dark or glow weakly at night.
 - **Peds:** hats and glasses. Hair that is see-through in GTA V is cut along its strands, since 0.12.0. Before that it's solid. A cap logo has no see-through parts.
 - **Maps:** see-through parts, decals, most lights, doors that open, sounds and water. Since 0.12.0, an interior gets plain ceiling lamps where the mod has a light under the ceiling. Since 0.14.0, rooms that are still dark get some too. Models that are GTA V's own aren't in the mod, so they're left out until you add them.
-- **Weapons:** the finishes other than the normal one, glass and decals. The slide and other parts don't move when it fires. Sights and silencers are the GTA VI ones.
 - **Handling:** the grip curve. The two games store it in different ways.
 
 Each command says what it left out. Read that before you install.
