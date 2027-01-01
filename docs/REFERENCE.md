@@ -219,7 +219,7 @@ at the latest before Build and install, Live or the mod loader's buttons put any
 until you pick. Until then the list under Installed mods is of VIctory's folder. If there are mods in it already, the
 order buttons, Uninstall and Redeploy work on that folder. If there are none, and no archive is left from an earlier change, Redeploy does nothing. The pick is kept in `gui-launcher.txt` beside the name list, and Change under Installed mods
 changes it. For VODKA it asks for the folder with `vodka.exe` in it, and uses `mods` beside that file, or `LARP_MODS_DIR` when that is set. For darner, 0.19.0 and newer have
-**Another folder...**: pick the folder with `darner.exe` in it, and they use `mods` beside that file. **Usual folder** goes back. One person told us darner loads mods from a `mods` folder in their game folder. We haven't tried either one ourselves. On Windows it
+**Another folder...**: pick the folder with `darner.exe` in it, and they use `mods` beside that file. **Usual folder** goes back. One person told us darner loads mods from a `mods` folder in their game folder, and that their mods didn't show with `darner.exe` outside of it. We haven't tried either one ourselves. On Windows it
 asks with the system's folder dialog. On Linux and macOS you type the path. When the launcher's folder is gone at the
 next start, the window asks again. It does not change while Redeploy or Live runs. If you change it in
 another tab, a page that still shows the old folder does nothing there and loads the list again. With `--mods` or `--layer` it does
