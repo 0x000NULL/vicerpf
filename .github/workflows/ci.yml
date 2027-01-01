@@ -16,9 +16,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --release --workspace --exclude vicerpf-py --bin vicerpf --no-run
       - run: |
-          bad=0
-          for i in 1 2 3 4 5 6 7 8; do
-            cargo test --release --workspace --exclude vicerpf-py --bin vicerpf -- --skip mods:: > "$RUNNER_TEMP/$i.log" 2>&1 || bad=$((bad+1))
-            echo "== $i"; grep -E 'test result|CHECK|panicked|FAILED|could not be removed' "$RUNNER_TEMP/$i.log" || true
-          done
-          echo "runs with a failure: $bad of 8"
+          T=live::tests::a_held_archive_says_to_close_the_game
+          go() {
+            name=$1; shift
+            cargo test --release --workspace --exclude vicerpf-py --bin vicerpf -- --show-output "$@" > "$RUNNER_TEMP/$name.log" 2>&1 || true
+            echo "== $name: $(grep "^test $T " "$RUNNER_TEMP/$name.log")"; grep -E 'test result|panicked' "$RUNNER_TEMP/$name.log" || true
+            grep -E 'CHECK|could not be removed|^uninstalled one' "$RUNNER_TEMP/$name.log" | head -40 | cut -c1-900 || true
+          }
+          for i in 1 2 3 4 5; do go alone$i --exact $T; done
+          for i in 1 2 3; do go live$i live::; done
+          for i in 1 2 3; do go split$i --skip mods::; done
+          go whole
