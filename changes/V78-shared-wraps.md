@@ -1,0 +1,1 @@
+- A trailer made with `vicerpf gta5 addon` no longer wears the camo of the stock `trailers`. It showed as patches on the sides of a converted box trailer. The fix has not been tried in the game yet.
