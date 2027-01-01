@@ -1,0 +1,1 @@
+- A converted GTA V helicopter with more than two rotor blades no longer shows the blur of the stock `maverick`. That one has two blades, and in the game it lay over the four blades of the converted one. The fix has not been tried in the game yet.
