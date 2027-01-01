@@ -1,0 +1,1 @@
+- After you put the mod loader in, the line under **Install a mod...** no longer says that the game still needs it.

@@ -178,6 +178,8 @@ struct Zip {
     /// installed although it is for another game version
     force: bool,
     at: At,
+    /// what it says instead once the loader is in that folder too
+    with_loader: Option<At>,
 }
 
 /// A file's name as it is shown.
@@ -200,10 +202,11 @@ struct ZipTexts {
     too_large: String,
 }
 
-/// Sends the zip `path` to be installed in the mods folder `root`.
-fn install_zip(api: &Api, path: &Path, root: &str, force: bool, t: &ZipTexts) -> At {
+/// Sends the zip `path` to be installed in the mods folder `root`: what became of it, and where the loader is missing, what to say
+/// once it is there.
+fn install_zip(api: &Api, path: &Path, root: &str, force: bool, t: &ZipTexts) -> (At, Option<At>) {
     let name = file_name(path);
-    let not = |why: &str| At::Done(t.not_installed.replace("{name}", &name).replace("{why}", why), How::Bad);
+    let not = |why: &str| (At::Done(t.not_installed.replace("{name}", &name).replace("{why}", why), How::Bad), None);
     let (file, len) = match std::fs::File::open(path).and_then(|f| f.metadata().map(|m| (f, m.len()))) {
         Ok(f) => f,
         Err(e) => return not(&e.to_string()),
@@ -215,20 +218,23 @@ fn install_zip(api: &Api, path: &Path, root: &str, force: bool, t: &ZipTexts) ->
     let q = format!("/api/install?closed=1&name={}&root={}{}", enc(&name), enc(root), if force { "&force=1" } else { "" });
     match api.install(&q, &file) {
         Ok(Sent::Installed(v)) => {
-            let mut said = t.installed.replace("{name}", &text(&v, "installed"));
-            let (loader, old) = (!v["warning"].is_null(), v["old"].as_str());
-            if loader {
-                said += &format!(" {}", t.needs_loader);
-            } else if old.is_none() {
-                said += &format!(" {}", t.start);
-            }
-            if let Some(old) = old {
-                said += &format!("\n{} {old}", t.warning);
-            }
-            let (said, how) = with_notes(said, &v);
-            At::Done(said, if loader || old.is_some() { How::Warned } else { how })
+            let done = |loader: bool, old: Option<&str>| {
+                let mut said = t.installed.replace("{name}", &text(&v, "installed"));
+                if loader {
+                    said += &format!(" {}", t.needs_loader);
+                } else if old.is_none() {
+                    said += &format!(" {}", t.start);
+                }
+                if let Some(old) = old {
+                    said += &format!("\n{} {old}", t.warning);
+                }
+                let (said, how) = with_notes(said, &v);
+                At::Done(said, if loader || old.is_some() { How::Warned } else { how })
+            };
+            let loader = !v["warning"].is_null();
+            (done(loader, v["old"].as_str()), loader.then(|| done(false, None)))
         }
-        Ok(Sent::OtherVersion(why)) => At::Asks(why),
+        Ok(Sent::OtherVersion(why)) => (At::Asks(why), None),
         Err(Some(why)) => not(&why),
         Err(None) => not(&t.not_sent),
     }
@@ -294,7 +300,7 @@ enum Msg {
     /// a line for the status row
     Note(String, How),
     /// what became of the zip that was being installed
-    Zip(At),
+    Zip(At, Option<At>),
     /// a job was started
     Job(usize, String),
     JobLog { id: usize, lines: Vec<String>, next: usize, running: bool, ended: Option<String> },
@@ -641,7 +647,7 @@ impl ChangesView {
         if self.zips.iter().all(|z| matches!(z.at, At::Done(..))) {
             self.zips.clear();
         }
-        self.zips.extend(self.given.drain(..).map(|path| Zip { at: at(&file_name(&path)), path, root: root.to_string(), force: false }));
+        self.zips.extend(self.given.drain(..).map(|path| Zip { at: at(&file_name(&path)), path, root: root.to_string(), force: false, with_loader: None }));
         self.show_zip = true;
     }
 
@@ -680,7 +686,8 @@ impl ChangesView {
             too_large: s("it is larger than 16 GB, the most this window takes."),
         };
         self.work(ctx, b, move |api, tx| {
-            let _ = tx.send(Msg::Zip(install_zip(api, &path, &root, force, &texts)));
+            let (at, with_loader) = install_zip(api, &path, &root, force, &texts);
+            let _ = tx.send(Msg::Zip(at, with_loader));
             refresh(api, tx);
         });
     }
@@ -748,7 +755,15 @@ impl ChangesView {
                     self.removed.push(f);
                 }
                 Msg::Mods(m) => self.mods = m,
-                Msg::Loader(l) => self.loader = l,
+                Msg::Loader(l) => {
+                    // it was put in since: "the game still needs it" would send the person to a warning that is gone
+                    for z in self.zips.iter_mut().filter(|z| l.warning.is_none() && z.root == l.root) {
+                        if let Some(at) = z.with_loader.take() {
+                            z.at = at;
+                        }
+                    }
+                    self.loader = l;
+                }
                 Msg::Launcher(l) => self.launcher = Some(l),
                 Msg::Picked(l) => {
                     // a mod of the list that was shown is not looked for in another folder
@@ -758,9 +773,9 @@ impl ChangesView {
                 }
                 Msg::Note(n, how) => self.note = Some((n, how)),
                 Msg::Changed(key) => self.changing.retain(|c| c.0 != key),
-                Msg::Zip(at) => {
+                Msg::Zip(at, with_loader) => {
                     if let Some(z) = self.zips.iter_mut().find(|z| z.at == At::Installing) {
-                        z.at = at;
+                        (z.at, z.with_loader) = (at, with_loader);
                         self.show_zip = true;
                     }
                 }
@@ -1206,6 +1221,8 @@ mod tests {
         /// why a change is refused, and the launcher from then on
         pub(super) refuse: Option<(&'static str, Value)>,
         beside: bool,
+        /// the loader is in the mods folder
+        there: bool,
         /// every POST, without the token
         posts: Vec<String>,
         /// what each zip held
@@ -1257,7 +1274,7 @@ mod tests {
             use std::io::{BufRead, BufReader, Read, Write};
             let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let backend = Backend::at(format!("http://{}", server.local_addr().unwrap()));
-            let fake = std::sync::Arc::new(std::sync::Mutex::new(Fake { launcher: launcher_now, refuse: None, beside: true, posts: Vec::new(), zips: Vec::new(), answers: Default::default(), hold: false, all: json!([]), gta5: FakeGta5::default() }));
+            let fake = std::sync::Arc::new(std::sync::Mutex::new(Fake { launcher: launcher_now, refuse: None, beside: true, there: false, posts: Vec::new(), zips: Vec::new(), answers: Default::default(), hold: false, all: json!([]), gta5: FakeGta5::default() }));
             let state = fake.clone();
             std::thread::spawn(move || {
                 for s in server.incoming() {
@@ -1339,7 +1356,7 @@ mod tests {
                                 "/api/staged" => json!(["a.rpf/b.bin"]),
                                 "/api/mods" => json!({ "root": root, "live": false, "mods": [{ "name": "one", "files": 1 }, { "name": "two", "files": 1 }], "all": f.all }),
                                 "/api/gta5/state?set=s%201" => f.gta5.state.clone(),
-                                "/api/loader" => json!({ "warning": "no loader", "beside": f.beside, "root": root }),
+                                "/api/loader" => json!({ "warning": (!f.there).then_some("no loader"), "beside": f.beside, "root": root }),
                                 _ => json!({}),
                             }
                             .to_string();
@@ -1616,6 +1633,32 @@ mod tests {
         assert!(!shown.iter().any(|t| t.contains("read me.txt") || t.contains("as usual")), "{shown:?}");
         assert_eq!(tab.view.zips.iter().map(|z| matches!(z.at, At::Done(_, How::Good))).collect::<Vec<_>>(), [false, false]);
         std::fs::remove_dir_all(gone.parent().unwrap()).unwrap();
+    }
+
+    /// A mod that was installed without the loader says that the game needs it, until it is in that folder.
+    #[test]
+    fn the_loader_line_goes_when_the_loader_is_there() {
+        let without = |notes: &[&str]| ("200 OK", json!({ "installed": "m", "warning": "w", "old": null, "notes": notes, "leftovers": [] }));
+        let f = files("loaderline", &["a.zip", "b.zip"]);
+        let mut tab = Tab::new(launcher(Some("larp"), LARP));
+        tab.fake.lock().unwrap().answers.extend([without(&[]), without(&["a note"])]);
+        tab.view.dropped(f.clone());
+        let needs = |shown: &[String]| shown.iter().filter(|t| t.contains("still needs the mod loader")).count();
+        assert_eq!(needs(&tab.settle()), 2);
+        // put into another folder, it is not there for these
+        tab.fake.lock().unwrap().there = true;
+        let root = std::mem::replace(&mut tab.view.zips[1].root, "C:/other/mods".into());
+        let shown = tab.click("Copy the mod loader here");
+        assert_eq!(needs(&shown), 1, "{shown:?}");
+        assert!(shown.contains(&"Installed m. Start the game as usual.".to_string()), "{shown:?}");
+        assert!(matches!(tab.view.zips[0].at, At::Done(_, How::Good)));
+        // its note stays
+        tab.view.zips[1].root = root;
+        tab.view.last_ui = None;
+        let shown = tab.settle();
+        assert!(needs(&shown) == 0 && shown.contains(&"Installed m. Start the game as usual.\na note".to_string()), "{shown:?}");
+        assert!(matches!(tab.view.zips[1].at, At::Done(_, How::Warned)));
+        std::fs::remove_dir_all(f[0].parent().unwrap()).unwrap();
     }
 
     /// A mod for another game version is asked about while the ones after it wait. Refused ones say why.
@@ -2150,7 +2193,7 @@ mod tests {
         let mut tab = Tab::player(launcher(Some("larp"), LARP));
         tab.settle();
         for (name, how) in [("Installed one.", How::Good), ("Installed two. A note", How::Warned), ("c.zip was not installed: no space left", How::Bad)] {
-            tab.view.zips.push(Zip { path: PathBuf::from("c.zip"), root: LARP.into(), at: At::Done(name.into(), how), force: false });
+            tab.view.zips.push(Zip { path: PathBuf::from("c.zip"), root: LARP.into(), at: At::Done(name.into(), how), force: false, with_loader: None });
         }
         tab.switch("Fly camera");
         assert_eq!(tab.settle().iter().filter(|t| t.starts_with("Installed ")).count(), 2);
