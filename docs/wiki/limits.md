@@ -41,7 +41,7 @@ vicerpf doesn't come with any game files. You need your own copy.
 
 ## Mods from GTA V
 
-- Scripts don't convert. A gun can only take [the place of one of the game's guns](gta5-weapons.md). [What converts](from-gta5.md) has the whole list.
+- Weapons and scripts don't convert. [What converts](from-gta5.md) has the whole list.
 - One converted map can be in the game at a time.
 - The game has room for 23 more cars.
 
