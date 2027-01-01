@@ -40,6 +40,10 @@ vicerpf cat --loose "D:\Games\GTA6\textures.rpf\textures\ui\ui_pausemenu.rpf\pau
 
 A file in `stream\` with a name the game doesn't have is added under that name. A new car needs mod loader 0.2.6 or newer. With an older one the game leaves the car out.
 
+A new prop can need a `.ztyp` of its own, the file that describes its model. Put it in `stream\` too. Mod loader 0.2.11 and newer ask the game to load it when a session loads. With an older one the game doesn't know the prop, because it only asks for the `.ztyp` files its own archives have. This is for props and other models you spawn by name. A map in a pack still needs its `.ztyp` in the same pack. We have only tried a new `.ztyp` under larp.
+
+vicerpf 0.19.1 still gets mod loader 0.2.10. [Get it](mod-loader.md#get-it) says how to put in 0.2.11.
+
 ## Change a few bytes in a very large file
 
 `levels.rpf` is about 76 GB, so you don't want a second copy of it. Mod loader 0.2.8 and newer can put new bytes over a small part of a file like that while the game reads it. Nothing on disk changes. vicerpf 0.17.0 and newer get that loader.
@@ -68,6 +72,7 @@ This is for people who already know which bytes to change. For any other mod, us
 - If two patches overlap, the mod whose folder name comes first wins.
 - A rebuilt file in `rpf\` or a whole one in `g\` replaces the game's file, so patches for that file do nothing.
 - Patches are read once, when the game starts.
+- Patches aren't used when the log says `the game folder isn't known`. With mod loader 0.2.11 that's so when the log also says `the game opens its files from`.
 
 We changed the height of one water this way in the game, under larp. `makepatch.py` was changed after that, and the patches it makes now are only checked outside the game.
 
