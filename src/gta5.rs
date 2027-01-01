@@ -474,6 +474,18 @@ const HANDLING_NOT_YET: &[(&str, &str)] = &[
 /// The field of the drive's share, which some vehicles of GTA VI keep their own of.
 pub(crate) const DRIVE: &str = "fDriveBiasFront";
 
+/// The field of the mass, which GTA VI's helicopters keep their own of.
+pub(crate) const MASS: &str = "fMass";
+
+/// Why `MASS` is left out for one of them.
+pub(crate) const KEEPS_MASS: &str = "the GTA VI vehicle keeps its own, as every helicopter does";
+
+/// The handling names of 1.0.2.1's helicopters as hashes: 0x196DDA40, and every one that has it as a parent.
+pub(crate) const HELICOPTERS: &[u32] = &[
+    0x1517D4D9, 0x196DDA40, 0x2A54C47D, 0x2F03547B, 0x635D0E90, 0x920016F1, 0x9D0450CA, 0xA09E15FD, 0xAAE49679, 0xB18B6FB0,
+    0xC9C60901, 0xD4AE63D9, 0xEBC24DF2, 0xF073170B, 0xFCFCB68B,
+];
+
 /// Why `DRIVE` is left out for one of them.
 pub(crate) const KEEPS_DRIVE: &str = "the GTA VI vehicle keeps its own, as every trailer and aircraft does";
 
@@ -511,13 +523,18 @@ pub struct Handling {
 }
 
 impl Handling {
-    /// Leaves `DRIVE` out, for a vehicle that keeps its own.
-    pub fn keep_drive(&mut self) {
-        if let Some(i) = self.done.iter().position(|d| d.0 == DRIVE) {
-            self.left.push((self.done.remove(i).0, KEEPS_DRIVE));
+    /// Leaves out what the vehicle with the handling name `to` keeps its own of: `MASS` for a helicopter, and `DRIVE`
+    /// if `drive` says so or GTA V's file marks it. Gives the fields it left out.
+    pub fn keep(&mut self, to: &str, drive: bool) -> Vec<&'static str> {
+        let mut kept = Vec::new();
+        for (field, why, keeps) in [(MASS, KEEPS_MASS, HELICOPTERS.contains(&crate::handling::key(to))), (DRIVE, KEEPS_DRIVE, drive || self.apart)] {
+            let Some(i) = self.done.iter().position(|d| keeps && d.0 == field) else { continue };
+            self.left.push((self.done.remove(i).0, why));
             self.records.remove(i);
             self.patch["patches"].as_array_mut().expect("handling made it").remove(i);
+            kept.push(field);
         }
+        kept
     }
 }
 
@@ -600,13 +617,11 @@ pub(crate) fn text_of(b: &[u8], meta: &Path) -> Result<String> {
 /// `vicerpf gta5 handling` with `--to`: writes one car's patch into the mod folder `out`, and says what was left out.
 pub fn print_handling(meta: &Path, car: Option<&str>, to: &str, out: &Path, json: bool) -> Result<()> {
     let mut h = handling(&meta_text(meta)?, car, to).with_context(|| meta.display().to_string())?;
-    if h.apart || KEEP_DRIVE.contains(&crate::handling::key(to)) {
-        h.keep_drive();
-        ensure!(!h.done.is_empty(), "{}: {} has only {DRIVE}, and {KEEPS_DRIVE}", meta.display(), h.car);
-    }
+    let kept = h.keep(to, KEEP_DRIVE.contains(&crate::handling::key(to)));
+    ensure!(!h.done.is_empty(), "{}: {} has only {}, and the GTA VI vehicle keeps its own", meta.display(), h.car, kept.join(" and "));
     // no game file is read here, so nothing tells what a name of another mod is
     let unknown = h.done.iter().any(|d| d.0 == DRIVE) && !crate::catalog::vehicle_names().any(|n| n.eq_ignore_ascii_case(to));
-    let note = unknown.then(|| format!("{to} isn't a name of the game's that vicerpf knows: for a trailer or an aircraft, take the {DRIVE} change out of the patch"));
+    let note = unknown.then(|| format!("{to} isn't a name of the game's that vicerpf knows: for a trailer or an aircraft, take the {DRIVE} change out of the patch, and for a helicopter the {MASS} one too"));
     let file = out.join("data.rpf").join("data").join("vehiclehandling.zmt.patch.json");
     ensure!(!file.exists(), "{} is there already: give another folder", file.display());
     crate::put_new(&file, serde_json::to_string_pretty(&h.patch)?.as_bytes(), false)?;
@@ -885,12 +900,12 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let has = |mark: &str, to: &str| {
-            let meta = format!("<M><Item type=\"CHandlingData\"><handlingName>x</handlingName><fMass value=\"900\" /><fDriveBiasFront value=\"0\" /><SubHandlingData><Item type=\"{mark}\" /></SubHandlingData></Item></M>");
+            let meta = format!("<M><Item type=\"CHandlingData\"><handlingName>x</handlingName><fBrakeForce value=\"0.4\" /><fDriveBiasFront value=\"0\" /><SubHandlingData><Item type=\"{mark}\" /></SubHandlingData></Item></M>");
             std::fs::write(d.join("handling.meta"), meta).unwrap();
             let out = d.join(format!("{mark}-{to}"));
             print_handling(&d.join("handling.meta"), None, to, &out, true).unwrap();
             let p = std::fs::read_to_string(out.join("data.rpf/data/vehiclehandling.zmt.patch.json")).unwrap();
-            assert!(p.contains("_0x23762435"));
+            assert!(p.contains("_0xE490391B"));
             p.contains("_0xBD115D49")
         };
         for to in ["baletrailer", "buzzard", "JET", "0x5C27AA11", "trailersmall", "maverick"] {
@@ -898,6 +913,30 @@ pub(crate) mod tests {
         }
         assert!(!has("CTrailerHandlingData", "mytrailer") && !has("CFlyingHandlingData", "myplane"));
         assert!(has("NULL", "banshee") && has("CCarHandlingData", "blista2") && has("NULL", "mycar"));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_helicopters_mass_is_left_out_with_to() {
+        let d = std::env::temp_dir().join(format!("vicerpf-mass-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let run = |fields: &str, to: &str| {
+            let meta = format!("<M><Item type=\"CHandlingData\"><handlingName>x</handlingName>{fields}<SubHandlingData><Item type=\"CFlyingHandlingData\" /></SubHandlingData></Item></M>");
+            std::fs::write(d.join("handling.meta"), meta).unwrap();
+            let out = d.join(to);
+            let r = print_handling(&d.join("handling.meta"), None, to, &out, true);
+            r.map(|()| std::fs::read_to_string(out.join("data.rpf/data/vehiclehandling.zmt.patch.json")).unwrap()).map_err(|e| format!("{e:#}"))
+        };
+        let (mass, drive) = ("<fMass value=\"6500\" />", "<fDriveBiasFront value=\"0\" />");
+        let all = format!("{mass}{drive}<fBrakeForce value=\"0.4\" />");
+        for (to, has) in [("maverick", false), ("POLMAV", false), ("0xFCFCB68B", false), ("duster", true), ("banshee", true)] {
+            let p = run(&all, to).unwrap();
+            assert_eq!(p.contains("_0x23762435"), has, "{to}");
+            assert!(p.contains("_0xE490391B") && !p.contains("_0xBD115D49"), "{to}");
+        }
+        assert!(run(&format!("{mass}{drive}"), "buzzard").unwrap_err().ends_with("x has only fMass and fDriveBiasFront, and the GTA VI vehicle keeps its own"));
+        assert!(!d.join("buzzard").exists());
         let _ = std::fs::remove_dir_all(d);
     }
 

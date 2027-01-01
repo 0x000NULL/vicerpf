@@ -1832,7 +1832,7 @@ One car, with `--to`:
 - GTA VI cars that take their values from the car you name change too. This way reads no game file, so it can't say which
   ones. `--game` names them.
 - A name that vicerpf doesn't know from the game gets a line about `fDriveBiasFront`: for a trailer or an aircraft of
-  another mod, take that change out of the patch. With `--json` it's in `note`.
+  another mod, take that change out of the patch, and for a helicopter the `fMass` one too. With `--json` it's in `note`.
 - The GTA VI car needs its own handling records. If it takes one from another car, `mod pack` says the path finds
   nothing.
 
@@ -1847,6 +1847,7 @@ Both:
   `fSuspensionLowerLimit` and `fSuspensionRaise`.
 - A trailer, a helicopter, a plane and the train keep GTA VI's own `fDriveBiasFront`. The list says so.
   A patch from 0.19.0 or before that stays installed still sets it: take that mod out first.
+- A helicopter keeps GTA VI's own `fMass` too, and the list says so. That has not been tried in the game yet.
 - `fSteeringLock` goes from degrees to radians, and `fInitialDriveMaxFlatVel` to m/s. The game's AI drivers aim for that
   speed. It does not cap the car.
 - Every other field is listed with why it was left out, except `SubHandlingData`, which is skipped. The grip curve is one of them: GTA VI keeps it by tyre.
@@ -2539,7 +2540,7 @@ These carry over:
 - the make in `vehicles.meta`, if GTA VI has it too, such as `OBEY` or `KARIN`. Before, only the stock car's own make was
   kept. We have not looked at it in the game yet.
 - from `handling.meta`: the same fields as `gta5 handling` above. A trailer or an aircraft keeps the stock one's
-  `fDriveBiasFront`. Without a `handling.meta` the car drives like the
+  `fDriveBiasFront`, and a helicopter its `fMass` too. Without a `handling.meta` the car drives like the
   stock one, and the command says so. If the stock car takes the record a value is in from its parent, the new car gets a
   whole copy of the nearest parent's record with your value in it. The stock car and its parents stay as they are. If no
   parent has the record, the value is in the list of what is left out.
