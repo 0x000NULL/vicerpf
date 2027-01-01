@@ -149,7 +149,7 @@ fn make(car: &yft::Body, more: Option<&yft::Body>, files: Files, left: &mut Left
     let mut unread = Vec::new();
     let mut look = |found: &mut Found, p: &Path, r: Result<(Vec<Texture>, Left)>| match r {
         Ok(t) => add(found, &prefixes, t),
-        Err(e) => unread.push(format!("{}: {e:#}", p.file_name().unwrap_or_default().to_string_lossy())),
+        Err(e) => unread.push((p.file_name().unwrap_or_default().to_string_lossy().into_owned(), format!("{e:#}"))),
     };
     for p in mine {
         look(&mut found, p, of_ytd(p));
@@ -170,13 +170,25 @@ fn make(car: &yft::Body, more: Option<&yft::Body>, files: Files, left: &mut Left
         }
     }
     let Some(prefix) = has(&found).map(|i| prefixes[i].clone()) else {
-        let why = if unread.is_empty() { String::new() } else { format!(" (not readable: {})", unread.join("; ")) };
+        let why = if unread.is_empty() { String::new() } else { format!(" (not readable: {})", unread.iter().map(|(n, e)| format!("{n}: {e}")).collect::<Vec<_>>().join("; ")) };
         bail!("no .ytd of the mod has the picture {}1{why}", prefixes[0]);
     };
 
+    // a file that can't be read can have more of them
+    left.extend(unread.into_iter().filter(|u| u.0.to_ascii_lowercase().ends_with(".ytd")).map(|(n, e)| (format!("liveries in {n}"), format!("not readable: {e}"))));
+    for p in prefixes.iter().filter(|p| **p != prefix && found.contains_key(&((*p).clone(), 1))) {
+        left.push((format!("{p}1 and the others of its name"), format!("a car gets one set of liveries, and {prefix}1 is on more of it")));
+    }
+
     let mut all = Vec::new();
     for n in 1.. {
-        let Some(t) = found.remove(&(prefix.clone(), n)) else { break };
+        let Some(t) = found.remove(&(prefix.clone(), n)) else {
+            let after: Vec<String> = found.keys().filter(|k| k.0 == prefix && k.1 <= MOST).map(|k| format!("{prefix}{}", k.1)).collect();
+            if !after.is_empty() {
+                left.push((after.join(", "), format!("there is no {prefix}{n}, and the numbers have to follow each other")));
+            }
+            break;
+        };
         if n > MOST {
             left.push(("more liveries".into(), format!("a car gets up to {MOST}")));
             break;
@@ -374,7 +386,8 @@ mod tests {
         let paths: Vec<PathBuf> = ytds.iter().map(|(file, pictures)| {
             let p = dir.join(file);
             let list: Vec<_> = pictures.iter().map(|(n, px)| (*n, CELLS as u16, CELLS as u16, &argb, 1, px.clone())).collect();
-            std::fs::write(&p, ytd::tests::ytd(&list)).unwrap();
+            // one without pictures is a file that can't be read
+            std::fs::write(&p, if list.is_empty() { b"broken".to_vec() } else { ytd::tests::ytd(&list) }).unwrap();
             p
         }).collect();
         // a body that can't be read is only a file fewer to look in
@@ -396,14 +409,14 @@ mod tests {
         a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 8)
     }
 
-    /// Each picture is a livery, up to the first number that is not there. A picture whose corner is clear stays in its place.
+    /// Each picture is a livery, up to the first number that is not there, and those after it are named. A picture whose corner is clear stays in its place.
     #[test]
     fn every_picture_of_the_car_is_a_livery() {
         let block = |c: [u8; 4]| picture(move |x, y| if (40..80).contains(&x) && (40..80).contains(&y) { c } else { [0; 4] });
         let mut van = car(&[Some("van_sign_1"), None], vec![part(0, &WHOLE), part(1, &WHOLE)]);
         let red = block([200, 0, 0, 255]);
         let (made, left) = read_with(&mut van, &[("other.ytd", &[("van_sign_1", block([0, 0, 200, 255]))]), ("van.ytd", &[("van_sign_1", red.clone()), ("van_sign_2", block([0, 200, 0, 128])), ("van_sign_4", red.clone()), ("van_body", red)])]);
-        assert!(left.is_empty(), "{left:?}");
+        assert_eq!(left, [("van_sign_4".to_string(), "there is no van_sign_3, and the numbers have to follow each other".to_string())]);
         assert_eq!(made.iter().map(|l| l.number).collect::<Vec<_>>(), [1, 2]);
         assert_eq!((van.shift, van.signs[0].as_deref()), (Some([0.0, 0.0]), Some("van_sign_1")));
         assert!(near(cell(&made[0].picture, PICTURE, 60, 60), [200, 0, 0]) && near(cell(&made[1].picture, PICTURE, 60, 60), [0, 200, 0]));
@@ -432,6 +445,17 @@ mod tests {
         for file in ["vantage.ytd", "bigger.ytd", "other.ytd"] {
             assert_eq!(numbers("big_sign_", file), [1], "{file}");
         }
+    }
+
+    /// The first livery is there, and a file that can have the others is broken: it is named. One that belongs to another
+    /// car isn't opened.
+    #[test]
+    fn a_broken_file_of_liveries_is_named() {
+        let some = picture(|x, _| if x > 90 { [200, 0, 0, 255] } else { [0; 4] });
+        let mut van = car(&[Some("big_sign_1")], vec![part(0, &WHOLE)]);
+        let (made, left) = read_with(&mut van, &[("van.ytd", &[("big_sign_1", some)]), ("van_tuning.ytd", &[]), ("other.ytd", &[])]);
+        assert_eq!(made.len(), 1);
+        assert!(left.len() == 1 && left[0].0 == "liveries in van_tuning.ytd" && left[0].1.starts_with("not readable: "), "{left:?}");
     }
 
     /// A livery that is on the corner of its picture: the picture is moved until a clear place is there, and the car with it.
@@ -494,10 +518,12 @@ mod tests {
         let twice: Vec<_> = WHOLE.into_iter().chain(WHOLE).collect();
         let van = || car(&[Some("a_sign_1"), Some("b_sign_1"), Some("B_sign_1")], vec![part(0, &WHOLE), part(1, &twice), part(2, &WHOLE)]);
         let mut both = van();
-        read_with(&mut both, &[("van.ytd", &[("a_sign_1", some()), ("b_sign_1", some())])]);
+        let (_, left) = read_with(&mut both, &[("van.ytd", &[("a_sign_1", some()), ("b_sign_1", some())])]);
+        assert_eq!(left, [("a_sign_1 and the others of its name".to_string(), "a car gets one set of liveries, and b_sign_1 is on more of it".to_string())]);
         assert_eq!(both.signs, [None, Some("b_sign_1".to_string()), Some("B_sign_1".to_string())]);
         let mut one = van();
-        read_with(&mut one, &[("van.ytd", &[("a_sign_1", some())])]);
+        let (_, left) = read_with(&mut one, &[("van.ytd", &[("a_sign_1", some())])]);
+        assert!(left.is_empty(), "{left:?}");
         assert_eq!(one.signs, [Some("a_sign_1".to_string()), None, None]);
     }
 

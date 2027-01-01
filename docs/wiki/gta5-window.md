@@ -51,7 +51,7 @@ The last screen tells you most of this, for the kind you added.
 
 ### Cars, vans and bikes
 
-- The mod's own textures and badges don't come along. It gets one plain color. Since 0.19.0, liveries come along as wraps in the shop: [Liveries](gta5-cars.md#liveries). We haven't looked at them in the game yet.
+- The mod's own textures and badges don't come along. It gets one plain color. Since 0.19.0, most [liveries](gta5-cars.md#liveries) come along as wraps in the shop. We haven't looked at them in the game yet.
 - The wheels, sound and tuning parts are those of the GTA VI car it's built on.
 - The tail lamps of cars and vans stay dark or glow weakly at night. By day they can look clear or dark instead of red.
 - Some cars and bikes have no plate.

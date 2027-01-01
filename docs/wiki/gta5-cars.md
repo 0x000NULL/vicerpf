@@ -27,7 +27,7 @@ The examples use larp and a game in `D:\Games\GTA6`. Put your own folders there.
 
 - **An add-on car.** That is a mod that adds a new car to GTA V. It has a file called `vehicles.meta`, the car's data, and `.yft` files, the car's model.
 - **The version for GTA V Legacy.** Files made for GTA V Enhanced don't work.
-- **About 2 GB of free space** on the drive with your mods folder. In 0.16.0 and older it's about 6 GB.
+- **About 2 GB of free space** on the drive with your mods folder, and 2 GB more when the car has [liveries](#liveries). In 0.16.0 and older it's about 6 GB.
 - **A free place for the car.** GTA VI has room for 23 more cars.
 
 A mod that only replaces one of GTA V's cars has no `vehicles.meta`. It becomes a new car too, since 0.13.0. Only its body comes along. The handling, seats and sound are those of the car you build it on. An add-on version of the same car is better, if the mod's page has one. We tried three in the game: a four-door car, a two-door car and a motorbike. All three drive.
@@ -77,6 +77,7 @@ A `dlc.rpf` is an archive, one file with many files in it. Open it with OpenIV, 
 | `vehicles.meta` | most often `common\data\levels\gta5` |
 | `handling.meta`, if there is one | most often `common\data` |
 | all `.yft` files | most often in `vehicles.rpf`, in `x64\levels\gta5\vehicles` |
+| all `.ytd` files, for the [liveries](#liveries) | in the same place as the `.yft` files |
 
 Then run `vicerpf gta5 ls my-car` again. The list shows the exact place of each file, so you can also use it to find them.
 
@@ -122,9 +123,11 @@ You should see `0 errors`:
 18 files: 0 errors, 6 warnings
 ```
 
-The six warnings say `no such entry, so it is added`. That is right for a new car.
+Each of the car's [liveries](#liveries) adds 2 files and 2 warnings. With one livery it says `20 files: 0 errors, 8 warnings`.
 
-A seventh warning, about the mod loader, is different. Do step 6 of [Get ready](#get-ready) again then.
+These warnings say `no such entry, so it is added`, and for a livery `no such texture, so it is added`. That is right for a new car.
+
+A warning about the mod loader is different. Do step 6 of [Get ready](#get-ready) again then.
 
 ## 5. Install it
 
@@ -167,6 +170,8 @@ liveries: 2, in the shop, with number 1 on it. As parts for a script: mycar_wrap
 ```
 
 If it can't bring them, it says why and makes the car without them. The usual reasons: the pictures aren't in the folder, or the car after `--to` has no wrap in the shop. The `banshee`, `feroci`, `boxville` and `double` have one.
+
+A car gets one set of liveries, the one that is on most of it. The numbers have to follow each other: with 1, 2 and 4, the car gets 1 and 2. The command names each one it leaves out, and each `.ytd` file it can't read.
 
 ## Take it out again
 

@@ -2579,6 +2579,8 @@ These don't:
 - the stock car's wraps. The new car has none of them.
 - its liveries, when the car that `--to` names has no wrap in the shop, when the pictures are not in the folder, or when
   no corner of them is clear in all of them. The command says which. The car is made without them then.
+- a livery whose number comes after a missing one, those in a `.ytd` file that can't be read, and every set of them but the
+  one that is on most of the car. The command names them.
 - on a motorbike, the `double`'s shop parts that have a model, such as mudguards and exhausts. They are made for its own
   body, so the shop doesn't offer them for the new bike.
 - on a motorbike, how it leans, wheelies and stoppies (`SubHandlingData`). Those stay the `double`'s.
@@ -2597,7 +2599,8 @@ car for a motorbike.
 `vicerpf car copy` writes a mod that adds one of the game's cars again under a new name. Every stock car stays as it is.
 The new car needs mod loader v0.2.6 or newer. Copies of a car, a bike, a truck, a boat and a helicopter have been driven in
 the game without a crash. The copies of the `banshee` and the `double` took yellow paint like the stock ones. Only yellow
-has been tested. `mod install` rebuilds `data.rpf`, `script.rpf` and `common.rpf` for it. Have 2 GB of disk free.
+has been tested. `mod install` rebuilds `data.rpf`, `script.rpf` and `common.rpf` for it. Have 2 GB of disk free, and 2 GB more
+for a car with liveries, as the two stores that hold vehicle pictures can be written again too.
 
 ```
 vicerpf car copy banshee vrcar1 --game <game folder> -o mycar --shown "My Car"

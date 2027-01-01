@@ -488,8 +488,8 @@ fn files<const N: usize>(dir: &Path, want: [&String; N]) -> Result<[Vec<u8>; N]>
 const MOST_TEXTURES: u64 = 512 << 20;
 
 /// The texture files in the folder of a car's body `yft`, which can have its liveries. Those named like the body come
-/// first and get the name `model`. The others come while there is room, those in the folders below it last.
-fn textures(from: &Path, yft: &str, model: &str) -> Result<Vec<(String, Vec<u8>)>> {
+/// first and get the name `model`. The others come when there is room for them in `most` bytes, those in the folders below it last.
+fn textures(from: &Path, yft: &str, model: &str, most: u64) -> Result<Vec<(String, Vec<u8>)>> {
     let split = |p: &str| p.rsplit_once('/').map_or((String::new(), p.to_ascii_lowercase()), |(f, n)| (f.to_string(), n.to_ascii_lowercase()));
     let (folder, body) = split(yft);
     let within = |f: &str| folder.is_empty() || f.strip_prefix(&folder).is_some_and(|r| r.is_empty() || r.starts_with('/'));
@@ -498,14 +498,15 @@ fn textures(from: &Path, yft: &str, model: &str) -> Result<Vec<(String, Vec<u8>)
     all.sort_by_key(|i| (split(&i.path).0 != folder, own(&split(&i.path).1).is_none(), i.path.to_ascii_lowercase()));
     let (mut names, mut want, mut size) = (Vec::new(), Vec::new(), 0);
     for i in all {
-        size += match i.kind {
+        let more = match i.kind {
             gta5::Kind::File(n) => n,
             gta5::Kind::Resource { virt, phys, .. } => virt + phys,
             gta5::Kind::Archive => continue,
         };
         let n = split(&i.path).1;
         let name = own(&n).map_or(n, |end| format!("{model}{end}"));
-        if size <= MOST_TEXTURES && !names.iter().any(|o: &String| o.eq_ignore_ascii_case(&name)) {
+        if size + more <= most && !names.iter().any(|o: &String| o.eq_ignore_ascii_case(&name)) {
+            size += more;
             names.push(name);
             want.push(i.path);
         }
@@ -590,7 +591,7 @@ fn one(ctx: &Ctx, game: &Path, dir: &Path, root: Option<&Path>, w: &Want, work: 
                     write(&name, &b)?;
                 }
             }
-            for (name, b) in textures(&dir.join("in"), yft, model)? {
+            for (name, b) in textures(&dir.join("in"), yft, model, MOST_TEXTURES)? {
                 write(&name, &b)?;
             }
             let came = addon::run(ctx, game, &addon::Ask { dir: work, ours: true, to: &w.base, body: None, car: Some(model), name: Some(&w.name), shown: Some(&w.shown), colour: w.colour, installed: root, out })?;
@@ -1151,8 +1152,11 @@ mod tests {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, b).unwrap();
         }
-        let got = textures(&dir, "m/van.yft", "newvan").unwrap();
-        let none = textures(&dir, "elsewhere/van.yft", "newvan").unwrap();
+        let got = textures(&dir, "m/van.yft", "newvan", MOST_TEXTURES).unwrap();
+        let none = textures(&dir, "elsewhere/van.yft", "newvan", MOST_TEXTURES).unwrap();
+        // one file that is too large doesn't take the room of those after it
+        std::fs::write(dir.join("m/a_shared.ytd"), vec![0; 8 << 20]).unwrap();
+        let room = textures(&dir, "m/van.yft", "newvan", 8 << 20).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         let mut names: Vec<_> = got.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!((names.pop(), names.pop()), (Some("van_tuning.ytd"), Some("a_shared.ytd")), "the car's own come first");
@@ -1162,6 +1166,9 @@ mod tests {
             assert!(got.iter().any(|(n, b)| n == name && *b == ytd(shade)), "{name}");
         }
         assert!(none.is_empty());
+        let mut room: Vec<_> = room.into_iter().map(|(n, _)| n).collect();
+        room.sort();
+        assert_eq!(room, ["newvan+hi.ytd", "newvan.ytd", "van_tuning.ytd"]);
     }
 
     fn cars(models: &[&'static str]) -> Files {

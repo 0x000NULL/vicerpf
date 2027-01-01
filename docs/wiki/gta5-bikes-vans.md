@@ -27,7 +27,7 @@ The examples use larp and a game in `D:\Games\GTA6`. Put your own folders there.
 
 - **An add-on van or motorbike.** That is a mod that adds a new one to GTA V. It has a file called `vehicles.meta`, its data, and `.yft` files, its model.
 - **The version for GTA V Legacy.** Files made for GTA V Enhanced don't work.
-- **About 2 GB of free space** on the drive with your mods folder. In 0.16.0 and older it's about 6 GB.
+- **About 2 GB of free space** on the drive with your mods folder, and 2 GB more when it has [liveries](gta5-cars.md#liveries). In 0.16.0 and older it's about 6 GB.
 - **A free place for it.** GTA VI has room for 23 more vehicles, and cars, vans and bikes share those places.
 
 Look at the mod's license first. Many authors don't allow you to share a converted copy.
@@ -109,9 +109,11 @@ You should see `0 errors`:
 18 files: 0 errors, 6 warnings
 ```
 
-The six warnings say `no such entry, so it is added`. That is right for a new van or bike.
+Each of its [liveries](gta5-cars.md#liveries) adds 2 files and 2 warnings. With one livery it says `20 files: 0 errors, 8 warnings`.
 
-A seventh warning, about the mod loader, is different. Do step 6 of [Get ready](#get-ready) again then.
+These warnings say `no such entry, so it is added`, and for a livery `no such texture, so it is added`. That is right for a new van or bike.
+
+A warning about the mod loader is different. Do step 6 of [Get ready](#get-ready) again then.
 
 ## 5. Install it
 
