@@ -112,7 +112,7 @@ game's package: `data.rpf/data/lang/american_final.rpf/global.zldbmt.json`, `dat
    `{"leftovers": [...], "note": <text>}` names archives left from an earlier change that no installed mod uses. They
    are still in the folder because the game had them open, and the game still reads them. `note` says how to clear them.
    One more line, from 0.18.0 on, is about the mod loader:
-   `{"loader": true, "loader_version": "0.2.8", "loader_offered": "0.2.10"}`. `loader` says if there is a
+   `{"loader": true, "loader_version": "0.2.8", "loader_offered": "0.2.11"}`. `loader` says if there is a
    `vicerpf_mods.dll` in the folder. `loader_version` is null when that file is no release this vicerpf knows, such as a
    newer one or one you built. `loader_offered` is the one that `mod loader` puts there.
    A line with no `name` is not a mod.

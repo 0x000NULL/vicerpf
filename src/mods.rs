@@ -311,8 +311,8 @@ pub fn loader_beside() -> Option<PathBuf> {
 }
 
 /// The loader release this vicerpf takes, from the loader's own repository, and that file's SHA-256.
-pub const LOADER_URL: &str = "https://github.com/0x000NULL/vicerpf-modloader/releases/download/v0.2.10/vicerpf_mods.dll";
-const LOADER_SHA256: &str = "dabc568192277fb67c71fe68d9835ce3d312624f3eeff28b7544f095da2c2b97";
+pub const LOADER_URL: &str = "https://github.com/0x000NULL/vicerpf-modloader/releases/download/v0.2.11/vicerpf_mods.dll";
+const LOADER_SHA256: &str = "370269e2224170ffc938f8f1208add88ef3a5d6c2191f100a62bd75782cbf560";
 
 pub(crate) fn sha256(bytes: &[u8]) -> String {
     use sha2::Digest;
@@ -337,7 +337,7 @@ pub fn fetch_loader() -> Result<Vec<u8>> {
 
 /// The mod loader's releases, by the SHA-256 of their vicerpf_mods.dll. The file doesn't say its version. The last one is the
 /// release at LOADER_URL.
-const LOADERS: [(&str, &str); 12] = [
+const LOADERS: [(&str, &str); 13] = [
     ("0.1.0", "0d09b392b65ce32cadcd727a5a9a7bc158ed28572deb2f0e100a0cea0310ea69"),
     ("0.1.1", "7914c16d3349c9a123355cc4f73e91dd1a6ff98d6b621649fe9865c31ba44de2"),
     ("0.2.0", "6e7fdf778cfdf6bfda37163cb4cfe75550572338e2643a6ba6164bf11c8a008f"),
@@ -349,7 +349,8 @@ const LOADERS: [(&str, &str); 12] = [
     ("0.2.6", "39d4168ec53962440be1646e64f3c86f225d43780ff1a9c368ae4d6e8a11580a"),
     ("0.2.7", "16e38cc67bef19b324ff9493ecbf9af4e2be0d38d78164de951ebe27ca143424"),
     ("0.2.8", "2058b03cee703940027b28994cbcc8c28d365dc3576b9fdfe6df20137be81024"),
-    ("0.2.10", LOADER_SHA256),
+    ("0.2.10", "dabc568192277fb67c71fe68d9835ce3d312624f3eeff28b7544f095da2c2b97"),
+    ("0.2.11", LOADER_SHA256),
 ];
 
 /// The version of the loader `dll`, when it is a release's.
