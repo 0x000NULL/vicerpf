@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde_json::Value;
 
 use crate::clip::{f32_at, u16_at, u32_at};
@@ -53,7 +53,14 @@ pub fn edits(d: &[u8], virt: usize, text: &str) -> Result<Vec<Edit>> {
     let new: Value = serde_json::from_str(text).context("this is not JSON, or it has a NaN or an infinite number")?;
     ensure!(new.is_object(), "this is not the JSON of a cloth file");
     let mut found = Vec::new();
-    changed(&mut Vec::new(), &old, &new, &mut found)?;
+    changed(&mut Vec::new(), &old, &new, &mut found).map_err(|e| {
+        let said = e.to_string();
+        // 0.19.1 and older wrote cloth without these
+        if ["weight", "mass", "lengths"].iter().any(|k| said.ends_with(&format!("{k} is missing"))) {
+            return anyhow!("{said}. vicerpf 0.19.1 and older left that out of the JSON: convert the entry again and make your change in the new JSON");
+        }
+        e
+    })?;
     let mut out = Vec::new();
     for (path, v) in found {
         // a program that reads and writes JSON can move the last digit of a number, and that is no change
@@ -362,6 +369,24 @@ mod tests {
         assert!(refused(&d, |v| (v["mesh"]["mass"][2], v["mesh"]["weight"]) = (json!(3), json!(9))).ends_with("`weight` and `mass` are both changed: change one of them"));
         assert!(refused(&d, |v| v["mesh"]["mass"][2] = json!(1e9)).contains("no room for"));
         assert_eq!(refused(&made_rig(), |v| v["bodies"][0]["place"][0] = json!(9)), "bodies/0/place/0: this cannot be changed: only `weight`, `mass`, `min` and `max` go back into a small rig");
+    }
+
+    /// The JSON of 0.19.0 had none of the numbers that go back.
+    #[test]
+    fn json_of_an_older_version_says_what_to_do() {
+        let older = |v: &mut Value, parts: &[&str]| {
+            for part in parts {
+                let o = if part.is_empty() { &mut *v } else { &mut v[*part] }.as_object_mut().unwrap();
+                assert!(["weight", "mass", "lengths"].map(|k| o.remove(k).is_some()).contains(&true));
+            }
+        };
+        let does = "is missing. vicerpf 0.19.1 and older left that out of the JSON: convert the entry again and make your change in the new JSON";
+        for (d, parts) in [(made_cloth(), &["mesh", "coarse", "ropes"][..]), (made_rig(), &[""])] {
+            let said = refused(&d, |v| older(v, parts));
+            assert!(said.ends_with(does), "{said}");
+        }
+        // anything else that is gone wasn't left out by an older version
+        assert_eq!(refused(&made_cloth(), |v| drop(v["mesh"].as_object_mut().unwrap().remove("faces"))), "mesh: faces is missing");
     }
 
     /// Every `.zsm`: unedited it gives its own bytes, and with one number of each sort changed only the bytes that belong to it have
