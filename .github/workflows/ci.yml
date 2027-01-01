@@ -17,9 +17,9 @@ jobs:
           - { os: ubuntu-latest, part: all, docs: true }
           - { os: windows-latest, part: mods, pick: "--bin vicerpf", tests: "mods::" }
           - { os: windows-latest, part: program, pick: "--bin vicerpf", tests: "--skip mods::" }
-          - { os: windows-latest, part: libs, pick: "--lib --test '*'", docs: true }
+          - { os: windows-latest, part: libs, pick: '--lib --test "*"', docs: true }
           - { os: macos-latest, part: program, pick: "--bin vicerpf" }
-          - { os: macos-latest, part: libs, pick: "--lib --test '*'", docs: true }
+          - { os: macos-latest, part: libs, pick: '--lib --test "*"', docs: true }
     runs-on: ${{ matrix.os }}
     # a new part needs its line here too
     outputs:
@@ -54,10 +54,23 @@ jobs:
       # src/mcp.rs needs the short names that only C: has
       - if: ${{ matrix.part == 'mods' }}
         run: mkdir -p /d/t && printf '%s\n' 'TMP=D:\t' 'TEMP=D:\t' >> "$GITHUB_ENV"
-      - run: cargo test --release --workspace --exclude vicerpf-py ${{ matrix.pick }} -- ${{ matrix.tests }} 2>&1 | tee "$RUNNER_TEMP/tests.log"
+      - if: runner.os != 'Windows'
+        run: cargo test --release --workspace --exclude vicerpf-py ${{ matrix.pick }} -- ${{ matrix.tests }} 2>&1 | tee "$RUNNER_TEMP/tests.log"
+      # not in Git Bash: what it starts on the runner can open a file another program holds, so the test of a held archive fails.
+      # cmd joins the two outputs, so each result stays under the name of its test program
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cmd /c 'cargo test --release --workspace --exclude vicerpf-py ${{ matrix.pick }} -- ${{ matrix.tests }} 2>&1' | Tee-Object "$env:RUNNER_TEMP/tests.log"
+          exit $LASTEXITCODE
       # the examples in the libraries' docs: cargo only runs them along when no part is picked
-      - if: ${{ matrix.pick && matrix.docs }}
+      - if: ${{ matrix.pick && matrix.docs && runner.os != 'Windows' }}
         run: cargo test --release --workspace --exclude vicerpf-py --doc 2>&1 | tee -a "$RUNNER_TEMP/tests.log"
+      - if: ${{ matrix.pick && matrix.docs && runner.os == 'Windows' }}
+        shell: pwsh
+        run: |
+          cmd /c 'cargo test --release --workspace --exclude vicerpf-py --doc 2>&1' | Tee-Object -Append "$env:RUNNER_TEMP/tests.log"
+          exit $LASTEXITCODE
       - id: count
         run: |
           counts=$(python tools/testparts.py count "$RUNNER_TEMP/tests.log")
