@@ -794,11 +794,11 @@ pub fn apply_noted(data: &[u8], virt: usize, glb: &[u8]) -> Result<(Vec<u8>, Vec
         let vb = r.v(g + 8).context("no vertex buffer")?;
         let (vd, decl) = (r.p(vb + 0x18).context("vertex data not in the physical block")?, r.v(vb + 0x40).context("no vertex declaration")?);
         // the root of a .zdr is its drawable: that one takes any shape, and so does a ped's part
-        let root = places[di].0 == 0;
+        let (root, own_part) = (places[di].0 == 0, part == Some(places[di].0));
         let from_old = match order(p, geo, &p.mesh) {
             // mirrored, the game's own triangles would show their back
-            Ok(o) if !(root && p.mirrored) => o,
-            Err(e) if !root && part != Some(places[di].0) => return Err(e),
+            Ok(o) if !((root || own_part) && p.mirrored) => o,
+            Err(e) if !root && !own_part => return Err(e),
             _ => {
                 check_uv_sets(p, geo)?;
                 shapes.push((di, gi, k));
@@ -1966,6 +1966,25 @@ pub(crate) mod tests {
         let (out, notes) = apply_noted(&d, virt, &glb).unwrap();
         assert!(notes.iter().any(|n| n.contains("441 normals pointed into the shape")), "{notes:?}");
         assert_eq!(outward(&model::drawables(&out, virt).unwrap()[0].geometries[0]), 1.0);
+    }
+
+    /// So does a mirrored mesh of a ped's part. One with a skin stays as it is: its object's own matrix doesn't count then.
+    #[test]
+    fn a_mirrored_ped_part_keeps_its_outside_out() {
+        let (d, virt) = crate::pedwrite::tests::made();
+        let first = |d: &[u8]| model::drawables(d, virt).unwrap()[0].geometries[0].clone();
+        let was = first(&d);
+        let own = rewrite(&glb_of(&d, virt, |_| {}), |doc| {
+            for n in doc["nodes"].as_array_mut().unwrap().iter_mut().filter(|n| n.get("mesh").is_some()) {
+                n["scale"] = serde_json::json!([-1.0, 1.0, 1.0]);
+            }
+        });
+        assert_eq!(apply(&d, virt, &own).unwrap(), d);
+        let (out, notes) = apply_noted(&d, virt, &no_armature(&own)).unwrap();
+        assert!(notes[0].contains("made again"), "{notes:?}");
+        let now = first(&out);
+        assert!((outward(&now) - outward(&was)).abs() < 1e-6, "{} {}", outward(&now), outward(&was));
+        assert!(now.positions.iter().zip(&was.positions).all(|(a, b)| (a[0] + b[0]).abs() < 1e-3));
     }
 
     /// Each loose piece keeps a triangle, so many pieces can't get as few triangles as the lower level has: it stays.
