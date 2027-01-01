@@ -26,7 +26,7 @@ It writes `mint_sign_biohazard_01a.zdr.glb`, in the same folders as in the game.
 
 Don't add or remove a mesh, a material or a bone, and don't move the bones. vicerpf refuses a model like that and says what's wrong.
 
-- **Props (`.zdr`):** since 0.19.0, a mesh can have any triangles you like. So you can use loop cuts, extrude, delete and merge, or [put in another model](#use-a-new-shape). We haven't tried this in the game yet.
+- **Props (`.zdr`):** since 0.19.0, a mesh can have any triangles you like. So you can use loop cuts, extrude, delete and merge, or [put in another model](#use-a-new-shape). In the game on larp, two props with a new shape, a ring and a letter F, were seen from both sides and from 68 and 75 m. They stood right, with light and their own picture on them.
 - **Ped parts (`.zdd`) and cars (`.zft`):** keep the same triangles in the same order. So don't use loop cuts, extrude, delete or merge. In 0.18.0 and older that goes for props too.
 
 To change its textures, use the PNG files from [Textures](textures.md). The pictures inside the `.glb` don't go back in.
@@ -49,7 +49,7 @@ Since 0.19.0, a prop (`.zdr`) takes your own model as it is, with any number of 
 - You still bump into the old shape, because the prop's collision stays.
 - The game also keeps the old prop's size for working out what's on the screen. So a shape that's much bigger can vanish when the middle of it is off the screen. We haven't tried that in the game yet.
 - A prop with bones doesn't take a new shape.
-- We haven't tried this in the game yet.
+- In the game on larp, two props with a new shape, a ring and a letter F, were seen from both sides and from 68 and 75 m. They stood right, with light and their own picture on them.
 
 ### Use fit
 

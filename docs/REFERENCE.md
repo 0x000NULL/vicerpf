@@ -928,7 +928,7 @@ UTF-8. A refusal names the file and says what to give instead.
   up to 65,536 vertices and 65,535 triangles: it is written new in the place of the entry's own, with tangents made
   from its texture coordinates and the colours of the closest old vertex, and the entry gets longer. The lower levels
   of detail get it too, on the same material, with no more triangles than they had. That needs a `.zdr` whose meshes
-  follow no bones, and was not tried in the game yet. A mesh left out or added, another material, another skeleton or
+  follow no bones. In the game on larp, two props with a new shape, a ring and a letter F, were seen from both sides and from 68 and 75 m. They stood right, with light and their own picture on them. A mesh left out or added, another material, another skeleton or
   a moved bone is refused, and the message says what to do.
   Keep the number and the order of a mesh's UV maps, or only the first: a file with one of the others gone is refused.
   Tried in the game with one stock car whose second UV set was changed: it loads and draws. Sets 3 and 4 were not tried there.
@@ -1922,7 +1922,7 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   missing. Two bikes made this way have been driven in the game. An earlier build of one stood on its nose
   the first time it was spawned, and that is not fixed yet.
 - A plane, a jet ski, a quad, a truck with two axles or a trailer with two axles can't be converted in this version yet, so the `shamal`, `duster`, `seashark`, `blazer4`, `mule` and `trailers` are no donors.
-- A helicopter goes on the `maverick` and a boat on the `squalo`. None of these has been tried in the game yet. They
+- A helicopter goes on the `maverick` and a boat on the `squalo`. Two helicopters and one boat were tried in the game. They
   keep their own size. The lights and collision are the donor's, badges and decals are missing, and all paint has one
   colour.
 - A helicopter stands on the donor's skids' height, with the pilot's seat where the donor has it. Its rotors turn at its
@@ -2120,7 +2120,7 @@ vicerpf gta5 addon-map "C:\Mods\my place" --game "C:\Games\GTA6" --name my_place
 ```
 
 1. Take the mod's `.ymap`, `.ytyp`, `.ydr`, `.yft`, `.ytd` and `.ybn` files out of its `.rpf` into one folder. Folders
-   inside it are read too. A map as `.ymap.xml` and `.ytyp.xml` works as well. That is not tried in the game yet.
+   inside it are read too. A map as `.ymap.xml` and `.ytyp.xml` works as well. In the game on larp, two small maps of our own from `addon-map`, saved as XML, stood in the right place with the right turn and size. We haven't tried `gta5 map` or `gta5 place` with one in the game, or an XML file from another tool.
 2. Pick a spot with room for it, and run the command. `--at` is where it goes, and `--turn` turns it, in degrees. The
    point of the GTA V map that lands there is the middle of the map at its lowest height, or the one you give with
    `--from`.
@@ -2160,7 +2160,7 @@ vicerpf gta5 addon-map "C:\Mods\my place" --game "C:\Games\GTA6" --name my_place
   by joaat, and the files it used. If the maps place nothing else, it stops with an error that names them all. CodeWalker shows the names when you open the
   `.ymap`.
 - A map made with `--gta5` has GTA V's own models and pictures in it. That is for your own game, so don't share it.
-  `--gta5` is only tested offline.
+  We tried `--gta5` in the game with one small map of our own, which got its model and its types that way. We haven't tried it there with GTA V's own files.
 - A mod that changes a building of GTA V often has the model but not the map, because GTA V's own map places it. The
   command names the models that no map of the mod places. Export the `.ymap` that has them into the mod's folder.
 - An interior comes as its models and its collision, not as rooms. GTA VI's own light does not reach into it, so it is
@@ -2496,8 +2496,7 @@ vicerpf mod install <game folder> mymod
 - `--to` is the game's car to build on: `banshee` for a car, `feroci` for a car with four doors, `boxville` for a van,
   `double` for a motorbike, `maverick` for a helicopter, `squalo` for a boat, `hauler` for a semi truck or
   `trailerboats2` for a trailer with a single axle. On the `hauler` and `trailerboats2` the body is sized to the donor's
-  axles, and it is refused when it would be under 75% or over 135% of its own size. No helicopter, boat, semi truck or
-  trailer has been tried in the game yet. The feroci's rear doors opened on the one car we tested in the game.
+  axles, and it is refused when it would be under 75% or over 135% of its own size. One or two of each kind were tried in the game. The trailer hasn't been pulled there yet. The feroci's rear doors opened on the one car we tested in the game.
   `stanier` still works, but it isn't right yet (see `gta5 body`). With `--body` it can be any car without a folding
   roof. Pick the one closest in size then, with the same doors.
 - The body is made the same way as `gta5 body` above makes it, from `<model>.yft` and `<model>_hi.yft`. The stock

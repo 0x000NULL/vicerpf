@@ -55,7 +55,7 @@ Look at the mod's license first. Many authors don't allow you to share a convert
 
 If you only find an `.rpf`, the files are inside it. An `.rpf` is an archive, one file with many files in it. Open it with OpenIV, a program for GTA V mods. Take out every `.ymap`, `.ytyp`, `.ydr`, `.yft`, `.ytd` and `.ybn` and put them in `my-map`. Keep them as they are.
 
-Some mods have their map as `.ymap.xml` and `.ytyp.xml`. vicerpf reads those too. This is new in 0.19.0, and it hasn't been tried in the game yet. When a map is there in both forms, the `.xml` one is left out.
+Some mods have their map as `.ymap.xml` and `.ytyp.xml`. vicerpf reads those too. This is new in 0.19.0. In the game on larp, two small maps of our own from `addon-map`, saved as XML, stood in the right place with the right turn and size. We haven't tried `gta5 map` or `gta5 place` with one in the game, or an XML file from another tool. When a map is there in both forms, the `.xml` one is left out.
 
 Now go to the black window and check:
 
