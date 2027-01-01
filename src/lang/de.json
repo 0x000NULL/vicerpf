@@ -125,7 +125,7 @@
   "Open a .glb file…": ".glb-Datei öffnen…",
   "Press it after you save the file again.": "Drücke darauf, nachdem du die Datei neu gespeichert hast.",
   "Read again": "Neu einlesen",
-  "Some of its pictures are left out: only PNG pictures inside the file are shown.": "Einige seiner Bilder fehlen: Nur PNG-Bilder in der Datei werden gezeigt.",
+  "Some of its pictures are left out: only PNG pictures inside the file are shown.": "Einige ihrer Bilder fehlen: Nur PNG-Bilder in der Datei werden gezeigt.",
   "This file has no animation.": "Diese Datei hat keine Animation.",
   "This is not a .glb file. In Blender, export as glTF 2.0 and pick the format glTF Binary (.glb).": "Das ist keine .glb-Datei. Exportiere in Blender als glTF 2.0 und wähle das Format glTF Binary (.glb).",
   "{i} of {n}": "{i} von {n}",

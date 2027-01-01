@@ -13,10 +13,22 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 pub type M4 = [f32; 16];
 pub const ONE: M4 = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
 
-/// The most vertices a scene can have: what fits in a buffer that every graphics card has to give (256 MiB).
-const MOST: usize = (256 << 20) / 48;
-/// The most vertices all shapes of a scene can move together (about 450 MB of memory). The game's largest head has 437 shapes.
-const MOST_MOVES: usize = 16 << 20;
+/// The most a scene can have. A file can be damaged, and say it has more of something than any computer can hold: so everything is counted
+/// before room is made for it.
+struct Most {
+    /// what fits in a buffer that every graphics card has to give (256 MiB)
+    verts: usize,
+    idx: usize,
+    parts: usize,
+    /// the vertices that all shapes move together (about 450 MB of memory). The game's largest head has 437 shapes
+    moves: usize,
+    /// the times and the values of all animations
+    keys: usize,
+    /// the pixels of all pictures (about 1.5 GB of memory)
+    pixels: u64,
+}
+
+const MOST: Most = Most { verts: (256 << 20) / 48, idx: (256 << 20) / 4, parts: 1 << 16, moves: 16 << 20, keys: 64 << 20, pixels: 1 << 28 };
 
 /// The view's opening angle, up and down.
 pub const FOV: f32 = 0.8;
@@ -130,7 +142,6 @@ pub struct Take {
 }
 
 struct Node {
-    index: usize,
     /// its parent's place in `Scene::nodes`, which is before its own
     up: Option<usize>,
     rest: M4,
@@ -157,8 +168,6 @@ pub struct Scene {
     /// each bone's node (a place in `nodes`) and what brings a vertex to it
     bones: Vec<(usize, M4)>,
     shapes: Vec<Shape>,
-    /// how many vertices all of them can move together
-    most: usize,
     /// the file itself, for Export glTF
     pub glb: Vec<u8>,
 }
@@ -176,13 +185,46 @@ pub struct Shown {
 
 /// The glb's meshes, pictures and animations: the default scene's nodes (else every node) and their children.
 pub fn read(glb: Vec<u8>) -> Result<Scene, String> {
-    limited(glb, MOST_MOVES)
+    limited(glb, &MOST)
 }
 
-fn limited(glb: Vec<u8>, most: usize) -> Result<Scene, String> {
+fn too_many(what: &str) -> String {
+    format!("the {what} of this model are too many to show")
+}
+
+/// What is in the glb, and its binary part.
+fn opened(glb: &[u8]) -> Result<(gltf::Document, Vec<u8>), String> {
+    use gltf::json::validation::{Checked, USize64};
+    let g = gltf::Gltf::from_slice_without_validation(glb).map_err(|e| format!("not a glTF binary: {e}"))?;
+    let (mut j, mut blob) = (g.document.into_json(), g.blob.unwrap_or_default());
+    // values that the file has no bytes for are all 0. The reader wants to be told one of them at least
+    if j.accessors.iter().any(|a| a.buffer_view.is_none() && a.sparse.is_none()) {
+        use gltf::json::accessor::{sparse, ComponentType, IndexComponentType};
+        use gltf::json::{buffer, Buffer, Index};
+        if j.buffers.is_empty() {
+            j.buffers.push(Buffer { byte_length: USize64(0), uri: None, name: None, extensions: None, extras: Default::default() });
+        }
+        // (as long as the largest value there is, sixteen numbers)
+        j.buffer_views.push(buffer::View { buffer: Index::new(0), byte_length: USize64(64), byte_offset: Some(USize64(blob.len() as u64)), byte_stride: None, name: None, target: None, extensions: None, extras: Default::default() });
+        blob.extend([0; 64]);
+        let zeros = Index::new(j.buffer_views.len() as u32 - 1);
+        for a in j.accessors.iter_mut().filter(|a| a.buffer_view.is_none() && a.sparse.is_none()) {
+            a.sparse = Some(sparse::Sparse {
+                count: USize64(1),
+                indices: sparse::Indices { buffer_view: zeros, byte_offset: USize64(0), component_type: Checked::Valid(IndexComponentType(ComponentType::U8)), extensions: None, extras: Default::default() },
+                values: sparse::Values { buffer_view: zeros, byte_offset: USize64(0), extensions: None, extras: Default::default() },
+                extensions: None,
+                extras: Default::default(),
+            });
+        }
+    }
+    Ok((gltf::Document::from_json(j).map_err(|e| format!("it is damaged: {e}"))?, blob))
+}
+
+fn limited(glb: Vec<u8>, most: &Most) -> Result<Scene, String> {
     static IDS: AtomicUsize = AtomicUsize::new(1);
-    let g = gltf::Gltf::from_slice(&glb).map_err(|e| format!("not a glTF binary: {e}"))?;
-    let blob = g.blob.as_deref().unwrap_or(&[]);
+    let (g, blob) = opened(&glb)?;
+    let blob = &blob[..];
     let files: Vec<_> = g
         .images()
         .map(|im| match im.source() {
@@ -190,15 +232,24 @@ fn limited(glb: Vec<u8>, most: usize) -> Result<Scene, String> {
             gltf::image::Source::Uri { .. } => None,
         })
         .collect();
+    if files.iter().map(|f| f.map_or(0, pixels)).fold(0, u64::saturating_add) > most.pixels {
+        return Err("the pictures of this model are too large to show".into());
+    }
     let images = files.into_par_iter().map(|f| png_rgba(f?)).collect();
-    let mut s = Scene { id: IDS.fetch_add(1, Ordering::Relaxed), images, lo: [f32::MAX; 3], hi: [f32::MIN; 3], most, ..Default::default() };
-    s.takes = g
-        .animations()
-        .map(|a| {
-            let tracks: Vec<Track> = a.channels().filter_map(|c| track(&c, blob)).collect();
-            Take { name: a.name().unwrap_or("animation").to_string(), seconds: tracks.iter().filter_map(|t| t.times.last()).fold(0.0, |a, b| a.max(*b)), tracks }
-        })
-        .collect();
+    let mut s = Scene { id: IDS.fetch_add(1, Ordering::Relaxed), images, lo: [f32::MAX; 3], hi: [f32::MIN; 3], ..Default::default() };
+    let mut keys = 0usize;
+    for a in g.animations() {
+        let mut tracks: Vec<Track> = Vec::new();
+        for c in a.channels() {
+            let k = c.sampler();
+            keys = keys.saturating_add(k.input().count()).saturating_add(k.output().count());
+            if keys > most.keys {
+                return Err(too_many("animations"));
+            }
+            tracks.extend(track(&c, blob));
+        }
+        s.takes.push(Take { name: a.name().unwrap_or("animation").to_string(), seconds: tracks.iter().filter_map(|t| t.times.last()).fold(0.0, |a, b| a.max(*b)), tracks });
+    }
     // where each skin's bones start in the list of all of them
     let mut skins = Vec::new();
     if !s.takes.is_empty() {
@@ -210,31 +261,39 @@ fn limited(glb: Vec<u8>, most: usize) -> Result<Scene, String> {
         }
     }
     let own = s.bones.len();
-    match g.default_scene().or_else(|| g.scenes().next()) {
-        Some(sc) => sc.nodes().for_each(|n| visit(n, None, &ONE, blob, &skins, &mut s)),
+    let first: Vec<gltf::Node> = match g.default_scene().or_else(|| g.scenes().next()) {
+        Some(sc) => sc.nodes().collect(),
         None => {
             let children: HashSet<usize> = g.nodes().flat_map(|n| n.children().map(|c| c.index()).collect::<Vec<_>>()).collect();
-            g.nodes().filter(|n| !children.contains(&n.index())).for_each(|n| visit(n, None, &ONE, blob, &skins, &mut s))
+            g.nodes().filter(|n| !children.contains(&n.index())).collect()
+        }
+    };
+    // each node's place in `nodes`. Every node is in one place only: a damaged file's can be in several, or in itself, which has no end
+    let mut places: Vec<Option<usize>> = vec![None; g.nodes().len()];
+    // (a list and not a function that calls itself: nodes can be in each other as deep as they like)
+    let mut todo: Vec<_> = first.into_iter().rev().map(|n| (n, None, ONE)).collect();
+    while let Some((node, up, parent)) = todo.pop() {
+        if places[node.index()].is_none() {
+            let me = s.nodes.len();
+            places[node.index()] = Some(me);
+            let at = visit(&node, up, &parent, blob, &skins, &mut s, most)?;
+            let children = todo.len();
+            todo.extend(node.children().map(|c| (c, Some(me), at)));
+            todo[children..].reverse();
         }
     }
     for b in &mut s.bones[..own] {
-        b.0 = s.nodes.iter().position(|n| n.index == b.0).ok_or("a bone of this model is not in its scene")?;
+        b.0 = places[b.0].ok_or("a bone of this model is not in its scene")?;
     }
     if s.bones.len() > usize::from(u16::MAX) {
-        return Err(format!("{} bones are too many to show", s.bones.len()));
+        return Err(too_many("bones"));
     }
     for t in s.takes.iter_mut().flat_map(|t| &mut t.tracks) {
         // one that moves nothing of the scene goes to no node
-        t.node = s.nodes.iter().position(|n| n.index == t.node).unwrap_or(usize::MAX);
+        t.node = places[t.node].unwrap_or(usize::MAX);
     }
     if s.idx.is_empty() {
         return Err("nothing to draw in this model".into());
-    }
-    if s.verts.len() > MOST {
-        return Err(format!("{} vertices are too many to show here. Extract as glTF still works", s.verts.len()));
-    }
-    if s.shapes.iter().map(|k| k.moves.len()).sum::<usize>() > s.most {
-        return Err("the shapes of this model are too many to show".into());
     }
     s.glb = glb;
     Ok(s)
@@ -267,17 +326,14 @@ fn track(c: &gltf::animation::Channel, blob: &[u8]) -> Option<Track> {
     (keys > 0).then(|| Track { node: c.target().node().index(), what, way, times, values, n })
 }
 
-fn visit(node: gltf::Node, up: Option<usize>, parent: &M4, blob: &[u8], skins: &[usize], s: &mut Scene) {
-    // every node is in one place only. A damaged file's can be in several, or in itself, which has no end
-    if s.nodes.iter().any(|n| n.index == node.index()) {
-        return;
-    }
+/// Takes a node and its mesh into the scene: where it is.
+fn visit(node: &gltf::Node, up: Option<usize>, parent: &M4, blob: &[u8], skins: &[usize], s: &mut Scene, most: &Most) -> Result<M4, String> {
     let rest = flat(node.transform().matrix());
     let at = mul(parent, &rest);
     let (t, r, z) = node.transform().decomposed();
     let me = s.nodes.len();
     let weights = node.weights().or_else(|| node.mesh()?.weights()).unwrap_or_default().to_vec();
-    s.nodes.push(Node { index: node.index(), up, rest, trs: [[t[0], t[1], t[2], 0.0], r, [z[0], z[1], z[2], 0.0]], weights });
+    s.nodes.push(Node { up, rest, trs: [[t[0], t[1], t[2], 0.0], r, [z[0], z[1], z[2], 0.0]], weights });
     // the bone of the meshes here that have none
     let mut alone = None;
     if let Some(mesh) = node.mesh() {
@@ -285,6 +341,12 @@ fn visit(node: gltf::Node, up: Option<usize>, parent: &M4, blob: &[u8], skins: &
         let strips = hair_file(mesh.name().unwrap_or(""));
         for p in mesh.primitives().filter(|p| p.mode() == gltf::mesh::Mode::Triangles) {
             let r = p.reader(|b| matches!(b.source(), gltf::buffer::Source::Bin).then_some(blob));
+            let n = p.get(&gltf::Semantic::Positions).map_or(0, |a| a.count());
+            for (what, has, more, most) in [("vertices", s.verts.len(), n, most.verts), ("triangles", s.idx.len(), p.indices().map_or(n, |a| a.count()), most.idx), ("parts", s.parts.len(), 1, most.parts)] {
+                if has.saturating_add(more) > most {
+                    return Err(too_many(what));
+                }
+            }
             let Some(pos) = r.read_positions() else { continue };
             let mut v: Vec<Vertex> = pos.map(|pos| Vertex { pos, ..Default::default() }).collect();
             let uv = r.read_tex_coords(0).map(|t| v.iter_mut().zip(t.into_f32()).for_each(|(v, uv)| v.uv = uv)).is_some();
@@ -295,6 +357,7 @@ fn visit(node: gltf::Node, up: Option<usize>, parent: &M4, blob: &[u8], skins: &
                 None => (0..v.len() as u32 / 3 * 3).collect(),
             };
             let mut shapes: Vec<Shape> = Vec::new();
+            let mut moved: usize = s.shapes.iter().map(|k| k.moves.len()).sum();
             for (which, (points, normals, _)) in r.read_morph_targets().enumerate() {
                 let shape = || Shape { node: me, which, moves: moves(v.len(), points, normals.filter(|_| normal)) };
                 if s.takes.is_empty() {
@@ -303,9 +366,13 @@ fn visit(node: gltf::Node, up: Option<usize>, parent: &M4, blob: &[u8], skins: &
                         let shape = shape();
                         add(&mut v, &[shape], |_| &s.nodes[me].weights);
                     }
-                } else if s.shapes.iter().chain(&shapes).map(|k| k.moves.len()).sum::<usize>() <= s.most {
-                    // (past that many the file is refused)
-                    shapes.extend(Some(shape()).filter(|k| !k.moves.is_empty()));
+                } else {
+                    let shape = shape();
+                    moved += shape.moves.len();
+                    if moved > most.moves {
+                        return Err(too_many("shapes"));
+                    }
+                    shapes.extend(Some(shape).filter(|k| !k.moves.is_empty()));
                 }
             }
             let (more, m) = (extras(p.extras()), p.material());
@@ -398,9 +465,7 @@ fn visit(node: gltf::Node, up: Option<usize>, parent: &M4, blob: &[u8], skins: &
             });
         }
     }
-    for c in node.children() {
-        visit(c, Some(me), &at, blob, skins, s);
-    }
+    Ok(at)
 }
 
 /// What a shape adds to which of the `n` vertices of its part.
@@ -508,6 +573,11 @@ fn rightward(v: &mut [Vertex], idx: &[u32]) {
         }
     }
     v.iter_mut().for_each(|v| v.right[3] = if v.right[3] < 0.0 { -1.0 } else { 1.0 });
+}
+
+/// How many pixels a PNG says it has.
+fn pixels(b: &[u8]) -> u64 {
+    png::Decoder::new(std::io::Cursor::new(b)).read_info().map_or(0, |r| u64::from(r.info().width) * u64::from(r.info().height))
 }
 
 /// A PNG as RGBA, with its smaller versions.
@@ -1011,16 +1081,111 @@ pub(crate) mod tests {
         }
     }
 
-    /// More shapes than there is room for are refused, and a node that is in itself does not go on for ever.
+    /// What says it has more than there is room for is refused before room is made for it.
+    #[test]
+    fn a_file_that_says_too_much_is_refused() {
+        let why = |glb: Vec<u8>, most: &Most| limited(glb, most).err().unwrap_or_default();
+        // just enough room for it, and one less of each
+        let has = |change: fn(&mut Most)| {
+            let mut most = Most { verts: 9, idx: 9, parts: 3, moves: 8, keys: 3 + 6 + 2 + 2, pixels: 0 };
+            change(&mut most);
+            why(talking("LINEAR"), &most)
+        };
+        assert_eq!(has(|_| ()), "");
+        assert_eq!(has(|m| m.verts -= 1), "the vertices of this model are too many to show");
+        assert_eq!(has(|m| m.idx -= 1), "the triangles of this model are too many to show");
+        assert_eq!(has(|m| m.parts -= 1), "the parts of this model are too many to show");
+        assert_eq!(has(|m| m.moves -= 1), "the shapes of this model are too many to show");
+        assert_eq!(has(|m| m.keys -= 1), "the animations of this model are too many to show");
+        // (its first mesh has six indices, three of which are left out)
+        assert_eq!(why(still(), &Most { idx: 6, ..MOST }), "");
+        assert_eq!(why(still(), &Most { idx: 5, ..MOST }), "the triangles of this model are too many to show");
+        assert_eq!(why(still(), &Most { pixels: 2, ..MOST }), "");
+        assert_eq!(why(still(), &Most { pixels: 1, ..MOST }), "the pictures of this model are too large to show");
+        // four billion of something, in a file of 2 KB: values that are 0 but for one, and those that are all 0
+        const LOTS: u64 = 4_000_000_000;
+        let one = |j: &Value| j["accessors"][4]["sparse"].clone();
+        for (place, what) in [(0, "vertices"), (5, "animations"), (6, "animations")] {
+            for all in [false, true] {
+                let glb = faces("LINEAR", |j| {
+                    let mut a = json!({ "componentType": 5126, "count": LOTS, "type": if place == 0 { "VEC3" } else { "SCALAR" }, "min": [0, 0, 0], "max": [0, 0, 0] });
+                    if !all {
+                        a["sparse"] = one(j);
+                    }
+                    j["accessors"][place] = a;
+                });
+                assert_eq!(why(glb, &MOST), format!("the {what} of this model are too many to show"), "{place} {all}");
+            }
+        }
+        let indices = faces("LINEAR", |j| {
+            j["accessors"].as_array_mut().unwrap().push(json!({ "componentType": 5125, "count": LOTS, "type": "SCALAR" }));
+            j["meshes"][0]["primitives"][0]["indices"] = json!(j["accessors"].as_array().unwrap().len() - 1);
+        });
+        assert_eq!(why(indices, &MOST), "the triangles of this model are too many to show");
+        // a picture of 300,000 by 300,000 pixels, which has none of them
+        let mut glb = still();
+        let at = glb.windows(4).position(|w| w == b"IHDR").unwrap();
+        glb[at + 4..at + 12].copy_from_slice(&[300_000u32.to_be_bytes(), 300_000u32.to_be_bytes()].concat());
+        let sum = crc(&glb[at..at + 17]);
+        glb[at + 17..at + 21].copy_from_slice(&sum.to_be_bytes());
+        assert_eq!(why(glb, &MOST), "the pictures of this model are too large to show");
+    }
+
+    /// The sum at the end of a PNG's chunk.
+    fn crc(b: &[u8]) -> u32 {
+        !b.iter().fold(!0u32, |c, b| (0..8).fold(c ^ u32::from(*b), |c, _| if c & 1 == 1 { c >> 1 ^ 0xEDB8_8320 } else { c >> 1 }))
+    }
+
+    /// Values that the file has no bytes for are all 0, for a shape that moves nothing and for weights.
+    #[test]
+    fn values_that_are_not_in_the_file_are_zero() {
+        let none = |j: &mut Value, i: usize| {
+            j["accessors"][i].as_object_mut().unwrap().retain(|k, _| !["bufferView", "sparse"].contains(&k.as_str()));
+        };
+        let m = read(faces("LINEAR", |j| none(j, 4))).unwrap();
+        near(m.shaped(0, 2.0)[2].pos, [0.0, 2.0, 0.0]);
+        // (the mesh has the second one at half)
+        let m = read(faces("LINEAR", |j| none(j, 6))).unwrap();
+        near(m.shaped(0, 2.0)[2].pos, [0.0, 1.0, 0.0]);
+        near(m.shaped(1, 0.0)[2].pos, [-0.5, 1.0, 0.0]);
+    }
+
+    /// A node that is in itself does not go on for ever, and nodes can be in each other as deep as they like.
     #[test]
     fn a_file_that_does_not_end_is_not_read_for_ever() {
         // two shapes on two parts: 0 moves all three points (their normals), 1 only one
-        assert!(limited(talking("LINEAR"), 8).is_ok());
-        assert_eq!(limited(talking("LINEAR"), 7).err().as_deref(), Some("the shapes of this model are too many to show"));
         for inside in [1, 2] {
             let m = read(faces("LINEAR", |j| j["nodes"][1]["children"] = json!([inside]))).unwrap();
             assert_eq!(m.parts.len(), 3);
         }
+        // (what is in a node comes in the file's order)
+        let m = read(faces("LINEAR", |j| (j["nodes"][0]["children"], j["scenes"][0]["nodes"]) = (json!([2, 1]), json!([0])))).unwrap();
+        assert_eq!(m.parts.iter().map(|p| p.colour).collect::<Vec<_>>(), [[0., 1., 0., 1.], [0., 0., 1., 1.], [1., 0., 0., 1.]]);
+        const DEEP: usize = 300_000;
+        let m = read(faces("LINEAR", |j| {
+            let nodes = j["nodes"].as_array_mut().unwrap();
+            nodes[2]["children"] = json!([3]);
+            nodes.extend((4..3 + DEEP).map(|i| json!({ "children": [i], "translation": [0, 0.5, 0] })).chain([json!({ "mesh": 0 })]));
+        }))
+        .unwrap();
+        assert_eq!((m.nodes.len(), m.parts.len(), m.nodes[DEEP + 2].up), (DEEP + 3, 4, Some(DEEP + 1)));
+        near(apply(m.pose(0, 0.0).last().unwrap(), [0.0; 3]), [1.0, (DEEP - 1) as f32 / 2.0, 0.0]);
+    }
+
+    /// A curve goes by how long it is from key to key, and by the slopes on both sides of a stretch.
+    #[test]
+    fn a_curve_goes_by_its_slopes_and_its_time() {
+        // two seconds from 1 to 4. It leaves with 3 a second and comes with 5 a second
+        let k = Track { node: 0, what: 3, way: Way::Curve, times: vec![1.0, 3.0], values: vec![9.0, 1.0, 3.0, 5.0, 4.0, 9.0], n: 1 };
+        let at = |t| {
+            let mut out = [0.0];
+            keyed(&k, t, &mut out);
+            out[0]
+        };
+        // (worked out by hand: without the slopes the middle is at 2.5)
+        assert_eq!([at(0.0), at(1.0), at(3.0), at(9.0)], [1.0, 1.0, 4.0, 4.0]);
+        assert!((at(2.0) - 2.0).abs() < 1e-5, "{}", at(2.0));
+        assert!((at(1.5) - 1.84375).abs() < 1e-5, "{}", at(1.5));
     }
 
     /// What is under the clothes is there only without them, and the body it stands for goes.
