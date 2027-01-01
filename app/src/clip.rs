@@ -274,13 +274,13 @@ impl ClipView {
                 for s in SPEEDS {
                     ui.selectable_value(&mut self.speed, s, format!("{s}×"));
                 }
-            }).response.on_hover_text(t.t("Speed"));
+            }).response.on_hover_text(t.t("Speed")).accessible_name(t.t("Speed"));
             if scene.takes.len() > 1 {
                 egui::ComboBox::from_id_salt("clip-take").width(160.0).selected_text(scene.takes[self.take].name.as_str()).show_ui(ui, |ui| {
                     for (i, k) in scene.takes.iter().enumerate() {
                         ui.selectable_value(&mut take, i, k.name.as_str());
                     }
-                }).response.on_hover_text(t.t("The animations of this clip"));
+                }).response.on_hover_text(t.t("The animations of this clip")).accessible_name(t.t("The animations of this clip"));
             }
             ui.add_enabled_ui(!self.asked, |ui| {
                 again |= self.pick_who(ui, t);
@@ -318,10 +318,10 @@ impl ClipView {
         ui.horizontal(|ui| {
             // (as wide for every moment)
             let text = egui::RichText::new(format!("{:.2} / {total:.2} s", self.now)).monospace();
-            ui.label(text);
+            let name = ui.label(text);
             ui.spacing_mut().slider_width = ui.available_width().max(40.0);
             // moving it holds the clip at that moment
-            if ui.add_enabled(total > 0.0, egui::Slider::new(&mut self.now, 0.0..=total.max(f32::MIN_POSITIVE)).show_value(false)).changed() {
+            if ui.add_enabled(total > 0.0, egui::Slider::new(&mut self.now, 0.0..=total.max(f32::MIN_POSITIVE)).show_value(false)).labelled_by(name.id).changed() {
                 self.runs = false;
             }
         });
@@ -349,7 +349,7 @@ impl ClipView {
                     picked = Some((who.to_string(), animal));
                 }
             }
-        }).response.on_hover_text(t.t("Who the clip is shown on"));
+        }).response.on_hover_text(t.t("Who the clip is shown on")).accessible_name(t.t("Who the clip is shown on"));
         let Some((who, animal)) = picked else { return false };
         if animal {
             // an animal is for this clip only, and a ped for the next ones too
@@ -450,7 +450,7 @@ pub(crate) mod tests {
         pub fn frame(&mut self, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
             let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), events, ..Default::default() };
             let (v, draw) = (&mut self.v, self.draw);
-            let mut o = self.ctx.run_ui(raw, |ui| draw(v, ui));
+            let mut o = crate::tests::run(&self.ctx, raw, |ui| draw(v, ui));
             o.textures_delta.clear(); // nothing draws them here
             let mut now = Vec::new();
             o.shapes.iter().for_each(|s| texts_of(&s.shape, &mut now));
