@@ -45,6 +45,10 @@ For 0.16.0 this was a test build of that version. The game's pause menu and thre
 
 | What | Seen in the game | Launcher | Date |
 |---|---|---|---|
+| [A GTA V helicopter or boat as a new one](gta5-car-commands.md#gta5-addon) | Two helicopters and one boat, each next to the game's own. The helicopters flew more than 200 m with a pilot, and the boat drove almost 200 m on the water. Loose things of the game's `squalo` hang in the air above the boat, and the blurred blades of the `maverick` showed over those of one helicopter. | larp | Dec 31 |
+| [A GTA V semi truck or trailer as a new one](gta5-car-commands.md#gta5-addon) | A semi truck and a boat trailer, each next to the game's own. The truck drove as fast as the game's own. The trailer wasn't pulled. | larp | Dec 31 |
+| [A prop with its own shape](models.md#use-a-new-shape) | Two of the game's props with a new shape from a `.glb`: a ring with a hole and a letter F. Seen from both sides, and from 68 and 75 m. The shape, the light and the picture were right. | larp | Dec 31 |
+| [A map saved as XML](gta5-maps.md) | Two small maps of our own, each a slab placed twice. They stood in the right place with the right turn and size. One got its model through `--gta5`. | larp | Dec 31 |
 | [The small install](install-a-mod.md) of 0.18.0, without a new `levels.rpf` | An edited prop, an edited building and an edited car under larp. An edited prop, an edited sign and an edited car under VODKA. | larp, VODKA | Dec 27 to 29 |
 | [The GTA V window](gta5-window.md) | One car, one ped and one map added with it, in one run. The car and the ped stood there whole. The map was a house, and the player stood on both of its floors. It had no lamp in it. | larp | Dec 24 |
 | [Cars from GTA V](gta5-cars.md) | Three add-on cars on the Banshee, driven. Three cars had clear windows, plates on the body and head lamps that light the road. Their tail lamps stayed dark or glowed weakly, and two had a driver's door that didn't open right. | larp | Dec 22 and 23 |
@@ -91,6 +95,7 @@ For 0.16.0 this was a test build of that version. The game's pause menu and thre
 - The edits that are new in 0.17.0: audio settings, navmeshes, motion matchers and the two `.zdatb` files.
 - A ped with a picture inside its `.ydd`.
 - The zion2 as the base for a car from GTA V.
-- `--gta5` for a map from GTA V.
+- `--gta5` for a map from GTA V, with GTA V's own files.
+- A GTA V map saved as XML by another tool, or added with the window, `gta5 map` or `gta5 place`.
 - The new parts for peds from GTA V, one by one: cut hair, clothes that go together, the mod's own bumps and shine, hands with the skin of the head, the cap's color behind its logo, and fewer triangles further away.
 - The handling values that weren't read back. [Handling](gta5-handling.md#limits) lists the ones that were.
