@@ -80,6 +80,8 @@ Most downloaded maps are still refused. We tried 17, and since 0.14.0, 7 go in a
 - 2 are `.xml` files made for a mod menu.
 - 1 changes a building that's already in GTA V.
 
+Since 0.20.0 the window also takes a map saved as `.ymap.xml` and `.ytyp.xml`. We haven't tried one in the game yet.
+
 A map that does go in isn't the same as in GTA V either:
 
 - Only one converted map fits at a time.
@@ -142,7 +144,7 @@ The window can also ask you something:
 |---|---|
 | It's a script, and scripts for GTA V don't run in GTA VI. | Look for a [mod made for GTA VI](https://vicehook.com/mods/) that does the same. |
 | It only has parts of a GTA V car, not a whole car. | Look for the whole car on the mod's page. |
-| It only has clothes or hair, not a whole ped. | Look for an add-on ped. |
+| It only has clothes or hair, not a whole ped. One top, trousers or shoes can go in with vicerpf gta5 clothes. | Look for an add-on ped, or [put the piece in with the command](gta5-clothes.md). |
 | It only moves GTA V's own objects around and has no models of its own. | Look for a map with its own models. |
 | It changes a building or object that's already in GTA V. Only mods that add a new one work. | Look for a map that adds a new place. |
 | No car, ped, map or handling file was found in it. | Check that you dropped the right file. A map made for a mod menu, in an `.xml` file, can't be added. |

@@ -139,7 +139,6 @@ pub(crate) fn find(path: &Path) -> Result<Found> {
         // one that can't be read could be the whole car
         Some(why) => why,
         _ if replaces => REPLACES_CAR,
-        _ if !models.is_empty() && has(&[".ymap.xml"]) => XML_MAP,
         _ if models.iter().any(|(_, s)| s.starts_with("w_")) => WEAPON,
         _ if !models.is_empty() => REPLACES_MODEL,
         _ if clothes => CLOTHES,
@@ -152,7 +151,6 @@ pub(crate) fn find(path: &Path) -> Result<Found> {
         // the walk looks into these by their first bytes, so one that is a plain file is none
         _ if mod_.files.iter().any(|i| matches!(i.kind, Kind::File(_)) && [".zip", ".oiv", ".rpf"].iter().any(|e| stem(&i.path, e).is_some())) => DAMAGED,
         _ if has(&[".rar", ".7z"]) => PACKED,
-        _ if has(&[".ymap.xml"]) => XML_MAP,
         _ if scripts || has(&[".cs", ".vb", "fxmanifest.lua", "__resource.lua"]) => SCRIPT,
         _ => NOTHING,
     };
@@ -182,9 +180,13 @@ fn nearest<'a>(paths: &[&'a str], to: &str) -> Option<&'a str> {
 fn name_of_mod(path: &Path) -> Result<String> {
     let mut all: Vec<_> = std::fs::read_dir(path).with_context(|| path.display().to_string())?.collect::<std::io::Result<_>>()?;
     all.sort_by_key(|e| e.file_name());
-    let first = all.iter().find(|e| all.len() > 1 && stem(&e.file_name().to_string_lossy(), ".ymap").is_some()).or(all.first());
+    let map = |n: &str| stem(n, ".ymap").or_else(|| stem(n, ".ymap.xml"));
+    let first = all.iter().find(|e| all.len() > 1 && map(&e.file_name().to_string_lossy()).is_some()).or(all.first());
     let Some(e) = first else { return Ok(String::new()) };
-    let name = e.file_name().to_string_lossy().into_owned();
+    let mut name = e.file_name().to_string_lossy().into_owned();
+    if !e.path().is_dir() && stem(&name, ".ymap.xml").is_some() {
+        name.truncate(name.len() - ".xml".len());
+    }
     Ok(if e.path().is_dir() { name } else { name.rsplit_once('.').map_or(name.clone(), |n| n.0.to_string()) })
 }
 
@@ -240,10 +242,24 @@ impl<'a> Mod<'a> {
         self.files.iter().filter_map(|i| Some((*i, stem(&i.path, end)?))).collect::<Vec<_>>().into_iter()
     }
 
+    /// The files that say what stands where and what it is: each with its name and its ending. One as XML counts when there
+    /// is none of that name in the game's own form.
+    fn placing(&self) -> Vec<(&'a gta5::Item, String, &'static str)> {
+        let mut out: Vec<(&gta5::Item, String, &str)> = Vec::new();
+        for (end, xml) in [(".ymap", ".ymap.xml"), (".ytyp", ".ytyp.xml")] {
+            let own: Vec<_> = self.of(end).collect();
+            let names: HashSet<String> = own.iter().map(|o| o.1.clone()).collect();
+            out.extend(own.into_iter().map(|(i, s)| (i, s, end)));
+            out.extend(self.of(xml).filter(|(i, s)| matches!(i.kind, Kind::File(_)) && !names.contains(s)).map(|(i, s)| (i, s, xml)));
+        }
+        out
+    }
+
     fn load(&mut self) -> Result<()> {
         let wanted = |i: &gta5::Item| {
             let is = |ends: &[&str]| ends.iter().any(|e| stem(&i.path, e).is_some());
             match i.kind {
+                Kind::File(n) if n <= ymap::MOST_XML && is(&[".ymap.xml", ".ytyp.xml"]) => true,
                 Kind::File(n) => (n <= LARGEST_META && is(&[".meta"])) || (n <= LARGEST_PROGRAM && is(&[".asi", ".dll"])),
                 Kind::Resource { version, .. } => version == ymap::MAP && is(&[".ymap", ".ytyp"]),
                 Kind::Archive => false,
@@ -394,7 +410,7 @@ impl<'a> Mod<'a> {
 
     /// The whole peds, and whether there are clothes for one.
     fn peds(&self, all: &[pedmod::Found], taken: &mut BTreeSet<String>) -> (Vec<Item>, bool) {
-        let has_map = self.of(".ymap").chain(self.of(".ytyp")).next().is_some();
+        let has_map = !self.placing().is_empty();
         let (mut whole, mut clothes) = (Vec::new(), false);
         for f in all {
             // a map has models in a .ydd too
@@ -432,10 +448,11 @@ impl<'a> Mod<'a> {
     fn map(&self, taken: &mut BTreeSet<String>) -> (Option<Item>, Option<&'static str>) {
         let models: HashSet<u32> = self.of(".ydr").filter(|(i, _)| ours(i, crate::ydr::YDR)).map(|(_, s)| joaat(&s)).collect();
         let (mut placed, mut types, mut maps, mut unread) = (Vec::new(), HashMap::new(), Vec::new(), false);
-        for (i, s) in self.of(".ymap").chain(self.of(".ytyp")) {
+        let placing = self.placing();
+        for (i, s, _) in &placing {
             match self.bytes.get(&i.path).map(|b| ymap::read(b)) {
                 Some(Ok(ymap::File::Map(m))) => {
-                    maps.push((in_archive(&i.path), s));
+                    maps.push((in_archive(&i.path), s.clone()));
                     placed.extend(m.entities.iter().map(|e| e.archetype));
                 }
                 Some(Ok(ymap::File::Types(t))) => t.archetypes.into_iter().for_each(|a| {
@@ -445,7 +462,7 @@ impl<'a> Mod<'a> {
             }
         }
         if maps.is_empty() {
-            return (None, (unread && !self.enhanced() && self.of(".ymap").next().is_some()).then_some(DAMAGED));
+            return (None, (unread && !self.enhanced() && placing.iter().any(|p| p.2.starts_with(".ymap"))).then_some(DAMAGED));
         }
         // a building's rooms have things of their own, and so on
         let mut seen = HashSet::new();
@@ -472,12 +489,14 @@ impl<'a> Mod<'a> {
         }
         // one file of each name: a map that is there twice would stand there twice
         let mut files: BTreeMap<String, &gta5::Item> = BTreeMap::new();
-        for (end, version) in [(".ymap", ymap::MAP), (".ytyp", ymap::MAP), (".ydr", crate::ydr::YDR), (".ydd", crate::ydr::YDR), (".yft", crate::yft::YFT), (".ybn", crate::zbn::YBN), (".ytd", ytd::YTD)] {
-            for (i, s) in self.of(end).filter(|(i, _)| ours(i, version)) {
-                let had = files.entry(format!("{s}{end}")).or_insert(i);
-                if in_archive(&had.path) && !in_archive(&i.path) {
-                    *had = i;
-                }
+        let places = placing.into_iter().filter(|(i, ..)| matches!(i.kind, Kind::File(_)) || ours(i, ymap::MAP));
+        let others = [(".ydr", crate::ydr::YDR), (".ydd", crate::ydr::YDR), (".yft", crate::yft::YFT), (".ybn", crate::zbn::YBN), (".ytd", ytd::YTD)]
+            .into_iter()
+            .flat_map(|(end, version)| self.of(end).filter(move |(i, _)| ours(i, version)).map(move |(i, s)| (i, s, end)));
+        for (i, s, end) in places.chain(others) {
+            let had = files.entry(format!("{s}{end}")).or_insert(i);
+            if in_archive(&had.path) && !in_archive(&i.path) {
+                *had = i;
             }
         }
         maps.sort();
@@ -645,6 +664,12 @@ pub(crate) mod tests {
         m.file(root)
     }
 
+    /// A map as the XML that tools write, with these models.
+    fn xml_map(models: &[&str]) -> Vec<u8> {
+        let one = |m: &&str| format!("<Item type=\"CEntityDef\"><archetypeName>{m}</archetypeName><position x=\"1\" y=\"2\" z=\"3\" /><rotation x=\"0\" y=\"0\" z=\"0\" w=\"1\" /></Item>");
+        format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<CMapData><entities>{}</entities></CMapData>", models.iter().map(one).collect::<String>()).into_bytes()
+    }
+
     /// A types file with the archetype `name`, whose model is `asset`.
     fn ytyp_of(name: u32, asset: u32) -> Vec<u8> {
         let mut m = Made::default();
@@ -784,13 +809,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_map_as_xml_is_found() {
+        let types = b"<CMapTypes><archetypes><Item type=\"CBaseArchetypeDef\"><name>my_wall</name><assetName>my_house</assetName></Item></archetypes></CMapTypes>".to_vec();
+        let model = ("My Map/my_house.ydr", part(165, ""));
+        let files = |got: Vec<Item>| match &got[..] {
+            [Item { from: From::Map { files }, kind: "map", name, .. }] if name == "my_map" => files.clone(),
+            _ => panic!("{got:?}"),
+        };
+        let got = items(&[model.clone(), ("My Map/a.ymap.xml", xml_map(&["my_wall"])), ("My Map/b.ytyp.xml", types.clone()), ("My Map/notes.xml", b"<a/>".to_vec())]);
+        assert_eq!(files(got), ["My Map/a.ymap.xml", "My Map/b.ytyp.xml", "My Map/my_house.ydr"]);
+        // often both forms are in the mod: only the game's own counts, or all of it would stand there twice
+        let got = items(&[model, ("My Map/xml/a.ymap.xml", xml_map(&["my_wall"])), ("My Map/a.ymap", ymap_of(&[joaat("my_house")]))]);
+        assert_eq!(files(got), ["My Map/a.ymap", "My Map/my_house.ydr"]);
+        let loose = items(&[("a_model.ydr", part(165, "")), ("big_hall.ymap.xml", xml_map(&["a_model"]))]);
+        assert_eq!((loose[0].name.as_str(), loose[0].title.as_str()), ("big_hall", "Big Hall"));
+    }
+
+    #[test]
     fn a_map_without_a_new_model_is_refused() {
         refused(&[("m/a.ymap", ymap_of(&[5]))], MOVES);
         refused(&[("m/a.ymap", ymap_of(&[5])), ("m/prop.ydr", part(165, ""))], REPLACES_MODEL);
         refused(&[("m/a.ymap", ymap_of(&[joaat("prop")])), ("m/prop.ydr", part(159, ""))], ENHANCED);
         refused(&[("m/a.ymap", part(2, "nothing"))], DAMAGED);
-        refused(&[("m/a.ymap.xml", b"<CMapData/>".to_vec()), ("m/prop.ydr", part(165, ""))], XML_MAP);
-        refused(&[("m/a.ymap.xml", b"<CMapData/>".to_vec())], XML_MAP);
+        refused(&[("m/a.ymap.xml", xml_map(&["prop_bench"])), ("m/prop.ydr", part(165, ""))], REPLACES_MODEL);
+        refused(&[("m/a.ymap.xml", xml_map(&["prop_bench"]))], MOVES);
+        refused(&[("m/a.ymap.xml", b"<CMapData><entities>".to_vec()), ("m/prop.ydr", part(165, ""))], DAMAGED);
     }
 
     #[test]

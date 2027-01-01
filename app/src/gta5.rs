@@ -283,7 +283,7 @@ pub(crate) struct Gta5View {
 impl Default for Gta5View {
     fn default() -> Self {
         let (tx, rx) = channel();
-        const KINDS: [&str; 13] = ["zip", "rar", "7z", "oiv", "rpf", "yft", "ydd", "ydr", "ytd", "ymap", "ytyp", "ybn", "meta"];
+        const KINDS: [&str; 14] = ["zip", "rar", "7z", "oiv", "rpf", "yft", "ydd", "ydr", "ytd", "ymap", "ytyp", "ybn", "meta", "xml"];
         let pick_files = Box::new(|| rfd::FileDialog::new().add_filter("GTA V", &KINDS).pick_files().unwrap_or_default());
         Gta5View { open: false, at: At::Start, set: String::new(), items: Vec::new(), given: Vec::new(), files: Vec::new(), note: None, undoing: false, news: false, picked: false, copied: None, left_out: None, closing: false, pick_files, browse: Box::new(open_page), adds: 0, run: 0, tx, rx }
     }
