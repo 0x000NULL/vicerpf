@@ -2503,6 +2503,9 @@ impl Ctx {
         for i in write::without_joaat(&self.exe, &a, &changes) {
             eprintln!("warning: {}: {}", label(i), modpack::NO_JOAAT);
         }
+        for i in modpack::larp_menus(self, &a, &changes) {
+            eprintln!("warning: {}: {}", label(i), modpack::LARP_MENU);
+        }
         let edits = &edits;
         let none = write::Edits::default();
         let edits_n = (edits.delete.len(), edits.rename.len());
