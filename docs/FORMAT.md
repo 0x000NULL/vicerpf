@@ -3332,13 +3332,8 @@ dictionary's or a fragment's drawables without their own roots.
     root has the places of the parts as bones named `WAP_x`. The first bone of a part is the `AAP_x` that goes there. A frame
     or a receiver has places of its own, such as `WAP_Mag`. The root's own model seems to be a stand-in that is not
     drawn. That is read from the files, not seen in the game.
-  - `gta5 weapon` gives a part the root's shader group and models and leaves its skeleton as it is. So the part has a
-    DiffuseTex. The part's own numbers for how a model goes with the bones stay: 4 bytes at +0x14 and 6 at +0x30 of the model,
-    and 2 at +0x2C of the geometry. It also sets two values of the shader to what the binoculars have, which are drawn with it:
-    0xBCDFE0E9 to 0.0 (0.2 in the root of `w_pi_duke_01`) and 0x48A892C5 to 1.0 (0.05 there). What they do is not known.
   - The SpecularTex of a gun has its roughness in green, about 128 in the middle. Blue is 127 and alpha 255 in 35 of the 40
-    looked at, and red is mostly under 60. What the blue does is not known. A ped's mask has 0 there. `gta5 weapon` writes red 0
-    and blue 127.
+    looked at, and red is mostly under 60. What the blue does is not known. A ped's mask has 0 there.
   - The model's bone rows (+0x28) are 144 bytes a geometry, a bit a bone: every bone the geometry's vertices
     use, and always bone 0.
   - An entry of the bone table is the bone all the meshlet's vertices are on, or 0xFFFF when they are on
