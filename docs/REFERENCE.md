@@ -894,7 +894,8 @@ UTF-8. A refusal names the file and says what to give instead.
 - `<entry>.ztd/<new name>.png` or `.dds`: a name the dictionary does not have adds a texture (src/ztdnew.rs). The other
   textures keep their bytes and places, and the entry gets longer. `mod check` and `mod pack` warn with the
   texture's name, size, format and number of levels, in case the name was a typo. Nothing in the game asks for a new
-  texture by itself: a model, a menu layout or a script has to name it. Not tried in the game yet.
+  texture by itself: a model, a menu layout or a script has to name it. New since next. Two new ones in `blips.ztd` were seen in
+  the game, as map markers. Not seen in the pause menu yet.
   - A PNG gets the format most plain textures of the dictionary have, of those a PNG can be written in (of two as
     common, the first one in the list). A dictionary without one gives BC7_UNORM. So it is sRGB when most of the
     others are. The levels go down to 4 pixels on the shorter side in a block format (BC1 to BC7), and to 1 x 1 in
