@@ -15,15 +15,15 @@ use anyhow::{ensure, Context, Result};
 const TANGENTS: usize = 9;
 
 /// A stock geometry of a level.
-struct Stock {
-    place: Place,
-    shader: usize,
-    triangles: usize,
-    tangents: bool,
+pub(crate) struct Stock {
+    pub(crate) place: Place,
+    pub(crate) shader: usize,
+    pub(crate) triangles: usize,
+    pub(crate) tangents: bool,
 }
 
 /// The geometries of a level in the order `model::drawables` has them, which is that of its models.
-fn stock(r: &R, drawable: usize, level: usize) -> Result<Vec<Stock>> {
+pub(crate) fn stock(r: &R, drawable: usize, level: usize) -> Result<Vec<Stock>> {
     let mut out = Vec::new();
     for (model, m) in carwrite::model_list(r, drawable, level)?.unwrap_or_default().into_iter().enumerate() {
         let (list, shaders) = (r.v(m + 8).context("model without geometries")?, r.v(m + 0x20));
@@ -43,7 +43,7 @@ fn stock(r: &R, drawable: usize, level: usize) -> Result<Vec<Stock>> {
 
 /// The geometry of a lower level that stands for number `n` of the nearest one: the one on the same material. Where several
 /// are on it, the one in the same place among them, when both levels have as many.
-fn stands_for<'a>(near: &[Stock], n: usize, level: &'a [Stock]) -> Option<&'a Stock> {
+pub(crate) fn stands_for<'a>(near: &[Stock], n: usize, level: &'a [Stock]) -> Option<&'a Stock> {
     let shader = near[n].shader;
     let on = |l: &[Stock]| l.iter().filter(|s| s.shader == shader).count();
     (on(near) == on(level)).then(|| level.iter().filter(|s| s.shader == shader).nth(on(&near[..n]))).flatten()
@@ -51,7 +51,7 @@ fn stands_for<'a>(near: &[Stock], n: usize, level: &'a [Stock]) -> Option<&'a St
 
 /// `shape` as `carwrite` takes it, and how many of its normals pointed into it and were turned. `tangents`: whether the
 /// stock geometry has them in a stream of their own.
-fn mesh(shape: &Geometry, tangents: bool) -> Result<(Mesh, usize)> {
+pub(crate) fn mesh(shape: &Geometry, tangents: bool) -> Result<(Mesh, usize)> {
     let set = |k: usize| if k == 0 { shape.uvs.as_ref() } else { shape.more_uvs.get(k - 1).and_then(Option::as_ref) };
     // the tangents follow this one, and a shape without it gets the first in its place
     let second = set(1).or(set(0)).filter(|_| tangents);
