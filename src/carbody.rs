@@ -2388,9 +2388,6 @@ fn choose(car: &yft::Body, asked: Option<&str>) -> Result<(&'static Donor, Strin
             opened(on)?;
             ensure!(d.name == on, "{} can't be the donor: it has its third wheel at the other end. {on} can take it", d.name);
         }
-        if kind == Kind::Boat && at.contains_key("handlebars") {
-            opened("seashark")?;
-        }
         if kind.rolls() {
             bigcars::fits(d, &at, axles(&at, "the car")?.1)?;
         }
