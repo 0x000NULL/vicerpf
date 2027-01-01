@@ -1723,7 +1723,7 @@ pub(crate) mod tests {
 
         let p = std::env::temp_dir().join(format!("vicerpf_shape_{}.glb", std::process::id()));
         std::fs::write(&p, &glb).unwrap();
-        let (bytes, v) = crate::unconvert::entry_sized(&[], &vicerpf_core::platform::XBOX_SERIES, &d, "x.zdr", virt as u64, &[(".glb".into(), p.clone())], false).unwrap();
+        let crate::unconvert::Made { bytes, virt: v, .. } = crate::unconvert::entry_sized(&[], &vicerpf_core::platform::XBOX_SERIES, &d, "x.zdr", virt as u64, &[(".glb".into(), p.clone())], false).unwrap();
         std::fs::remove_file(&p).unwrap();
         assert_eq!((v, bytes == out), (virt as u64, true));
     }

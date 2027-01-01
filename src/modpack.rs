@@ -802,7 +802,8 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
             let keep = base.starts_with(b"ADAT") && r.table.as_ref().is_some_and(|t| crate::awc::listed(t, crate::awc::bank_hash(pack, &name), e.size as usize) > 0);
             match unconvert::entry_sized(&ctx.plugins, ctx.exe.platform, &base, &name, virt, &files, keep) {
                 // what is written must read as what it is (verify --deep's reading)
-                Ok((bytes, virt)) => {
+                Ok(unconvert::Made { bytes, virt, notes }) => {
+                    r.warnings.extend(notes.iter().map(|n| format!("{}/{name}: {n}", a.label)));
                     if let Some((_, f)) = files.iter().find(|f| f.0.eq_ignore_ascii_case(".glb")).filter(|_| bytes != base && models.iter().all(|m| m.0 != i)) {
                         // without a name list the entry is its hash, and the mod's file has the name
                         let own = f.file_stem().map(|s| s.to_string_lossy().into_owned()).filter(|_| ctx.names.get(e.name).is_none());
@@ -1286,7 +1287,10 @@ fn loose_streamed(ctx: &Ctx, game: &Path, list: &[(String, PathBuf)]) -> Result<
                         }
                         None => a.read(&ctx.exe, &e)?,
                     };
-                    let (bytes, virt) = unconvert::entry_sized(&ctx.plugins, ctx.exe.platform, &base, &name, virt_of(&e, base.len())?, edits, false)?;
+                    let unconvert::Made { bytes, virt, notes } = unconvert::entry_sized(&ctx.plugins, ctx.exe.platform, &base, &name, virt_of(&e, base.len())?, edits, false)?;
+                    for n in &notes {
+                        eprintln!("warning: {path}: {n}");
+                    }
                     if let Some(p) = unreadable(ctx.exe.platform, &bytes, &name, virt) {
                         bail!("as written, {p}");
                     }
@@ -3716,6 +3720,41 @@ pub(crate) mod tests {
         let last = vec![files[1].clone(), files[0].clone()];
         let (done, _) = loose_streamed(&ctx, &game, &last).unwrap();
         assert_eq!(write::read_loose(&done[0].1).unwrap().1, own);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A picture whose name a texture dictionary does not have goes in as a new texture: the entry is longer in both
+    /// blocks, `mod check` tells of it, and a loose pack has the same dictionary.
+    #[test]
+    fn a_new_texture_makes_its_entry_longer() {
+        use crate::{texture, ztdnew::tests as made};
+        let dir = std::env::temp_dir().join(format!("vicerpf-newtexture-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (game, src) = (dir.join("game"), dir.join("mod"));
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::create_dir_all(src.join("x.rpf/x.ztd")).unwrap();
+        let mut exts = vec![""; 12];
+        exts[11] = "ztd";
+        let ctx = Ctx { exe: Exe::with_exts(&exts), ..ctx() };
+        let (d, virt) = made::dict(&[("bolt", 64, 64, 98), ("axe", 32, 32, 28)]);
+        resource_archive(&game.join("x.rpf"), "x.ztd", 11, &d, virt as u64);
+        let png = src.join("x.rpf/x.ztd/sign.png");
+        std::fs::write(&png, crate::pedpicture::png(&made::picture(128, 64)).unwrap()).unwrap();
+        let (_, r) = check_report(&ctx, &game, &src, None).unwrap();
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        assert!(r.warnings.iter().any(|w| w.starts_with("x.rpf/") && w.contains(".ztd: adds texture sign: 128 x 64")), "{:?}", r.warnings);
+        let files = vec![("x.rpf/x.ztd/sign.png".to_string(), png)];
+        assert_eq!(pack_files(&ctx, &game, files.clone(), &dir.join("out")).unwrap(), ["x.rpf"]);
+        let a = Archive::open(&ctx.exe, &dir.join("out/x.rpf")).unwrap();
+        let (e, got) = (&a.entries[0], a.read(&ctx.exe, &a.entries[0]).unwrap());
+        assert!(e.virt > virt as u64 && e.size - e.virt > (d.len() - virt) as u64 && got.len() as u64 == e.size);
+        let texs = made::whole(&d, virt, &got, e.virt as usize, &["sign"]).unwrap();
+        let sign = texs.iter().find(|t| t.name == "sign").unwrap();
+        assert_eq!((sign.width, sign.height), (128, 64));
+        assert!(texture::levels(sign).is_ok());
+        let (done, rest) = loose_streamed(&ctx, &game, &files).unwrap();
+        assert_eq!((done.len(), done[0].0.as_str(), rest.len()), (1, "stream/x.ztd", 0));
+        assert_eq!(write::read_loose(&done[0].1).unwrap(), (e.virt, &got[..]));
         let _ = std::fs::remove_dir_all(dir);
     }
 
