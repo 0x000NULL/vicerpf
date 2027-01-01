@@ -50,6 +50,10 @@ jobs:
             target
           key: tests-${{ matrix.os }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: tests-${{ matrix.os }}-${{ steps.rust.outputs.cachekey }}-
+      # these tests write thousands of small files: 2 minutes on D:, 7 and a half on C:. Only these, because a test in
+      # src/mcp.rs needs the short names that only C: has
+      - if: ${{ matrix.part == 'mods' }}
+        run: mkdir -p /d/t && printf '%s\n' 'TMP=D:\t' 'TEMP=D:\t' >> "$GITHUB_ENV"
       - run: cargo test --release --workspace --exclude vicerpf-py ${{ matrix.pick }} -- ${{ matrix.tests }} 2>&1 | tee "$RUNNER_TEMP/tests.log"
       # the examples in the libraries' docs: cargo only runs them along when no part is picked
       - if: ${{ matrix.pick && matrix.docs }}
@@ -59,12 +63,6 @@ jobs:
           counts=$(python tools/testparts.py count "$RUNNER_TEMP/tests.log")
           echo "$counts"
           echo "${{ matrix.os }}-${{ matrix.part }}=$counts" >> "$GITHUB_OUTPUT"
-      - if: ${{ matrix.part == 'mods' }}
-        run: |
-          fsutil fsinfo volumeinfo C: | grep -i 'file system name'
-          fsutil fsinfo volumeinfo D: | grep -i 'file system name'
-          mkdir -p /d/t && export TMP='D:\t' TEMP='D:\t'
-          cargo test --release --workspace --exclude vicerpf-py --bin vicerpf -- mods:: 2>&1 | grep 'test result'
       # the docs against the program cargo test just built (target/release/vicerpf): links, paths, tables, every command line
       - if: ${{ matrix.docs }}
         run: |
