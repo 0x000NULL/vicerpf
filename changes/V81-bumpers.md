@@ -1,0 +1,1 @@
+- `vicerpf gta5 addon` now takes the tuning bumpers of a GTA V car along, front and rear. Each one is in the shop under its own name, and the command lists the names a script can use. They need the add-on's `carcols.meta` and the bumpers' `.yft` files in the folder. Other tuning parts, like bonnets and spoilers, don't come over yet. We have not looked at them in the game yet.

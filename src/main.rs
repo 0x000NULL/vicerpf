@@ -46,6 +46,7 @@ mod heightmap;
 mod interior;
 mod lang;
 mod levels;
+mod livery;
 mod launcher;
 mod lights;
 mod live;

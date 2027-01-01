@@ -2566,15 +2566,31 @@ These carry over:
   whole copy of the nearest parent's record with your value in it. The stock car and its parents stay as they are. If no
   parent has the record, the value is in the list of what is left out.
 
+- its liveries, the pictures `<name>_sign_1`, `<name>_sign_2` and so on in its `.ytd` or `.yft` files, up to 32. The
+  car's own files count first, then the other `.ytd` files that have its name or whose pictures have it, such as
+  `mycar_tuning.ytd`. Each one is a wrap in the shop, called "Livery 1", "Livery 2" and so on, and the car has the first one on. The command lists the
+  names of their shop parts, like `mycar_wrappart_2`, for a script. They only show where the add-on has them on the body.
+  We have not looked at them in the game yet.
+- its tuning bumpers, front and rear, if its `carcols.meta` has them and their `.yft` files are in the folder. Each one is
+  in the shop under its own name, and the stock car's bumpers of that kind are not. The car has none of them on at first.
+  The command lists their names for a script, like `mycar_part_1`. We have not looked at them in the game yet.
+
 These don't:
 
-- its own collision, tuning parts and textures. The new car has the stock car's.
+- its own collision and other textures. The new car has the stock car's.
 - its own sound. The new car doesn't get the stock car's either, see [New cars](#new-cars).
-- its liveries. The new car has none, and none of the stock car's wraps either.
+- its other tuning parts, such as bonnets and spoilers. The shop has the stock car's.
+- a tuning bumper that takes the place of something the new car can't hide, or of a kind the stock car has none of. The
+  command names each one and says why. Lamps and glass on a bumper give no light and can't be seen through.
+- the stock car's wraps. The new car has none of them.
 - what the stock one wears that is made for its own body: loose things like crates and bags, and parts that have a model. A
   wrap with a pattern, like camo, goes too. The shop still offers the parts, but not the loose things. Wheels, brakes and
   number plates stay. In the game two trucks, a trailer and a boat had none of it on. Of the trailer that had camo we only saw
   the right side. `car copy` keeps everything.
+- its liveries, when the car that `--to` names has no wrap in the shop, when the pictures are not in the folder, or when
+  no corner of them is clear in all of them. The command says which. The car is made without them then.
+- a livery whose number comes after a missing one, those in a `.ytd` file that can't be read, and every set of them but the
+  one that is on most of the car. The command names them.
 - on a motorbike, the `double`'s shop parts that have a model, such as mudguards and exhausts. They are made for its own
   body, so the shop doesn't offer them for the new bike.
 - on a motorbike, how it leans, wheelies and stoppies (`SubHandlingData`). Those stay the `double`'s.
@@ -2591,7 +2607,8 @@ read, when two files give the same car different values, and when the add-on is 
 `vicerpf car copy` writes a mod that adds one of the game's cars again under a new name. Every stock car stays as it is.
 The new car needs mod loader v0.2.6 or newer. Copies of a car, a bike, a truck, a boat and a helicopter have been driven in
 the game without a crash. The copies of the `banshee` and the `double` took yellow paint like the stock ones. Only yellow
-has been tested. `mod install` rebuilds `data.rpf`, `script.rpf` and `common.rpf` for it. Have 2 GB of disk free.
+has been tested. `mod install` rebuilds `data.rpf`, `script.rpf` and `common.rpf` for it. Have 2 GB of disk free, and 2 GB more
+for a car with liveries, as the two stores that hold vehicle pictures can be written again too.
 
 ```
 vicerpf car copy banshee vrcar1 --game <game folder> -o mycar --shown "My Car"
