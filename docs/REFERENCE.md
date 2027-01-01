@@ -1062,11 +1062,13 @@ UTF-8. A refusal names the file and says what to give instead.
   taken out, and the grids, the parameters and the layers stay. Two mods can each change a part of one file. When two change the same clip, its clip, dictionary and seconds all come from the later mod, and `mod pack` says so. An unedited one gives
   back the entry's own bytes. Not tried in the game yet.
 - `<entry>.json`, face shapes (`.zfid`): the offsets written in place, in metres. The number of rows stays as it is, and an offset goes from
-  -0.5 to 0.5. The game's furthest is 0.181. An offset that goes further than the others of its axis makes the steps of that axis
+  -0.5 to 0.5. The game's furthest is 0.181. The game can't draw a face that goes far past the base head it is made from: a tenth of that
+  head's size on each side is the most. For grown men that is 1.9 cm to the left and right, 2.3 cm to the front and back, and 3.1 cm up and
+  down. What goes further comes out flat on that edge. `mod pack`, `mod check` and `mod live` say how many points do and by how much. An offset that goes further than the others of its axis makes the steps of that axis
   larger, and vicerpf says so and by how much the other rows moved. The offsets go with the vertices of the head's model: move a
   vertex and its offset by the same amount, or the two no longer fit. The lower levels of detail are entries of their own
   (`_lod`, `_lod2` and `_lod3`), so a change that should show at every distance goes in all four. Two mods can each change offsets of one
-  file. An unedited one gives back the entry's own bytes. Not tried in the game yet.
+  file. An unedited one gives back the entry's own bytes. Tried in the game on one face: a nose 5 cm longer came out about 2 cm longer, with a flat end on that edge.
 - `<entry>.json`, audio settings (`.dat<number>.rel`): you can change these, and any other change is an error:
   - The `value` of an audio config item. A text can have up to 63 bytes.
   - The `name` in `uses`, so an item plays or uses another one. It has to be of the type that `in` says. vicerpf does not check

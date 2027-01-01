@@ -783,7 +783,8 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
             match unconvert::entry_sized(&ctx.plugins, ctx.exe.platform, &base, &name, virt, &files, keep) {
                 // what is written must read as what it is (verify --deep's reading)
                 Ok(unconvert::Made { bytes, virt, notes }) => {
-                    r.warnings.extend(notes.iter().map(|n| format!("{}/{name}: {n}", a.label)));
+                    let face = crate::faceshape::warning(ctx, &a.path, &name, &bytes, virt);
+                    r.warnings.extend(notes.iter().chain(&face).map(|n| format!("{}/{name}: {n}", a.label)));
                     if let Some((_, f)) = files.iter().find(|f| f.0.eq_ignore_ascii_case(".glb")).filter(|_| bytes != base && models.iter().all(|m| m.0 != i)) {
                         // without a name list the entry is its hash, and the mod's file has the name
                         let own = f.file_stem().map(|s| s.to_string_lossy().into_owned()).filter(|_| ctx.names.get(e.name).is_none());
@@ -1267,7 +1268,7 @@ fn loose_streamed(ctx: &Ctx, game: &Path, list: &[(String, PathBuf)]) -> Result<
                         None => a.read(&ctx.exe, &e)?,
                     };
                     let unconvert::Made { bytes, virt, notes } = unconvert::entry_sized(&ctx.plugins, ctx.exe.platform, &base, &name, virt_of(&e, base.len())?, edits, false)?;
-                    for n in &notes {
+                    for n in notes.iter().chain(&crate::faceshape::warning(ctx, game, &name, &bytes, virt)) {
                         eprintln!("warning: {path}: {n}");
                     }
                     if let Some(p) = unreadable(ctx.exe.platform, &bytes, &name, virt) {

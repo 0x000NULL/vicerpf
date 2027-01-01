@@ -1610,8 +1610,29 @@ women, big men, big women, children and infants. With the order above, every hea
 lower levels. Not compared: three heads whose model has another number of vertices than the rest (7,223 and 8,487), and the
 faces without a head of the same name, about 250, most of them in `facial_identity.rpf`.
 
-So a head with a changed shape no longer fits its `.zfid`: the offset of a vertex has to change by as much as the vertex
-moved. Not tested in the game.
+u32 +0x58 of the file is the joaat of its base face's model, with `_lod`, `_lod2` or `_lod3` at the end for a lower level. 6,761 of the
+6,762 name one of these, and `mock.zfid` has 0:
+
+| Model | Archive in `packs.rpf/packs/base/models` |
+|---|---|
+| `head_mr1_base_000_m_full`, `head_fr1_base_000_m_full` | `metapeds_head_mr.rpf`, `metapeds_head_fr.rpf` |
+| `head_mo1_base_000_m_full`, `head_fo1_base_000_m_full` | `metapeds_head_mo.rpf`, `metapeds_head_fo.rpf` |
+| `head_mb1_base_000_m_full`, `head_fb1_base_000_m_full` | `metapeds_head_mb.rpf`, `metapeds_head_fb.rpf` |
+| `head_mk1_base_000_k_full`, `head_mi1_base_000_i_full` | `metapeds_h.rpf` |
+
+The base face of the old men has 8,988 vertices, the other seven have 8,983. 233 files with 8,988 rows name one with 8,983: its
+vertices take the first 8,983 rows, and the last five are for none of them.
+
+The edge of a face: the shader writes a moved vertex as packed numbers again, with the lowest place (+0x60) and the steps
+(+0x70) of the base face's own vertices. It takes the lowest place less a tenth of the range, and steps 1.2 times as large. A
+place outside that goes to the nearest end. So a face can go past the box around its base face by a tenth of the box's size
+on each side, and what goes further comes out flat on that edge. For grown men that is 1.9 cm to each side, 2.3 cm to the front and back
+and 3.1 cm up and down, and the box with it is x -0.112 to 0.112, y -0.157 to 0.120 and z 0.476 to 0.847 m. All 6,761 faces of the game are
+inside theirs, the one with the offset of 0.181 m too. The closest is 3.7 mm from the edge.
+
+In the game, a change of a face's four `.zfid` alone changed the face, with the head's model as it was. A nose made 5 cm
+longer came out about 2 cm longer, with a flat end at the edge. Seen on one face at rest. Not tested: a head's model
+with a changed shape. The offset of a vertex should then change by as much as the vertex moved, or the two no longer fit.
 
 Writing: `mod pack` keeps the number of rows and the size of the file. An offset inside the range of its axis takes the
 nearest step. One outside it gives that axis a new lowest offset and a new step, and every row of the axis is written
