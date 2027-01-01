@@ -99,6 +99,11 @@ fn axles_in(at: &HashMap<&str, [f64; 3]>) -> usize {
     at.keys().filter(|n| **n == "wheel_lf" || **n == "wheel_lr" || n.starts_with("wheel_lm")).count()
 }
 
+/// Whether `donor` has as many axles as a body with the bones `at`.
+pub(crate) fn same_axles(donor: &Donor, at: &HashMap<&str, [f64; 3]>) -> bool {
+    axles_of(donor) == axles_in(at)
+}
+
 /// Stops when a body with the bones `at` can't go on `donor`: another count of axles, a hitch where the donor has none, or
 /// a size too far from the donor's. `base` is what is between its axles.
 pub(crate) fn fits(donor: &Donor, at: &HashMap<&str, [f64; 3]>, base: f64) -> Result<()> {
