@@ -721,6 +721,21 @@ pub(crate) mod tests {
         std::thread::sleep(std::time::Duration::from_millis(2500));
     }
 
+    /// Whether `f` is true within a minute: a busy machine has needed more than ten seconds.
+    fn until(f: &dyn Fn() -> bool) -> bool {
+        // (by the clock: a look can take ten seconds itself)
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            if f() {
+                return true;
+            }
+            if std::time::Instant::now() >= end {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    }
+
     /// Keeps every program from opening `p`, its time unchanged, until the returned function is called. None
     /// when that cannot be done (root opens any file).
     pub(crate) fn hold(p: &Path) -> Option<Box<dyn FnOnce()>> {
@@ -950,14 +965,14 @@ pub(crate) mod tests {
             };
             raw(0xAA);
             text("Edit");
-            let r = watching(&game, &src, &out, |_| {
+            let r = watching(&game, &src, &out, |count| {
                 assert_eq!(now(), (0xAA, "Edit".to_string()), "{whole}, {edit}: at the start");
                 text("Exit");
-                a_while();
+                assert!(until(&|| count("updated ") >= 1));
                 assert_eq!(now(), (0xAA, "Exit".to_string()), "{whole}, {edit}: after a save of the edit");
                 assert!(std::fs::read(out.join("x.rpf")).unwrap() == packed("one"));
                 raw(0xBB);
-                a_while();
+                assert!(until(&|| count("updated ") >= 2));
                 assert_eq!(now(), (0xBB, "Exit".to_string()), "{whole}, {edit}: after a save of the whole file");
                 assert!(std::fs::read(out.join("x.rpf")).unwrap() == packed("two"));
             });
@@ -1443,8 +1458,6 @@ pub(crate) mod tests {
     /// itself within ten seconds after that (none: it had to be stopped).
     fn with_live(game: &Path, src: &Path, root: &Path, f: impl FnOnce()) -> Option<String> {
         let stop = AtomicBool::new(false);
-        // (a minute: a busy machine has needed more than ten seconds)
-        let until = |f: &dyn Fn() -> bool| (0..300).any(|_| f() || { std::thread::sleep(std::time::Duration::from_millis(200)); false });
         std::thread::scope(|s| {
             let h = s.spawn(|| run(&crate::modpack::tests::ctx(), game, src, Some(&root.join("rpf")), &stop));
             // the live folder is listed, and the lock is free again: it watches
@@ -1515,19 +1528,19 @@ pub(crate) mod tests {
             whole(0xAA);
             edit("Edit");
             picture(0);
-            let r = watching(&game, &src, &root.join("rpf"), |_| {
+            let r = watching(&game, &src, &root.join("rpf"), |count| {
                 same("start");
                 resource(2);
-                a_while();
+                assert!(until(&|| count("updated ") >= 1));
                 same("resource");
                 edit("Exit");
-                a_while();
+                assert!(until(&|| count("updated ") >= 2));
                 same("edit");
                 whole(0xBB);
-                a_while();
+                assert!(until(&|| count("updated ") >= 3));
                 same("whole file");
                 picture(255);
-                a_while();
+                assert!(until(&|| count("updated ") >= 4));
                 same("texture");
                 if installs {
                     let other = a_mod(&dir, "other", &[("y.rpf/lang.json", br#"{"0x7C407083": "Ours"}"#.to_vec())]);
@@ -2019,7 +2032,7 @@ pub(crate) mod tests {
             a_while();
             assert_eq!(count("x.rpf/t.txt: "), 1);
             let free_save = hold(&t).unwrap();
-            a_while();
+            until(&|| count("x.rpf/t.txt: ") == 2);
             assert_eq!((count("x.rpf/t.txt: "), count(&format!("x.rpf/t.txt: reading {}", src.display()))), (2, 1));
             // back to the first one, which was said
             free_save();
@@ -2142,7 +2155,7 @@ pub(crate) mod tests {
             a_while();
             assert_eq!(count("x.rpf/a: "), 1);
             save(xml.replace("</rbf>", "</r"));
-            a_while();
+            until(&|| count("x.rpf/a: ") == 2);
             assert_eq!(count("x.rpf/a: "), 2);
             assert_eq!(read(), rbf);
             std::fs::write(&f, &fixed).unwrap();
