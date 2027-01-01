@@ -1061,6 +1061,7 @@ impl Drop for Lock {
             remove_folder(&dir.join("off"));
             remove_folder(&self.root.join("rpf"));
             // (from here on the next command can make its own)
+            let _ = std::fs::remove_file(dir.join("files.txt"));
             let _ = std::fs::remove_file(dir.join("lock"));
             remove_folder(&dir);
             if self.made {
@@ -1220,6 +1221,19 @@ impl State {
             self.live_wrote.push((r.clone(), stamp(&self.root.join("rpf").join(r)).map(|s| s.0)));
         }
     }
+    /// `vicerpf/files.txt` for the mod loader's list of files: each entry the installed mods change in a rebuilt archive, a
+    /// tab and the mod the game gets it from, the last one in load order that changes it.
+    fn served(&self) -> String {
+        let mut by = BTreeMap::new();
+        for m in &self.mods {
+            for f in m["files"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|f| streamed(f).is_none()) {
+                // shortcut: a plugin's converted form keeps the plugin's extension here, as `save` doesn't know the plugins
+                let entry = if holds(&self.entries, f) { f.to_string() } else { target(f, &[]) };
+                by.insert(entry.to_ascii_lowercase(), Self::name(m));
+            }
+        }
+        by.iter().map(|(entry, name)| format!("{entry}\t{name}\n")).collect()
+    }
     fn save(&self) -> Result<()> {
         let p = self.dir().join("mods.json");
         if self.mods.is_empty() && self.deployed.is_empty() && self.undo.is_empty() && self.moved.is_empty() && self.packing.is_none() {
@@ -1243,7 +1257,19 @@ impl State {
             let two: Vec<_> = two.filter_map(|d| stamp(&rpf.join(d)).map(|(size, time)| (d.clone(), size, time))).collect();
             left.extend(two);
         }
-        write_json(&p, &json!({ "mods": self.mods, "deployed": self.deployed, "left": left, "built_for": marked(&self.built_for, &self.small), "levels": self.small.levels, "entries": self.entries, "types": self.types, "live": self.live, "live_wrote": self.live_wrote, "packing": packing, "undo": self.undo, "moved": self.moved, "swap": self.swap }))
+        write_json(&p, &json!({ "mods": self.mods, "deployed": self.deployed, "left": left, "built_for": marked(&self.built_for, &self.small), "levels": self.small.levels, "entries": self.entries, "types": self.types, "live": self.live, "live_wrote": self.live_wrote, "packing": packing, "undo": self.undo, "moved": self.moved, "swap": self.swap }))?;
+        self.tell_files();
+        Ok(())
+    }
+
+    /// Writes `served` beside mods.json, after it: the mod loader leaves out one that is older. It is only told to others, so a
+    /// change doesn't fail over it, and the next command makes one that is missing, old or another's again (`tidy`).
+    fn tell_files(&self) {
+        let (list, mods, now) = (self.dir().join("files.txt"), self.dir().join("mods.json"), self.served());
+        let time = |p: &Path| p.metadata().and_then(|m| m.modified()).ok();
+        if time(&mods).is_some() && (time(&list) < time(&mods) || std::fs::read(&list).ok().as_deref() != Some(now.as_bytes())) {
+            let _ = whole(&list, &partial(&list), now.as_bytes(), false);
+        }
     }
     fn name(m: &Value) -> &str {
         m["name"].as_str().unwrap_or_default()
@@ -1650,6 +1676,7 @@ impl State {
             }
         }
         self.tidy_off(&mut gone);
+        self.tell_files();
         if say {
             for p in gone {
                 eprintln!("removed {}: left by a mod command that did not finish", p.display());
@@ -3008,7 +3035,7 @@ pub fn list(json_out: bool, root: &Path, game: Option<&Path>, exts: &[String]) -
 }
 
 /// Entries an installed mod changes that a mod of ragetools' or_loader.dll (in `<game>\\mods`) changes too: (entry,
-/// installed mod, or_loader's mod). Both loaders take the game's file opens; or_loader serves its files through
+/// installed mod, or_loader's mod). A whole archive of theirs has every entry of it. Both loaders take the game's file opens; or_loader serves its files through
 /// the game's own file functions, so its version is the one the game reads, and neither says so in the game.
 fn or_loader_clashes(st: &State, game: &Path, exts: &[String]) -> Vec<(String, String, String)> {
     let theirs = crate::foreign::or_loader_mods(game).0;
@@ -3016,7 +3043,8 @@ fn or_loader_clashes(st: &State, game: &Path, exts: &[String]) -> Vec<(String, S
     for m in &st.mods {
         for f in m["files"].as_array().into_iter().flatten().filter_map(Value::as_str) {
             let entry = target(f, exts).to_ascii_lowercase();
-            for (other, _) in theirs.iter().filter(|o| o.1.contains(&entry)) {
+            let has = |f: &String| entry.strip_prefix(f.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+            for (other, _) in theirs.iter().filter(|o| o.1.iter().any(has)) {
                 out.push((entry.clone(), State::name(m).to_string(), other.clone()));
             }
         }
@@ -4679,7 +4707,7 @@ pub(crate) mod tests {
         let root = dir.join("mods");
         install(&ctx, &g, &root, &a_mod(&dir, "m1", &[("a.rpf/hello.txt", b"from m1")]), false).unwrap();
         let before = snapshot(&root);
-        assert_eq!(before.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["rpf/a.rpf", "vicerpf/lock", "vicerpf/mods.json", "vicerpf/packages/m1/a.rpf/hello.txt", "vicerpf/packages/m1/vicerpf-mod.json"]);
+        assert_eq!(before.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["rpf/a.rpf", "vicerpf/files.txt", "vicerpf/lock", "vicerpf/mods.json", "vicerpf/packages/m1/a.rpf/hello.txt", "vicerpf/packages/m1/vicerpf-mod.json"]);
         let bad = a_mod(&dir, "m2", &[("a.rpf/hello.txt", b"from m2"), ("b.rpf/lang.json", b"{ not json")]);
         let gone = dir.join("gone.zip");
         assert_eq!(install(&ctx, &g, &root, &gone, false).unwrap_err().to_string(), format!("there is no {}", gone.display()));
@@ -6891,6 +6919,8 @@ pub(crate) mod tests {
         put("or/data/a/hello.txt", b"from openrage");
         install(&ctx, &g, &root, &dir.join("or"), false).unwrap();
         assert_eq!(entry("hello.txt"), b"from openrage");
+        // the list for the mod loader is there with the install, not only after the next command
+        assert_eq!(std::fs::read_to_string(root.join("vicerpf/files.txt")).unwrap(), "a.rpf/hello.txt\tor-hello\n");
         // LML install.xml: a replacement by archive and row; it clashes with the openrage mod
         put("lml/install.xml", br#"<?xml version="1.0"?><EasyInstall><Name>LML Hello</Name><Author>a</Author><Version>0.1</Version><Resources><Resource><FileReplacement><GamePath>a.rpf\hello.txt</GamePath><FilePath>bodies/hello.txt</FilePath></FileReplacement></Resource></Resources></EasyInstall>"#);
         put("lml/bodies/hello.txt", b"from lml");
@@ -6898,7 +6928,34 @@ pub(crate) mod tests {
         crate::modpack::check(&ctx, &g, &dir.join("lml"), None).unwrap();
         let e = format!("{:#}", install(&ctx, &g, &root, &dir.join("lml"), false).unwrap_err());
         assert!(e.contains("or-hello and LML Hello conflict"), "{e}");
+        // the list for the mod loader says which mod an entry is from, and is gone with the last mod
+        let list = || std::fs::read_to_string(root.join("vicerpf/files.txt")).ok();
+        assert_eq!(list().as_deref(), Some("a.rpf/hello.txt\tor-hello\n"));
+        // `mod live` saves its archives without tidying up after it: the list is made with mods.json too
+        let path = root.join("vicerpf/files.txt");
+        std::fs::remove_file(&path).unwrap();
+        State::load(&root).unwrap().save().unwrap();
+        assert_eq!(list().as_deref(), Some("a.rpf/hello.txt\tor-hello\n"));
+        // one that is missing, another's or older than mods.json is made again by the next command, one that fits stays
+        let time = |p: &Path| std::fs::metadata(p).unwrap().modified().unwrap();
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        let set = |p: &Path, t| std::fs::File::options().write(true).open(p).unwrap().set_modified(t).unwrap();
+        for what in ["missing", "another's", "older"] {
+            match what {
+                "missing" => std::fs::remove_file(&path).unwrap(),
+                "another's" => std::fs::write(&path, b"a.rpf/w.xml\tx\n").unwrap(),
+                _ => set(&path, old),
+            }
+            super::list(false, &root, Some(&g), &[]).unwrap();
+            assert_eq!(list().as_deref(), Some("a.rpf/hello.txt\tor-hello\n"), "{what}");
+            assert!(time(&path) >= time(&root.join("vicerpf/mods.json")), "{what}");
+        }
+        set(&root.join("vicerpf/mods.json"), old);
+        set(&path, old);
+        super::list(false, &root, Some(&g), &[]).unwrap();
+        assert_eq!(time(&path), old);
         uninstall(&ctx, &g, &root, "or-hello").unwrap();
+        assert_eq!(list(), None);
         install(&ctx, &g, &root, &dir.join("lml"), false).unwrap();
         assert_eq!(entry("hello.txt"), b"from lml");
         // the older openrage form: archive, row and body
@@ -6927,8 +6984,21 @@ pub(crate) mod tests {
         put("game/mods/or-weather/data/a/hello.txt", b"from or_loader");
         put("game/mods/off.disabled/mod.json", br#"{"schema":"openrage-mod/1","id":"off"}"#);
         put("game/mods/off.disabled/data/a/hello.txt", b"x");
+        uninstall(&ctx, &g, &root, "f9-tweak").unwrap();
         let st = State::load(&root).unwrap();
-        assert_eq!(or_loader_clashes(&st, &g, &[]), [("a.rpf/hello.txt".to_string(), "LML Hello".to_string(), "or-weather".to_string())]);
+        let clash = |other: &str| ("a.rpf/hello.txt".to_string(), "LML Hello".to_string(), other.to_string());
+        assert_eq!(or_loader_clashes(&st, &g, &[]), [clash("or-weather")]);
+        // a whole archive has the entry too; another archive whose name starts the same has not
+        put("game/mods/whole/mod.json", br#"{"schema":"openrage-mod/1","id":"whole"}"#);
+        put("game/mods/whole/files/a.rpf", b"an archive");
+        put("game/mods/near/mod.json", br#"{"schema":"openrage-mod/1","id":"near"}"#);
+        put("game/mods/near/files/a.rp", b"x");
+        let clashes = || {
+            let mut c = or_loader_clashes(&st, &g, &[]);
+            c.sort();
+            c
+        };
+        assert_eq!(clashes(), [clash("or-weather"), clash("whole")]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
