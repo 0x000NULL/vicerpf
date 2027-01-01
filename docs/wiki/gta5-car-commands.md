@@ -617,6 +617,7 @@ The mod folder has a file `sound.json` for it, in the folder with the new car's 
 - A car you made with 0.19.0 or older has no `sound.json`, so it has the game's default sound settings. Make the car again in a new folder to get the sound.
 - Installing needs the new version too. 0.19.0 and older don't know `sound.json`. They don't refuse the mod, but the car gets the game's default sound settings. If you share a car, tell people which version it needs.
 - Only `vicerpf mod install` puts the sound in. `vicerpf mod pack` leaves it out and says so. So does an install that has to write `packs.rpf` again.
+- When vicerpf can't read the game's sound settings, for example after a game update, the car still goes in. It gets the game's default sound, and the install says why.
 
 ## Which cars you can build on
 

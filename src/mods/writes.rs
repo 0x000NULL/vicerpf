@@ -336,11 +336,10 @@ mod tests {
             assert_eq!(archives(goes(&ctx, &g, &root, &a_car(&dir, "vrtwo"))), again, "{lines}");
             // a mod in another archive leaves them alone
             assert_eq!(archives(goes(&ctx, &g, &root, &a_mod(&dir, "plain", &[("a.rpf/hello.txt", b"x")]))), ["new rpf/a.rpf"], "{lines}");
-            // one with a sound goes into the same archives, whether the game has its sounds or not
-            for with in [false, true] {
-                if with {
-                    crate::carsounds::tests::audio(&ctx, &g);
-                }
+            // one with a sound goes into the same archives, whether the game has its sounds or not, and when they can't be used
+            let [after, number, broken] = crate::carsounds::tests::UNUSABLE.map(|u| u.0);
+            for (with, audio) in [|_: &Ctx, _: &Path| (), after, number, broken, crate::carsounds::tests::audio].into_iter().enumerate() {
+                audio(&ctx, &g);
                 let src = a_car_with_a_sound(&dir, &format!("vrsound{with}"));
                 assert_eq!(archives(goes(&ctx, &g, &root, &src)), again, "{lines} {with}");
             }

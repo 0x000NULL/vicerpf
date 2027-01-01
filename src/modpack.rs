@@ -1850,6 +1850,8 @@ struct Parts {
     levels: BTreeMap<String, Vec<(Vec<String>, PathBuf)>>,
     /// the added cars' sounds, as an archive (`carsounds::archive`)
     sounds: Option<Vec<u8>>,
+    /// the added cars that get no sound, and why
+    silent: Vec<String>,
     /// what those copies are of
     copies: Small,
     /// the game's `LEVELS`, when there is a copy from it
@@ -1857,7 +1859,7 @@ struct Parts {
 }
 
 fn parts(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, small: &Small, stored: bool) -> Result<Parts> {
-    let (mut plan, mut left) = plan(game, files);
+    let (mut plan, left) = plan(game, files);
     ensure!(!plan.is_empty(), NOTHING);
     let mut cars = if small.cars { take_cars(&mut plan) } else { Vec::new() };
     let levels = take_levels(&mut plan, &small.levels);
@@ -1875,8 +1877,7 @@ fn parts(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, small: &Small, s
     let no: BTreeSet<String> = levels.keys().filter(|x| level_entry(ctx, stock.as_ref(), x).is_none() || !alone(x)).cloned().collect();
     ensure!(no.is_empty(), NoLine(Small { cars: false, levels: no }));
     let (sounds, silent) = crate::carsounds::archive(ctx, game, &crate::carsounds::take(&mut cars), stored)?;
-    left.extend(silent);
-    Ok(Parts { plan, left, cars, levels, sounds, copies, stock })
+    Ok(Parts { plan, left, cars, levels, sounds, silent, copies, stock })
 }
 
 /// The archives and stores `build_as` writes for the same `files` and `small`, or the same `NoLine` error, and nothing is
@@ -1926,7 +1927,7 @@ fn settled(last: &mut Option<std::thread::ScopedJoinHandle<Result<()>>>) -> Resu
 #[allow(clippy::too_many_arguments)]
 fn build_from(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, stored: bool, goes: Dest, small: &Small, real: Option<&Path>) -> Result<Vec<Built>> {
     let folders = folders(&files);
-    let Parts { mut plan, left, mut cars, mut levels, mut sounds, copies, stock } = parts(ctx, game, files, small, stored)?;
+    let Parts { mut plan, left, mut cars, mut levels, mut sounds, mut silent, copies, stock } = parts(ctx, game, files, small, stored)?;
     let with_sounds = sounds.is_some();
     let in_stock = |x: &str| level_entry(ctx, stock.as_ref(), x);
     print_warnings(&Report { warnings: left, ..Report::default() });
@@ -1976,6 +1977,10 @@ fn build_from(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path,
             let size = std::fs::metadata(&archive).map_or(0, |m| m.len());
             let mut f = std::io::BufWriter::new(crate::said::Progress::new(to, &rel, (part + 1, parts), size));
             let n = rebuild(ctx, &a, files, Some(&mut f), &mut r);
+            // (not before a `NoLine` error, after which the cars go in another way, and that one has a warning of its own)
+            if key == SCRIPT && n.is_ok() {
+                r.warnings.append(&mut silent);
+            }
             print_warnings(&r);
             if n.is_ok() && !r.errors.is_empty() {
                 bail!("{}", r.errors.join("\n"));

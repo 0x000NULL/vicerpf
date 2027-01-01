@@ -2580,6 +2580,8 @@ vicerpf mod install <game folder> mycar
 - To give the car the sound of another stock car, change the name in `sound.json`. To use settings you made yourself (a new item in
   the audio settings, see [Mods](#mods)), delete `sound.json` and its line in `files` of `vicerpf-mod.json`, because its copy counts
   first. A name the game has no sound settings for gives a warning, and the car gets the default ones.
+- When the game's own settings are missing or can't be read, for example after a game update, the cars go in without a sound, and
+  the install says why. A `sound.json` that can't be read stops the install.
 - `mod pack`, and an install that rebuilds the whole `packs.rpf`, leave the sound out and say so. A car that an older vicerpf made
   has no `sound.json`. Add one, or make the car again. An older vicerpf doesn't know the file: it installs the car
   without the sound settings and doesn't say that they're missing.

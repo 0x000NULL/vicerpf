@@ -57,7 +57,7 @@ const ROWS: &[Row] = &[
         to: "a car",
         bare: false,
         lent: "the body's collision, textures, tuning parts and colours",
-        none: "liveries, wraps and sound settings",
+        none: "liveries and wraps",
         stays: None,
     },
     Row {
@@ -75,7 +75,7 @@ const ROWS: &[Row] = &[
         to: "double",
         bare: true,
         lent: "collision, textures, tuning parts without a model and colours",
-        none: "liveries, wraps, sound settings and tuning parts with a model",
+        none: "liveries, wraps and tuning parts with a model",
         stays: Some("how it leans, wheelies and stoppies (SubHandlingData)"),
     },
     Row {
@@ -92,7 +92,7 @@ const ROWS: &[Row] = &[
         to: "maverick",
         bare: true,
         lent: "collision, textures, seats, lights and colours",
-        none: "liveries, wraps, sound settings and tuning parts with a model",
+        none: "liveries, wraps and tuning parts with a model",
         stays: Some("how it flies (SubHandlingData)"),
     },
     Row {
@@ -108,7 +108,7 @@ const ROWS: &[Row] = &[
         to: "shamal, or duster for one with a tail wheel",
         bare: true,
         lent: "collision, textures, lights and colours",
-        none: "liveries, wraps, sound settings and tuning parts with a model",
+        none: "liveries, wraps and tuning parts with a model",
         stays: Some("how it flies (SubHandlingData)"),
     },
     Row {
@@ -125,7 +125,7 @@ const ROWS: &[Row] = &[
         to: "squalo, or seashark for a jet ski",
         bare: true,
         lent: "collision, textures, lights, colours and wake",
-        none: "liveries, wraps, sound settings and tuning parts with a model",
+        none: "liveries, wraps and tuning parts with a model",
         stays: Some("how it lies in the water (SubHandlingData)"),
     },
     Row {
@@ -141,7 +141,7 @@ const ROWS: &[Row] = &[
         to: "blazer4",
         bare: true,
         lent: "collision, textures, tuning parts without a model and colours",
-        none: "liveries, wraps, sound settings and tuning parts with a model",
+        none: "liveries, wraps and tuning parts with a model",
         stays: None,
     },
     // one that pulls a trailer. Those with two axles are cars
@@ -158,7 +158,7 @@ const ROWS: &[Row] = &[
         to: "hauler",
         bare: true,
         lent: "collision, textures, tuning parts without a model and colours",
-        none: "liveries, wraps, sound settings and tuning parts with a model",
+        none: "liveries, wraps and tuning parts with a model",
         stays: None,
     },
     // one or two axles at the rear, and none at the front
@@ -175,7 +175,7 @@ const ROWS: &[Row] = &[
         to: "trailers or trailerboats2",
         bare: true,
         lent: "collision, textures, tuning parts without a model and colours",
-        none: "liveries, wraps, sound settings and tuning parts with a model",
+        none: "liveries, wraps and tuning parts with a model",
         stays: None,
     },
 ];

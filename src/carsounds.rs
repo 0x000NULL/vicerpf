@@ -57,12 +57,21 @@ pub fn read(file: &Path) -> Result<String> {
 }
 
 /// `ARCHIVE` with the settings of `cars` (`take`), and a warning for each car that gets none. None when no car gets any.
+/// Only a wrong `FILE` is an error. When the game's own settings can't be used, as after an update of the game, the cars go
+/// in without a sound.
 pub fn archive(ctx: &Ctx, game: &Path, cars: &BTreeMap<String, PathBuf>, stored: bool) -> Result<(Option<Vec<u8>>, Vec<String>)> {
     let wanted = cars.iter().map(|(car, file)| Ok((car.clone(), read(file)?))).collect::<Result<Vec<_>>>()?;
-    let mut left = Vec::new();
     if wanted.is_empty() {
-        return Ok((None, left));
+        return Ok((None, Vec::new()));
     }
+    Ok(from_game(ctx, game, wanted, stored).unwrap_or_else(|e| {
+        (None, vec![format!("the added cars get the game's default sound, because the game's own sound settings in {AUDIO}/{STOCK} can't be used: {e:#}")])
+    }))
+}
+
+/// `archive` for the cars `wanted`, each with the vehicle it sounds like.
+fn from_game(ctx: &Ctx, game: &Path, wanted: Vec<(String, String)>, stored: bool) -> Result<(Option<Vec<u8>>, Vec<String>)> {
+    let mut left = Vec::new();
     let Some(stock) = stock(ctx, game)? else {
         left.push(format!("the game folder has no {AUDIO}/{STOCK} with {SETTINGS}, so the added cars get the game's default sound"));
         return Ok((None, left));
@@ -137,6 +146,18 @@ pub(crate) mod tests {
         let mut d = audiosettings::tests::cars();
         // (the part after the groups is empty in the game's file)
         d[audiosettings::tests::after_groups(&audiosettings::tests::cars())] = 0;
+        audio_with(ctx, game, d);
+    }
+
+    /// Makes a game's audio.rpf that can't be used, each time in another way, and what an install says of it.
+    pub(crate) const UNUSABLE: [(fn(&Ctx, &Path), &str); 3] = [
+        (|ctx, game| audio_with(ctx, game, audiosettings::tests::cars()), "the part after the groups is not empty"),
+        (|ctx, game| audio_with(ctx, game, [&999u32.to_le_bytes()[..], &audiosettings::tests::cars()[4..]].concat()), "audio settings of type 999 are not known"),
+        (|_, game| std::fs::write(game.join(AUDIO), b"no archive").unwrap(), "audio.rpf"),
+    ];
+
+    /// A game's audio.rpf with the settings file `d`.
+    fn audio_with(ctx: &Ctx, game: &Path, d: Vec<u8>) {
         let (cols, inner) = ([(COL_LOC, 24), (COL_NAME, 8)], game.with_file_name("core.rpf"));
         an_archive(ctx, &inner, &cols, vec![(SETTINGS, None, d), (LIST, None, b"Core:game_common:GameObjects\r\n".to_vec()), ("config/other.dat", None, b"o".to_vec())]);
         an_archive(ctx, &game.join(AUDIO), &cols, vec![("core.metadata", Some(0), std::fs::read(&inner).unwrap()), ("other.txt", None, b"o".to_vec())]);

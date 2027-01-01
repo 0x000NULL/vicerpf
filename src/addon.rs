@@ -535,6 +535,8 @@ fn rest(donor: &str, kind: Kind) -> Vec<String> {
     let r = kind.row();
     let mut out = vec![format!("{}: {donor}'s are used", r.lent), format!("{}: the new {} has none", r.none, r.word)];
     out.extend(r.stays.map(|s| format!("{s}: {donor}'s is used")));
+    // (`newcar::package` names the donor in `carsounds::FILE`)
+    out.push(format!("sound settings: {donor}'s are used, `vicerpf mod install` puts a copy in"));
     out
 }
 
@@ -1013,8 +1015,11 @@ mod tests {
         assert!(boat[0].contains("wake") && boat[1].contains("the new boat has none") && boat[2].contains("in the water"), "{boat:?}");
         let l = rest("banshee", Kind::Car);
         assert!(l[0].ends_with("colours: banshee's are used") && !l[0].contains("sound"), "{}", l[0]);
-        assert_eq!(l[1], "liveries, wraps and sound settings: the new car has none");
-        assert_eq!(l.len(), 2);
+        assert_eq!(l[1..], ["liveries and wraps: the new car has none", "sound settings: banshee's are used, `vicerpf mod install` puts a copy in"]);
+        for d in crate::carkinds::donors() {
+            let l = rest(d.name, d.kind);
+            assert_eq!(l.iter().filter(|l| l.contains("sound")).collect::<Vec<_>>(), [&format!("sound settings: {}'s are used, `vicerpf mod install` puts a copy in", d.name)]);
+        }
     }
 
     /// A mod that replaces a car has no vehicles.meta: its body is the car, and everything else is the donor's.

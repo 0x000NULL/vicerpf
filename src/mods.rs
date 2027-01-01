@@ -8524,33 +8524,36 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// Without the game's sounds, and where the cars go into the whole `packs.rpf`, a car goes in as one without the file does.
+    /// Without the game's sounds or with ones that can't be used, and where the cars go into the whole `packs.rpf`, a car goes
+    /// in as one without the file does.
     #[test]
     fn a_car_whose_sound_cannot_go_in_goes_in_without_it() {
-        for lines in [1, 0] {
-            let dir = std::env::temp_dir().join(format!("vicerpf-carsilent-{lines}-{}", std::process::id()));
+        type Audio = (fn(&Ctx, &Path), &'static str);
+        let none: Audio = (|_, _| (), "has no audio.rpf/core.metadata.rpf");
+        let [after, number, broken] = carsounds::tests::UNUSABLE;
+        for (n, (lines, (audio, why))) in [(1, none), (1, after), (1, number), (1, broken), (0, (carsounds::tests::audio, "")), (0, number)].into_iter().enumerate() {
+            let dir = std::env::temp_dir().join(format!("vicerpf-carsilent-{n}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             let (ctx, g) = small_game(&dir, lines);
-            if lines == 0 {
-                carsounds::tests::audio(&ctx, &g);
-            }
+            audio(&ctx, &g);
             let built = ["a_car_mod", "a_sounding_car"].map(|with| {
                 let root = dir.join(with);
                 let src = if with == "a_car_mod" { a_car_mod(&dir, "vrone") } else { a_sounding_car(&dir, "vrone", &carsounds::like("a_car").to_string()) };
                 SAID.take();
                 install(&ctx, &g, &root, &src, false).unwrap();
                 // the install says so, once
-                let silent = SAID.take().into_iter().filter(|s| s.contains("the game's default sound")).count();
-                assert_eq!(silent, usize::from(with == "a_sounding_car"), "{lines} {with}");
+                let silent: Vec<_> = SAID.take().into_iter().filter(|s| s.contains("the game's default sound")).collect();
+                assert_eq!(silent.len(), usize::from(with == "a_sounding_car"), "{n} {with}: {silent:?}");
+                assert!(lines == 0 || silent.iter().all(|s| s.contains(why)), "{n}: {silent:?}");
                 assert_eq!((cars_seen(&ctx, &root, with), sounds_seen(&ctx, &root)), ((vec!["vrone".to_string()], lines == 1), vec![]));
                 snapshot(&root.join("rpf"))
             });
-            assert!(built[0] == built[1], "{lines}");
+            assert!(built[0] == built[1], "{n}");
             let bad = a_sounding_car(&dir, "vrbad", "{");
             let e = format!("{:#}", install(&ctx, &g, &dir.join("bad"), &bad, false).err().unwrap());
-            assert!(e.contains("sound.json"), "{lines}: {e}");
+            assert!(e.contains("sound.json"), "{n}: {e}");
             let wrong = modpack::check_report(&ctx, &g, &bad, None).unwrap().1.errors;
-            assert!(wrong.iter().any(|w| w.contains("sound.json")), "{lines}: {wrong:?}");
+            assert!(wrong.iter().any(|w| w.contains("sound.json")), "{n}: {wrong:?}");
             std::fs::remove_dir_all(&dir).unwrap();
         }
     }
