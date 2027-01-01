@@ -1,1 +1,0 @@
-`vicerpf gta5 body` now takes a GTA V quad too, and puts it on the stock `blazer4`. `gta5 addon --to blazer4` makes a new quad from an add-on one the same way. The wheels go to the quad's own places, in its own sizes. The rider's place, the handlebars' hinge and the collision are the blazer4's. A quad without four wheels is refused with one sentence. Not tried in the game yet.

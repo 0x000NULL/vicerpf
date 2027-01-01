@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use anyhow::{bail, ensure, Context, Result};
 
-use crate::carkinds::{far, Donor, Kind, Slot, LOW, NEAR};
+use crate::carkinds::{far, shut, Donor, Kind, Slot, LOW, NEAR};
 use crate::yft;
 
 pub(crate) static BIG: [Donor; 5] = [
@@ -106,9 +106,10 @@ pub(crate) fn fits(donor: &Donor, at: &HashMap<&str, [f64; 3]>, base: f64) -> Re
     ensure!(donor.kind == Kind::Trailer || !["attach_male", "wheel_lf"].iter().all(|b| at.contains_key(b)), "it has front wheels and the hitch of a trailer (attach_male), and no donor has both");
     let (has, takes) = (axles_in(at), axles_of(donor));
     if has != takes {
-        let other = BIG.iter().find(|d| d.kind == donor.kind && d.kind != Kind::Car && axles_of(d) == has);
+        let other = BIG.iter().find(|d| d.kind == donor.kind && d.kind != Kind::Car && axles_of(d) == has && !shut(d.name));
         let more = match other {
             Some(d) => format!("{} can take it", d.name),
+            None if shut("trailers") => "a truck can have three when it pulls a trailer (attach_female), a trailer one, and all others two".to_string(),
             None => "a truck can have three when it pulls a trailer (attach_female), a trailer one or two, and all others two".to_string(),
         };
         bail!("this has {} and the {} has {}: {more}", count(has), donor.name, count(takes));

@@ -165,7 +165,9 @@ struct Values {
 /// Stops when no new vehicle of this kind can be a copy of `donor`.
 fn takes(donor: &str, kind: Kind) -> Result<()> {
     let r = kind.row();
-    ensure!(r.only.is_empty() || r.only.iter().any(|o| donor.eq_ignore_ascii_case(o)), "{} can't go on {donor} yet, only on the {}: give --to {}", r.one, carkinds::and(r.only), r.to);
+    ensure!(r.open(), "{} can't be converted yet", r.many);
+    ensure!(r.only.is_empty() || !carkinds::shut(donor), "what goes on the {donor} can't be converted yet");
+    ensure!(r.only.is_empty() || r.only.iter().any(|o| donor.eq_ignore_ascii_case(o)), "{} can't go on {donor} yet, only on the {}: give --to {}", r.one, carkinds::and(&r.left()), r.give());
     Ok(())
 }
 
@@ -174,7 +176,7 @@ fn lends(info: &[u8], donor: &str, kind: Kind) -> Result<(String, Option<u32>)> 
     let (ty, flag) = (format!("_0x{:08X}", joaat("type")), format!("_0x{:08X}", joaat("flags")));
     let mut own = newcar::record(info, donor, &[&ty, &flag, MAKE, ROOF_ANIMATION[0], ROOF_ANIMATION[1]])?;
     let r = kind.row();
-    ensure!(own[0] == r.gta6, "{donor} is {} and this is {}: give --to {}", Kind::one_of(&own[0]).unwrap_or("another kind of vehicle"), r.one, r.to);
+    ensure!(own[0] == r.gta6, "{donor} is {} and this is {}: give --to {}", Kind::one_of(&own[0]).unwrap_or("another kind of vehicle"), r.one, r.give());
     ensure!(own[3..].iter().all(|r| *r == format!("0x{:08X}", joaat("NULL"))), "{donor} has a folding roof: give --to a car without one");
     let make = u32::from_str_radix(own[2].trim_start_matches("0x"), 16).ok();
     Ok((own.swap_remove(1), make))
@@ -185,6 +187,7 @@ fn values(car: &Vehicle, info: &[u8], donor: &str, bones: Option<Kind>) -> Resul
     let ty = car.text("type");
     ensure!(!ty.is_empty(), "its vehicles.meta does not say what kind it is: its <type> is empty or missing");
     let kind = Kind::of_type(ty, bones).with_context(|| format!("it is a {ty}: only {} can be converted yet", carkinds::listed(|r| format!("{} ({})", r.many, r.gta5))))?;
+    ensure!(kind.row().open(), "{} can't be converted yet", kind.row().many);
     let (donors_flags, donors_make) = lends(info, donor, kind)?;
     let mut v = Values { kind, ..Values::default() };
     let set = |v: &mut Values, field: &str, to: &str, value: String| {
@@ -244,6 +247,7 @@ fn values(car: &Vehicle, info: &[u8], donor: &str, bones: Option<Kind>) -> Resul
 
 /// What a car that is only a body has of its own on a copy of `donor`: no make, because the donor's isn't its.
 fn body_values(s: &Source, info: &[u8], donor: &str) -> Result<Values> {
+    ensure!(s.kind.row().open(), "{} can't be converted yet", s.kind.row().many);
     let (_, make) = lends(info, donor, s.kind)?;
     let mut v = Values { kind: s.kind, ..Values::default() };
     if make != Some(0) {
