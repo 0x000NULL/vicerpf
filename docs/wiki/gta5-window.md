@@ -158,7 +158,7 @@ Your mods are as they were, unless the window says something else.
 | It says | What to do |
 |---|---|
 | Close the game, then press Try again. | The game has the files open. |
-| Drive H: needs 4 GB free, it has 1 GB. | Make room on that drive. A new vehicle needs 4 GB, because its liveries can need 2 of them. A ped needs 3 GB, handling 2 GB, and a map 1 GB. In 0.16.0 and older a car needs 6 GB. |
+| Drive H: needs 4 GB free, it has 1 GB. | Make room on that drive. A new vehicle needs 4 GB, because its liveries can need 2 of them. A ped needs 3 GB, handling 2 GB, and a map 1 GB. Versions 0.17.0 to 0.19.0 ask for 2 GB for a new vehicle, and 0.16.0 and older ask for 6 GB for a car. |
 | This map's ground or walls reach far past its models, so it can't be added. | Look for another map. Don't just take the ground file out: parts of the map may not be solid without it. |
 | You could fall through this map, so it can't be added. | Look for another map. It has a floor with nothing under it, or a ground file that can't be read or is near none of its models. **Copy the details** says which. |
 | This map is too large, so it can't be added. | Look for a smaller one. |
