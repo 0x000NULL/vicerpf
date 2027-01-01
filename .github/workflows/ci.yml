@@ -1,4 +1,4 @@
-# temporary: why a_held_archive_says_to_close_the_game failed once on Windows
+# temporary: a_held_archive_says_to_close_the_game under both shells, with the same build
 name: CI
 on:
   push:
@@ -8,22 +8,24 @@ permissions:
 jobs:
   held:
     runs-on: windows-latest
-    defaults:
-      run:
-        shell: bash
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test --release --workspace --exclude vicerpf-py --bin vicerpf --no-run
-      - run: |
-          T=live::tests::a_held_archive_says_to_close_the_game
-          go() {
-            name=$1; shift
-            cargo test --release --workspace --exclude vicerpf-py --bin vicerpf -- --show-output "$@" > "$RUNNER_TEMP/$name.log" 2>&1 || true
-            echo "== $name: $(grep "^test $T " "$RUNNER_TEMP/$name.log")"; grep -E 'test result|panicked' "$RUNNER_TEMP/$name.log" || true
-            grep -E 'CHECK|could not be removed|^uninstalled one' "$RUNNER_TEMP/$name.log" | head -40 | cut -c1-900 || true
-          }
-          for i in 1 2 3 4 5; do go alone$i --exact $T; done
-          for i in 1 2 3; do go live$i live::; done
-          for i in 1 2 3; do go split$i --skip mods::; done
-          go whole
+      - shell: pwsh
+        run: cargo test --release --workspace --exclude vicerpf-py --bin vicerpf --no-run
+      - name: pwsh first
+        shell: pwsh
+        run: |
+          whoami /priv | Select-String 'Backup|Restore'
+          1..3 | ForEach-Object { cargo test --release --workspace --exclude vicerpf-py --bin vicerpf -- --show-output --exact live::tests::a_held_archive_says_to_close_the_game 2>&1 | Select-String '^test |CHECK|test result' }
+          exit 0
+      - name: bash
+        shell: bash
+        run: |
+          whoami //priv | grep -E 'Backup|Restore' || true
+          for i in 1 2 3; do cargo test --release --workspace --exclude vicerpf-py --bin vicerpf -- --show-output --exact live::tests::a_held_archive_says_to_close_the_game 2>&1 | grep -E '^test |CHECK|test result' || true; done
+      - name: pwsh again
+        shell: pwsh
+        run: |
+          1..3 | ForEach-Object { cargo test --release --workspace --exclude vicerpf-py --bin vicerpf -- --show-output --exact live::tests::a_held_archive_says_to_close_the_game 2>&1 | Select-String '^test |CHECK|test result' }
+          exit 0
