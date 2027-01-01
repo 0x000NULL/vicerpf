@@ -2828,7 +2828,7 @@ Next to ragetools' or_loader.dll: both loaders can sit in one mods folder, and b
 opens. or_loader serves the mods in the game's own `mods` folder through the game's file functions, so where
 one of them changes an entry an installed mod changes too, the game reads or_loader's. `mod list --game` and
 every install name those entries (`clash: ... the game reads <mod>'s`), and the mod loader's log says when
-or_loader.dll is beside it. A mod of or_loader's that brings a whole archive changes every entry of it. Its
+or_loader.dll is beside it. A mod that brings a whole archive changes every entry of it, or_loader's or yours. Its
 loose streamed files (`stream/`) are never compared. A mod there that vicerpf can't read gets a warning with the reason,
 because its clashes are not known.
 

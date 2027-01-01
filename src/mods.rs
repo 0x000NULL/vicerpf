@@ -3035,17 +3035,19 @@ pub fn list(json_out: bool, root: &Path, game: Option<&Path>, exts: &[String]) -
 }
 
 /// Entries an installed mod changes that a mod of ragetools' or_loader.dll (in `<game>\\mods`) changes too: (entry,
-/// installed mod, or_loader's mod). A whole archive of theirs has every entry of it. Both loaders take the game's file opens; or_loader serves its files through
+/// installed mod, or_loader's mod). A whole archive has every entry in it, theirs or ours. Both loaders take the game's file opens; or_loader serves its files through
 /// the game's own file functions, so its version is the one the game reads, and neither says so in the game.
 fn or_loader_clashes(st: &State, game: &Path, exts: &[String]) -> Vec<(String, String, String)> {
     let theirs = crate::foreign::or_loader_mods(game).0;
+    // `f` is `whole` itself or in it
+    let has = |whole: &str, f: &str| f.strip_prefix(whole).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
     let mut out = Vec::new();
     for m in &st.mods {
         for f in m["files"].as_array().into_iter().flatten().filter_map(Value::as_str) {
             let entry = target(f, exts).to_ascii_lowercase();
-            let has = |f: &String| entry.strip_prefix(f.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
-            for (other, _) in theirs.iter().filter(|o| o.1.iter().any(has)) {
-                out.push((entry.clone(), State::name(m).to_string(), other.clone()));
+            for (other, files) in &theirs {
+                let both = files.iter().filter_map(|f| if has(f, &entry) { Some(&entry) } else { has(&entry, f).then_some(f) });
+                out.extend(both.map(|e| (e.clone(), State::name(m).to_string(), other.clone())));
             }
         }
     }
@@ -6993,12 +6995,19 @@ pub(crate) mod tests {
         put("game/mods/whole/files/a.rpf", b"an archive");
         put("game/mods/near/mod.json", br#"{"schema":"openrage-mod/1","id":"near"}"#);
         put("game/mods/near/files/a.rp", b"x");
-        let clashes = || {
-            let mut c = or_loader_clashes(&st, &g, &[]);
+        let clashes = |st: &State| {
+            let mut c = or_loader_clashes(st, &g, &[]);
             c.sort();
             c
         };
-        assert_eq!(clashes(), [clash("or-weather"), clash("whole")]);
+        assert_eq!(clashes(&st), [clash("or-weather"), clash("whole")]);
+        // the other way round: an archive of ours in a.rpf has one file of theirs in it, and that file is named
+        put("game/mods/or-weather/data/a/in.rpf/hello.txt", b"from or_loader");
+        put("game/mods/near/data/a/in.rpf.old", b"x");
+        uninstall(&ctx, &g, &root, "LML Hello").unwrap();
+        install(&ctx, &g, &root, &a_mod(&dir, "ours", &[("a.rpf/in.rpf", &std::fs::read(g.join("a.rpf")).unwrap())]), false).unwrap();
+        let ours = |e: &str, other: &str| (e.to_string(), "ours".to_string(), other.to_string());
+        assert_eq!(clashes(&State::load(&root).unwrap()), [ours("a.rpf/in.rpf", "whole"), ours("a.rpf/in.rpf/hello.txt", "or-weather")]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
