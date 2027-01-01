@@ -837,14 +837,16 @@ pub fn apply_noted(data: &[u8], virt: usize, glb: &[u8]) -> Result<(Vec<u8>, Vec
     update_bounds(&mut out, data, virt, &places, &edited)?;
     // a T-shirt has 14 meshes: what goes for several of them is said once
     let mut told: Vec<(String, &str, usize)> = Vec::new();
+    let mut gone = [0, 0];
     for (di, gi, k) in shapes {
         let p = &prims[k];
         let new = shape(p, ds[di].geometries[gi].shader);
-        let put = if part.is_some() { bones_of(&g, p, &ds[di].bones).and_then(|b| crate::partshape::put(&out, virt, gi, &new, &b)) } else { crate::newshape::put(&out, virt, 0, gi, &new) };
-        let (b, more) = put.map_err(|e| {
+        let put = if part.is_some() { bones_of(&g, p, &ds[di].bones).and_then(|b| crate::partshape::put(&out, virt, gi, &new, &b)) } else { crate::newshape::put(&out, virt, 0, gi, &new).map(|(b, more)| (b, more, [0, 0])) };
+        let (b, more, lost) = put.map_err(|e| {
             anyhow!("{}: its shape can't take the place of the game's: {e:#}. With the faces as they were exported it can go in: move, sculpt and paint vertices, but do not add or delete faces, and do not mirror the object", p.mesh)
         })?;
         out = b;
+        (0..2).for_each(|k| gone[k] += lost[k]);
         for n in more {
             match told.iter_mut().find(|t| t.0 == n) {
                 Some(t) => t.2 += 1,
@@ -853,6 +855,9 @@ pub fn apply_noted(data: &[u8], virt: usize, glb: &[u8]) -> Result<(Vec<u8>, Vec
         }
     }
     notes.extend(told.into_iter().map(|(n, mesh, more)| if more == 0 { format!("{mesh}: {n}") } else { format!("{mesh}, and {more} more of its meshes: {n}") }));
+    if gone[0] > 0 {
+        notes.push(format!("{} of the {} vertices of the game's that are gone had other numbers beside their bones (vertex stream 20), and the new ones have 0 there. What they do isn't known, so look at the part in the game", gone[0], gone[1]));
+    }
     Ok((out, notes))
 }
 
@@ -1850,6 +1855,43 @@ pub(crate) mod tests {
         assert!(now.iter().all(|f| follows(was, 0).contains(f)));
     }
 
+    /// A mesh whose vertices say more than bones in stream 20 loses that, and a line says for how many. A head is refused,
+    /// and with the game's triangles it goes in and keeps the numbers.
+    #[test]
+    fn a_ped_part_says_what_its_new_vertices_dont_have() {
+        let (stock, virt) = crate::pedwrite::tests::made();
+        let g = model::locate(&stock, virt).unwrap()[0].1[0].1;
+        let r = R { d: &stock, virt };
+        let vb = r.v(g + 8).unwrap();
+        let (data, decl) = (r.p(vb + 0x18).unwrap(), r.v(vb + 0x40).unwrap());
+        assert_eq!(stock[decl + 0xD0 + 20], 16);
+        let at = data + r.u32(decl + 80).unwrap() as usize;
+        let n = model::drawables(&stock, virt).unwrap()[0].geometries[0].positions.len();
+        // `put` of a number in the upper half of bone number `k` of vertex `i`
+        let with = |all: &[(usize, usize, u16)]| {
+            let mut d = stock.clone();
+            all.iter().for_each(|&(i, k, v)| d[at + 16 * i + 4 * k + 2..][..2].copy_from_slice(&v.to_le_bytes()));
+            d
+        };
+        let new = |d: &[u8]| glb_of(d, virt, |ds| ds[0].geometries[0] = on_a_bone(ds, 30));
+        let said = |notes: &[String]| notes.iter().filter(|n| n.contains("vertex stream 20")).cloned().collect::<Vec<_>>();
+
+        let (plain, notes) = apply_noted(&stock, virt, &new(&stock)).unwrap();
+        assert!(said(&notes).is_empty(), "{notes:?}");
+        let d = with(&[(0, 0, 7), (0, 3, 9), (5, 1, 0xFFFF), (n - 1, 3, 1)]);
+        let (out, notes) = apply_noted(&d, virt, &new(&d)).unwrap();
+        let lower = model::drawables(&stock, virt).unwrap().len();
+        assert_eq!(lower, 1);
+        assert!(said(&notes).len() == 1 && said(&notes)[0].starts_with("3 of the "), "{notes:?}");
+        assert!(out == plain);
+
+        let head = with(&[(3, 3, 0xB600)]);
+        let e = format!("{:#}", apply_noted(&head, virt, &new(&head)).unwrap_err());
+        assert!(e.contains("it's a head") && e.contains("the face couldn't move") && e.contains("With the faces as they were exported it can go in"), "{e}");
+        let (out, notes) = apply_noted(&head, virt, &glb_of(&head, virt, |ds| ds[0].geometries[0].positions.iter_mut().for_each(|p| p[2] += 0.05))).unwrap();
+        assert!(said(&notes).is_empty() && out != head && out[at..at + 16 * n] == head[at..at + 16 * n], "{notes:?}");
+    }
+
     /// Two new shapes in one part, and a new shape beside a mesh that only moved.
     #[test]
     fn a_ped_part_takes_more_than_one_edit() {
@@ -2787,7 +2829,7 @@ pub(crate) mod tests {
                     Ok(o) => o,
                     Err(why) => return count(format!("- {}", plain(format!("{why:#}").split_once(": ").unwrap().1))),
                 };
-                notes.iter().skip(1).for_each(|n| count(format!("note: {}", plain(n.split_once(": ").unwrap().1))));
+                notes.iter().skip(1).for_each(|n| count(format!("note: {}", plain(n.split_once(": ").map_or(n, |x| x.1)))));
                 count("goes in".into());
                 let now = model::drawables(&out, virt).unwrap();
                 let (g, fail) = (&now[0].geometries[n], |what: String| wrong.lock().unwrap().push(format!("{name}: {what}")));
