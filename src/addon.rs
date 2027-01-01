@@ -5,6 +5,7 @@
 use crate::newcar::{self, Donor, Own};
 use crate::modpack::resource_file;
 use crate::carkinds::{self, Kind};
+use crate::carbody::parts::{self, Part, Seat};
 use crate::{carbody, gta5, mods, Ctx};
 use anyhow::{bail, ensure, Context, Result};
 use roxmltree::{Document, Node};
@@ -530,7 +531,38 @@ fn own(s: &Source, donor: &Donor, new: &str, colour: Option<u32>, bones: Option<
     let records = h.as_ref().map_or(Vec::new(), |h| h.records.clone());
     let ops = h.iter().flat_map(|h| h.patch["patches"].as_array().cloned().unwrap_or_default()).collect();
     // a body has its roof on it: the donor's would sit on top. A bike's shop has mudguards and exhausts for its own frame, so it is left without
-    Ok((Own { record: v.record.clone(), colour, without: vec![joaat("roof")], bare: v.kind.row().bare, wraps: false, records, handling: ops, liveries: Vec::new() }, v, h))
+    Ok((Own { record: v.record.clone(), colour, without: vec![joaat("roof")], bare: v.kind.row().bare, wraps: false, records, handling: ops, liveries: Vec::new(), parts: Vec::new() }, v, h))
+}
+
+/// The tuning parts of the car `model` in the folder `dir` for `new`, a copy of `donor` whose body is at `seat`. Also what will
+/// look wrong on them, and what was left out. A part that can't come over never stops the car.
+fn tuning(ctx: &Ctx, root: &Path, dir: &Path, model: &str, new: &str, donor: &Donor, seat: &Seat) -> Result<(Vec<Part>, Vec<String>, Vec<(String, String)>)> {
+    let (found, mut left) = parts::wanted(&metas(dir)?.0, model, &files(dir, "yft")?);
+    let mut wanted = Vec::new();
+    for w in found {
+        if newcar::takes_part(donor, w.slot)? {
+            wanted.push(w);
+        } else {
+            left.push((format!("tuning part {}", w.shown), format!("{} has none of that kind to make it from: pick another donor", donor.name)));
+        }
+    }
+    let places = newcar::part_places(donor)?;
+    for w in wanted.split_off(places.min(wanted.len())) {
+        left.push((format!("tuning part {}", w.shown), format!("a car made from {} has place for {places} of them", donor.name)));
+    }
+    if wanted.is_empty() {
+        return Ok((Vec::new(), Vec::new(), left));
+    }
+    let (made, looks, no) = match parts::make(&ctx.exe, root, seat, new, &wanted) {
+        Ok(m) => m,
+        Err(e) => {
+            left.push(("the tuning parts".into(), format!("{e:#}")));
+            return Ok((Vec::new(), Vec::new(), left));
+        }
+    };
+    left.extend(no);
+    let made = made.into_iter().map(|(p, files)| Ok(Part { files: bodies(files, &donor.models)?, ..p })).collect::<Result<_>>()?;
+    Ok((made, looks, left))
 }
 
 /// What no field stands for: the parts the new car has from its donor, and the ones it has none of.
@@ -579,6 +611,12 @@ pub fn run(ctx: &Ctx, root: &Path, ask: &Ask) -> Result<Option<carbody::Came>> {
             .map_err(|e| anyhow::anyhow!("the car's body could not be converted: {e:#}. With --body you can give models you converted yourself"))?;
         donor.models = bodies(made.files, &donor.models)?;
         (looks, unmade, folded, came, own.liveries) = (made.looks, made.left, made.folded, Some(made.came), made.liveries);
+        if v.kind == Kind::Car {
+            let (parts, wrong, left) = tuning(ctx, root, ask.dir, &s.model, new, &donor, &made.seat)?;
+            own.parts = parts;
+            looks.extend(wrong);
+            unmade.extend(left);
+        }
         from = std::iter::once(yft).chain(hi).collect();
     }
     let p = newcar::package(&donor, new, ask.shown.unwrap_or(new), Some(&own))?;
@@ -593,6 +631,7 @@ pub fn run(ctx: &Ctx, root: &Path, ask: &Ask) -> Result<Option<carbody::Came>> {
         let set = |l: &[(String, String)]| l.iter().map(|(f, v)| json!({ "field": f, "value": v })).collect::<Vec<_>>();
         let mut j = p.json(ask.out, &donor.name);
         j["liveries"] = own.liveries.iter().map(|l| json!({ "number": l.number, "part": newcar::livery_part(new, l.number) })).collect();
+        j["parts"] = own.parts.iter().map(|p| json!({ "number": p.number, "part": newcar::part_name(new, p.number), "slot": p.slot, "shown": p.shown })).collect();
         j["gta5"] = json!({ "car": s.model, "only_body": s.vehicles.is_none(), "set": set(&v.done), "handling": set(handled), "left_out": left().map(|(f, w)| json!({ "field": f, "why": w })).collect::<Vec<_>>(), "donor_or_none": rest(&donor.name, v.kind, !own.liveries.is_empty()), "unread": unread, "body": from, "will_look_wrong": looks, "only_folded": { "parts": folded.0, "vertices": folded.1 } });
         println!("{j}");
         return Ok(came);
@@ -610,6 +649,9 @@ pub fn run(ctx: &Ctx, root: &Path, ask: &Ask) -> Result<Option<carbody::Came>> {
     println!("body: {}", from.join(", "));
     if let [first, ..] = &own.liveries[..] {
         println!("liveries: {}, in the shop, with number {} on it. As parts for a script: {}", own.liveries.len(), first.number, own.liveries.iter().map(|l| newcar::livery_part(new, l.number)).collect::<Vec<_>>().join(", "));
+    }
+    if !own.parts.is_empty() {
+        println!("tuning parts: {}, in the shop. As parts for a script: {}", own.parts.len(), own.parts.iter().map(|p| format!("{} ({})", newcar::part_name(new, p.number), p.shown)).collect::<Vec<_>>().join(", "));
     }
     for l in &looks {
         println!("will look wrong: {l}");
