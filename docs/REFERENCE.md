@@ -1928,9 +1928,12 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
 - A helicopter stands on the donor's skids' height, with the pilot's seat where the donor has it. Its rotors turn at its
   own hubs. It needs one rotor on top and one at the tail, on the bones `rotor_main` and `rotor_rear`. One with two rotors
   on top or without one at the tail stops with an error. The seats are the donor's. Wheels under a helicopter are left out,
-  because the donor has skids, so it stands on what is lowest without them.
+  because the donor has skids, so it stands on what is lowest without them. On one of the two helicopters we tried, the
+  blurred blades of the `maverick` showed over its own blades when these stood still.
 - A boat's keel is at the height of the donor's. Its two front seats go to its own places. The shape that keeps the
   water out of a boat is the donor's, stretched to the size of the hull. The wake is the donor's.
+  Loose things of the `squalo`, like fishing rods, bags and a small light, hang in the air
+  above the converted boat. It sails fine.
 - From far away only the tail lamp of a bike is a lamp, as on the stock `double`. Its other lamps look like glass there.
   The lamps can have 1,000 vertices there. What the tail lamp doesn't use of them goes to the glass.
 - `--name` gives the files a new name, for a car added next to the donor. That car needs metadata of its own, and this
