@@ -421,6 +421,28 @@ pub(crate) const UNLISTED: &str = "this archive keeps no texture lists, so the n
 /// What to say of a new entry that `write::without_joaat` names.
 pub(crate) const NO_JOAAT: &str = "the game looks this kind of file up by the joaat of its name, and this archive keeps none, so the game won't find it: put it in an archive that has files of its type";
 
+/// The two menu files larp puts its own "Settings PC" row into, by their names in ui_content.rpf.
+const LARP_MENUS: [&str; 2] = ["pause_menu/screens/root/pause_menu_main", "pause_menu/main_flow"];
+
+/// How much of such a file larp looks at to know it.
+const LARP_LOOKS_AT: usize = 4096;
+
+/// What to say of a changed menu file that larp still takes for the game's.
+pub(crate) const LARP_MENU: &str = "under larp the pause menu can be empty with this file. larp puts its own row into it when the first 4096 bytes are the game's, and a file that is changed further down then gets cut off. The wiki says what to do, on the page \"A mod doesn't work\".";
+
+/// The places in `changes` of the menu files that larp takes for the game's and that are not.
+// larp knows them by the hash of their first bytes, then reads the whole file through the game's own file handle. When
+// that isn't the game's file it gives up, and the game goes on reading at the end of it
+// (crates/larp-hle/src/settings/pause.rs, commit 3384f9f). When larp is fixed, this can go
+fn larp_menus(ctx: &Ctx, a: &Archive, changes: &[write::Change]) -> Vec<usize> {
+    let ours = LARP_MENUS.map(vicerpf_core::hash::name64);
+    let cut = |c: &write::Change| {
+        let Some(old) = a.entries.iter().find(|e| (e.name, e.ty) == (c.name, c.ty)).and_then(|e| a.read(&ctx.exe, e).ok()) else { return false };
+        old != c.bytes && old.get(..LARP_LOOKS_AT).is_some_and(|o| c.bytes.get(..LARP_LOOKS_AT) == Some(o))
+    };
+    changes.iter().enumerate().filter(|(_, c)| ours.contains(&c.name) && cut(c)).map(|(i, _)| i).collect()
+}
+
 /// A raw replacement's problems: contents of another kind than the entry's, or that do not read as
 /// that kind, a broken archive for an archive, or a resource whose physical block (pixels, vertices)
 /// would not keep its size.
@@ -904,6 +926,7 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
         Err(e) => r.errors.push(format!("{e:#}")),
     }
     r.warnings.extend(write::without_joaat(&ctx.exe, a, &changes).into_iter().map(|i| format!("{}: {NO_JOAAT}", paths[i])));
+    r.warnings.extend(larp_menus(ctx, a, &changes).into_iter().map(|i| format!("{}: {LARP_MENU}", paths[i])));
     let edited = !edits.is_empty();
     match out {
         Some(out) if r.errors.is_empty() && edited => {
@@ -2498,6 +2521,88 @@ pub(crate) mod tests {
         assert_eq!(pack_loose(&ctx, &dir, &src, &out).unwrap(), ["platform/data/credits/credits.rpf", "platform/data/lang/german_final.rpf"]);
         assert!(!out.join("readme.txt").exists());
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// The pause menu's files in the game (VICERPF_GAME_DIR): a name changed far down gets the warning about larp, and
+    /// not when `<Name>` also goes above `<Style>` in the first rectangle, as the wiki says. That swap alone keeps the size.
+    #[test]
+    #[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored"]
+    fn the_games_pause_menu_can_be_changed_so_that_larp_leaves_it_alone() {
+        let Some((dir, ctx)) = crate::tests::game() else { return };
+        let src = std::env::temp_dir().join(format!("vicerpf-larpmenu-{}", std::process::id()));
+        let game = dir.to_string_lossy().replace('\\', "/");
+        let warned = |rel: &str, xml: &str| {
+            let _ = std::fs::remove_dir_all(&src);
+            let file = src.join(format!("{rel}.xml"));
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, xml).unwrap();
+            let (n, r) = check_report(&ctx, &dir, &src, None).unwrap();
+            assert!(n == 1 && r.errors.is_empty(), "{:?}", r.errors);
+            r.warnings.iter().filter(|w| w.contains(LARP_MENU)).count()
+        };
+        let read = |rel: &str| {
+            let (a, e) = ctx.open(&format!("{game}/{rel}")).unwrap();
+            let bytes = a.read(&ctx.exe, &e.unwrap()).unwrap();
+            (crate::rbf::to_xml(&bytes).unwrap(), bytes)
+        };
+        let menu = "data.rpf/data/ui/ui_content.rpf/pause_menu/screens/root/pause_menu_main.zmt";
+        let (xml, bytes) = read(menu);
+        let named = xml.replace("index_settings", "vr_new_icon");
+        assert_ne!(named, xml);
+        assert_eq!((warned(menu, &xml), warned(menu, &named)), (0, 1));
+        let at = xml.find("<Style>BACKGROUND_PAUSE_MENU</Style>").unwrap();
+        let swap = |x: &str| {
+            let (name, style) = ("<Name>PRE_Blade_Background</Name>", "<Style>BACKGROUND_PAUSE_MENU</Style>");
+            let end = at + x[at..].find(name).unwrap() + name.len();
+            let between = &x[at + style.len()..end - name.len()];
+            assert!(between.trim().is_empty());
+            format!("{}{name}{between}{style}{}", &x[..at], &x[end..])
+        };
+        assert_eq!((warned(menu, &swap(&xml)), warned(menu, &swap(&named))), (0, 0));
+        assert_eq!(crate::rbf::apply(&swap(&xml)).unwrap().len(), bytes.len());
+        // the small file with the menu's steps: larp does the same to it
+        let flow = "data.rpf/data/ui/ui_content.rpf/pause_menu/main_flow.zmt";
+        let (xml, _) = read(flow);
+        let at = xml.rfind("exit_to_game").unwrap();
+        assert_eq!(warned(flow, &format!("{}exit_to_gone{}", &xml[..at], &xml[at + 12..])), 1);
+        let _ = std::fs::remove_dir_all(&src);
+    }
+
+    /// A menu file that larp adds its own row to: a change past the first 4096 bytes gets the warning, and none when one
+    /// of those bytes differs too, the file is the game's, it is too short for larp, or it is another file.
+    #[test]
+    fn a_menu_file_larp_would_cut_gets_a_warning() {
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-larp-menus-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let stock: Vec<u8> = (0..9000u32).map(|i| (i % 251) as u8).collect();
+        let small = stock[..4000].to_vec();
+        let other = "pause_menu/screens/root/main_simple";
+        let entries = vec![(LARP_MENUS[0], None, stock.clone()), (LARP_MENUS[1], None, stock.clone()), (other, None, stock.clone())];
+        archive(&ctx, &dir.join("ui.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], entries);
+        archive(&ctx, &dir.join("short.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![(LARP_MENUS[1], None, small.clone())]);
+        let with = |stock: &[u8], at: &[usize]| {
+            let mut b = stock.to_vec();
+            at.iter().for_each(|&i| b[i] ^= 1);
+            b
+        };
+        let warned = |rpf: &str, name: &str, bytes: Vec<u8>| {
+            let (a, file, mut r) = (Archive::open(&ctx.exe, &dir.join(rpf)).unwrap(), dir.join("file"), Report::default());
+            std::fs::write(&file, bytes).unwrap();
+            rebuild(&ctx, &a, vec![(name.split('/').map(String::from).collect(), file)], None, &mut r).unwrap();
+            assert!(r.errors.is_empty(), "{:?}", r.errors);
+            r.warnings.iter().filter(|w| w.contains(LARP_MENU) && w.contains(name)).count()
+        };
+        for menu in LARP_MENUS {
+            assert_eq!(warned("ui.rpf", menu, with(&stock, &[4096])), 1);
+            assert_eq!(warned("ui.rpf", menu, stock[..8000].to_vec()), 1);
+            assert_eq!(warned("ui.rpf", menu, with(&stock, &[4095, 8000])), 0);
+            assert_eq!(warned("ui.rpf", menu, stock.clone()), 0);
+            assert_eq!(warned("ui.rpf", menu, small.clone()), 0);
+        }
+        assert_eq!(warned("ui.rpf", other, with(&stock, &[8000])), 0);
+        assert_eq!(warned("short.rpf", LARP_MENUS[1], with(&small, &[3999])), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// `--loose` rebuilds on its own only an archive nested in a top one with a mount, for a file inside it: not for

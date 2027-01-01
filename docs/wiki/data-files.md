@@ -47,6 +47,8 @@ You don't have to know which one you have, but it explains some messages.
 | PSO resource | The same. Map files are this kind. |
 | RBF | Anything. The whole file is written again. The menu layouts are this kind. |
 
+Do you change the pause menu? Read [The pause menu is empty under larp](mod-problems.md#the-pause-menu-is-empty-under-larp) first.
+
 ## Check it
 
 `vicerpf mod check` reads your XML the way the build does. If something can't go back in, it says so before anything is written.

@@ -73,6 +73,23 @@ vicerpf mod reads "D:\Games\GTA6" --mods "%LOCALAPPDATA%\larp\mods"
 
 If the mod's file isn't in the list, the game most likely didn't get to it. The log stops after 200,000 reads, so keep the test short. If it says `no reads of rebuilt archives`, the game read none of your changed archives. Look at the loader's log then. Under VIctory the list leaves out textures and models, because VIctory reads those in another way.
 
+## The pause menu is empty under larp
+
+Since next, vicerpf warns about this when you check, pack or install such a mod.
+
+larp adds a row of its own to the pause menu, "Settings PC". It does that in two of the game's files, `pause_menu\screens\root\pause_menu_main.zmt` and `pause_menu\main_flow.zmt`, which are in `data.rpf\data\ui\ui_content.rpf`. It knows them by their first 4096 bytes. If a mod changes one of them further down, larp still takes it for the game's, and the game only gets the first part of it. This was read from larp's code of December 13. One test of ours had an empty menu. We only know this from larp. VIctory doesn't have such a row, and we haven't looked at VODKA and darner.
+
+**If you play with the mod:** uninstall it, or ask its author for a version that works under larp.
+
+**If you made the mod:** change something in the first 4096 bytes too, then larp leaves the file alone. In `pause_menu_main.zmt.xml` two lines can change places without changing the menu. They are in the first `UIRectangle`:
+
+```xml
+<Style>BACKGROUND_PAUSE_MENU</Style>
+<Name>PRE_Blade_Background</Name>
+```
+
+Put the `<Name>` line above the `<Style>` line. The warning is then gone, and so is larp's row in the pause menu. F10 still opens larp's settings. This way hasn't been tried in the game yet. For `main_flow.zmt` we don't know a way yet.
+
 ## What the loader's log says
 
 Open `vicerpf_mods.log` in the mods folder with Notepad. [Is it working?](mod-loader.md#is-it-working) has the good lines. These are the bad ones:
