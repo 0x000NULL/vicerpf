@@ -18,9 +18,11 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use vicerpf_core::exe::Exe;
-use vicerpf_core::hash::name64;
+use vicerpf_core::hash::{joaat, name64};
 use vicerpf_core::platform::Platform;
 use vicerpf_core::rpf::Archive;
+
+pub mod parts;
 
 /// What the triangles of a car are sorted into, by their shaders.
 const JOBS: [&str; 4] = ["paint", "trim", "glass", "lamps"];
@@ -2759,6 +2761,8 @@ pub struct Made {
     pub folded: (usize, usize),
     pub came: Came,
     pub liveries: Vec<Livery>,
+    /// where the car's tuning parts go
+    pub seat: parts::Seat,
 }
 
 /// How a body came over.
@@ -2798,7 +2802,8 @@ pub fn make(exe: &Exe, yft: &Path, hi: Option<&Path>, ytds: Result<&[PathBuf]>, 
     let (looks, mut left) = (looks(donor, &done, false), left(&car, more.as_ref(), donor, &done));
     left.extend(unused);
     let came = Came { size: done.fit.scale, lost: lost(&done.levels), liveries: liveries.len() };
-    Ok(Made { came, liveries, folded: folded(&done.levels), files: ENDS.into_iter().zip(done.files).collect(), looks, left })
+    let (folded, files) = (folded(&done.levels), ENDS.into_iter().zip(done.files.iter().cloned()).collect());
+    Ok(Made { came, folded, files, looks, left, seat: parts::Seat::new(&car, done, !liveries.is_empty())?, liveries })
 }
 
 /// `vicerpf gta5 body`: writes the three files, and says how well the car fits and what was left out.

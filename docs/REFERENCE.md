@@ -2532,11 +2532,17 @@ These carry over:
   `mycar_tuning.ytd`. Each one is a wrap in the shop, called "Livery 1", "Livery 2" and so on, and the car has the first one on. The command lists the
   names of their shop parts, like `mycar_wrappart_2`, for a script. They only show where the add-on has them on the body.
   We have not looked at them in the game yet.
+- its tuning bumpers, front and rear, if its `carcols.meta` has them and their `.yft` files are in the folder. Each one is
+  in the shop under its own name, and the stock car's bumpers of that kind are not. The car has none of them on at first.
+  The command lists their names for a script, like `mycar_part_1`. We have not looked at them in the game yet.
 
 These don't:
 
-- its own collision, tuning parts and other textures. The new car has the stock car's.
+- its own collision and other textures. The new car has the stock car's.
 - its own sound. The new car doesn't get the stock car's either, see [New cars](#new-cars).
+- its other tuning parts, such as bonnets and spoilers. The shop has the stock car's.
+- a tuning bumper that takes the place of something the new car can't hide, or of a kind the stock car has none of. The
+  command names each one and says why. Lamps and glass on a bumper give no light and can't be seen through.
 - the stock car's wraps. The new car has none of them.
 - its liveries, when the car that `--to` names has no wrap in the shop, when the pictures are not in the folder, or when
   no corner of them is clear in all of them. The command says which. The car is made without them then.
