@@ -296,6 +296,8 @@ mod tests {
             bones: vec![bone("chassis"), bone(hitch)],
             shaders: [first, "vehicle_mesh", "vehicle_mesh", "vehicle_tire"].map(str::to_string).to_vec(),
             painted: Vec::new(),
+            signs: Vec::new(),
+            shift: None,
             levels: [[(1, 2.0), (2, 3.0), (3, 9.0)].map(part).into(), Vec::new(), Vec::new(), Vec::new()],
             wheels: Vec::new(),
         };
