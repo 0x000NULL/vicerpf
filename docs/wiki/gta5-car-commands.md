@@ -448,6 +448,7 @@ It guesses when a GTA VI name begins with the whole GTA V name, if that has 7 le
 ### Limits
 
 - The grip curve isn't converted, so the car won't feel exactly like in GTA V.
+- A trailer, a helicopter, a plane and the train keep the game's own `fDriveBiasFront` since 0.19.1.
 - `fInitialDriveMaxFlatVel` is the speed the game's own drivers aim for. It doesn't cap the car.
 - The car after `--to` needs handling of its own. If it has none, `mod check` says the patch finds nothing.
 - `SubHandlingData`, like how a bike leans, is not converted and not listed.

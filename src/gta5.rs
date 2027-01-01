@@ -442,7 +442,7 @@ pub fn print_ls(path: &Path, json: bool) -> Result<()> {
 /// GTA V's handling fields that GTA VI has too: (GTA V's field, the record of the car's handling that holds it,
 /// the path of the field in it, GTA V's unit to GTA VI's). A record is named by its type's hash, a field by its
 /// name's. A scale is only here when the cars both games name bear it out (2026-12-21, 83 to 89 of them).
-const HANDLING: &[(&str, &str, &str, f64)] = &[
+pub(crate) const HANDLING: &[(&str, &str, &str, f64)] = &[
     ("fMass", "_0xB4E0F8B0", "_0x23762435", 1.0),
     ("vecInertiaMultiplier", "_0xB4E0F8B0", "_0x95D1533A", 1.0),
     // the share of the drive the front wheels get: 0 on a banshee, 1 on a blista2 in both
@@ -471,15 +471,54 @@ const HANDLING_NOT_YET: &[(&str, &str)] = &[
     ("fOilVolume", "GTA VI has it, but it isn't carried over yet"),
 ];
 
+/// The field of the drive's share, which some vehicles of GTA VI keep their own of.
+pub(crate) const DRIVE: &str = "fDriveBiasFront";
+
+/// Why `DRIVE` is left out for one of them.
+pub(crate) const KEEPS_DRIVE: &str = "the GTA VI vehicle keeps its own, as every trailer and aircraft does";
+
+/// The handling names of 1.0.2.1 that `keeps_drive` is true for, straight or through a parent, as hashes: `--to` reads
+/// no game file.
+pub(crate) const KEEP_DRIVE: &[u32] = &[
+    0x045B363C, 0x05071B2D, 0x07F1287F, 0x08A1E122, 0x0BFB4E82, 0x0DE67A4D, 0x1025DF7C, 0x14B5EC1A, 0x1517D4D9, 0x194EE929,
+    0x196DDA40, 0x1F3D44B5, 0x2A54C47D, 0x2A72BEAB, 0x2BBCA379, 0x2EB8A3E1, 0x2F03547B, 0x315268C0, 0x36E13B7A, 0x39D6779E,
+    0x3A23B2A1, 0x3C88A599, 0x3C8E7B9D, 0x3CC7F596, 0x3D8BFBDC, 0x3F119114, 0x45BC95A5, 0x5C27AA11, 0x5F4991ED, 0x612A0778,
+    0x6182BF35, 0x635D0E90, 0x65770E12, 0x6E85DD0B, 0x7E3BAC72, 0x7E84A23F, 0x809683A6, 0x812A4F6F, 0x8316534F, 0x89701E06,
+    0x8996057E, 0x8BA251F2, 0x8C0B8052, 0x8E6971D3, 0x91FD205A, 0x920016F1, 0x9260426B, 0x97DC3669, 0x97E55D11, 0x9B0DBEC2,
+    0x9D0450CA, 0xA09E15FD, 0xA199FEB5, 0xA85F3A53, 0xAAE49679, 0xACFAD21B, 0xB18B6FB0, 0xB2CF7250, 0xB39B0AE6, 0xB79C1BF5,
+    0xC05DB7E1, 0xC3D57E55, 0xC4A0E84A, 0xC69DD688, 0xC7DFC241, 0xC9C60901, 0xCA495705, 0xCA56A3D2, 0xCAEACCEF, 0xD0CAC6CA,
+    0xD1ABB666, 0xD4AE63D9, 0xD9484C05, 0xDB43311D, 0xE1FFE934, 0xE5BF99C0, 0xE679FEAA, 0xE6AA7376, 0xE82AE656, 0xEA794BA2,
+    0xEBC24DF2, 0xF073170B, 0xF4AD296A, 0xF589BAF2, 0xF6D23278, 0xFCFCB68B,
+];
+
+/// Whether the GTA VI record `r` has a drive setting below 0: a trailer's, the train's or an aircraft's has one, a
+/// car's doesn't.
+pub(crate) fn keeps_drive(r: &roxmltree::Node) -> bool {
+    HANDLING.iter().find(|h| h.0 == DRIVE).is_some_and(|h| r.attribute("type") == Some(h.1) && crate::handling::text(r, h.2).parse::<f64>().is_ok_and(|v| v < 0.0))
+}
+
 /// What `handling` made: the patch, the fields in it, and the fields left out with why.
 pub struct Handling {
     pub car: String,
+    /// GTA V's file marks it as a trailer or an aircraft
+    pub apart: bool,
     /// one change for each of `done`, in its order
     pub patch: serde_json::Value,
     pub done: Vec<(String, String)>,
     /// the record each of `done` goes in
     pub records: Vec<&'static str>,
     pub left: Vec<(String, &'static str)>,
+}
+
+impl Handling {
+    /// Leaves `DRIVE` out, for a vehicle that keeps its own.
+    pub fn keep_drive(&mut self) {
+        if let Some(i) = self.done.iter().position(|d| d.0 == DRIVE) {
+            self.left.push((self.done.remove(i).0, KEEPS_DRIVE));
+            self.records.remove(i);
+            self.patch["patches"].as_array_mut().expect("handling made it").remove(i);
+        }
+    }
 }
 
 /// A car of a GTA V `handling.meta` as a patch of GTA VI's `vehiclehandling.zmt` that gives its values to the
@@ -501,7 +540,7 @@ pub fn handling(meta: &str, car: Option<&str>, to: &str) -> Result<Handling> {
     let ops: Vec<_> = set.iter().map(|v| serde_json::json!({ "xpath": format!("//Item[_0x93DB5464='{to}']/_0x41C8DEC7/Item[@type='{}']/{}", v.record, v.path), "set": v.value })).collect();
     let records = set.iter().map(|v| v.record).collect();
     let done = set.into_iter().map(|v| (v.field.to_string(), v.value)).collect();
-    Ok(Handling { car: name(item), patch: serde_json::json!({ "patches": ops }), done, records, left })
+    Ok(Handling { car: name(item), apart: crate::handling::apart(item), patch: serde_json::json!({ "patches": ops }), done, records, left })
 }
 
 /// One field of a GTA V car in GTA VI's unit, and where GTA VI keeps it.
@@ -560,16 +599,26 @@ pub(crate) fn text_of(b: &[u8], meta: &Path) -> Result<String> {
 
 /// `vicerpf gta5 handling` with `--to`: writes one car's patch into the mod folder `out`, and says what was left out.
 pub fn print_handling(meta: &Path, car: Option<&str>, to: &str, out: &Path, json: bool) -> Result<()> {
-    let h = handling(&meta_text(meta)?, car, to).with_context(|| meta.display().to_string())?;
+    let mut h = handling(&meta_text(meta)?, car, to).with_context(|| meta.display().to_string())?;
+    if h.apart || KEEP_DRIVE.contains(&crate::handling::key(to)) {
+        h.keep_drive();
+        ensure!(!h.done.is_empty(), "{}: {} has only {DRIVE}, and {KEEPS_DRIVE}", meta.display(), h.car);
+    }
+    // no game file is read here, so nothing tells what a name of another mod is
+    let unknown = h.done.iter().any(|d| d.0 == DRIVE) && !crate::catalog::vehicle_names().any(|n| n.eq_ignore_ascii_case(to));
+    let note = unknown.then(|| format!("{to} isn't a name of the game's that vicerpf knows: for a trailer or an aircraft, take the {DRIVE} change out of the patch"));
     let file = out.join("data.rpf").join("data").join("vehiclehandling.zmt.patch.json");
     ensure!(!file.exists(), "{} is there already: give another folder", file.display());
     crate::put_new(&file, serde_json::to_string_pretty(&h.patch)?.as_bytes(), false)?;
     if json {
-        println!("{}", serde_json::json!({ "file": crate::shown(&file), "from": h.car, "to": to, "set": h.done.iter().map(|(f, v)| serde_json::json!({ "field": f, "value": v })).collect::<Vec<_>>(), "left_out": h.left.iter().map(|(f, why)| serde_json::json!({ "field": f, "why": why })).collect::<Vec<_>>() }));
+        println!("{}", serde_json::json!({ "file": crate::shown(&file), "from": h.car, "to": to, "set": h.done.iter().map(|(f, v)| serde_json::json!({ "field": f, "value": v })).collect::<Vec<_>>(), "left_out": h.left.iter().map(|(f, why)| serde_json::json!({ "field": f, "why": why })).collect::<Vec<_>>(), "note": note }));
         return Ok(());
     }
     println!("{}: {}'s handling for GTA VI's {to}, {} fields", file.display(), h.car, h.done.len());
     println!("a GTA VI car that uses {to}'s values changes too, --game names them");
+    if let Some(n) = note {
+        println!("{n}");
+    }
     for (f, v) in &h.done {
         println!("  {f} = {v}");
     }
@@ -827,6 +876,29 @@ pub(crate) mod tests {
         assert!(handling(&two, Some("c3"), "banshee").is_err());
         assert!(handling(&one, None, "x' or '1").is_err());
         assert!(handling("<a/>", None, "banshee").is_err());
+    }
+
+    /// `--to` reads no game file: GTA V's mark or GTA VI's name tells that a vehicle keeps its own setting.
+    #[test]
+    fn a_trailers_drive_setting_is_left_out_with_to() {
+        let d = std::env::temp_dir().join(format!("vicerpf-drive-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let has = |mark: &str, to: &str| {
+            let meta = format!("<M><Item type=\"CHandlingData\"><handlingName>x</handlingName><fMass value=\"900\" /><fDriveBiasFront value=\"0\" /><SubHandlingData><Item type=\"{mark}\" /></SubHandlingData></Item></M>");
+            std::fs::write(d.join("handling.meta"), meta).unwrap();
+            let out = d.join(format!("{mark}-{to}"));
+            print_handling(&d.join("handling.meta"), None, to, &out, true).unwrap();
+            let p = std::fs::read_to_string(out.join("data.rpf/data/vehiclehandling.zmt.patch.json")).unwrap();
+            assert!(p.contains("_0x23762435"));
+            p.contains("_0xBD115D49")
+        };
+        for to in ["baletrailer", "buzzard", "JET", "0x5C27AA11", "trailersmall", "maverick"] {
+            assert!(!has("NULL", to), "{to}");
+        }
+        assert!(!has("CTrailerHandlingData", "mytrailer") && !has("CFlyingHandlingData", "myplane"));
+        assert!(has("NULL", "banshee") && has("CCarHandlingData", "blista2") && has("NULL", "mycar"));
+        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]

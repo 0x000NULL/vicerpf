@@ -495,6 +495,9 @@ fn fit(h: &mut gta5::Handling, donor: &Donor, new: &str) -> Result<()> {
     let copy = newcar::handling_patch(&donor.handling, &donor.name, &newcar::handling_name(donor)?, &h.records, new)?;
     let items: String = copy["patches"].as_array().into_iter().flatten().filter_map(|p| p["add"].as_str()).collect();
     let items = format!("<all>{items}</all>");
+    if h.apart || Document::parse(&items)?.descendants().any(|n| gta5::keeps_drive(&n)) {
+        h.keep_drive();
+    }
     let ops = h.patch["patches"].as_array().cloned().unwrap_or_default();
     let (mut patches, mut done, mut records) = (Vec::new(), Vec::new(), Vec::new());
     for ((op, d), r) in ops.into_iter().zip(std::mem::take(&mut h.done)).zip(std::mem::take(&mut h.records)) {
@@ -1165,6 +1168,46 @@ mod tests {
         let _ = std::fs::remove_dir_all(d);
     }
 
+    /// The stock trailer's drive setting is in the new one, its own or its parent's. A car gets the file's.
+    #[test]
+    fn a_new_trailer_keeps_the_drive_setting_of_the_stock_one() {
+        let d = folder("drive");
+        put(&d.join("vehicles.meta"), meta(&[&a_car("vrCar")]));
+        put(&d.join("handling.meta"), a_handling("VRHAND", "1500").replace("<fMystery", "<fDriveBiasFront value=\"0.25\" /><fMystery"));
+        let s = source(&d, None).unwrap();
+        // the made-up file's third record has one field: here it is the drive's
+        let (from, to) = (0xD9CD_734Bu32.to_le_bytes(), 0xBD11_5D49u32.to_le_bytes());
+        let of = |s: &Source, own: &[_], parent: &[_]| {
+            let mut handling = handled(&[("fast", 1, "p1", own), ("p1", 2, "", parent)]);
+            let at: Vec<_> = (0..handling.len() - 3).filter(|&i| handling[i..i + 4] == from).collect();
+            assert_eq!(at.len(), 1);
+            handling[at[0]..at[0] + 4].copy_from_slice(&to);
+            let donor = Donor { handling, ..lent(&[]) };
+            let (own, _, h) = own_of(s, &donor);
+            let p = newcar::package(&donor, "vrnew", "New", Some(&own)).unwrap();
+            let h = h.unwrap();
+            let why = h.left.iter().find(|l| l.0 == gta5::DRIVE).map(|l| l.1);
+            (records(&installed(&donor.handling, &p.files[HANDLING_FILE], &d), "vrnew"), why)
+        };
+        let got = |l: &[([&str; 2], &str)]| vec![l.iter().map(|(t, v)| (t[0].to_string(), v.to_string())).collect::<Vec<_>>()];
+        assert_eq!(of(&s, &[(MASS, 1.0), (STEERING, -1.0)], &[]), (got(&[(MASS, "1500"), (STEERING, "-1")]), Some(gta5::KEEPS_DRIVE)));
+        // the parent's stays the parent's
+        assert_eq!(of(&s, &[(MASS, 1.0)], &[(STEERING, -1.0)]), (got(&[(MASS, "1500")]), Some(gta5::KEEPS_DRIVE)));
+        for stock in [0.0, 0.5, 1.0] {
+            assert_eq!(of(&s, &[(MASS, 1.0), (STEERING, stock)], &[(STEERING, -1.0)]), (got(&[(MASS, "1500"), (STEERING, "0.25")]), None));
+            assert_eq!(of(&s, &[(MASS, 1.0)], &[(STEERING, stock)]), (got(&[(MASS, "1500"), (STEERING, "0.25")]), None));
+        }
+        // GTA V's own mark is enough
+        for mark in ["CTrailerHandlingData", "CFlyingHandlingData"] {
+            let text = std::fs::read_to_string(d.join("handling.meta")).unwrap();
+            put(&d.join("handling.meta"), text.replace("</Item></HandlingData>", &format!("<SubHandlingData><Item type=\"{mark}\" /></SubHandlingData></Item></HandlingData>")));
+            let s = source(&d, None).unwrap();
+            assert_eq!(of(&s, &[(MASS, 1.0), (STEERING, 0.0)], &[]), (got(&[(MASS, "1500"), (STEERING, "0")]), Some(gta5::KEEPS_DRIVE)));
+            put(&d.join("handling.meta"), text);
+        }
+        let _ = std::fs::remove_dir_all(d);
+    }
+
     fn own_of(s: &Source, donor: &Donor) -> (Own, Values, Option<gta5::Handling>) {
         own(s, donor, "vrnew", None, None).unwrap()
     }
@@ -1206,6 +1249,10 @@ mod tests {
             assert_eq!(h.done.len() + h.left.len(), fields.len(), "{car}");
             let new = &records(&x, "vrnew")[0];
             assert!(h.records.iter().all(|r| new.iter().any(|n| n.0 == *r)), "{car}");
+            // the setting below 0 that a trailer or an aircraft has is still there
+            let keeps = |x: &str| Document::parse(x).unwrap().descendants().any(|n| gta5::keeps_drive(&n));
+            let made = format!("<all>{}</all>", newcar::handling_patch(&donor.handling, car, &newcar::handling_name(&donor).unwrap(), &[STEERING[0]], "vrnew").unwrap()["patches"][0]["add"].as_str().unwrap());
+            assert_eq!(keeps(&made), h.left.iter().any(|l| l.0 == gta5::DRIVE && l.1 == gta5::KEEPS_DRIVE), "{car}");
             if own.len() < types.len() || ["banshee", "zion2", "stanier", "boxville", "double"].contains(&car) {
                 println!("{car}: own {own:?}, now {} records", new.len());
             }

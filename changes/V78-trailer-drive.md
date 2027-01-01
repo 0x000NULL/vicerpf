@@ -1,0 +1,1 @@
+- `vicerpf gta5 addon` and `gta5 handling`: a trailer, a helicopter, a plane and the train keep the game's own `fDriveBiasFront`. If you converted a trailer or an aircraft with 0.19.0 or before, convert it again.
