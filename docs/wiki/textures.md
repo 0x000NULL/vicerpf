@@ -32,7 +32,7 @@ Put a PNG with a new name in the folder of the dictionary, with the archive's fo
 - The biggest size is 4096 x 4096. Make both sides a multiple of 4.
 - A PNG gets the format most pictures in that dictionary have. To choose the format yourself, give a DDS.
 
-This was checked on the game's files. It wasn't tried in the game yet.
+New textures were seen in the game on map markers. They weren't seen in the pause menu yet.
 
 ## Change one in a store
 

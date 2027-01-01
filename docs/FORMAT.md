@@ -2272,7 +2272,7 @@ textures:
 
 What a new texture changes in a dictionary that is there (src/ztdnew.rs). Checked
 on all 2,612 dictionaries of the game, 9 of them empty: each one takes a new texture and keeps every old texture's
-header, name and pixels byte for byte. Not tried in the game yet.
+header, name and pixels byte for byte. Two new ones in `blips.ztd` were seen in the game, as map markers.
 
 - The new header and name record go after the old virtual block, and the hash list and the pointer list are written
   again after those. The old lists stay where they were and nothing points at them. Root +0x20, +0x28, +0x2A, +0x30, +0x38 and
