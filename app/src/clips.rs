@@ -151,7 +151,7 @@ impl ClipsView {
     }
 
     fn list(&mut self, ui: &mut egui::Ui, t: &Texts) {
-        if ui.add(egui::TextEdit::singleline(&mut self.filter).id_salt("clips-filter").hint_text(t.t("Filter by words of the name (walk female)…")).desired_width(f32::INFINITY)).changed() {
+        if ui.add(egui::TextEdit::singleline(&mut self.filter).id_salt("clips-filter").hint_text(t.t("Filter by words of the name (walk female)…")).desired_width(f32::INFINITY)).accessible_name(t.t("Filter by words of the name (walk female)…")).changed() {
             self.lines = None;
             self.clicked.clear();
         }
