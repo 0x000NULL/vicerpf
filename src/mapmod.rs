@@ -1337,6 +1337,19 @@ fn many(n: usize, what: &str) -> String {
 /// `vicerpf gta5 addon-map`: the mod in `ask.folder` as a pack and a package in the folder `ask.out`. Gives what is
 /// wrong with it, and where to go to see it. An `OnlyStock` when there is no map to make.
 pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Added> {
+    // a model that shows nothing is only known when it is converted, and the row is then laid out again without it
+    let mut empty = Vec::new();
+    loop {
+        match build(ctx, ask, &empty)? {
+            Ok(added) => return Ok(added),
+            Err(more) => empty.extend(more),
+        }
+    }
+}
+
+/// `addon`, where no map of the mod places its models without those of `empty`, each with why. An `Err` inside names more
+/// models to leave out, and nothing is written then.
+fn build(ctx: &Ctx, ask: &Ask, empty: &[(String, String)]) -> Result<Result<Added, Vec<(String, String)>>> {
     let (game, set, out) = (ask.game, ask.name, ask.out);
     ensure!((1..=24).contains(&set.len()) && set.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_'), "--name {set}: use 1 to 24 of a to z, 0 to 9 and _");
     crate::mcp::out_allowed(game, out)?;
@@ -1371,7 +1384,7 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Added> {
     // with GTA V's own files a map that only places those is made as it is, without the models that it does not place
     let mut row = None;
     if stands.is_empty() && !idle.is_empty() && (m.maps.is_empty() || ask.gta5.is_none()) {
-        match unplaced::row(&mut m, ask.folder, &idle) {
+        match unplaced::row(&mut m, ask.folder, &idle, empty) {
             Ok(r) => row = Some(r),
             Err(e) if m.maps.is_empty() => return Err(e.context(ask.folder.display().to_string())),
             Err(e) => notes.push(format!("{e:#}")),
@@ -1425,10 +1438,20 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Added> {
     let [donor] = place::starts(ctx, game, [(PROPS, &format!("{PROP}.zdr"))])?;
     let mut props: BTreeMap<u32, Vec<Piece>> = BTreeMap::new();
     let (mut used, mut unseen) = (HashSet::new(), HashMap::new());
-    let (mut all, mut in_props) = (0, 0);
+    let (mut all, mut in_props, mut shows_none) = (0, 0, Vec::new());
     for (&model, (times, archetypes)) in &models {
         let archetypes: Vec<_> = archetypes.iter().map(|a| m.types.get(a)).collect();
-        match pieces(set, &m, model, &archetypes, &donor, &mut pictures, &mut left, &mut notes) {
+        let (mut out, before) = (Left::new(), notes.len());
+        let made = pieces(set, &m, model, &archetypes, &donor, &mut pictures, &mut out, &mut notes);
+        if alone && made.as_ref().map_or(true, |x| x.0.is_empty()) {
+            let why: Vec<String> = made.err().map(|e| format!("{e:#}")).into_iter().chain(out.iter().map(|(why, n)| format!("{n} {why}"))).chain(notes.drain(before..)).collect();
+            shows_none.push((m.models[&model].0.clone(), why.join(", ")));
+            continue;
+        }
+        for (why, n) in out {
+            *left.entry(why).or_default() += n;
+        }
+        match made {
             Ok((l, file, rest)) => {
                 all += times * l.len();
                 ensure!(all <= MOST_PLACED, TooLarge(format!("the map would place more than {MOST_PLACED} props: leave some out with --skip")));
@@ -1441,6 +1464,9 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Added> {
             }
             Err(e) => notes.push(format!("{}: left out: {e:#}", m.models[&model].0)),
         }
+    }
+    if !shows_none.is_empty() {
+        return Ok(Err(shows_none));
     }
     let mut count: usize = props.values().map(Vec::len).sum();
     ensure!(count > 0, "no model of the mod could be converted. {} {}", listed(&left), notes.join(". "));
@@ -1626,8 +1652,8 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Added> {
             e.is::<TooLarge>().then(|| go_in_part(&stands, &spot, &props, &unseen, &held, b)).flatten()
         }
     };
-    // the top of a bench is no place to go to: in front of the models, where you see them
-    let go = if alone { Some([((b.0[0] + b.1[0]) / 2.0).round() + 0.0, (b.0[1] - 3.0).floor() + 0.0, spot.at[2].ceil() + 0.0]) } else { go };
+    // the top of a bench is no place to go to, and the end of a row can be far from the spot and under the ground
+    let go = if alone { Some(unplaced::in_front(&props[&stands[0].model], &stands[0], &spot)) } else { go };
     // next to a plain surface a little is left on the tops of walls
     let unseen_much = bare.filter(|b| much(*b) && b[1] * 4.0 > covered);
     if let Some([all, none]) = unseen_much {
@@ -1717,7 +1743,7 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Added> {
         let mut made = serde_json::json!({
             "written": crate::shown(out), "name": set, "from": spot.from, "at": spot.at, "turn": spot.turn, "low": b.0, "high": b.1, "props": count, "placed": placed.notes.placed,
             "pictures": used, "collision": solid.len(), "solid_props": with, "ground": { "all": ground.0, "kept": ground.1, "from_above": from_above },
-            "floor": floor_sizes(floor.iter().fold([0.0; 3], |a, f| plus(a, f.size))), "refuse": refuse.iter().map(Refuse::json).collect::<Vec<_>>(), "lamps": spots.len(), "lamps_in_rooms": in_rooms, "go": go, "left_out": left, "not_placed": idle, "not_converted": later, "missing_models": missing, "missing_pictures": lacking, "from_gta5": from_gta5.iter().map(crate::shown).collect::<Vec<_>>(), "notes": &notes,
+            "floor": floor_sizes(floor.iter().fold([0.0; 3], |a, f| plus(a, f.size))), "refuse": refuse.iter().map(Refuse::json).collect::<Vec<_>>(), "lamps": spots.len(), "lamps_in_rooms": in_rooms, "go": go, "left_out": left, "not_placed": idle.iter().filter(|n| !names.stand.contains(n)).collect::<Vec<_>>(), "not_converted": later, "missing_models": missing, "missing_pictures": lacking, "from_gta5": from_gta5.iter().map(crate::shown).collect::<Vec<_>>(), "notes": &notes,
         });
         if alone {
             made["in_a_row"] = serde_json::json!(names.stand);
@@ -1751,7 +1777,7 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Added> {
         notes.iter().for_each(|n| println!("  {n}"));
         println!("Put it in the game with the game closed: vicerpf mod install \"{}\" \"{}\"", game.display(), out.join("package").display());
     }
-    Ok(Added { refuse, go, lacks: Lacks { lost: !lost.is_empty() || lost_in_row, unseen: unseen_much.map(|m| m[1]), plain: bare.filter(|b| much([b[0], covered])).map(|_| covered) }, row: names })
+    Ok(Ok(Added { refuse, go, lacks: Lacks { lost: !lost.is_empty() || lost_in_row, unseen: unseen_much.map(|m| m[1]), plain: bare.filter(|b| much([b[0], covered])).map(|_| covered) }, row: names }))
 }
 
 /// Why there is no map to build. A map of GTA V's props alone ends here, so all of them are named.
