@@ -1,0 +1,1 @@
+`mod pack` took one of the game's 271,969 models for changed when nobody had changed it: `crm_monkey_capuchinwhiteheaded_m_00.zft`, which has two bones with the same name. It said a bone was moved. It tells the two apart now.
