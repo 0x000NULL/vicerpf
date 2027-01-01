@@ -2163,7 +2163,7 @@ vicerpf gta5 addon-map "C:\Mods\my place" --game "C:\Games\GTA6" --name my_place
 
 - A mod that only changes a prop or a building has no `.ymap`. Its models then stand in a row at `--at` as new ones, along
   the x axis, 2 m apart and with the lowest point of each at that height. A row has 20 models and 200 m at most. It goes by name and
-  leaves out what has no room. `--from` doesn't work then. `_lod` and `_slod` models, parts of a car and collision that fits no model are left out. A car, a
+  leaves out what has no room. `--from` doesn't work then. `_lod` and `_slod` models, models with nothing but see-through parts, parts of a car and collision that fits no model are left out. A car, a
   ped or a gun stops it, and the message names the right command. `--json` has the names under `in_a_row`, and those without room under `no_room`. The same goes
   for a mod whose map only places models of GTA V, when there is no `--gta5`. This isn't tried in the game yet.
 - It needs mod loader v0.2.6 or newer. With an older one the game stops at start.

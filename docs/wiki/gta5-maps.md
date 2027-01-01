@@ -154,7 +154,7 @@ Such a mod has the new model, but no `.ymap` that says where it stands. GTA V's 
 - A row has at most 20 models and is up to 200 m long. It goes by name, and the command says which ones have no room. Leave some of the others out with `--skip` to get them.
 - Only the first model is sure to stand on the ground. The others are at the same height, so pick a flat spot.
 - A building in GTA V often has its collision and some pictures in other files, which the mod doesn't bring. Then you can walk or fall through it, and parts of it are plain grey. The command says so.
-- Models for far away, with `_lod` or `_slod` in the name, are left out.
+- Models for far away, with `_lod` or `_slod` in the name, are left out. So is a model that is all glass, because vicerpf can't make see-through parts yet.
 - It counts as a converted map, and only one fits in the game at a time.
 - A car, a ped or a gun isn't a prop. The command stops and names the right one: `gta5 addon`, `gta5 addon-ped` or `gta5 weapon`.
 
