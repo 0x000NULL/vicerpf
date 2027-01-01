@@ -1,7 +1,7 @@
 //! A GTA V mod that only changes a prop or a building: it has the model, and no map that says where that stands. Each such
 //! model becomes a new one in a row at the spot, and no model of GTA VI changes.
 
-use super::{Archetype, Box3, FURTHEST, Mod, SEEN, Stand, faces, first, plus, some};
+use super::{Archetype, Box3, FURTHEST, Mod, Piece, SEEN, Stand, faces, first, plus, put, some};
 use crate::{bound, carbody, gta5, pedmod, place, ydr, yft, zbn};
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -18,6 +18,8 @@ const TIMES: f32 = 10.0;
 const FAR_ENOUGH: f32 = 500.0;
 /// How far the middle of a collision file may be outside the model it is for, in metres.
 const BESIDE: f32 = 1.0;
+/// How far in front of the first model the place to go to is, in metres.
+const BEFORE: f32 = 3.5;
 
 /// The names of the models that no map of a mod places.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -85,11 +87,24 @@ fn archetype(m: &Mod, model: u32) -> Option<&Archetype> {
     m.types.values().filter(|a| a.interior.is_none() && m.shows(a.name) == model).min_by_key(|a| (a.name != model, a.name))
 }
 
+/// Where to go to see the first model of a row, made of `pieces`: in front of it, whichever way the row is turned.
+pub(super) fn in_front(pieces: &[Piece], first: &Stand, spot: &place::Spot) -> [f32; 3] {
+    let b = pieces.iter().fold(place::NOTHING, |b, p| place::join(b, (plus(p.bounds.0, p.offset), plus(p.bounds.1, p.offset))));
+    let to = put(first, spot, [(b.0[0] + b.1[0]) / 2.0, b.0[1] - BEFORE, b.0[2]]);
+    // 0.0 is added so that no -0 is written
+    [to[0].round() + 0.0, to[1].round() + 0.0, spot.at[2].ceil() + 0.0]
+}
+
 /// Gives each collision file of the mod to the model that it is for and lies in, and takes the others out of `m`. Gives the
-/// names of those. Such a file is often for a whole block of GTA V, and nothing says where that is from the model.
-fn collision(m: &mut Mod, boxes: &BTreeMap<u32, Box3>) -> Vec<String> {
-    let named: HashSet<u32> = boxes.keys().filter_map(|&h| archetype(m, h)).map(|a| a.physics).chain(m.physics.values().copied()).collect();
-    let mut lost = Vec::new();
+/// names of those that are for a model which is left out, then of those that nothing places: such a file is often for a
+/// whole block of GTA V, and nothing says where that is from the model.
+fn collision(m: &mut Mod, boxes: &BTreeMap<u32, Box3>) -> [Vec<String>; 2] {
+    let physics = |models: &mut dyn Iterator<Item = u32>| -> HashSet<u32> { models.filter_map(|h| archetype(m, h)).map(|a| a.physics).filter(|&h| h != 0).collect() };
+    let mut named = physics(&mut boxes.keys().copied());
+    let mut gone = physics(&mut m.models.keys().copied().filter(|h| !boxes.contains_key(h)));
+    named.extend(m.physics.values());
+    gone.extend(m.models.keys().filter(|h| !boxes.contains_key(h)));
+    let (mut without, mut lost) = (Vec::new(), Vec::new());
     for (stem, path) in std::mem::take(&mut m.collision) {
         let hash = joaat(&stem);
         let only = if boxes.len() == 1 { boxes.keys().next() } else { None };
@@ -100,6 +115,8 @@ fn collision(m: &mut Mod, boxes: &BTreeMap<u32, Box3>) -> Vec<String> {
         };
         if named.contains(&hash) {
             m.collision.insert(stem, path);
+        } else if gone.contains(&hash) {
+            without.push(format!("{stem}.ybn"));
         } else if let Some(model) = model.filter(|h| fits(&boxes[*h])) {
             m.physics.insert(*model, hash);
             m.collision.insert(stem, path);
@@ -107,16 +124,16 @@ fn collision(m: &mut Mod, boxes: &BTreeMap<u32, Box3>) -> Vec<String> {
             lost.push(format!("{stem}.ybn"));
         }
     }
-    lost
+    [without, lost]
 }
 
 /// The models `idle`, which no map of the mod places, in a row along the x axis. The middle of the first is at the zero point,
-/// and the lowest of each is at height 0.
-pub(super) fn row(m: &mut Mod, folder: &Path, idle: &[String]) -> Result<Row> {
+/// and the lowest of each is at height 0. Those of `empty` show nothing, each with why.
+pub(super) fn row(m: &mut Mod, folder: &Path, idle: &[String], empty: &[(String, String)]) -> Result<Row> {
     no_other_kind(m, folder)?;
     if let Some(a) = m.types.values().find(|a| a.interior.is_some()) {
         let name = m.names.get(&a.name).cloned().unwrap_or_else(|| format!("0x{:08X}", a.name));
-        bail!("it has the interior {name}, and no .ymap or .ymap.xml file, which says where that stands");
+        bail!("it has the interior {name}, and no .ymap or .ymap.xml file that says where that stands");
     }
     let (mut l, mut notes, mut parts) = (Vec::new(), Vec::new(), Vec::new());
     let mut idle = idle.to_vec();
@@ -125,6 +142,10 @@ pub(super) fn row(m: &mut Mod, folder: &Path, idle: &[String]) -> Result<Row> {
     ensure!(!near.is_empty(), "it only has models for far away, and not the ones for close by: {}", some(&distant));
     let (mut more, mut long) = (Vec::new(), 0.0);
     for stem in near {
+        if let Some((_, why)) = empty.iter().find(|x| x.0 == stem) {
+            notes.push(format!("{stem} is left out, because nothing of it can be shown: {why}"));
+            continue;
+        }
         if l.len() == MOST {
             more.push(stem);
             continue;
@@ -195,7 +216,10 @@ pub(super) fn row(m: &mut Mod, folder: &Path, idle: &[String]) -> Result<Row> {
         notes.push(format!("a .ydd has more than one model in it and can't be converted yet, so these are left out: {}", some(&l.into_iter().collect::<Vec<_>>())));
     }
     notes.push("a game has room for one map made with vicerpf, and this counts as one. Uninstall an earlier one first".into());
-    let lost = collision(m, &l.iter().map(|x| (x.1, x.2)).collect());
+    let [without, lost] = collision(m, &l.iter().map(|x| (x.1, x.2)).collect());
+    if !without.is_empty() {
+        notes.push(format!("this collision is left out with the models that it is for: {}", some(&without)));
+    }
     if !lost.is_empty() {
         notes.push(format!("this collision is left out, because nothing says which model it is for, so you may walk or fall through one: {}", some(&lost)));
     }
@@ -226,7 +250,7 @@ mod tests {
         let d = folder(name, files);
         let mut m = Mod::read(&d, &[]).unwrap();
         let l: Vec<String> = idle(&m).into_iter().map(String::from).collect();
-        let r = row(&mut m, &d, &l);
+        let r = row(&mut m, &d, &l, &[]);
         std::fs::remove_dir_all(&d).unwrap();
         (r, m)
     }
@@ -250,6 +274,12 @@ mod tests {
     fn wide(x: f32) -> Vec<u8> {
         let corner = |x: f32| [x, 3.0, 32.0].map(f32::to_le_bytes).concat();
         changed(&a_ydr(), ydr::YDR, &[(&corner(2.0), &corner(x))])
+    }
+
+    /// The model of `a_ydr`, all of glass: both of its shaders say that they are see-through.
+    fn glass() -> Vec<u8> {
+        let shader = |bucket: u8| [&[0x50, 0, 0, 0, 0][..], &[0; 8], &[3, bucket]].concat();
+        changed(&a_ydr(), ydr::YDR, &[(&shader(0), &shader(2))])
     }
 
     /// A `.yft` that is no vehicle: no wheels, and the shader `shader`.
@@ -364,6 +394,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn collision_of_a_model_that_is_left_out_goes_with_it() {
+        let inside = || box_at([1.0, 1.5, 24.0], [1.0, 1.5, 8.0]);
+        // b has no room, and its collision is not for a
+        let d = folder("goes", &[("a.ydr", wide(150.0)), ("b.ydr", wide(150.0)), ("b.ybn", inside())]);
+        let mut m = Mod::read(&d, &[]).unwrap();
+        let r = row(&mut m, &d, &["a".into(), "b".into()], &[]).unwrap();
+        assert_eq!((r.names.no_room, r.lost, m.collision.len()), (vec!["b".to_string()], false, 0));
+        assert!(r.notes.iter().any(|n| n.ends_with("the models that it is for: b.ybn")) && !r.notes.iter().any(|n| n.contains("fall through")), "{:?}", r.notes);
+        // and one that shows nothing leaves its place to the next
+        let mut m = Mod::read(&d, &[]).unwrap();
+        let r = row(&mut m, &d, &["a".into(), "b".into()], &[("a".into(), "12 triangles of glass".into())]).unwrap();
+        assert_eq!((r.names, r.lost), (InARow { stand: vec!["b".into()], no_room: vec![] }, false));
+        close(r.stands[0].position, [-75.0, -1.5, -16.0]);
+        assert!(r.notes.iter().any(|n| n == "a is left out, because nothing of it can be shown: 12 triangles of glass"), "{:?}", r.notes);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn you_go_to_the_front_of_the_first_model() {
+        let piece = Piece { name: "x".into(), picture: String::new(), blocks: vec![], virt: 0, offset: [1.0, 0.0, 0.0], bounds: ([-1.0, -2.0, 0.0], [1.0, 4.0, 3.0]), centre: [0.0; 3], radius: 1.0, solid: None, faces: vec![] };
+        // the middle of the model is at the spot
+        let s = Stand { model: 0, archetype: 0, position: [-1.0, -1.0, 0.0], rotation: [0.0, 0.0, 0.0, 1.0], scale: [1.0; 2], lod: 60.0 };
+        for (turn, to) in [(0.0, [100.0, 193.0]), (90.0, [107.0, 200.0]), (180.0, [100.0, 207.0]), (270.0, [93.0, 200.0])] {
+            let spot = place::Spot { from: [0.0; 3], at: [100.0, 200.0, 30.2], turn };
+            let g = in_front(std::slice::from_ref(&piece), &s, &spot);
+            assert!((g[0] - to[0]).abs() <= 1.0 && (g[1] - to[1]).abs() <= 1.0 && g[2] == 31.0, "{turn}: {g:?}");
+        }
+    }
+
     /// With VICERPF_GAME_DIR: a model without a map goes in as a new one. A map that only places GTA V's models keeps what it
     /// gave with --gta5, and without that folder the mod's own model stands alone. A map with the model is made as before.
     #[test]
@@ -387,6 +447,13 @@ mod tests {
         let g = a.go.unwrap();
         assert!((g[0] + 176.0).abs() < 1.5 && (1715.0..1721.0).contains(&g[1]), "{g:?}");
         assert!(go("from", &[bench()], None, Some([1.0; 3])).is_err());
+        // all glass: it is no part of the row, and the next is the first
+        let pane = || ("a_glass.ydr", glass());
+        let (a, row) = go("glass", &[pane(), bench()], None, None).unwrap();
+        assert_eq!((a.row.stand, a.go), (vec!["bench".to_string()], Some(g)));
+        assert!(row == alone, "no gap");
+        let e = format!("{:#}", go("only_glass", &[pane()], None, None).err().unwrap());
+        assert!(e.contains("a_glass is left out") && e.contains("see-through"), "{e}");
         let (a, stands) = go("stands", &[bench(), ("hall.ymap.xml", map("bench"))], None, None).unwrap();
         assert!(a.row == InARow::default());
         // the map only places a wall of GTA V
