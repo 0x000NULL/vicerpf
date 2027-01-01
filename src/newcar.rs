@@ -63,6 +63,8 @@ const KIT_PARTS: &str = "_0x381BAF1B";
 const ELEMENT_MODEL: &str = "_0x8605BF0E";
 /// The wraps a shop part puts on the car.
 const PART_WRAPS: &str = "_0x61E1E572";
+/// The two slots the game's own wraps are in, the better one first, and what a wrap in it has in its field `_0xB5317599`.
+const WRAP_SLOTS: [(&str, &str); 2] = [("0x46268FEE", "1"), ("0x805D8F10", "0")];
 /// What a wrap's `data` names, in the car's own `vehicleinfostr`.
 const PICTURE: &str = "_0xB07176AB";
 /// The textures of a picture: a pattern, the mask and the colours.
@@ -436,7 +438,7 @@ fn append(e: &mut Edits, list: Node, new: &[String]) -> Result<()> {
 }
 
 /// `donor`'s vehicleinfo with a wrap and a shop part for each livery of `new`, all in the shop and the first on the car.
-/// They are like the donor's own, in the slot of the wrap it wears, and have the names they keep.
+/// They are like a part of the donor's that is one wrap and nothing else, in the same slot, and have the names they keep.
 fn with_liveries(d: &[u8], donor: &str, new: &str, liveries: &[usize]) -> Result<Vec<u8>> {
     let x = xml(d)?;
     let doc = Document::parse(&x)?;
@@ -444,21 +446,21 @@ fn with_liveries(d: &[u8], donor: &str, new: &str, liveries: &[usize]) -> Result
     let (kit, layout) = kit_and_layout(&list, donor)?;
     let (name, slot, elements) = (tag("name"), tag("slot"), tag("elements"));
     let none = || format!("{donor} has no wrap in the shop, so it can't get the car's liveries either: pick another donor, or leave the .ytd files out");
-    let parts: Vec<_> = list.iter().copied().filter(|i| is(i, PART) && entries(*i, PART_WRAPS).next().is_some()).collect();
-    let worn = entries(layout, LAYOUT_PARTS).filter_map(|i| i.text()).find_map(|n| parts.iter().find(|p| text(**p, &name) == n.trim()));
-    let at = text(*worn.or(parts.first()).with_context(none)?, &slot);
-    // one that is a wrap and nothing else
-    let plain = |p: &&Node| (text(**p, &slot) != at, entries(**p, &elements).count(), entries(**p, PART_WRAPS).count());
-    let part = *parts.iter().min_by_key(plain).with_context(none)?;
+    // the list that names a part's wraps has other things in it too, on the chassis most of all
+    let real: HashSet<&str> = list.iter().filter(|i| is(i, WRAP)).map(|i| text(*i, &name)).collect();
+    let wraps = |p: &Node| entries(*p, PART_WRAPS).filter(|i| i.text().is_some_and(|t| real.contains(t.trim()))).count();
+    let parts: Vec<_> = list.iter().copied().filter(|i| is(i, PART) && wraps(i) > 0).collect();
+    ensure!(!parts.is_empty(), none());
     // a new item needs one in the file with as much in its lists
-    let alone = parts.iter().any(|p| entries(*p, &elements).next().is_none() && entries(*p, PART_WRAPS).count() == 1);
-    ensure!(alone, "{donor} has no shop part that is one wrap and nothing else, so it can't get the car's liveries either: pick another donor, or leave the .ytd files out");
+    let alone = |p: &&Node| entries(**p, &elements).next().is_none() && entries(**p, PART_WRAPS).count() == 1;
+    let (part, at, kind) = WRAP_SLOTS.iter().find_map(|(at, kind)| Some((*parts.iter().filter(alone).find(|p| text(**p, &slot) == *at)?, *at, *kind)))
+        .with_context(|| format!("{donor} has no shop part that is one wrap and nothing else, so it can't get the car's liveries either: pick another donor, or leave the .ytd files out"))?;
     let wrap = *list.iter().find(|i| is(i, WRAP)).with_context(none)?;
     let mut made = Vec::new();
     for n in liveries.iter().copied() {
         let own = hash(&livery_wrap(new, n));
         // the values of the banshee's wrap that has a mask and colours
-        let set = [(&*name, own.clone()), (&*tag("data"), hash(&livery_picture(new, n))), ("_0xB13F2C2F", "0x447688F1".into()), (&*tag("layout"), "0x91DC6B5F".into()), ("_0xB5317599", "1".into()), ("_0x1C690582", "false".into())];
+        let set = [(&*name, own.clone()), (&*tag("data"), hash(&livery_picture(new, n))), ("_0xB13F2C2F", "0x447688F1".into()), (&*tag("layout"), "0x91DC6B5F".into()), ("_0xB5317599", kind.into()), ("_0x1C690582", "false".into())];
         made.push(item_like(&x, wrap, &set, &[])?);
         let set = [(&*name, hash(&livery_part(new, n))), (&*slot, at.into()), (LABEL, hash(&livery_label(new, n))), ("_0x756CB465", NO_NAME.into()), ("_0x5F648F4F", "0".repeat(16))];
         made.push(item_like(&x, part, &set, &[(&elements, &[]), (PART_WRAPS, &[own])])?);
@@ -1757,7 +1759,7 @@ pub(crate) mod tests {
     fn a_shop(parts: &[(&str, &str, &[&str], &[&str])]) -> Donor {
         let name = joaat("name");
         let mut lists: Vec<(u32, Vec<u8>)> = Vec::new();
-        let first = 4 + 3 + parts.len() as u64 + 1 + 1 + 2;
+        let first = 4 + 3 + parts.len() as u64 + 1 + 2 + 2;
         let mut hashes = |l: &[&str]| -> Vec<u8> {
             if l.is_empty() {
                 return vec![0; 16];
@@ -1770,10 +1772,14 @@ pub(crate) mod tests {
         let all: Vec<_> = ["p_chassis"].into_iter().chain(parts.iter().map(|p| p.0)).collect();
         let mut items = vec![car, (KIT, [a_kit("fast", "kit1").1, hashes(&all)].concat())];
         items.push((LAYOUT, [a_layout("l1", "kit1").1, hashes(&all[..all.len().min(2)]), words(&[0xFF11_2233, 0])].concat()));
-        for (n, slot, elements, on) in [("p_chassis", "chassis", &["e_body"][..], &[][..])].iter().chain(parts) {
-            items.push((PART, [words(&[joaat(n), joaat(slot), joaat("shown"), 7]), hashes(elements), hashes(on), 5u64.to_le_bytes().to_vec(), words(&[77, 0])].concat()));
+        // like the game's: the list that names the wraps has other things in it on the chassis, and no wrap
+        for (n, slot, elements, on) in [("p_chassis", "chassis", &["e_body"][..], &["x_not_here", "e_horn"][..])].iter().chain(parts) {
+            let slot = if slot.starts_with("0x") { num(slot) } else { joaat(slot) };
+            items.push((PART, [words(&[joaat(n), slot, joaat("shown"), 7]), hashes(elements), hashes(on), 5u64.to_le_bytes().to_vec(), words(&[77, 0])].concat()));
         }
-        items.push((ELEMENT, [&words(&[joaat("e_body"), 5])[..], &name64("fast").to_le_bytes()].concat()));
+        for (n, model) in [("e_body", "fast"), ("e_horn", "horn")] {
+            items.push((ELEMENT, [&words(&[joaat(n), 5])[..], &name64(model).to_le_bytes()].concat()));
+        }
         for (n, picture) in [("w_a", 0x5A11_0A01), ("w_b", 0x5A11_0A02)] {
             items.push((WRAP, words(&[joaat(n), picture, 9, 9, 9, 1, 0, 0])));
         }
@@ -1812,7 +1818,7 @@ pub(crate) mod tests {
     /// car has the first of them on. Nothing of the donor's own wraps comes along.
     #[test]
     fn a_car_gets_its_liveries_as_wraps_in_the_shop() {
-        let d = a_shop(&[("p_worn", "wrap", &["e_roof"], &["w_a"]), ("p_door", "door", &[], &["w_b"]), ("p_plain", "wrap", &[], &["w_a", "w_b"]), ("p_seat", "seat", &[], &[])]);
+        let d = a_shop(&[("p_worn", "0x46268FEE", &["e_roof"], &["w_a"]), ("p_door", "0x805D8F10", &[], &["w_b"]), ("p_two", "0x46268FEE", &[], &["w_a", "w_b"]), ("p_plain", "0x46268FEE", &[], &["w_a"]), ("p_seat", "seat", &[], &[])]);
         check_liveries(&d).unwrap();
         let own = with_two_liveries();
         let p = package(&d, "vrcar1", "Fast", Some(&own)).unwrap();
@@ -1832,7 +1838,7 @@ pub(crate) mod tests {
         assert_eq!((of(PART).len(), wraps.len(), pictures.len()), (3, 2, 3));
         for (n, id) in [1, 3].iter().zip(&mine) {
             let part = part(id);
-            assert_eq!((text(part, &tag("slot")), text(part, LABEL), text(part, "_0x756CB465")), (&*hash("wrap"), &*hash(&format!("vrcar1_livery_{n}")), NO_NAME));
+            assert_eq!((text(part, &tag("slot")), text(part, LABEL), text(part, "_0x756CB465")), ("0x46268FEE", &*hash(&format!("vrcar1_livery_{n}")), NO_NAME));
             assert!(names(part, &tag("elements")).is_empty());
             assert_eq!(names(part, PART_WRAPS), [hash(&format!("vrcar1_wrap_{n}"))]);
             let wrap = wraps.iter().find(|w| text(**w, &name) == hash(&format!("vrcar1_wrap_{n}"))).unwrap();
@@ -1848,7 +1854,7 @@ pub(crate) mod tests {
             }
         }
         // no name of the donor's wraps, their parts or their pictures is left, in either file
-        let old = ["w_a", "w_b", "p_worn", "p_door", "p_plain"].map(joaat).into_iter().chain([0x5A11_0A01, 0x5A11_0A02]);
+        let old = ["w_a", "w_b", "p_worn", "p_door", "p_two", "p_plain"].map(joaat).into_iter().chain([0x5A11_0A01, 0x5A11_0A02]);
         for n in old {
             for f in ["vehicleinfo", "vehicleinfostr"] {
                 assert!(!text_of(f).contains(&format!("{n:08X}")), "{n:08X} in {f}");
@@ -1862,6 +1868,33 @@ pub(crate) mod tests {
         assert!(!shown(&p.files[&format!("{METADATA}/vrcar1/vehicleinfo.zmt")], ITEMS).iter().any(|i| i.0 == WRAP));
     }
 
+    /// The slot of each livery of a car and the field of its wrap that goes with it. The game goes through the car's parts
+    /// without an element when one in the chassis slot is put on. One that is both would be put on again without end.
+    fn livery_slots(p: &Package) -> Vec<(String, String)> {
+        let x = xml(&p.files[&format!("{METADATA}/vrcar1/vehicleinfo.zmt")]).unwrap();
+        let doc = Document::parse(&x).unwrap();
+        let list = items(&doc, ITEMS).unwrap();
+        let (slot, elements) = (tag("slot"), tag("elements"));
+        assert!(!list.iter().any(|i| is(i, PART) && text(*i, &slot) == hash("chassis") && entries(*i, &elements).next().is_none()), "a part without an element is in the chassis slot");
+        let named = |ty: &str, n: String| list.iter().copied().find(|i| is(i, ty) && text(*i, &tag("name")) == hash(&n)).unwrap();
+        [1, 3].map(|n| (text(named(PART, livery_part("vrcar1", n)), &slot).to_string(), text(named(WRAP, livery_wrap("vrcar1", n)), "_0xB5317599").to_string())).to_vec()
+    }
+
+    /// The game's wraps are in two slots, and each has its own value in the wrap. Nothing else gives the liveries their slot.
+    #[test]
+    fn a_livery_is_in_a_slot_for_wraps() {
+        for (parts, want) in [
+            (&[("p_door", "0x805D8F10", &[][..], &["w_b"][..]), ("p_plain", "0x46268FEE", &[], &["w_a"])][..], ("0x46268FEE", "1")),
+            (&[("p_door", "0x805D8F10", &[], &["w_b"])], ("0x805D8F10", "0")),
+        ] {
+            let p = package(&a_shop(parts), "vrcar1", "Fast", Some(&with_two_liveries())).unwrap();
+            assert_eq!(livery_slots(&p), vec![(want.0.to_string(), want.1.to_string()); 2]);
+        }
+        // a wrap in another slot is no example, and neither is a part with one thing that is no wrap
+        let d = a_shop(&[("p_door", "door", &[], &["w_b"]), ("p_horn", "0x46268FEE", &[], &["e_horn"])]);
+        has(why(check_liveries(&d)), &["fast has no shop part that is one wrap and nothing else"]);
+    }
+
     /// Not every stock car has a wrap in the shop, and one without can't show a livery.
     #[test]
     fn a_donor_without_a_wrap_in_the_shop_gives_no_liveries() {
@@ -1870,9 +1903,9 @@ pub(crate) mod tests {
         has(why(package(&d, "vrcar1", "Fast", Some(&with_two_liveries()))), &["fast has no wrap in the shop"]);
         package(&d, "vrcar1", "Fast", Some(&Own::default())).unwrap();
         // its wraps are only in parts with a model or with two of them
-        let d = a_shop(&[("p_worn", "wrap", &["e_roof"], &["w_a"]), ("p_two", "wrap", &[], &["w_a", "w_b"])]);
+        let d = a_shop(&[("p_worn", "0x46268FEE", &["e_roof"], &["w_a"]), ("p_two", "0x46268FEE", &[], &["w_a", "w_b"])]);
         has(why(check_liveries(&d)), &["fast has no shop part that is one wrap and nothing else", "pick another donor"]);
-        let d = Donor { other: Vec::new(), ..a_shop(&[("p_plain", "wrap", &[], &["w_a"])]) };
+        let d = Donor { other: Vec::new(), ..a_shop(&[("p_plain", "0x46268FEE", &[], &["w_a"])]) };
         has(why(check_liveries(&d)), &["fast has no file with the pictures"]);
     }
 
@@ -2327,7 +2360,7 @@ pub(crate) mod tests {
         let Some((dir, mut ctx)) = crate::tests::game() else { return };
         ctx.names = vicerpf_core::names::Names::load(vicerpf_core::names::Names::default_path()).unwrap();
         let game = Game::open(&ctx, &dir).unwrap();
-        let (mut good, mut bad) = (0, BTreeMap::<String, Vec<String>>::new());
+        let (mut good, mut bad, mut used) = (0, BTreeMap::<String, Vec<String>>::new(), BTreeMap::<String, usize>::new());
         for car in game.cars().unwrap() {
             // a car that can't be copied at all is the matter of the test above
             let Ok(d) = game.donor(&car) else { continue };
@@ -2345,12 +2378,15 @@ pub(crate) mod tests {
             let count = |l: &[(String, Vec<String>)], t: &str| l.iter().filter(|i| i.0 == t).count();
             assert_eq!([PART, WRAP].map(|t| count(&new, t) - count(&old, t)), [2, 2], "{car}");
             assert_eq!(new.len(), old.len() + 4, "{car}");
+            let slots = livery_slots(&p);
+            assert!(slots[0] == slots[1] && WRAP_SLOTS.iter().any(|(s, v)| *s == slots[0].0 && *v == slots[0].1), "{car}: {slots:?}");
+            *used.entry(slots[0].0.clone()).or_default() += 1;
             // both in the kit and the first in the layout, once each
             let of = |t: &str, n: usize| new.iter().find(|i| i.0 == t).unwrap().1.iter().flat_map(|f| f.split(' ')).filter(|x| *x == hash(&livery_part("vrcar1", n))).count();
             assert_eq!([of(KIT, 1), of(KIT, 3), of(LAYOUT, 1), of(LAYOUT, 3)], [1, 1, 1, 0], "{car}");
             assert_eq!(count(&file(&p, OTHER_FILES[0]), super::PICTURE), count(&file(&plain, OTHER_FILES[0]), super::PICTURE) + 2, "{car}");
         }
-        println!("{good} cars take liveries");
+        println!("{good} cars take liveries, in the slots {used:?}");
         for (why, cars) in &bad {
             println!("{}: {why}: {}", cars.len(), cars.join(" "));
         }
