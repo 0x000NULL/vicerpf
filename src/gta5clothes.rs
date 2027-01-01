@@ -278,9 +278,12 @@ fn paint(ped: &mut Ped, worn: &[String], own: Option<(usize, usize)>, there: &[S
     (used, wrong.into_iter().collect())
 }
 
+/// Texture files, their bytes, and what may look wrong.
+type Textures = (Vec<PathBuf>, Vec<Vec<u8>>, Vec<String>);
+
 /// The textures for the parts `worn` of a ped: the files, their bytes, and what may look wrong. The shaders get the names of
 /// the textures.
-fn textures(ped: &mut Ped, worn: &[String], own: Option<(usize, usize)>, ytds: Vec<PathBuf>, from: Source) -> Result<(Vec<PathBuf>, Vec<Vec<u8>>, Vec<String>)> {
+fn textures(ped: &mut Ped, worn: &[String], own: Option<(usize, usize)>, ytds: Vec<PathBuf>, from: Source) -> Result<Textures> {
     let load = |p: &PathBuf| std::fs::read(p).with_context(|| p.display().to_string());
     if from != Source::Folder {
         let bytes: Vec<Vec<u8>> = ytds.iter().map(load).collect::<Result<_>>()?;
@@ -540,7 +543,7 @@ pub fn print(ctx: &Ctx, a: &Clothes) -> Result<()> {
             "kits": kits.players.len() + kits.street.len(), "street_kits": kits.street.len(), "stock_shape": models.armour,
             "parts": parts.iter().map(|p| &p.name).collect::<Vec<_>>(), "vertices": near.vertices, "triangles": near.triangles, "bones": near.bones,
             "size_cm": new, "stock_size_cm": was, "low": near.low, "high": near.high, "hides": { "torso_and_arms": hides[0], "legs_and_feet": hides[1] },
-            "textures": textures.iter().map(|t| &t.1).collect::<Vec<_>>(), "texture_files": ytds.iter().map(|p| crate::shown(p)).collect::<Vec<_>>(),
+            "textures": textures.iter().map(|t| &t.1).collect::<Vec<_>>(), "texture_files": ytds.iter().map(crate::shown).collect::<Vec<_>>(),
             "will_look_wrong": wrong, "rougher": rougher, "left_out": left.iter().map(|(n, w)| json!({ "name": n, "why": w })).collect::<Vec<_>>(),
         }))?);
         return Ok(());

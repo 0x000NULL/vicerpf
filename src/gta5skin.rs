@@ -150,7 +150,7 @@ impl Skin {
             out.points.extend(g.positions.iter().map(|p| p.map(f64::from)));
             out.normals.extend(g.normals.iter().map(|n| n.map(f64::from)));
             out.places.extend(places.iter().map(|p| p.map(f64::from)));
-            out.triangles.extend(g.indices.chunks_exact(3).map(|t| [0, 1, 2].map(|i| first + t[i])));
+            out.triangles.extend(g.indices.as_chunks::<3>().0.iter().map(|t| t.map(|i| first + i)));
         }
         ensure!(!out.triangles.is_empty(), "the skin has no triangles");
         Ok(out)
@@ -341,7 +341,7 @@ pub(crate) mod tests {
     /// A finger smaller than a pixel lies in the place of the hip: it stays light when it is seen, and the hip goes when it is not.
     #[test]
     fn a_finger_in_the_place_of_the_hip_stays() {
-        let hip = vec![[0.0, 0.0, 0.0], [0.05, 0.0, 0.0], [0.0, 0.05, 0.0], [0.05, 0.05, 0.0]];
+        let hip = [[0.0, 0.0, 0.0], [0.05, 0.0, 0.0], [0.0, 0.05, 0.0], [0.05, 0.05, 0.0]];
         let mut places = vec![[0.2, 0.2], [0.4, 0.2], [0.2, 0.4], [0.4, 0.4]];
         // all of it between the middles of four pixels
         places.extend([[76.6, 76.6], [76.9, 76.6], [76.6, 76.9]].map(|p: [f64; 2]| p.map(|x| x / SIDE as f64)));
