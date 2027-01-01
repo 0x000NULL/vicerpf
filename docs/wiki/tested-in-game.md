@@ -77,6 +77,8 @@ For 0.16.0 this was a test build of that version. The game's pause menu and thre
 | [A copied map object](map-edits.md) | Drawn | larp | Dec 19 |
 | [A text table](text-and-languages.md) with 2.67 MiB of Arabic | Read, and the menus used it. The game's font has no Arabic letters, so they showed as boxes. | larp | Dec 19 |
 | [Speech](sounds.md) | A replaced line plays at its own loudness | larp | Dec 19 |
+| [An animation](animations.md#a-new-length) of a new length | One at half and one at twice its length. Both played at the new length. | larp | Jan 1 |
+| [A clip](animations.md#add-a-clip) under a new name | One new clip played when a script asked for it | larp | Jan 1 |
 | [An animation](animations.md) from glTF | Played on the player and on a person next to them | larp | Dec 18 |
 | [A model](models.md) from glTF | Drawn 1.5 times as big | larp, VIctory | Dec 17 and 18 |
 | [A map object](map-edits.md) taken out | Gone, with its far-away versions | larp, VIctory | Dec 18 |
@@ -102,7 +104,7 @@ For 0.16.0 this was a test build of that version. The game's pause menu and thre
 - A converted boat trailer behind a truck. It's the only kind of trailer that 0.19.1 can make.
 - What else is new in 0.19.1: the warning about the pause menu, the stop in `repack` for files of a nested archive, and the stops for a boat or a jet ski on the wrong donor.
 - 0.19.1 under a launcher other than larp, and a start of the game with a new mod after the old one was uninstalled.
-- What's new in 0.19.0: a shorter or longer clip, a clip under a new name, `.yft` props and the list of models to export for a GTA V map, the lamps of a converted bike from far away, and a plate with `car copy`. In 0.19.0's tests nobody fired a converted gun, pulled a converted trailer, or listened to the audio item or a new car.
+- What's new in 0.19.0: `.yft` props and the list of models to export for a GTA V map, the lamps of a converted bike from far away, and a plate with `car copy`. In 0.19.0's tests nobody fired a converted gun, pulled a converted trailer, or listened to the audio item or a new car.
 - 0.19.0 under a launcher other than larp, and a start of the game after a car was uninstalled with it.
 - What's new in 0.18.0: a mod's own pack that goes in with the mod, added files and edited map data with the small install, the make of a car from GTA V, and the edge of a new picture for a leaf or a fence.
 - 0.18.0 under a launcher other than larp, and a start of the game after a car was uninstalled with it.

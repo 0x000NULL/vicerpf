@@ -987,7 +987,8 @@ UTF-8. A refusal names the file and says what to give instead.
   walk with one arm turned: 128 KiB to 320 KiB, a whole 64 KiB block, as the page map has no slot for a
   second). No sequence is over 96 KiB, the most the game's own have, so when a changed one gets larger, all
   sequences of that part of the clip are written again in smaller ones, also those you did not change. Bake cubic splines to linear keys first. A changed clip plays in the
-  game (the twenty-ninth to thirty-third launches in [TEST-LOG.md](TEST-LOG.md)); a picture check of the pose is not done yet.
+  game (the twenty-ninth to thirty-third launches in [TEST-LOG.md](TEST-LOG.md)). In the game on larp a
+  walk with one arm turned played for 200 seconds: the arm is where the edit put it, and the ped walks the clip's own circle at its speed.
   A new length can be given to a `.zcd` with one clip in it that plays its animations whole, from start to end: 602 of the 2,937 in
   the two archives it was tried on, and 240 of those got one at half and at twice their length. The last key of your animation is the clip's end, and `mod pack` says in a note how long
   the clip was and is. Each part of the clip keeps its own frames a second. One of few frames a second can end a little after the clip.
@@ -1000,8 +1001,9 @@ UTF-8. A refusal names the file and says what to give instead.
   on there. If nothing does, the clip keeps its length and `mod pack` says so. If the glb has several animations for the clip and one ends
   before the others, its bones wait in their last pose, and `mod pack` tells you which one. A glb in which nothing moves is a pose, and the clip holds it for its own length. In all other clips and in dictionaries
   the length stays: keys after the end are left out, the last pose is held to the end, and `mod pack` says why in a warning. The
-  motions (`.zpm`) and matchers (`.zmmd`) that use a walk have its length too, and those are not changed. A clip of a new length was
-  not tried in the game yet.
+  motions (`.zpm`) and matchers (`.zmmd`) that use a walk have its length too, and those are not changed. Two clips
+  were tried in the game on larp, one at half and one at twice its length. Both play at the new length, and the ped turns as far
+  in each loop as the clip's file says.
   Up to 0.18.0 an edited clip could have the ped's own movement (its root motion) read from the wrong place. To repair one,
   put your `.glb` on the game's own clip again and take the old edited clip out of the mod. With the old one as the base
   the fault stays, and nothing tells you. The fix was not tried in the game yet.
@@ -1018,7 +1020,8 @@ UTF-8. A refusal names the file and says what to give instead.
   When two mods add a clip of the same name to a file, the later one's is used, and a note says so.
   A name has letters, digits, `_`, `@`, `-` and `^`, up to 100 of them, and can't be one the dictionary has. Nothing plays the new
   clip by itself: a script or a mod has to ask for the dictionary and the clip's name, and the note has both. The dictionary is the file's name, but a file that
-  starts with `mega_` holds several, and there it is the one of the clip that yours is a copy of. A `.zad` takes no new clips. This was not tried in the game yet.
+  starts with `mega_` holds several, and there it is the one of the clip that yours is a copy of. A `.zad` takes no new clips. One new
+  clip, on one walk set, played in the game on larp.
 - `<entry>.swf`, a menu (`.gfx`): the movie, edited in a Flash tool, saved uncompressed or with zlib. An unedited one gives
   back the entry's own bytes. The tool has to keep tags it does not know: the game's menus have two kinds of their own
   (1000 and 1009, which names a picture), and a movie that lost all of one kind is refused. Not tried with a Flash

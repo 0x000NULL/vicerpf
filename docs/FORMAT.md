@@ -4032,7 +4032,7 @@ keeps it. An animation that would get a sequence of over 0x18000 bytes is writte
 only that one, and so is one of a new length. vicerpf up to 0.18.0 wrote one sequence whatever its size. Whether the game minds was not looked up. Sequences sit 16-byte aligned. A clip that grows past its memory block, or whose new sequence would lie across two, is padded to a whole 64 KiB: one
 block more than its page map has slots for stops the game at an assert when it loads the clip.
 
-A clip added to a file (src/newclip.rs). Read from the 2,880 `.zcd` of the game on 2026-12-30, not tried in the game yet.
+A clip added to a file (src/newclip.rs). Read from the 2,880 `.zcd` of the game on 2026-12-30. One was played in the game on larp on 2027-01-01.
 
 What a file has, from its root:
 
