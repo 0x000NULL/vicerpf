@@ -3440,14 +3440,19 @@ dictionary's or a fragment's drawables without their own roots.
     vertices count in the model's list all the same.
   - `pedwrite` can also write only some of the geometries (`put`). The others keep their buffers, and the models keep their
     lists of bones, so a new vertex follows no bone that isn't in the list. What the mesh doesn't say a vertex takes from the
-    closest old one. The drawable's box moves by as much as the box of the models does.
+    closest old one, but not the bits above the bone number in slot 20 (format 0x03). Those are 0 in a new vertex.
+    Of the 25,217 stock parts, 603 have the rows of a head there, in every vertex (Face shapes (type 103)): the three files of
+    201 heads. `mod pack` refuses other triangles in those. 2,527 more parts have other bits there, mostly clothes and
+    pendants, and `mod pack` says how many vertices lose them. What they do isn't known. No part has such bits in slot 21.
+    The other heads have no rows and take other triangles, but the `.zfid` of a head has an offset for each of its old
+    vertices. What the game does then isn't known. The drawable's box moves by as much as the box of the models does.
   - Tangents: those in slot 9 follow the second UV set (slot 29), those in slot 11 the fourth (slot 31). Of 21,035
     geometries with both, slot 9 lies within 26 degrees of the second set's U in at least 85% of the vertices in 20,342.
     Slot 11 does so with the fourth set in 15,395, and in 4,279 with no set at all. Of 4,945 with slot 11 alone, mostly
     heads, it does so with the fourth in 4,940. Where the fourth set is flat (every vertex at one place), slot 11 still has
     a direction across the normal, and what it follows isn't known.
   - A part has level 0 or levels 0 and 1, one model a level and 1 to 45 geometries a
-    model. None of the 296 has a skeleton. No geometry shares a record or a buffer with another. 5 parts have another pointer into the physical
+    model. None of these 296 parts has a skeleton of its own, though 13,863 of all the stock parts do (above). No geometry shares a record or a buffer with another. 5 parts have another pointer into the physical
     block, and `pedwrite` refuses those.
   - A model's bones are the joaats of their names, u32 each, at +0x28. They rise and none is there twice. The u16 at
     +0x14 is their number, the byte at +0x30 is its low 8 bits, and the u32 at +0x2C of each geometry repeats it. A

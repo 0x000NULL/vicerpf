@@ -60,6 +60,8 @@ Since 0.20.0, a ped part (`.zdd`) takes your own model too. Do the same steps, w
 - **No weights:** a vertex without weights gets those of the game's closest vertex. That is a guess, and `mod pack` says for how many vertices it guessed. Look at how it bends in the game.
 - **Bones:** your model can only follow bones the game's part follows. A weight for another bone doesn't count.
 - **Three files:** most parts have a `+hi` and a `+lo` file next to them, for near and far. Change those too, or the game's shape comes back at another distance.
+- **Heads:** 201 of the game's heads have to keep their triangles. Each of their vertices also says how the face moves, and a new one can't. `mod pack` tells you when it's one of those. The other heads take your model, but the game keeps a face shape made for the old one, so the face can look wrong.
+- **Other numbers beside the bones:** some parts have them in the game's file, and we don't know what they do. Your vertices don't have them. `mod pack` says when that's so, so look at the part in the game.
 - **Limits:** the same as for a prop, and texture coordinates have to lie between -4 and 4.
 
 We haven't tried this in the game yet.
