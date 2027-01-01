@@ -416,8 +416,7 @@ fn differs(w: &Want, came: Option<Came>, lacks: Lacks) -> Vec<String> {
         "handling" => own(&[say::GRIP]),
         kind => {
             let car = ("car", w.base.as_str());
-            let liveries = if came.as_ref().is_some_and(|c| c.liveries > 0) { say::LIVERIES } else { say::NO_LIVERIES };
-            let mut out = vec![say::PLAIN_COLOR.into(), liveries.into(), fill(say::PARTS_OF, &[car])];
+            let mut out = vec![say::PLAIN_COLOR.into(), fill(say::PARTS_OF, &[car])];
             if matches!(w.item.from, Source::Vehicle { meta: None, .. }) {
                 out.push(fill(say::DRIVES_LIKE, &[car]));
             }
@@ -482,37 +481,6 @@ fn one_car(meta: &str, car: &str) -> Result<String> {
 fn files<const N: usize>(dir: &Path, want: [&String; N]) -> Result<[Vec<u8>; N]> {
     let got = gta5::take(&dir.join("in"), &want.map(String::clone))?;
     got.try_into().map_err(|_| anyhow::anyhow!("a file of the mod is gone"))
-}
-
-/// The most bytes of texture files read for one car.
-const MOST_TEXTURES: u64 = 512 << 20;
-
-/// The texture files in the folder of a car's body `yft`, which can have its liveries. Those named like the body come
-/// first and get the name `model`. The others come when there is room for them in `most` bytes, those in the folders below it last.
-fn textures(from: &Path, yft: &str, model: &str, most: u64) -> Result<Vec<(String, Vec<u8>)>> {
-    let split = |p: &str| p.rsplit_once('/').map_or((String::new(), p.to_ascii_lowercase()), |(f, n)| (f.to_string(), n.to_ascii_lowercase()));
-    let (folder, body) = split(yft);
-    let within = |f: &str| folder.is_empty() || f.strip_prefix(&folder).is_some_and(|r| r.is_empty() || r.starts_with('/'));
-    let own = |n: &str| ["+hi.ytd", ".ytd"].into_iter().find(|end| n.strip_suffix(end) == body.strip_suffix(".yft"));
-    let mut all: Vec<_> = gta5::ls(from)?.into_iter().filter(|i| within(&split(&i.path).0) && split(&i.path).1.ends_with(".ytd")).collect();
-    all.sort_by_key(|i| (split(&i.path).0 != folder, own(&split(&i.path).1).is_none(), i.path.to_ascii_lowercase()));
-    let (mut names, mut want, mut size) = (Vec::new(), Vec::new(), 0);
-    for i in all {
-        let more = match i.kind {
-            gta5::Kind::File(n) => n,
-            gta5::Kind::Resource { virt, phys, .. } => virt + phys,
-            gta5::Kind::Archive => continue,
-        };
-        let n = split(&i.path).1;
-        let name = own(&n).map_or(n, |end| format!("{model}{end}"));
-        if size + more <= most && !names.iter().any(|o: &String| o.eq_ignore_ascii_case(&name)) {
-            size += more;
-            names.push(name);
-            want.push(i.path);
-        }
-    }
-    let got = if want.is_empty() { Vec::new() } else { gta5::take_readable(from, &want)? };
-    Ok(names.into_iter().zip(got).filter_map(|(n, b)| Some((n, b?))).collect())
 }
 
 /// The folder a map's files are put into, beside the one that has the mod's name. A name has no dot, so no mod can have this one.
@@ -590,9 +558,6 @@ fn one(ctx: &Ctx, game: &Path, dir: &Path, root: Option<&Path>, w: &Want, work: 
                     let [b] = files(dir, [path])?;
                     write(&name, &b)?;
                 }
-            }
-            for (name, b) in textures(&dir.join("in"), yft, model, MOST_TEXTURES)? {
-                write(&name, &b)?;
             }
             let came = addon::run(ctx, game, &addon::Ask { dir: work, ours: true, to: &w.base, body: None, car: Some(model), name: Some(&w.name), shown: Some(&w.shown), colour: w.colour, installed: root, out })?;
             Ok((Made { came, ..plain() }, None))
@@ -1138,37 +1103,6 @@ mod tests {
         let mut app = window(&f.ctx, &f.dir, true, &|_| None);
         app.launcher = std::sync::RwLock::new(Launcher::open(Some(f.root.clone()), None, None, &|_| None).unwrap());
         app
-    }
-
-    /// The liveries of a car are in the texture files beside its body, in a file of its own or in one it shares, or in a
-    /// folder below it.
-    #[test]
-    fn the_texture_files_beside_a_body_come_along() {
-        let dir = std::env::temp_dir().join(format!("vicerpf-textures-{}", std::process::id()));
-        let argb = 21u32.to_le_bytes();
-        let ytd = |shade: u8| crate::ytd::tests::ytd(&[("van_sign_1", 4, 4, &argb, 1, vec![shade; 64])]);
-        for (p, b) in [("m/a_shared.ytd", ytd(1)), ("m/Van.ytd", ytd(2)), ("m/van+hi.ytd", ytd(3)), ("m/van.yft", part(162, "")), ("other/van.ytd", ytd(4)), ("m/deep/van.ytd", ytd(5)), ("m/deep/van_tuning.ytd", ytd(6)), ("mm/van_tuning.ytd", ytd(7))] {
-            let p = dir.join(p);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(p, b).unwrap();
-        }
-        let got = textures(&dir, "m/van.yft", "newvan", MOST_TEXTURES).unwrap();
-        let none = textures(&dir, "elsewhere/van.yft", "newvan", MOST_TEXTURES).unwrap();
-        // one file that is too large doesn't take the room of those after it
-        std::fs::write(dir.join("m/a_shared.ytd"), vec![0; 8 << 20]).unwrap();
-        let room = textures(&dir, "m/van.yft", "newvan", 8 << 20).unwrap();
-        std::fs::remove_dir_all(&dir).unwrap();
-        let mut names: Vec<_> = got.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!((names.pop(), names.pop()), (Some("van_tuning.ytd"), Some("a_shared.ytd")), "the car's own come first");
-        names.sort();
-        assert_eq!(names, ["newvan+hi.ytd", "newvan.ytd"]);
-        for (name, shade) in [("a_shared.ytd", 1), ("newvan.ytd", 2), ("newvan+hi.ytd", 3), ("van_tuning.ytd", 6)] {
-            assert!(got.iter().any(|(n, b)| n == name && *b == ytd(shade)), "{name}");
-        }
-        assert!(none.is_empty());
-        let mut room: Vec<_> = room.into_iter().map(|(n, _)| n).collect();
-        room.sort();
-        assert_eq!(room, ["newvan+hi.ytd", "newvan.ytd", "van_tuning.ytd"]);
     }
 
     fn cars(models: &[&'static str]) -> Files {
@@ -1858,7 +1792,7 @@ mod tests {
         let (body, whole) = (of(None, None), of(Some(String::new()), None));
         assert_eq!(body.iter().filter(|l| !whole.contains(l)).collect::<Vec<_>>(), ["It drives like the boxville. A handling file in the mod isn't used."]);
         // one that had to grow or shrink a lot says so, also when it is a whole car
-        let with = |size, lost| of(Some(String::new()), Some(Came { size, lost, liveries: 0 })).into_iter().filter(|l| !whole.contains(l)).collect::<Vec<_>>();
+        let with = |size, lost| of(Some(String::new()), Some(Came { size, lost })).into_iter().filter(|l| !whole.contains(l)).collect::<Vec<_>>();
         let sized = |size| with(size, 0.0);
         assert_eq!(sized(1.386), ["Its body is 139% of its own size, so that its wheels fit the boxville's."]);
         assert_eq!(sized(0.8), ["Its body is 80% of its own size, so that its wheels fit the boxville's."]);
@@ -1866,10 +1800,6 @@ mod tests {
         // and so does one with more triangles than fit
         assert_eq!(with(1.0, 0.411), ["Its body has more triangles than fit. 41% of them are left out, so it can have holes."]);
         assert!(with(1.0, 0.009).is_empty());
-        // liveries that came along are in the shop, and without them it says what happened to those of the mod
-        let some = of(Some(String::new()), Some(Came { size: 1.0, lost: 0.0, liveries: 2 }));
-        let has = |lines: &[String]| [say::LIVERIES, say::NO_LIVERIES].map(|s| lines.iter().any(|l| l == s));
-        assert_eq!((has(&some), has(&whole)), ([true, false], [false, true]));
         // the rear doors open only on the one that has some
         let shut = |base: &str| {
             let car = item(Source::Vehicle { meta: None, handling: None, yft: String::new(), hi: None, model: "car".into() });
@@ -1881,7 +1811,7 @@ mod tests {
         assert!(whole.iter().any(|l| l == say::LAMPS));
         bike.kind = "bike";
         let bike = differs(&want(&bike, &json!({})).unwrap(), None, Lacks::default());
-        assert_eq!(bike, [say::PLAIN_COLOR, say::NO_LIVERIES, "The wheels and tuning parts are those of the banshee.", "It drives like the banshee. A handling file in the mod isn't used."]);
+        assert_eq!(bike, [say::PLAIN_COLOR, "The wheels and tuning parts are those of the banshee.", "It drives like the banshee. A handling file in the mod isn't used."]);
     }
 
     #[test]

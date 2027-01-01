@@ -18,8 +18,7 @@ The easy way is the window: drop the mod, press one button and start the game. [
 | Textures | Yes, one by one onto the game's own: [Textures](gta5-car-commands.md#gta5-textures). Since 0.10.0. | Pictures we made, on two vehicles, with an earlier build |
 | Weapons | Not yet. | |
 | Scripts: `.asi`, `.dll`, `.lua` | No. They have to be written again for GTA VI. | |
-| Car liveries | Yes, with the car, as wraps in the shop: [Liveries](gta5-cars.md#liveries). Since 0.19.0. | Not yet |
-| Sounds and tuning parts | No. | |
+| Sounds, liveries and tuning parts | No. | |
 
 The runs were under larp. [Tested in the game](tested-in-game.md) has the dates.
 
@@ -57,7 +56,7 @@ In 0.9.9 an `.oiv` that also edits one of the game's own files stops with `an <a
 
 ## What you lose
 
-- **Cars, vans and bikes:** the sound and the tuning parts. The new car has the tuning parts of the GTA VI car it's built on, but not its sound settings. The game gives it its default ones. We haven't checked what they sound like. Since 0.19.0, most liveries come along as wraps in the shop. We haven't looked at them in the game yet. The tail lamps of cars and vans stay dark or glow weakly at night.
+- **Cars, vans and bikes:** the sound, tuning parts, liveries and wraps. The new car has the tuning parts of the GTA VI car it's built on, but not its sound settings. The game gives it its default ones. We haven't checked what they sound like. The tail lamps of cars and vans stay dark or glow weakly at night.
 - **Peds:** hats and glasses. Hair that is see-through in GTA V is cut along its strands, since 0.12.0. Before that it's solid. A cap logo has no see-through parts.
 - **Maps:** see-through parts, decals, most lights, doors that open, sounds and water. Since 0.12.0, an interior gets plain ceiling lamps where the mod has a light under the ceiling. Since 0.14.0, rooms that are still dark get some too. Models that are GTA V's own aren't in the mod, so they're left out until you add them.
 - **Handling:** the grip curve. The two games store it in different ways.
@@ -68,7 +67,7 @@ Each command says what it left out. Read that before you install.
 
 - Look at the mod's license first. Many authors don't allow you to share a converted copy.
 - A new car, ped or map needs [mod loader](mod-loader.md) v0.2.6 or newer. vicerpf 0.11.0 and newer get one that is new enough.
-- Installing a car needs about 2 GB of free space, and 2 GB more when it has [liveries](gta5-cars.md#liveries). In 0.16.0 and older it's 6 GB. The commands only read the game folder, they never change it.
+- Installing a car needs about 2 GB of free space, or 6 GB in 0.16.0 and older. The commands only read the game folder, they never change it.
 - One converted map can be in the game at a time. All converted peds go in one pack.
 
 ## The commands
