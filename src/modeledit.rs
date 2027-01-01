@@ -377,16 +377,25 @@ fn check_skeleton(g: &Gltf, ds: &[Drawable], part: bool) -> Result<()> {
     for (d, skin) in want.iter().zip(skins) {
         let joints: Vec<usize> = skin["joints"].as_array().into_iter().flatten().filter_map(Value::as_u64).map(|j| j as usize).filter(|&j| !added(j)).collect();
         ensure!(joints.len() == d.bones.len(), "the skeleton has {} bones in the file and {} in the entry: new or deleted bones are not handled; keep the armature `convert` wrote", joints.len(), d.bones.len());
-        let by_name: BTreeMap<&str, &Value> = joints.iter().filter_map(|&j| nodes.get(j)).filter_map(|n| Some((n["name"].as_str()?, n))).collect();
+        let mut by_name = BTreeMap::<&str, Vec<&Value>>::new();
+        for n in joints.iter().filter_map(|&j| nodes.get(j)) {
+            let Some(name) = n["name"].as_str() else { continue };
+            by_name.entry(name).or_default().push(n);
+            // Blender writes the second bone of a name as `name.001`
+            if let Some((base, _)) = name.rsplit_once('.').filter(|(_, n)| n.len() == 3 && n.bytes().all(|b| b.is_ascii_digit())) {
+                by_name.entry(base).or_default().push(n);
+            }
+        }
         for b in &d.bones {
             let name = bone_name(b);
-            let n = by_name.get(name.as_str()).with_context(|| format!("the bone {name} is not in the file: renamed or deleted bones are not handled; keep the armature `convert` wrote"))?;
-            let get = |k: &str, len: usize| n[k].as_array().map(|a| a.iter().map(|v| v.as_f64().unwrap_or(0.0)).collect::<Vec<_>>()).filter(|a| a.len() == len);
-            let (t, s) = (get("translation", 3).unwrap_or(vec![0.0; 3]), get("scale", 3).unwrap_or(vec![1.0; 3]));
+            let named = by_name.get(name.as_str()).with_context(|| format!("the bone {name} is not in the file: renamed or deleted bones are not handled; keep the armature `convert` wrote"))?;
+            let get = |n: &Value, k: &str, len: usize| n[k].as_array().map(|a| a.iter().map(|v| v.as_f64().unwrap_or(0.0)).collect::<Vec<_>>()).filter(|a| a.len() == len);
             let want_t = [b.translation[0], b.translation[2], -b.translation[1]];
             let want_s = [b.scale[0], b.scale[2], b.scale[1]];
             let far = |a: &[f64], b: [f32; 3]| a.iter().zip(b).any(|(a, b)| (a - b as f64).abs() > 1e-3 + 1e-3 * b.abs() as f64);
-            ensure!(!far(&t, want_t) && !far(&s, want_s), "the bone {name} was moved or scaled: a different skeleton is not handled; edit the mesh, not the armature");
+            // a skeleton can have two bones of one name
+            let there = |n: &&Value| !far(&get(n, "translation", 3).unwrap_or(vec![0.0; 3]), want_t) && !far(&get(n, "scale", 3).unwrap_or(vec![1.0; 3]), want_s);
+            ensure!(named.iter().any(there), "the bone {name} was moved or scaled: a different skeleton is not handled; edit the mesh, not the armature");
         }
     }
     Ok(())
@@ -1853,6 +1862,33 @@ pub(crate) mod tests {
         assert!(notes.iter().any(|n| n.contains("its vertices have no weights") && n.contains("That is a guess")), "{notes:?}");
         let now = follows(&model::drawables(&out, virt).unwrap()[0], 0);
         assert!(now.iter().all(|f| follows(was, 0).contains(f)));
+    }
+
+    /// A skeleton with two bones of one name, at two places (a monkey of the game has one): each is looked for by its
+    /// place too. Blender gives the second another name.
+    #[test]
+    fn two_bones_of_one_name_are_told_apart() {
+        let (d, virt) = crate::pedwrite::tests::made();
+        let mut ds = model::drawables(&d, virt).unwrap();
+        assert!(ds[0].bones.len() > 1);
+        for (b, x) in ds[0].bones.iter_mut().zip([0.25, 0.0]) {
+            (b.name, b.translation) = ("OH_LookDir".to_string(), [x, 0.0, 0.0]);
+        }
+        let glb = model::glb("t", &ds, &mut |_| None).unwrap();
+        let node = |doc: &Value, x: f64| doc["nodes"].as_array().unwrap().iter().position(|n| n["name"] == "OH_LookDir" && (n["translation"][0].as_f64().unwrap_or(0.0) - x).abs() < 1e-6).unwrap();
+        let blender = |first: f64| rewrite(&glb, |doc| {
+            let n = node(doc, first);
+            doc["nodes"][n]["name"] = "OH_LookDir.001".into();
+        });
+        for glb in [glb.clone(), blender(0.0), blender(0.25)] {
+            check_skeleton(&Gltf::parse(&glb).unwrap(), &ds, false).unwrap();
+        }
+        let moved = rewrite(&glb, |doc| {
+            let n = node(doc, 0.25);
+            doc["nodes"][n]["translation"] = serde_json::json!([0.5, 0.0, 0.0]);
+        });
+        let e = check_skeleton(&Gltf::parse(&moved).unwrap(), &ds, false).unwrap_err().to_string();
+        assert!(e.contains("the bone OH_LookDir was moved or scaled"), "{e}");
     }
 
     /// A mesh whose vertices say more than bones in stream 20 loses that, and a line says for how many. A head is refused,
