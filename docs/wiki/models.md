@@ -27,7 +27,8 @@ It writes `mint_sign_biohazard_01a.zdr.glb`, in the same folders as in the game.
 Don't add or remove a mesh, a material or a bone, and don't move the bones. vicerpf refuses a model like that and says what's wrong.
 
 - **Props (`.zdr`):** since 0.19.0, a mesh can have any triangles you like. So you can use loop cuts, extrude, delete and merge, or [put in another model](#use-a-new-shape). In the game on larp, two props with a new shape, a ring and a letter F, were seen from both sides and from 68 and 75 m. They stood right, with light and their own picture on them.
-- **Ped parts (`.zdd`) and cars (`.zft`):** keep the same triangles in the same order. So don't use loop cuts, extrude, delete or merge. In 0.18.0 and older that goes for props too.
+- **Ped parts (`.zdd`), such as clothes, hats and hair:** since 0.20.0, the same goes for these. [Put in your own](#use-your-own-clothes-hat-or-hair). We haven't tried this in the game yet.
+- **Cars (`.zft`):** keep the same triangles in the same order. So don't use loop cuts, extrude, delete or merge. In 0.19.1 and older that goes for ped parts too, and in 0.18.0 and older for props.
 
 To change its textures, use the PNG files from [Textures](textures.md). The pictures inside the `.glb` don't go back in.
 
@@ -50,6 +51,18 @@ Since 0.19.0, a prop (`.zdr`) takes your own model as it is, with any number of 
 - The game also keeps the old prop's size for working out what's on the screen. So a shape that's much bigger can vanish when the middle of it is off the screen. We haven't tried that in the game yet.
 - A prop with bones doesn't take a new shape.
 - In the game on larp, two props with a new shape, a ring and a letter F, were seen from both sides and from 68 and 75 m. They stood right, with light and their own picture on them.
+
+### Use your own clothes, hat or hair
+
+Since 0.20.0, a ped part (`.zdd`) takes your own model too. Do the same steps, with these differences.
+
+- **Weights:** they say which bones each vertex follows. Parent your model to the part's armature and give it weights for the bones that are there. In Blender, **Data Transfer** copies them from the game's mesh to yours. Do that before you delete the game's mesh.
+- **No weights:** a vertex without weights gets those of the game's closest vertex. That is a guess, and `mod pack` says for how many vertices it guessed. Look at how it bends in the game.
+- **Bones:** your model can only follow bones the game's part follows. A weight for another bone doesn't count.
+- **Three files:** most parts have a `+hi` and a `+lo` file next to them, for near and far. Change those too, or the game's shape comes back at another distance.
+- **Limits:** the same as for a prop, and texture coordinates have to lie between -4 and 4.
+
+We haven't tried this in the game yet.
 
 ### Use fit
 
@@ -103,6 +116,6 @@ The Blender add-on in `tools/blender/vicerpf_import.py` finds and imports models
 
 ## Limits
 
-- Bone weights, tangents and vertex colours stay as they were. In a prop's mesh with other triangles, the tangents are made from your UVs, and each vertex gets the colours of the closest old one. Every UV set the part has goes back in: keep all of its UV maps in their order, or only the first. If you change the UVs of a part with a normal map, its light can look wrong.
+- Bone weights, tangents and vertex colours stay as they were. In a mesh with other triangles, the tangents are made from your UVs, and each vertex gets the colours of the closest old one. Every UV set the part has goes back in: keep all of its UV maps in their order, or only the first. If you change the UVs of a part with a normal map, its light can look wrong.
 - A car's collision doesn't change. For the low-detail versions, see [From farther away](#from-farther-away).
 - A part you pull far out can disappear early at the edge of the screen.

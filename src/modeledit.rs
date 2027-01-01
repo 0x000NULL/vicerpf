@@ -14,7 +14,8 @@
 //!   that the edit doesn't fit stays as the entry has it.
 //!
 //! A mesh of a prop (`.zdr`) with other triangles is a new shape: it goes in the place of the stock one, in every level
-//! (`newshape`). In a `.zdd` or a `.zft` it is refused.
+//! (`newshape`). So does one of a ped's part (a `.zdd` of clothes, a hat, hair), with the weights the file has for it
+//! (`partshape`). In another `.zdd` and in a `.zft` it is refused.
 //!
 //! What is refused, with what to do: a missing or an added mesh, another material, another skeleton. Bone numbers and weights, tangents and
 //! colours are left as the entry has them. Only a tangent in the normal's own word turns
@@ -49,6 +50,9 @@ struct Prim {
     indices: Vec<u32>,
     /// Its node mirrors it, so the triangles run the other way round than the file has them.
     mirrored: bool,
+    /// The skin of its node, and the accessors of its bone numbers and weights, a pair for each four of them.
+    skin: Option<usize>,
+    follows: Vec<(usize, usize)>,
 }
 
 impl Gltf {
@@ -112,9 +116,9 @@ impl Gltf {
         Ok((out, comps))
     }
 
-    /// The world matrix of each node that has a mesh, with whether it has a skin (a skinned mesh stays
+    /// The world matrix of each node that has a mesh, with the skin it has (a skinned mesh stays
     /// where its bones put it: its node's matrix does not count).
-    fn mesh_nodes(&self) -> Result<Vec<(usize, [f64; 16], bool)>> {
+    fn mesh_nodes(&self) -> Result<Vec<(usize, [f64; 16], Option<usize>)>> {
         let nodes = self.doc["nodes"].as_array().context("no nodes")?;
         let scene = self.doc["scene"].as_u64().unwrap_or(0) as usize;
         let roots: Vec<usize> = match self.doc["scenes"].get(scene) {
@@ -127,7 +131,7 @@ impl Gltf {
             let node = nodes.get(n).with_context(|| format!("node {n} is missing"))?;
             let world = mul(&parent, &local(node));
             if let Some(m) = node["mesh"].as_u64() {
-                out.push((m as usize, world, !node["skin"].is_null()));
+                out.push((m as usize, world, node["skin"].as_u64().map(|s| s as usize)));
             }
             stack.extend(node["children"].as_array().into_iter().flatten().filter_map(Value::as_u64).map(|c| (c as usize, world, depth + 1)));
         }
@@ -139,7 +143,7 @@ impl Gltf {
         let meshes = self.doc["meshes"].as_array().context("no meshes")?;
         let mut seen = BTreeSet::new();
         let mut out = Vec::new();
-        for (m, world, skinned) in self.mesh_nodes()? {
+        for (m, world, skin) in self.mesh_nodes()? {
             let mesh = meshes.get(m).with_context(|| format!("mesh {m} is missing"))?;
             let mname = mesh["name"].as_str().map_or(format!("mesh {m}"), str::to_string);
             ensure!(seen.insert(m), "the mesh {mname} is used by more than one node (a linked duplicate): make each mesh its own, or delete the copy");
@@ -166,7 +170,7 @@ impl Gltf {
                 // the node's matrix on the positions, its inverse transpose on the normals; then glTF's axes
                 // (Y up) back to the game's (Z up): the inverse of what `convert` wrote
                 let normal_m = inverse_transpose3(&world);
-                let ident = skinned || world == IDENTITY;
+                let ident = skin.is_some() || world == IDENTITY;
                 let to_game = |v: [f32; 3]| [v[0], -v[2], v[1]];
                 let positions = pos
                     .chunks_exact(3)
@@ -196,6 +200,8 @@ impl Gltf {
                     more_uvs,
                     indices: indices.into_iter().map(|i| i as u32).collect(),
                     mirrored: !ident && determinant3(&world) < 0.0,
+                    skin,
+                    follows: (0..).map_while(|set| Some((at(&format!("JOINTS_{set}"))?, at(&format!("WEIGHTS_{set}"))?))).collect(),
                 });
             }
         }
@@ -263,10 +269,34 @@ fn inverse_transpose3(m: &[f64; 16]) -> [f64; 9] {
     out
 }
 
+/// The bones each vertex of a primitive follows, by the hashes of `bones`, which its skin names like `convert` does. None
+/// for a mesh without a skin or weights. A bone the entry doesn't have (Blender gives a vertex without weights one of its
+/// own, `neutral_bone`) is left out.
+fn bones_of(g: &Gltf, p: &Prim, bones: &[model::Bone]) -> Result<Vec<Vec<(u32, f64)>>> {
+    let Some(skin) = p.skin.filter(|_| !p.follows.is_empty()) else { return Ok(Vec::new()) };
+    let hashes: BTreeMap<String, u32> = bones.iter().map(|b| (bone_name(b), b.hash)).collect();
+    let joints: Vec<Option<u32>> = g.doc["skins"][skin]["joints"].as_array().into_iter().flatten().map(|j| hashes.get(g.doc["nodes"][j.as_u64()? as usize]["name"].as_str()?).copied()).collect();
+    let mut out = vec![Vec::new(); p.positions.len()];
+    for &(numbers, weights) in &p.follows {
+        let ((numbers, four), (weights, as_many)) = (g.accessor(numbers)?, g.accessor(weights)?);
+        ensure!((four, as_many) == (4, 4) && numbers.len() == 4 * out.len() && weights.len() == numbers.len(), "{}: its weights do not fit its vertices", p.mesh);
+        for (i, (&j, &w)) in numbers.iter().zip(&weights).enumerate().filter(|x| *x.1 .1 > 0.0) {
+            let bone = joints.get(j as usize).with_context(|| format!("{}: vertex {} follows bone {j}, and its skin has {}", p.mesh, i / 4, joints.len()))?;
+            out[i / 4].extend(bone.map(|b| (b, w)));
+        }
+    }
+    Ok(out)
+}
+
+/// The name `convert` gives a bone: its own, or its hash where the entry has none.
+fn bone_name(b: &model::Bone) -> String {
+    if b.name.is_empty() { format!("{:08x}", b.hash) } else { b.name.clone() }
+}
+
 /// Which geometry (drawable, geometry) a primitive stands for: the numbers `convert` wrote into it, else
-/// the ones its material's name has (Blender keeps those; the numbers it drops), the triangle count telling
-/// apart geometries of one shader.
-fn identify(p: &Prim, ds: &[Drawable], taken: &BTreeSet<(usize, usize)>) -> Result<(usize, usize)> {
+/// the ones its material's name has (Blender keeps those; the numbers it drops). A name without a geometry's number is
+/// the shader's first one. When more than one mesh of the file has it (`shared`), the triangle count tells them apart.
+fn identify(p: &Prim, ds: &[Drawable], taken: &BTreeSet<(usize, usize)>, shared: bool) -> Result<(usize, usize)> {
     if let (Some(d), Some(g)) = (p.drawable, p.geometry) {
         return Ok((d, g));
     }
@@ -286,7 +316,11 @@ fn identify(p: &Prim, ds: &[Drawable], taken: &BTreeSet<(usize, usize)>) -> Resu
         return Ok((di, g));
     }
     let shader = shader.with_context(|| format!("{}: material {name} is not one `convert` wrote", p.mesh))?;
-    let of: Vec<usize> = (0..d.geometries.len()).filter(|&g| d.geometries[g].shader == shader && !d.geometries[g].positions.is_empty() && !taken.contains(&(di, g))).collect();
+    let all: Vec<usize> = (0..d.geometries.len()).filter(|&g| d.geometries[g].shader == shader && !d.geometries[g].positions.is_empty()).collect();
+    if let Some(&g) = all.first().filter(|&&g| !shared && !taken.contains(&(di, g))) {
+        return Ok((di, g));
+    }
+    let of: Vec<usize> = all.into_iter().filter(|&g| !taken.contains(&(di, g))).collect();
     match &of[..] {
         [g] => Ok((di, *g)),
         [] => bail!("{}: drawable {di} has no geometry of shader {shader} that is not another mesh's: it is a new mesh, and new geometry is not handled", p.mesh),
@@ -308,7 +342,7 @@ fn identify(p: &Prim, ds: &[Drawable], taken: &BTreeSet<(usize, usize)>) -> Resu
 fn order(p: &Prim, old: &model::Geometry, what: &str) -> Result<Vec<Option<usize>>> {
     ensure!(
         p.indices.len() == old.indices.len(),
-        "{what}: it has {} triangles, and the entry's has {}. Only a prop (.zdr) takes another number of triangles for now: move, sculpt and paint vertices, but do not add or delete faces (in Blender: no loop cuts, no extrude, no deleting faces, no remove doubles)",
+        "{what}: it has {} triangles, and the entry's has {}. Only a prop (.zdr) and a ped's part (.zdd: clothes, a hat, hair) take another number of triangles for now: move, sculpt and paint vertices, but do not add or delete faces (in Blender: no loop cuts, no extrude, no deleting faces, no remove doubles)",
         p.indices.len() / 3,
         old.indices.len() / 3
     );
@@ -329,17 +363,23 @@ fn order(p: &Prim, old: &model::Geometry, what: &str) -> Result<Vec<Option<usize
 }
 
 /// The skeleton of the file is the entry's: as many skins, the same bones by name, none moved.
-fn check_skeleton(g: &Gltf, ds: &[Drawable]) -> Result<()> {
+fn check_skeleton(g: &Gltf, ds: &[Drawable], part: bool) -> Result<()> {
     let want: Vec<&Drawable> = ds.iter().filter(|d| !d.bones.is_empty()).collect();
     let skins = g.doc["skins"].as_array().map_or(&[][..], |s| &s[..]);
+    // a shape without weights gets the game's in `partshape`
+    if part && skins.is_empty() {
+        return Ok(());
+    }
     ensure!(skins.len() >= want.len(), "the file has {} skins and the entry {} skeletons: a different skeleton is not handled; keep the armature `convert` wrote", skins.len(), want.len());
     let nodes = g.doc["nodes"].as_array().context("no nodes")?;
+    // Blender puts the vertices without weights on a bone of this name
+    let added = |j: usize| nodes.get(j).is_some_and(|n| n["name"] == "neutral_bone");
     for (d, skin) in want.iter().zip(skins) {
-        let joints: Vec<usize> = skin["joints"].as_array().into_iter().flatten().filter_map(Value::as_u64).map(|j| j as usize).collect();
+        let joints: Vec<usize> = skin["joints"].as_array().into_iter().flatten().filter_map(Value::as_u64).map(|j| j as usize).filter(|&j| !added(j)).collect();
         ensure!(joints.len() == d.bones.len(), "the skeleton has {} bones in the file and {} in the entry: new or deleted bones are not handled; keep the armature `convert` wrote", joints.len(), d.bones.len());
         let by_name: BTreeMap<&str, &Value> = joints.iter().filter_map(|&j| nodes.get(j)).filter_map(|n| Some((n["name"].as_str()?, n))).collect();
         for b in &d.bones {
-            let name = if b.name.is_empty() { format!("{:08x}", b.hash) } else { b.name.clone() };
+            let name = bone_name(b);
             let n = by_name.get(name.as_str()).with_context(|| format!("the bone {name} is not in the file: renamed or deleted bones are not handled; keep the armature `convert` wrote"))?;
             let get = |k: &str, len: usize| n[k].as_array().map(|a| a.iter().map(|v| v.as_f64().unwrap_or(0.0)).collect::<Vec<_>>()).filter(|a| a.len() == len);
             let (t, s) = (get("translation", 3).unwrap_or(vec![0.0; 3]), get("scale", 3).unwrap_or(vec![1.0; 3]));
@@ -721,11 +761,14 @@ pub fn apply_noted(data: &[u8], virt: usize, glb: &[u8]) -> Result<(Vec<u8>, Vec
     ensure!(!ds.is_empty(), "the entry has no drawable");
     let places = model::locate(data, virt)?;
     let g = Gltf::parse(glb)?;
-    check_skeleton(&g, &ds)?;
+    let r = R { d: data, virt };
+    let part = crate::pedwrite::ped_part(&r);
+    check_skeleton(&g, &ds, part.is_some())?;
     let prims = g.primitives()?;
     let mut claimed: BTreeMap<(usize, usize), usize> = BTreeMap::new();
     for (k, p) in prims.iter().enumerate() {
-        let (di, gi) = identify(p, &ds, &claimed.keys().copied().collect())?;
+        let shared = prims.iter().filter(|q| q.material == p.material).count() > 1;
+        let (di, gi) = identify(p, &ds, &claimed.keys().copied().collect(), shared)?;
         if di >= ds.len() {
             continue; // a wheel of a vehicle: another entry's
         }
@@ -742,7 +785,6 @@ pub fn apply_noted(data: &[u8], virt: usize, glb: &[u8]) -> Result<(Vec<u8>, Vec
             ensure!(claimed.contains_key(&(di, gi)), "the file has no mesh for geometry {gi} of drawable {di} (a mesh was deleted?): removing geometry is not handled; put it back, or move its vertices out of sight");
         }
     }
-    let r = R { d: data, virt };
     let mut out = data.to_vec();
     let (mut written, mut edited): (BTreeSet<usize>, BTreeMap<usize, BTreeMap<usize, Box3>>) = (BTreeSet::new(), BTreeMap::new());
     let (mut shapes, mut notes) = (Vec::new(), Vec::new());
@@ -751,15 +793,15 @@ pub fn apply_noted(data: &[u8], virt: usize, glb: &[u8]) -> Result<(Vec<u8>, Vec
         let (model_at, g) = places[di].1[gi];
         let vb = r.v(g + 8).context("no vertex buffer")?;
         let (vd, decl) = (r.p(vb + 0x18).context("vertex data not in the physical block")?, r.v(vb + 0x40).context("no vertex declaration")?);
-        // the root of a .zdr is its drawable: that one takes any shape
+        // the root of a .zdr is its drawable: that one takes any shape, and so does a ped's part
         let root = places[di].0 == 0;
         let from_old = match order(p, geo, &p.mesh) {
             // mirrored, the game's own triangles would show their back
             Ok(o) if !(root && p.mirrored) => o,
-            Err(e) if !root => return Err(e),
+            Err(e) if !root && part != Some(places[di].0) => return Err(e),
             _ => {
                 check_uv_sets(p, geo)?;
-                shapes.push((gi, k));
+                shapes.push((di, gi, k));
                 let (new, was) = (p.indices.len() / 3, geo.indices.len() / 3);
                 let same = if new == was { ". They are not the same ones in the same order, so its tangents were made again, and each vertex has the colours of the game's closest one" } else { "" };
                 notes.push(format!("{}: {new} triangles, in the place of the game's {was}{same}", p.mesh));
@@ -793,14 +835,24 @@ pub fn apply_noted(data: &[u8], virt: usize, glb: &[u8]) -> Result<(Vec<u8>, Vec
     }
     notes.extend(carry_down(&mut out, data, virt, &ds, &places, &mut edited)?);
     update_bounds(&mut out, data, virt, &places, &edited)?;
-    for (gi, k) in shapes {
+    // a T-shirt has 14 meshes: what goes for several of them is said once
+    let mut told: Vec<(String, &str, usize)> = Vec::new();
+    for (di, gi, k) in shapes {
         let p = &prims[k];
-        let (b, more) = crate::newshape::put(&out, virt, 0, gi, &shape(p, ds[0].geometries[gi].shader)).map_err(|e| {
+        let new = shape(p, ds[di].geometries[gi].shader);
+        let put = if part.is_some() { bones_of(&g, p, &ds[di].bones).and_then(|b| crate::partshape::put(&out, virt, gi, &new, &b)) } else { crate::newshape::put(&out, virt, 0, gi, &new) };
+        let (b, more) = put.map_err(|e| {
             anyhow!("{}: its shape can't take the place of the game's: {e:#}. With the faces as they were exported it can go in: move, sculpt and paint vertices, but do not add or delete faces, and do not mirror the object", p.mesh)
         })?;
         out = b;
-        notes.extend(more.into_iter().map(|n| format!("{}: {n}", p.mesh)));
+        for n in more {
+            match told.iter_mut().find(|t| t.0 == n) {
+                Some(t) => t.2 += 1,
+                None => told.push((n, &p.mesh, 0)),
+            }
+        }
     }
+    notes.extend(told.into_iter().map(|(n, mesh, more)| if more == 0 { format!("{mesh}: {n}") } else { format!("{mesh}, and {more} more of its meshes: {n}") }));
     Ok((out, notes))
 }
 
@@ -1204,8 +1256,8 @@ fn read_model(b: &[u8]) -> Result<Vec<[Corner; 3]>> {
 pub fn fit(donor: &[u8], model: &[[Corner; 3]]) -> Result<(Vec<u8>, usize, usize)> {
     ensure!(!model.is_empty(), "the model has no triangles");
     let mut g = Gltf::parse(donor)?;
-    for (_, world, skinned) in g.mesh_nodes()? {
-        ensure!(world == IDENTITY && !skinned, "the donor's meshes must be as `convert` wrote them: no node moved or skinned (a prop, not a ped)");
+    for (_, world, skin) in g.mesh_nodes()? {
+        ensure!(world == IDENTITY && skin.is_none(), "the donor's meshes must be as `convert` wrote them: no node moved or skinned (a prop, not a ped)");
     }
     // the box of the model, its centre where the rest of the donor goes
     let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
@@ -1728,6 +1780,154 @@ pub(crate) mod tests {
         assert_eq!((v, bytes == out), (virt as u64, true));
     }
 
+    /// `sheet` for the first mesh of `pedwrite`'s made-up part, every vertex on bone 500.
+    fn on_a_bone(ds: &[Drawable], side: usize) -> model::Geometry {
+        let bone = ds[0].bones.iter().position(|b| b.hash == 500).unwrap() as u16;
+        let new = sheet(side, ds[0].geometries[0].shader);
+        let n = new.positions.len();
+        model::Geometry { joints: vec![[bone, 0, 0, 0, 0, 0, 0, 0]; n], weights: vec![[255, 0, 0, 0, 0, 0, 0, 0]; n], ..new }
+    }
+
+    /// The bones of each vertex, by their hashes.
+    fn follows(d: &Drawable, gi: usize) -> Vec<Vec<(u32, u8)>> {
+        let g = &d.geometries[gi];
+        g.joints.iter().zip(&g.weights).map(|(j, w)| j.iter().zip(w).filter(|x| *x.1 > 0).map(|(&j, &w)| (d.bones[j as usize].hash, w)).collect()).collect()
+    }
+
+    /// The file without its skin, as a program without an armature writes it.
+    fn no_armature(glb: &[u8]) -> Vec<u8> {
+        rewrite(glb, |doc| {
+            for n in doc["nodes"].as_array_mut().unwrap() {
+                n.as_object_mut().unwrap().remove("skin");
+            }
+            doc.as_object_mut().unwrap().remove("skins");
+        })
+    }
+
+    /// A mesh of a ped's part with other triangles goes in with its weights, and in the lower level with the closest
+    /// vertices'. The part's other mesh stays. A vertex without weights gets the closest one's, and a line says so.
+    #[test]
+    fn a_ped_part_takes_a_shape_with_any_number_of_triangles() {
+        let (d, virt) = crate::pedwrite::tests::made();
+        let was = &model::drawables(&d, virt).unwrap()[0];
+        assert_eq!([0, 1].map(|g| was.geometries[g].indices.len() / 3), [800, 18]);
+        assert_eq!(apply(&d, virt, &glb_of(&d, virt, |_| {})).unwrap(), d);
+        let glb = glb_of(&d, virt, |ds| ds[0].geometries[0] = on_a_bone(ds, 30));
+        let (out, notes) = apply_noted(&d, virt, &glb).unwrap();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("1800 triangles, in the place of the game's 800"), "{notes:?}");
+        let now = &model::drawables(&out, virt).unwrap()[0];
+        assert_eq!((now.geometries[0].positions.len(), now.geometries[0].indices.len() / 3), (961, 1800));
+        assert!(follows(now, 0).iter().all(|f| *f == [(500, 255)]));
+        assert!(!differ(&now.geometries[1], &was.geometries[1]));
+        assert_eq!((&now.geometries[1].indices, follows(now, 1)), (&was.geometries[1].indices, follows(was, 1)));
+        assert_eq!(crate::pedwrite::tests::triangles(&out, virt)[1..2], [18]);
+        assert!((1..=8).contains(&crate::pedwrite::tests::triangles(&out, virt)[2]));
+
+        // a vertex without weights, as the game's programs leave it and as Blender does
+        let glb = glb_of(&d, virt, |ds| {
+            let mut new = on_a_bone(ds, 30);
+            new.weights[7] = [0; 8];
+            ds[0].geometries[0] = new;
+        });
+        let blender = rewrite(&glb, |doc| {
+            let node = doc["nodes"].as_array().unwrap().len();
+            doc["nodes"].as_array_mut().unwrap().push(serde_json::json!({"name": "neutral_bone"}));
+            doc["skins"][0]["joints"].as_array_mut().unwrap().push(node.into());
+            doc["skins"][0].as_object_mut().unwrap().remove("inverseBindMatrices");
+        });
+        for glb in [glb, blender] {
+            let (out, notes) = apply_noted(&d, virt, &glb).unwrap();
+            assert!(notes.iter().any(|n| n.contains("1 of its 961 vertices have no weights") && n.contains("That is a guess")), "{notes:?}");
+            let now = follows(&model::drawables(&out, virt).unwrap()[0], 0);
+            assert!(!now[7].is_empty() && now.iter().enumerate().all(|(i, f)| i == 7 || *f == [(500, 255)]));
+        }
+        // no weights at all, and no armature either
+        let glb = no_armature(&glb_of(&d, virt, |ds| ds[0].geometries[0] = on_a_bone(ds, 30)));
+        let (out, notes) = apply_noted(&d, virt, &glb).unwrap();
+        assert!(notes.iter().any(|n| n.contains("its vertices have no weights") && n.contains("That is a guess")), "{notes:?}");
+        let now = follows(&model::drawables(&out, virt).unwrap()[0], 0);
+        assert!(now.iter().all(|f| follows(was, 0).contains(f)));
+    }
+
+    /// Two new shapes in one part, and a new shape beside a mesh that only moved.
+    #[test]
+    fn a_ped_part_takes_more_than_one_edit() {
+        let (d, virt) = crate::pedwrite::tests::made();
+        let was = &model::drawables(&d, virt).unwrap()[0];
+        let both = glb_of(&d, virt, |ds| {
+            let (a, b) = (on_a_bone(ds, 30), on_a_bone(ds, 4));
+            let shader = ds[0].geometries[1].shader;
+            ds[0].geometries[0] = a;
+            ds[0].geometries[1] = model::Geometry { shader, ..b };
+        });
+        let (out, _) = apply_noted(&d, virt, &both).unwrap();
+        let now = &model::drawables(&out, virt).unwrap()[0];
+        assert_eq!([0, 1].map(|g| now.geometries[g].indices.len() / 3), [1800, 32]);
+        assert!([0, 1].iter().all(|&g| follows(now, g).iter().all(|f| *f == [(500, 255)])));
+        // what goes for both is said once
+        let (_, notes) = apply_noted(&d, virt, &no_armature(&both)).unwrap();
+        assert!(notes.iter().filter(|n| n.contains("no weights")).count() == 1 && notes.iter().any(|n| n.contains(", and 1 more of its meshes: its vertices have no weights")), "{notes:?}");
+        let up = |g: &mut model::Geometry| g.positions.iter_mut().for_each(|p| p[2] += 0.05);
+        let one = glb_of(&d, virt, |ds| {
+            ds[0].geometries[0] = on_a_bone(ds, 30);
+            up(&mut ds[0].geometries[1]);
+        });
+        let (out, _) = apply_noted(&d, virt, &one).unwrap();
+        let now = &model::drawables(&out, virt).unwrap()[0];
+        assert_eq!([0, 1].map(|g| now.geometries[g].indices.len() / 3), [1800, 18]);
+        assert!(now.geometries[1].positions.iter().zip(&was.geometries[1].positions).all(|(a, b)| (a[2] - b[2] - 0.05).abs() < 1e-3));
+    }
+
+    /// Blender drops the numbers `convert` wrote. Then the material's name says which mesh it is, also with new triangles.
+    /// Meshes that share the plain name are told apart by their triangles, as long as those are the entry's.
+    #[test]
+    fn a_mesh_without_its_numbers_is_told_by_its_material() {
+        let (d, virt) = crate::pedwrite::tests::made();
+        let mut ds = model::drawables(&d, virt).unwrap();
+        ds[0].geometries[1].shader = ds[0].geometries[0].shader;
+        ds[0].diffuse = vec![None; 8];
+        let read = |ds: &[Drawable], name: Option<&str>| {
+            let glb = rewrite(&model::glb("t", ds, &mut |_| None).unwrap(), |doc| {
+                for m in doc["meshes"].as_array_mut().unwrap() {
+                    m["primitives"].as_array_mut().unwrap().iter_mut().for_each(|p| drop(p.as_object_mut().unwrap().remove("extras")));
+                }
+                for m in doc["materials"].as_array_mut().unwrap() {
+                    m["name"] = name.map_or(m["name"].clone(), Value::from);
+                }
+            });
+            Gltf::parse(&glb).unwrap().primitives().unwrap()
+        };
+        let mut new = model::drawables(&d, virt).unwrap();
+        new[0].geometries[1].shader = new[0].geometries[0].shader;
+        new[0].diffuse = vec![None; 8];
+        for g in 0..2 {
+            new[0].geometries[g].indices = new[0].geometries[g].indices.repeat(2 + g);
+        }
+        let none = BTreeSet::new();
+        let which = |prims: &[Prim], shared| prims.iter().map(|p| identify(p, &ds, &none, shared).map(|x| x.1)).collect::<Result<Vec<_>>>();
+        assert_eq!(which(&read(&new, None), false).unwrap(), [0, 1]);
+        // both meshes with the plain name
+        let plain = format!("drawable0_shader{}", ds[0].geometries[0].shader);
+        assert_ne!(ds[0].geometries[0].indices.len(), ds[0].geometries[1].indices.len());
+        assert_eq!(which(&read(&ds, Some(&plain)), true).unwrap(), [0, 1]);
+        let e = format!("{:#}", which(&read(&new, Some(&plain)), true).unwrap_err());
+        assert!(e.contains("does not say which this is"), "{e}");
+        // the one the name means is another mesh's already
+        let taken = BTreeSet::from([(0, 0), (0, 1)]);
+        let e = format!("{:#}", identify(&read(&new, None)[0], &ds, &taken, false).unwrap_err());
+        assert!(e.contains("new geometry is not handled"), "{e}");
+    }
+
+    /// What isn't a prop or a ped's part keeps its triangles.
+    #[test]
+    fn a_new_shape_in_another_kind_is_refused() {
+        let (mut d, virt) = crate::pedwrite::tests::made();
+        put(&mut d, 0x28, &[0]);
+        let e = format!("{:#}", apply(&d, virt, &glb_of(&d, virt, |ds| ds[0].geometries[0] = on_a_bone(ds, 30))).unwrap_err());
+        assert!(e.contains("Only a prop (.zdr) and a ped's part (.zdd: clothes, a hat, hair) take another number of triangles"), "{e}");
+    }
+
     /// How far the faces look the way their normals do: 1 all of them, -1 none.
     fn outward(g: &model::Geometry) -> f64 {
         let (mut along, mut all) = (0.0, 0.0);
@@ -2138,6 +2338,8 @@ pub(crate) mod tests {
             more_uvs: Vec::new(),
             indices: old.indices.iter().map(|&i| inv(i)).collect(),
             mirrored: false,
+            skin: None,
+            follows: Vec::new(),
         };
         assert_eq!(order(&p, old, "t").unwrap(), [Some(1), Some(3), Some(0), Some(2)]);
         // vertex 0 written twice, at one place: the second triangle uses the copy
@@ -2517,6 +2719,102 @@ pub(crate) mod tests {
         tally.iter().for_each(|((t, what), (n, at))| println!("{t:5} triangles: {n:6} {what} ({at})"));
         println!("{} props, every {step}; not as they should be: {} {:#?}", seen.into_inner(), wrong.len(), &wrong[..wrong.len().min(30)]);
         assert!(wrong.is_empty() && tally.keys().any(|k| k.1 == "goes in"));
+    }
+
+    /// The largest mesh of every `VICERPF_STEP`th ped's part (.zdd) of the game with each triangle cut in four: how many take
+    /// it, and why others don't. Read back, the triangles are there, the old vertices follow the bones they did and have
+    /// tangents like theirs, the other meshes are as they were, and no lower level has more triangles than before.
+    #[test]
+    #[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
+    fn a_new_shape_goes_in_the_games_ped_parts() {
+        use rayon::prelude::*;
+        let Some((dir, mut ctx)) = crate::tests::game() else { return };
+        ctx.names = vicerpf_core::names::Names::load(vicerpf_core::names::Names::default_path()).unwrap();
+        let step: usize = std::env::var("VICERPF_STEP").ok().and_then(|s| s.parse().ok()).unwrap_or(40);
+        let (seen, tally, wrong) = (std::sync::atomic::AtomicUsize::new(0), std::sync::Mutex::new(BTreeMap::<String, (usize, String)>::new()), std::sync::Mutex::new(Vec::new()));
+        for a in ctx.archives(&dir).unwrap() {
+            a.entries.par_iter().filter(|e| e.ty == Some(4) && e.virt > 0 && e.cipher.is_none()).for_each(|e| {
+                let name = ctx.name(e);
+                if !name.ends_with(".zdd") || (seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1) % step != 0 {
+                    return;
+                }
+                let (d, virt) = (a.read(&ctx.exe, e).unwrap(), e.virt as usize);
+                let count = |what: String| tally.lock().unwrap().entry(what).or_insert((0, name.clone())).0 += 1;
+                let plain = |s: &str| s.chars().filter(|c| !c.is_ascii_digit()).collect::<String>();
+                let Some(at) = crate::pedwrite::ped_part(&R { d: &d, virt }) else { return count("not a ped's part".into()) };
+                let was = model::drawables(&d, virt).unwrap();
+                let n = (0..was[0].geometries.len()).max_by_key(|&i| was[0].geometries[i].indices.len()).unwrap();
+                let old = &was[0].geometries[n];
+                if 4 * old.indices.len() > 3 * 65_535 || old.positions.len() + old.indices.len() > 65_536 {
+                    return count("too large to cut in four".into());
+                }
+                let mut new = old.clone();
+                for (i, t) in old.indices.chunks_exact(3).enumerate() {
+                    let first = new.positions.len() as u32;
+                    for [a, b] in [[t[0], t[1]], [t[1], t[2]], [t[2], t[0]]].map(|e| e.map(|i| i as usize)) {
+                        fn half<const N: usize>(all: &mut Vec<[f32; N]>, a: usize, b: usize) {
+                            all.push(std::array::from_fn(|k| (all[a][k] + all[b][k]) / 2.0));
+                        }
+                        half(&mut new.positions, a, b);
+                        half(&mut new.normals, a, b);
+                        new.uvs.iter_mut().chain(new.more_uvs.iter_mut().flatten()).for_each(|u| half(u, a, b));
+                        (new.joints.push(old.joints[a]), new.weights.push(old.weights[a]));
+                    }
+                    let [x, y, z] = [first, first + 1, first + 2];
+                    new.indices.splice(12 * i..12 * i + 3, [t[0], x, z, x, t[1], y, z, y, t[2], x, y, z]);
+                }
+                let glb = glb_of(&d, virt, |ds| ds[0].geometries[n] = new.clone());
+                let (out, notes) = match apply_noted(&d, virt, &glb) {
+                    Ok(o) => o,
+                    Err(why) => return count(format!("- {}", plain(format!("{why:#}").split_once(": ").unwrap().1))),
+                };
+                notes.iter().skip(1).for_each(|n| count(format!("note: {}", plain(n.split_once(": ").unwrap().1))));
+                count("goes in".into());
+                let now = model::drawables(&out, virt).unwrap();
+                let (g, fail) = (&now[0].geometries[n], |what: String| wrong.lock().unwrap().push(format!("{name}: {what}")));
+                // a triangle without an area stays out
+                if g.positions.len() != new.positions.len() || g.indices.len() > new.indices.len() || g.indices.len() * 20 < new.indices.len() * 19 {
+                    fail(format!("{} triangles of {}", g.indices.len() / 3, new.indices.len() / 3));
+                }
+                let off = g.positions.iter().zip(&new.positions).flat_map(|(a, b)| [0, 1, 2].map(|k| (a[k] - b[k]).abs())).fold(0.0, f32::max);
+                if off > 1e-3 {
+                    fail(format!("a vertex is {off} m off"));
+                }
+                // within what makes the weights add up to 255
+                let (a, b) = (follows(&now[0], n), follows(&was[0], n));
+                let heavy = |f: &[(u32, u8)]| f.iter().filter(|w| w.1 > 24).map(|w| w.0).collect::<BTreeSet<_>>();
+                let moved = b.iter().zip(&a).filter(|(b, a)| !heavy(b).is_subset(&a.iter().map(|w| w.0).collect())).count();
+                if moved > 0 {
+                    fail(format!("{moved} of {} vertices follow other bones", b.len()));
+                }
+                if now[0].geometries.iter().zip(&was[0].geometries).enumerate().any(|(i, (x, y))| i != n && (differ(x, y) || x.indices != y.indices || x.weights != y.weights || follows(&now[0], i) != follows(&was[0], i))) {
+                    fail("another mesh changed".into());
+                }
+                let triangles = |d: &[u8]| crate::pedwrite::tests::triangles(d, virt);
+                if triangles(&out).iter().zip(triangles(&d)).skip(was[0].geometries.len()).any(|(new, was)| *new > was) {
+                    fail("a lower level has more triangles than it had".into());
+                }
+                // the tangents of the old vertices
+                let r = [R { d: &d, virt }, R { d: &out, virt }];
+                let of = |r: &R, slot: usize| -> Option<Vec<[f64; 3]>> {
+                    let g = model::locate(r.d, virt).ok()?[0].1[n].1;
+                    let vb = r.v(g + 8)?;
+                    let (vd, decl) = (r.p(vb + 0x18)?, r.v(vb + 0x40)?);
+                    (r.d[decl + 0xD0 + slot] == 4).then(|| (0..old.positions.len()).map(|i| r.u32(vd + r.u32(decl + 4 * slot).unwrap() as usize + 4 * i).unwrap()).map(|w| [0, 10, 20].map(|k| (w >> k & 0x3FF) as f64 / 511.5 - 1.0)).collect())
+                };
+                for slot in [9, 11] {
+                    if let (Some(a), Some(b)) = (of(&r[0], slot), of(&r[1], slot)) {
+                        let near = a.iter().zip(&b).filter(|(a, b)| dot(**a, **b) > 0.8).count();
+                        count(format!("slot {slot}: {}0% of the tangents close to the game's", 10 * near / a.len()));
+                    }
+                }
+                assert_eq!(at, crate::pedwrite::ped_part(&r[1]).unwrap());
+            });
+        }
+        let (tally, wrong) = (tally.into_inner().unwrap(), wrong.into_inner().unwrap());
+        tally.iter().for_each(|(what, (n, at))| println!("{n:6} {what} ({at})"));
+        println!("{} ped parts, every {step}; not as they should be: {} {:#?}", seen.into_inner(), wrong.len(), &wrong[..wrong.len().min(30)]);
+        assert!(wrong.is_empty() && tally.contains_key("goes in"));
     }
 
     /// How well the lower levels follow some edits, by entry: the numbers behind `levels::Fit::good`.

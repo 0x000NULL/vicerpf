@@ -81,6 +81,7 @@ mod newped;
 mod newshape;
 mod package;
 mod particles;
+mod partshape;
 mod patch;
 mod pedfit;
 mod pedhair;
