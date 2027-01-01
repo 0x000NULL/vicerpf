@@ -45,6 +45,7 @@ For 0.16.0 this was a test build of that version. The game's pause menu and thre
 
 | What | Seen in the game | Launcher | Date |
 |---|---|---|---|
+| [A GTA V gun in the place of one of the game's](gta5-weapons.md) | GTA V's pistol in the place of the Duke 1922 Pistol and a micro SMG. It was in the hand, whole and with its colours. The Duke was full after a reload. It wasn't fired. | larp | Dec 31 |
 | [A GTA V helicopter, plane or boat as a new one](gta5-car-commands.md#gta5-addon) | Two helicopters, two planes, one boat and one jet ski, each next to the game's own and each with a pilot. The helicopters flew more than 200 m, the planes more than 700 m, and the boat and the jet ski drove about 200 m on the water. Take-off and landing weren't tried. Loose things of the game's `squalo` hang in the air above the boat, and the blurred blades of the `maverick` showed over those of one helicopter. | larp | Dec 31 |
 | [A GTA V semi truck or trailer as a new one](gta5-car-commands.md#gta5-addon) | A semi truck and a boat trailer, each next to the game's own. The truck drove about as fast as the game's own. The trailer wasn't pulled. | larp | Dec 31 |
 | [A prop with its own shape](models.md#use-a-new-shape) | Two of the game's props with a new shape from a `.glb`: a ring with a hole and a letter F. Seen from both sides, and from 68 and 75 m. The shape, the light and the picture were right. | larp | Dec 31 |

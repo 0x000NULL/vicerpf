@@ -2,7 +2,7 @@
 
 Give one of the game's guns the looks of a GTA V gun, with its pictures and its magazine.
 
-Since 0.19.0. It's only checked against the files. We haven't tried it in the game yet.
+Since 0.19.0. We tried it in the game with one gun: GTA V's pistol in the place of the Duke 1922 Pistol and a micro SMG. It was in the hand, whole and with its colours, and the Duke was full after a reload. We haven't tried firing it, a save, or another GTA V gun yet.
 
 Type the commands on this page in the vicerpf folder. [Open a command line](install-from-a-command-line.md#open-a-command-line) shows how.
 
@@ -30,11 +30,10 @@ Then [install the folder](how-a-mod-is-laid-out.md#build-and-install-it):
 
 ```bat
 vicerpf mod check "D:\Games\GTA6" my_pistol
-vicerpf mod init my_pistol --name "My pistol" --author me --game "D:\Games\GTA6"
 vicerpf mod install "D:\Games\GTA6" my_pistol --mods "%LOCALAPPDATA%\larp\mods"
 ```
 
-The check warns about each new picture. That's fine here. The install writes about 520 MB, because it makes a copy of `data.rpf` and of `ttdb_props.ttpf`.
+The name and the author are in `my_pistol\vicerpf-mod.json`. You can change them there. The check warns about each new picture. That's fine here. The install writes about 520 MB, because it makes a copy of `data.rpf` and of `ttdb_props.ttpf`.
 
 ## Limits
 

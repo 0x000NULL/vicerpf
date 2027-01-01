@@ -3324,7 +3324,7 @@ dictionary's or a fragment's drawables without their own roots.
   - Weapon models (4,033 geometries of the 2,895 in weapons.rpf) have the flags 0x8000 too, and 4,026 have weights with
     four u8 as bone numbers. Their models have no bone rows: the pointer at +0x28 is 0 in all of them. In five vehicle
     archives all 763 geometries with weights and no bone table have the rows, and that is how `carwrite` tells them
-    apart: it writes the weapon models and leaves the row out. It is not seen in the game yet.
+    apart: it writes the weapon models and leaves the row out. A converted gun written like this was drawn in the game.
   - 248 of the weapon geometries have the shader 0xBCF03FC1: solid, with a DiffuseTex, a BumpTex and a SpecularTex of its
     own and one set of texture coordinates (slots 0, 4, 16, 20, 24 and 28). The root of the pistol `w_pi_duke_01` is one.
     3,624 have 0xE68A4A98, which has no DiffuseTex, four sets of coordinates and a second tangent (slot 11).

@@ -2219,7 +2219,7 @@ vicerpf gta5 addon-map "C:\Mods\my place" --game "C:\Games\GTA6" --name my_place
 
 `vicerpf gta5 weapon w_pi_pistol.ydr --game <game folder> --to w_pi_duke_01 -o my_pistol` puts a GTA V gun in the place of
 one of the game's guns, as a mod folder for `vicerpf mod install`. The stock gun keeps its name, its damage, its sound and
-its animations, and only looks different. Not tried in the game yet, only checked against the files.
+its animations, and only looks different. We tried it in the game with one gun: GTA V's pistol in the place of the Duke 1922 Pistol and a micro SMG. It was in the hand, whole and with its colours, and the Duke was full after a reload. We haven't tried firing it, a save, or another GTA V gun yet.
 
 - `--to` takes the model name of a gun with a frame or a receiver of its own. A wrong name stops with a list of them.
   The flare gun `w_lr_flaregun_01` and the `w_lr_speargun` are made another way and don't work yet.

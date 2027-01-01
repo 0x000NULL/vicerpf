@@ -16,7 +16,7 @@ The easy way is the window: drop the mod, press one button and start the game. [
 | One model that doesn't move | Yes, in the place of a prop the game has: [Props](gta5-props.md). Since 0.10.0. | A few models |
 | Car handling | Yes, on a car the game has: [Handling](gta5-handling.md). Since 0.9.9. | One car. Seven of the values were read back. |
 | Textures | Yes, one by one onto the game's own: [Textures](gta5-car-commands.md#gta5-textures). Since 0.10.0. | Pictures we made, on two vehicles, with an earlier build |
-| Weapon | Yes, in the place of one of the game's guns, with a command: [Weapons](gta5-weapons.md). Not in the window yet. Since 0.19.0. | Not yet. It's only checked against the files. |
+| Weapon | Yes, in the place of one of the game's guns, with a command: [Weapons](gta5-weapons.md). Not in the window yet. Since 0.19.0. | We tried it in the game with one gun: GTA V's pistol in the place of the Duke 1922 Pistol and a micro SMG. It was in the hand, whole and with its colours, and the Duke was full after a reload. We haven't tried firing it, a save, or another GTA V gun yet. |
 | Scripts: `.asi`, `.dll`, `.lua` | No. They have to be written again for GTA VI. | |
 | Sounds, liveries and tuning parts | No. | |
 
