@@ -1,2 +1,0 @@
-- `vicerpf mod pack` can add items to the audio settings (`.dat<number>.rel`). Put `{"name": "my_car", "like": "banshee"}` at the end of `items` in the JSON, and `my_car` starts as a copy of `banshee`. It starts from the game's own `banshee`, so your changes to `banshee` in the same JSON aren't in `my_car`. Not tried in the game yet.
-- In the audio settings, the second byte (byte 1) of a GameObjects item's `data` is a part of its kind now, so you can't change it any more. A mod that did that in 0.17.0 or 0.18.0 now gets an error.

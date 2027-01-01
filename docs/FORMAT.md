@@ -4415,8 +4415,7 @@ The parts follow one after the other. All numbers are little-endian:
 4. u32 a size and that many bytes. This part is not read.
 5. The index (0x141AB24D0): u32 n, n of { u32 joaat of the item's name, u32 its place in the items }. It is sorted by the hash's low
    byte, then by the hash. An item ends where the next one starts.
-6. The same index with the u64 name64 of each name, only in types 61 and 581. It has the same order: the hash's low byte, then the
-   hash.
+6. The same index with the u64 name64 of each name, only in types 61 and 581.
 7. List A (0x1425A03E0): u32 n, n places in the items that hold a hash of something outside the file. What it names is not known.
 8. List B: the places that hold the hash of a sound bank, the same hash as in the bank table (AWC, above).
 9. List C (0x145561CF0): the places that hold the number of a group, or -1. Not in type 18.
@@ -4439,8 +4438,7 @@ place is in two of them. The flags say which type the name is in. How many of th
 | 0x42 | DynamicMixer or Sounds | 345 of 345 |
 | 0x100 | Curves | 4,797 of 4,800 |
 
-The first byte of an item is its kind, and each type has its own kinds. In GameObjects the first two bytes are: a boat is `15 00`, and
-`15 01` is something else. The JSON's `kind` is the first byte alone. The items of AudioConfig are worked out: u8 the kind,
+The first byte of an item is its kind, and each type has its own kinds. The items of AudioConfig are worked out: u8 the kind,
 u24 where its name starts in the name table, u32 flags, and the value at +0x08. Kind 0 is a whole number, 1 one without a sign, 2 a
 float (12 bytes each), 3 a text (72 bytes), 7 a list of { u32 hash, u32 value } after its u32 count, 8 a slot for sounds (44 bytes).
 Of the other types these are known:
@@ -4460,11 +4458,6 @@ What the rest of the fields mean is not known.
 The game reads parts 3 and 10 by their counts, so both can grow. It keeps a pair's number in 20 bits. Many items share a pair or a
 group: in the biggest GameObjects file 450,138 places use 112,077 pairs, 22,188 of them more than once. So another name for one item
 needs a pair of its own.
-A new item can go after the last one: its bytes, a row in each index, and its places in the lists. Many kinds hold their own name, so
-a copy needs its new one there: a car's item (GameObjects, `09 00`, 108 bytes, 260 items) has the joaat at +0x08, and so has a boat's
-(34 items). In Sounds an item's hash can be in it as the id of the sound it plays, which has to stay. In the biggest GameObjects file
-the items of 9 kinds lie at any place, those of 223 always at a multiple of 4 and those of 44 always at a multiple of 8, with zeros
-in front. Whether the game needs that is not known.
 The hashes of each group are sorted, and no group is empty. The pairs lie in the order of their first use.
 
 The two AudioConfig files have a name table each (the same name and `.nametable`): the names of the items in their order, each with a

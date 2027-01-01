@@ -49,8 +49,6 @@ Put the edited file in your mod under the name `convert` gave it.
 
 These go back in too. You can change what the table says, and add or take out what kind of ground a piece is. In the audio settings you can also add a list of names at the end of `groups`. You can't add or take out anything else. None of them has been tried in the game yet.
 
-You can add items to the audio settings too. Since 0.19.0. Put them at the end of `items`: `{"name": "my_car", "like": "banshee"}` is a copy of `banshee` under a new name. It starts from the game's own `banshee`, so your changes to `banshee` in the same file aren't in `my_car`. The audio config can't have new items. Not tried in the game yet.
-
 | In the game | You get | What you can change |
 |---|---|---|
 | Where people can walk, `.znv` | JSON. The `.glb` beside it is only to look at. | What kind of ground a piece is (road, pavement, indoors, plants and so on), how deep its water is, how much room there is at its edges, and the height and direction of a climb or drop. A link to the next cell stays as it is. |
