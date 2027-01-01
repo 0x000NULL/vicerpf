@@ -100,7 +100,7 @@ A map mod often uses models, pictures and collision that are GTA V's own. Export
 - The mod's own files come first. A file you leave out with `--skip` counts as not there, so GTA V's own one of that name can come in.
 - What is still missing is listed by number. `--json` has the whole list, and the files it used.
 
-A map made this way has GTA V's own models and pictures in it. It's for your own game, so don't share it. `--gta5` hasn't been tried in the game yet.
+A map made this way has GTA V's own models and pictures in it. It's for your own game, so don't share it. We tried `--gta5` in the game with one small map of our own, not yet with GTA V's own files.
 
 **It writes**
 

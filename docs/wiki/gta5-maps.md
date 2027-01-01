@@ -165,7 +165,7 @@ If you want them, take them from your own copy of GTA V:
 
 It only takes the files the map uses, so `my-gta5` can have more in it. The mod's own files come first. Then it prints what is still missing, so you can go again.
 
-`--gta5` is new. Since 0.12.0. It hasn't been tried in the game yet. With an older vicerpf, put the files in `my-map`.
+Since 0.12.0. We tried `--gta5` in the game with one small map of our own, not yet with GTA V's own files. With an older vicerpf, put the files in `my-map`.
 
 Those models are Rockstar's, not the mod author's and not yours. Keep a map with them in it for yourself.
 
