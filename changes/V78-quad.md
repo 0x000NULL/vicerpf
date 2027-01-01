@@ -1,0 +1,1 @@
+- `vicerpf gta5 body` and `gta5 addon` now take a GTA V quad too. It goes on the stock `blazer4`. The seat, collision and lights are the stock one's. One was driven in the game, next to the stock one. It had its own body, the rider sat right on it, and it was as fast.
