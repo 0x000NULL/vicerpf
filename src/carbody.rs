@@ -1148,7 +1148,14 @@ const PLAIN: [f64; 2] = [0.842, 0.83];
 /// The two vertex colours of all paint. The last byte of the first is the number of the panel (0 is the body, others are
 /// the bonnet, the bumpers, or dark parts that take no paint). The last byte of the second is the paint zone. A zone is
 /// a place in the donor's own sheet of markings, and 63 is no zone, only the paint.
-const PLAIN_COLOURS: [[u8; 4]; 2] = [[0, 0, 0, 0], [64, 128, 128, 63]];
+const PLAIN_COLOURS: [[u8; 4]; 2] = [[0, 0, 0, 0], [64, 128, 128, NO_ZONE]];
+
+/// The paint zone that no wrap is put on. Every stock car has it on its trim.
+const NO_ZONE: u8 = 63;
+
+/// The paint zone of all paint that shows the car's liveries. A wrap is only put on the zones its layout lists. The layouts
+/// for a whole car have this one, and none of the small ones for a single sticker does.
+const WRAPPED: u8 = 95;
 
 /// The second vertex colour of clear glass. The last byte is the side of the pane, 0 or 1, or its edge, 2 and 3.
 const CLEAR: [u8; 4] = [255, 255, 0, 0];
@@ -1214,7 +1221,7 @@ fn one_spot(r: &R, g: usize, job: usize, mesh: &Mesh) -> Option<Mesh> {
 /// Paint and trim always take one for all: on paint the donor's own coordinates are those of its stickers, and would lay
 /// pieces of them over the car. The one for paint is that of the donor's plain paint, where most of that agrees: a far
 /// file has its wheels and trim in the same geometry. In a set the donor's vertices don't agree on, each new vertex of
-/// the rest keeps that of the donor's nearest. Paint that has its place in the liveries keeps it.
+/// the rest keeps that of the donor's nearest. Paint that has its place in the liveries keeps it, and is in the zone for them.
 fn colour(r: &R, g: usize, job: usize, mesh: &Mesh) -> Mesh {
     if let Some(out) = [GLASS, LAMPS].contains(&job).then(|| one_spot(r, g, job, mesh)).flatten() {
         return out;
@@ -1228,9 +1235,35 @@ fn colour(r: &R, g: usize, job: usize, mesh: &Mesh) -> Mesh {
     let mut out = mesh.clone();
     out.vertices.iter_mut().for_each(|v| (v.uv[0], v.uv[2], v.uv[3]) = (base, v.uv[2].or(second), third));
     if job == PAINT {
-        out.vertices.iter_mut().for_each(|v| (v.uv[1], v.colours) = (Some(PLAIN), PLAIN_COLOURS.map(Some)));
+        let [first, second] = PLAIN_COLOURS;
+        for (v, own) in out.vertices.iter_mut().zip(&mesh.vertices) {
+            let zone = if own.uv[2].is_some_and(|at| at != SPOT) { WRAPPED } else { NO_ZONE };
+            (v.uv[1], v.colours) = (Some(PLAIN), [Some(first), Some([second[0], second[1], second[2], zone])]);
+        }
+    }
+    if job == TRIM {
+        no_zone(r, g, &mut out);
     }
     out
+}
+
+/// Puts trim in no paint zone. The rest of the second colour is that of the donor's closest vertex. With the zone of that
+/// one too, a wrap of the game lay in pieces over the side of a trailer. Nothing changes when the donor's geometry has no
+/// such colours.
+fn no_zone(r: &R, g: usize, mesh: &mut Mesh) -> Option<()> {
+    let decl = r.v(r.v(g + 8)? + 0x40)?;
+    let own = colours(r, g, 25).filter(|_| r.d.get(decl + 0x104 + 25) == Some(&0x1C))?;
+    let positions = model::geometry(r, g, 0).ok()?.positions;
+    let points: Vec<_> = positions.iter().take(own.len()).map(|p| p.map(f64::from)).collect();
+    if points.is_empty() {
+        return None;
+    }
+    let near = Nearest::new(&points);
+    mesh.vertices.par_iter_mut().for_each(|v| {
+        let [a, b, c, _] = own[near.find(v.position)];
+        v.colours[1] = Some([a, b, c, NO_ZONE]);
+    });
+    Some(())
 }
 
 /// Gives each piece of trim that hangs together one panel number, and never one of the body's. With the numbers of the
@@ -1473,7 +1506,10 @@ fn fill(blocks: &mut Vec<u8>, virt: usize, slot: &Slot, tinted: &[u8], jobs: &[C
             // the donor's nearest paint can be in the middle of a wrap
             let clear = jobs[PAINT].meshes.iter().flat_map(|m| &m.vertices).any(|v| v.uv[2].is_some()).then_some(SPOT);
             body[TRIM].iter_mut().flat_map(|m| &mut m.vertices).for_each(|v| v.uv = [None, None, clear, None]);
-            body[TRIM].iter_mut().for_each(|m| _ = one_panel(&r, g, tinted, &[], m));
+            for m in &mut body[TRIM] {
+                one_panel(&r, g, tinted, &[], m);
+                no_zone(&r, g, m);
+            }
             (wheels(&r, g, &bones(&r)?)?, body)
         };
         let join = |upto: usize| {
@@ -4420,13 +4456,44 @@ mod tests {
         assert!(!has.is_empty() && has.iter().all(|c| *c == [11, 20, 30, 9]), "{has:?}");
     }
 
+    /// Only the paint that has a place in the car's liveries is in the zone for them. A wrap of the game must not land on
+    /// the trim either, whatever zone the donor's closest vertex has.
+    #[test]
+    fn only_paint_with_a_place_in_the_liveries_is_in_their_zone() {
+        let zone = |v: &Vertex| v.colours[1].map(|c| c[3]);
+        let mut d = panels([9; 4]);
+        let stream = {
+            let r = R { d: &d, virt: JOINTED };
+            r.p(r.v(geometry(&r, 0, (0, 1)).unwrap() + 8).unwrap() + 0x18).unwrap() + 0xF0
+        };
+        (0..4).for_each(|i| d[stream + 4 * i..][..4].copy_from_slice(&[40 + i as u8, 50, 60, 7]));
+        let r = R { d: &d, virt: JOINTED };
+        let g = geometry(&r, 0, (0, 1)).unwrap();
+        let mut mesh = cuboid([0.0; 3], [1.0, 1.0, 0.125]);
+        mesh.vertices.iter_mut().for_each(|v| v.uv[2] = None);
+        assert!(colour(&r, g, PAINT, &mesh).vertices.iter().all(|v| zone(v) == Some(63)));
+        // half of it has a place in them, and the other half is a panel without a livery
+        let half = mesh.vertices.len() / 2;
+        mesh.vertices.iter_mut().enumerate().for_each(|(i, v)| v.uv[2] = Some(if i < half { [0.25, 0.75] } else { SPOT }));
+        let out = colour(&r, g, PAINT, &mesh).vertices;
+        assert!(out[..half].iter().all(|v| zone(v) == Some(95)) && out[half..].iter().all(|v| zone(v) == Some(63)));
+        // the trim keeps the rest of the closest vertex's colour
+        let trim = colour(&r, g, TRIM, &mesh).vertices;
+        assert!(trim.iter().all(|v| matches!(v.colours[1], Some([40..=43, 50, 60, 63]))));
+        assert!(trim.iter().map(|v| v.colours[1].unwrap()[0]).collect::<BTreeSet<_>>().len() == 4);
+        // other bytes in that stream are no colours
+        d[0x900 + 0x104 + 25] = 0x1E;
+        let r = R { d: &d, virt: JOINTED };
+        assert!(colour(&r, g, TRIM, &mesh).vertices.iter().all(|v| v.colours[1].is_none()));
+    }
+
     /// The far file has one geometry for all of it. Its paint is as plain as in the near files, and the donor's wheels
     /// and the trim keep what the donor has, but the trim has no 0 for its panel, and no tinted number.
     #[test]
     fn the_paint_of_the_far_file_is_plain_too() {
         let far = Slot { file: 2, ..ONE };
         // a car with liveries has a place in them for every corner of its paint, and another car has none
-        for sign in [None, Some([0.25, 0.75])] {
+        for sign in [None, Some([0.25, 0.75]), Some(SPOT)] {
             let mut mesh = on(cuboid([-0.5; 3], [0.5; 3]), "door_b");
             mesh.vertices.iter_mut().for_each(|v| v.uv[2] = sign);
             let one = || Cut { meshes: vec![mesh.clone()], rest: 0 };
@@ -4442,8 +4509,10 @@ mod tests {
             let (wheel, rest) = all.split_at(all.len() - 2 * n);
             let (paint, trim) = rest.split_at(n);
             assert!(wheel.len() == 3 && wheel.iter().all(|v| v.bone.as_deref() == Some("wheel_lf")));
-            assert!(paint.iter().all(|v| v.uv[1] == Some(PLAIN) && (sign.is_none() || v.uv[2] == sign) && v.colours == PLAIN_COLOURS.map(Some)));
-            assert!(wheel.iter().chain(trim).all(|v| v.colours[1].is_none()) && wheel.iter().all(|v| v.uv == [None; 4]));
+            let zone = if sign.is_some_and(|s| s != SPOT) { 95 } else { 63 };
+            assert!(paint.iter().all(|v| v.uv[1] == Some(PLAIN) && (sign.is_none() || v.uv[2] == sign) && v.colours == [Some([0; 4]), Some([64, 128, 128, zone])]));
+            assert!(wheel.iter().all(|v| v.colours[1].is_none() && v.uv == [None; 4]));
+            assert!(trim.iter().all(|v| v.colours[1].is_some_and(|c| c[3] == 63)));
             // the donor's paint next to the trim can be in the middle of a wrap, so the trim goes to the clear corner
             assert!(trim.iter().all(|v| v.uv == [None, None, sign.map(|_| SPOT), None]));
             assert!(wheel.iter().all(|v| v.colours[0].is_none()) && trim.iter().all(|v| v.colours[0] == Some([11, 20, 30, 9])));
