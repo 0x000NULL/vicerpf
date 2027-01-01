@@ -1,0 +1,1 @@
+- `vicerpf gta5 addon` and `gta5 handling`: a helicopter keeps the game's own `fMass`. We have not tried it in the game yet.

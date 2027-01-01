@@ -6,7 +6,7 @@
 //! What a car has no record for, it takes from its parent. The names there are nearly all hashes: a guess needs the
 //! text, which comes from the vehicle list vicerpf has built in, so it works the same with no name list.
 
-use crate::gta5::{values, Value, DRIVE};
+use crate::gta5::{values, Value, DRIVE, HELICOPTERS, MASS};
 use anyhow::{anyhow, ensure, Context, Result};
 use roxmltree::Node;
 use std::collections::{HashMap, HashSet};
@@ -241,8 +241,8 @@ pub struct Match {
     pub set: Vec<(&'static str, String)>,
     /// the records the GTA VI car doesn't have, each with the fields that would go in it
     pub without: Vec<(&'static str, Vec<&'static str>)>,
-    /// it keeps its own `gta5::DRIVE`, and the GTA V one's is left out
-    pub keeps_drive: bool,
+    /// the fields it keeps its own of, and the GTA V one's are left out: `gta5::MASS`, `gta5::DRIVE`
+    pub keeps: Vec<&'static str>,
     /// other GTA VI cars that take a changed record from this one, so they change too
     pub also: Vec<String>,
     /// nothing says what kind of vehicle the GTA V one is
@@ -442,12 +442,17 @@ fn one(five: &Five, cars: &Cars, to: u32, guess: bool, left: &mut Vec<(String, &
     if all.is_empty() {
         return Err(skip("no_fields", "it has no field GTA VI has too".into()));
     }
-    let had = all.len();
-    let keeps = five.kind & (TRAILER | AIR) != 0 || cars.keeps_drive(to);
-    all.retain(|v| !keeps || v.field != DRIVE);
-    let keeps_drive = all.len() < had;
+    let drive = five.kind & (TRAILER | AIR) != 0 || cars.keeps_drive(to);
+    let mut keeps = Vec::new();
+    all.retain(|v| {
+        let own = v.field == DRIVE && drive || v.field == MASS && HELICOPTERS.contains(&to);
+        if own {
+            keeps.push(v.field);
+        }
+        !own
+    });
     if all.is_empty() {
-        return Err(skip("no_fields", format!("it has only {DRIVE}, and GTA VI's {} keeps its own", six.name)));
+        return Err(skip("no_fields", format!("it has only {}, and GTA VI's {} keeps its own", keeps.join(" and "), six.name)));
     }
     let (set, lacks): (Vec<Value>, Vec<Value>) = all.into_iter().partition(|v| six.records.contains(v.record));
     if set.is_empty() {
@@ -469,7 +474,7 @@ fn one(five: &Five, cars: &Cars, to: u32, guess: bool, left: &mut Vec<(String, &
     let also = cars.heirs(to, &set.iter().map(|v| v.record).collect());
     // the whole path: with //Item every change would look through the whole file
     let ops = set.iter().map(|v| serde_json::json!({ "xpath": format!("/_0xC182020B/_0xD7D2768D/Item[_0x93DB5464='{}']/_0x41C8DEC7/Item[@type='{}']/{}", six.name, v.record, v.path), "set": v.value })).collect();
-    Ok((Match { from: five.name.clone(), to: six.name.clone(), guess, set: set.into_iter().map(|v| (v.field, v.value)).collect(), without, keeps_drive, also, unmarked: five.kind == 0 }, ops))
+    Ok((Match { from: five.name.clone(), to: six.name.clone(), guess, set: set.into_iter().map(|v| (v.field, v.value)).collect(), without, keeps, also, unmarked: five.kind == 0 }, ops))
 }
 
 /// Puts `patch` in `file` once it fits `entry`, the game's file. If it can't, nothing is left: no file, and no folder
@@ -534,7 +539,7 @@ fn json(c: &Converted, file: Option<&Path>) -> serde_json::Value {
             "from": m.from, "to": m.to, "guess": m.guess, "kind_unknown": m.unmarked,
             "fields": m.set.iter().map(|(f, v)| json!({ "field": f, "value": v })).collect::<Vec<_>>(),
             "left_out_records": m.without.iter().map(|(r, f)| json!({ "record": r, "fields": f })).collect::<Vec<_>>(),
-            "keeps": if m.keeps_drive { vec![DRIVE] } else { Vec::new() },
+            "keeps": m.keeps,
             "also_changes": m.also,
         })).collect::<Vec<_>>(),
         "skipped": c.skipped.iter().map(|s| json!({ "from": s.from, "why": s.why, "reason": s.reason, "candidates": s.candidates })).collect::<Vec<_>>(),
@@ -562,8 +567,8 @@ fn listing(c: &Converted, file: Option<&Path>) -> String {
             let f: Vec<_> = m.without.iter().flat_map(|w| w.1.iter().copied()).collect();
             let _ = write!(o, ", without {}: {} has no record of its own for them", f.join(", "), m.to);
         }
-        if m.keeps_drive {
-            let _ = write!(o, ", keeps its own {DRIVE}");
+        if !m.keeps.is_empty() {
+            let _ = write!(o, ", keeps its own {}", m.keeps.join(" and "));
         }
         if let [first @ .., last] = &m.also[..] {
             let names = if first.is_empty() { last.clone() } else { format!("{} and {last}", first.join(", ")) };
@@ -843,7 +848,7 @@ mod tests {
             let m = c.matched.iter().find(|m| m.to == n).unwrap();
             let op = c.patch["patches"].as_array().unwrap().iter().any(|p| p["xpath"].as_str().unwrap().contains(&format!("'{n}'")) && p["xpath"].as_str().unwrap().ends_with("/_0xBD115D49"));
             assert_eq!(op, m.set.iter().any(|s| s.0 == DRIVE));
-            assert_eq!(m.keeps_drive, !op);
+            assert_eq!(m.keeps.contains(&DRIVE), !op);
             (op, m.set.len())
         };
         let sixes = [drive(car("tanker"), "-1"), drive(car("banshee"), "0.5"), drive(car("asea"), "1"), drive(six("plane", "", "1000", &with(ALL, &["_0x76C01D33"])), "-1"), drive(six("heli", "plane", "1000", &with(ALL, &["_0x76C01D33"])), "-1"), six("small", "tanker", "1000", &["_0xB4E0F8B0"]), six("jet", "plane", "1000", &["_0xB4E0F8B0", "_0x76C01D33"]), six("sedan", "banshee", "1000", &["_0xB4E0F8B0"]), drive(six("roader", "plane", "1000", ALL), "0"), drive(car("liner"), "0")];
@@ -856,7 +861,7 @@ mod tests {
         }
         // through a parent: nothing goes on the parent's either. A car with its own record under a plane gets the file's
         let (_, c) = run(&[five("small", &["CTrailerHandlingData"]), five("jet", &["CFlyingHandlingData"]), five("sedan", &[]), five("roader", &[])], &sixes, false, &[]);
-        let of = |n: &str| c.matched.iter().find(|m| m.to == n).map(|m| (m.keeps_drive, m.set.len(), m.without.iter().any(|w| w.1.contains(&DRIVE)))).unwrap();
+        let of = |n: &str| c.matched.iter().find(|m| m.to == n).map(|m| (!m.keeps.is_empty(), m.set.len(), m.without.iter().any(|w| w.1.contains(&DRIVE)))).unwrap();
         assert_eq!([of("small"), of("jet"), of("sedan"), of("roader")], [(true, 1, false), (true, 1, false), (false, 1, true), (false, 5, false)]);
         assert_eq!(c.patch["patches"].as_array().unwrap().iter().filter(|p| p["xpath"].as_str().unwrap().ends_with("/_0xBD115D49")).count(), 1);
         // GTA V's own mark is enough
@@ -880,6 +885,26 @@ mod tests {
         let mut keep: Vec<u32> = cars.order.iter().copied().filter(|h| cars.keeps_drive(*h)).collect();
         keep.sort();
         assert_eq!(keep, crate::gta5::KEEP_DRIVE);
+        // a helicopter is the one the others come from, or has it as a parent at any depth
+        let mut air: Vec<u32> = cars.order.iter().copied().filter(|h| *h == 0x196D_DA40 || cars.line(*h).iter().any(|c| key(&c.name) == 0x196D_DA40)).collect();
+        air.sort();
+        assert_eq!(air, HELICOPTERS);
+    }
+
+    #[test]
+    fn a_helicopter_keeps_its_own_mass() {
+        let five = |n: &str| five(n, "6500", &["CFlyingHandlingData"]);
+        let air = |n: &str| six(n, "", "6000", &with(ALL, &["_0x76C01D33"]));
+        let (l, c) = run(&[five("maverick"), five("duster")], &[air("maverick"), air("duster")], false, &[]);
+        assert_eq!(l, ["maverick>maverick", "duster>duster"]);
+        let has = |n: usize| (c.matched[n].keeps.clone(), c.matched[n].set.iter().any(|s| s.0 == MASS));
+        assert_eq!([has(0), has(1)], [(vec![MASS], false), (vec![], true)]);
+        assert_eq!(c.patch["patches"].as_array().unwrap().iter().filter(|p| p["xpath"].as_str().unwrap().ends_with("/_0x23762435")).count(), 1);
+        assert!(listing(&c, None).contains("maverick, 3 fields, keeps its own fMass"), "{}", listing(&c, None));
+        assert_eq!(json(&c, None)["matched"][0]["keeps"], serde_json::json!(["fMass"]));
+        let only = "<Item type=\"CHandlingData\"><handlingName>maverick</handlingName><fMass value=\"6500\" /></Item>".to_string();
+        let (_, c) = run(&[only], &[air("maverick")], false, &["maverick=maverick"]);
+        assert_eq!(c.skipped[0].reason, "it has only fMass, and GTA VI's maverick keeps its own");
     }
 
     #[test]

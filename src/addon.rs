@@ -492,12 +492,12 @@ pub struct Ask<'a> {
 /// Keeps the values of `h` that have a place in the new car's handling record, a copy of the one `donor` uses with the
 /// records it lacks from its parents. The others are left out, so the patch never has a path that finds nothing.
 fn fit(h: &mut gta5::Handling, donor: &Donor, new: &str) -> Result<()> {
-    let copy = newcar::handling_patch(&donor.handling, &donor.name, &newcar::handling_name(donor)?, &h.records, new)?;
+    let name = newcar::handling_name(donor)?;
+    let copy = newcar::handling_patch(&donor.handling, &donor.name, &name, &h.records, new)?;
     let items: String = copy["patches"].as_array().into_iter().flatten().filter_map(|p| p["add"].as_str()).collect();
     let items = format!("<all>{items}</all>");
-    if h.apart || Document::parse(&items)?.descendants().any(|n| gta5::keeps_drive(&n)) {
-        h.keep_drive();
-    }
+    let drive = Document::parse(&items)?.descendants().any(|n| gta5::keeps_drive(&n));
+    h.keep(&name, drive);
     let ops = h.patch["patches"].as_array().cloned().unwrap_or_default();
     let (mut patches, mut done, mut records) = (Vec::new(), Vec::new(), Vec::new());
     for ((op, d), r) in ops.into_iter().zip(std::mem::take(&mut h.done)).zip(std::mem::take(&mut h.records)) {
@@ -1209,6 +1209,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(d);
     }
 
+    /// The stock helicopter's mass is in the new one. Any other one gets the file's.
+    #[test]
+    fn a_new_helicopter_keeps_the_mass_of_the_stock_one() {
+        let d = folder("mass");
+        put(&d.join("vehicles.meta"), meta(&[&a_car("vrCar")]));
+        put(&d.join("handling.meta"), a_handling("VRHAND", "6500").replace("<fMystery", "<fInitialDriveMaxFlatVel value=\"150\" /><fMystery"));
+        let s = source(&d, None).unwrap();
+        for (name, keeps) in [("maverick", true), ("duster", false)] {
+            let mut donor = Donor { handling: handled(&[(name, 1, "", &[(MASS, 1000.0), (SPEED, 1.0)])]), ..lent(&[]) };
+            // the car record has its handling name right before its game name, both "fast"
+            let two = [joaat("fast").to_le_bytes(), joaat("fast").to_le_bytes()].concat();
+            let at: Vec<_> = (0..donor.info.len() - 7).filter(|&i| donor.info[i..i + 8] == two[..]).collect();
+            assert_eq!(at.len(), 1);
+            donor.info[at[0]..at[0] + 4].copy_from_slice(&joaat(name).to_le_bytes());
+            let (own, _, h) = own_of(&s, &donor);
+            let p = newcar::package(&donor, "vrnew", "New", Some(&own)).unwrap();
+            let new = records(&installed(&donor.handling, &p.files[HANDLING_FILE], &d), "vrnew");
+            assert!(new[0].contains(&(MASS[0].to_string(), if keeps { "1000" } else { "6500" }.to_string())), "{name}: {new:?}");
+            let why = h.unwrap().left.iter().find(|l| l.0 == gta5::MASS).map(|l| l.1);
+            assert_eq!(why, keeps.then_some(gta5::KEEPS_MASS), "{name}");
+        }
+        let _ = std::fs::remove_dir_all(d);
+    }
+
     fn own_of(s: &Source, donor: &Donor) -> (Own, Values, Option<gta5::Handling>) {
         own(s, donor, "vrnew", None, None).unwrap()
     }
@@ -1253,6 +1277,8 @@ mod tests {
             // the setting below 0 that a trailer or an aircraft has is still there
             let keeps = |x: &str| Document::parse(x).unwrap().descendants().any(|n| gta5::keeps_drive(&n));
             let made = format!("<all>{}</all>", newcar::handling_patch(&donor.handling, car, &newcar::handling_name(&donor).unwrap(), &[STEERING[0]], "vrnew").unwrap()["patches"][0]["add"].as_str().unwrap());
+            let air = gta5::HELICOPTERS.contains(&crate::handling::key(&newcar::handling_name(&donor).unwrap()));
+            assert_eq!(air, h.left.iter().any(|l| l.0 == gta5::MASS && l.1 == gta5::KEEPS_MASS), "{car}");
             assert_eq!(keeps(&made), h.left.iter().any(|l| l.0 == gta5::DRIVE && l.1 == gta5::KEEPS_DRIVE), "{car}");
             if own.len() < types.len() || ["banshee", "zion2", "stanier", "boxville", "double"].contains(&car) {
                 println!("{car}: own {own:?}, now {} records", new.len());
