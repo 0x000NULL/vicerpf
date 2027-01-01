@@ -1,0 +1,3 @@
+- `gta5 addon-map` takes a GTA V mod that only changes a prop or a building. Such a mod has no map, so its models stand next to each other at your spot, as new ones. No model of GTA VI changes. Not tried in the game yet.
+- It takes up to 20 models in a row of at most 200 m. A car, a ped or a gun stops it, and the message names the right command.
+- A mod whose map only places GTA V's own things gives its models this way too. With `--gta5` you get the map, as before.
