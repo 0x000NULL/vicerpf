@@ -3439,8 +3439,11 @@ dictionary's or a fragment's drawables without their own roots.
     have another pointer into the physical block. Of the other 24,961, 13,863 have a skeleton of their own at +0x18 too, and the
     vertices count in the model's list all the same.
   - `pedwrite` can also write only some of the geometries (`put`). The others keep their buffers, and the models keep their
-    lists of bones, so a new vertex follows no bone that isn't in the list. What the mesh doesn't say a vertex takes from the
-    closest old one, but not the bits above the bone number in slot 20 (format 0x03). Those are 0 in a new vertex.
+    lists of bones, so a new vertex follows no bone that isn't in the list. A vertex that comes without
+    weights gets those of the closest place of the whole level, all its meshes counted: a mix of the three corners of the
+    triangle there, with no more bones than the mesh with the least room holds. So two meshes get the same weights where
+    they meet, as long as their models list the same bones. What else the mesh doesn't say a vertex takes from the closest
+    old one of its own mesh, but not the bits above the bone number in slot 20 (format 0x03). Those are 0 in a new vertex.
     Of the 25,217 stock parts, 603 have the rows of a head there, in every vertex (Face shapes (type 103)): the three files of
     201 heads. `mod pack` refuses other triangles in those. 2,527 more parts have other bits there, mostly clothes and
     pendants, and `mod pack` says how many vertices lose them. What they do isn't known. No part has such bits in slot 21.

@@ -844,13 +844,15 @@ pub fn apply_noted(data: &[u8], virt: usize, glb: &[u8]) -> Result<(Vec<u8>, Vec
     }
     notes.extend(carry_down(&mut out, data, virt, &ds, &places, &mut edited)?);
     update_bounds(&mut out, data, virt, &places, &edited)?;
+    // a new shape next to a mesh that only moved takes its weights from where that one is now
+    let was = if part.is_some() && !shapes.is_empty() { out.clone() } else { Vec::new() };
     // a T-shirt has 14 meshes: what goes for several of them is said once
     let mut told: Vec<(String, &str, usize)> = Vec::new();
     let mut gone = [0, 0];
     for (di, gi, k) in shapes {
         let p = &prims[k];
         let new = shape(p, ds[di].geometries[gi].shader);
-        let put = if part.is_some() { bones_of(&g, p, &ds[di].bones).and_then(|b| crate::partshape::put(&out, virt, gi, &new, &b)) } else { crate::newshape::put(&out, virt, 0, gi, &new).map(|(b, more)| (b, more, [0, 0])) };
+        let put = if part.is_some() { bones_of(&g, p, &ds[di].bones).and_then(|b| crate::partshape::put(&out, &was, virt, gi, &new, &b)) } else { crate::newshape::put(&out, virt, 0, gi, &new).map(|(b, more)| (b, more, [0, 0])) };
         let (b, more, lost) = put.map_err(|e| {
             anyhow!("{}: its shape can't take the place of the game's: {e:#}. With the faces as they were exported it can go in: move, sculpt and paint vertices, but do not add or delete faces, and do not mirror the object", p.mesh)
         })?;
@@ -1819,7 +1821,7 @@ pub(crate) mod tests {
     }
 
     /// A mesh of a ped's part with other triangles goes in with its weights, and in the lower level with the closest
-    /// vertices'. The part's other mesh stays. A vertex without weights gets the closest one's, and a line says so.
+    /// vertices'. The part's other mesh stays. A vertex without weights gets those of the closest place, and a line says so.
     #[test]
     fn a_ped_part_takes_a_shape_with_any_number_of_triangles() {
         let (d, virt) = crate::pedwrite::tests::made();
@@ -1861,7 +1863,48 @@ pub(crate) mod tests {
         let (out, notes) = apply_noted(&d, virt, &glb).unwrap();
         assert!(notes.iter().any(|n| n.contains("its vertices have no weights") && n.contains("That is a guess")), "{notes:?}");
         let now = follows(&model::drawables(&out, virt).unwrap()[0], 0);
-        assert!(now.iter().all(|f| follows(was, 0).contains(f)));
+        let bones: std::collections::HashSet<u32> = follows(was, 0).iter().flatten().map(|x| x.0).collect();
+        assert!(now.iter().all(|f| f.iter().map(|x| x.1 as u32).sum::<u32>() == 255 && f.iter().all(|x| bones.contains(&x.0))), "{now:?}");
+    }
+
+    /// Two meshes without weights that share an edge get the same ones there, as many as both have room for, and a new one on
+    /// the place of a mesh that was only moved follows what that one does. Else the edge opens when a bone turns.
+    #[test]
+    fn two_meshes_of_a_ped_part_bend_together_at_their_seam() {
+        let (d, virt) = crate::pedwrite::tests::made();
+        let was = &model::drawables(&d, virt).unwrap()[0];
+        // upright, one from the first mesh's height to 0.4, the other from there to the second mesh's
+        let wall = |shader: usize, from: f32, to: f32| {
+            let mut g = sheet(8, shader);
+            g.positions = g.uvs.as_ref().unwrap().iter().map(|[x, y]| [*x, 0.25, from + (to - from) * y]).collect();
+            g.normals.fill([0.0, -1.0, 0.0]);
+            g
+        };
+        let glb = no_armature(&glb_of(&d, virt, |ds| {
+            let [a, b] = [0, 1].map(|g| ds[0].geometries[g].shader);
+            (ds[0].geometries[0], ds[0].geometries[1]) = (wall(a, 0.0, 0.4), wall(b, 0.4, 1.0));
+        }));
+        let now = &model::drawables(&apply(&d, virt, &glb).unwrap(), virt).unwrap()[0];
+        let at = |g: usize, top: bool| {
+            let all = now.geometries[g].positions.iter().zip(follows(now, g));
+            let mut row: Vec<_> = all.filter(|(p, _)| (p[2] - 0.4).abs() < 1e-3).map(|(p, f)| ((p[0] * 100.0).round() as i32, f)).collect();
+            assert!(row.len() == 9 && now.geometries[g].positions.iter().all(|p| if top { p[2] < 0.401 } else { p[2] > 0.399 }));
+            row.sort();
+            row
+        };
+        let (low, high) = (at(0, true), at(1, false));
+        assert_eq!(low, high);
+        assert!(low.iter().any(|(_, f)| f.len() == 4) && low.iter().all(|(_, f)| f.iter().all(|b| b.0 != 700)), "{low:?}");
+
+        let (out, _) = apply_noted(&d, virt, &no_armature(&glb_of(&d, virt, |ds| {
+            ds[0].geometries[1].positions.iter_mut().for_each(|p| p[2] -= 0.7);
+            let mut new = model::Geometry { shader: ds[0].geometries[0].shader, ..ds[0].geometries[1].clone() };
+            new.indices.truncate(new.indices.len() - 3);
+            ds[0].geometries[0] = new;
+        }))).unwrap();
+        let now = &model::drawables(&out, virt).unwrap()[0];
+        assert_eq!(follows(now, 1), follows(was, 1));
+        assert!(follows(now, 0).iter().all(|f| *f == follows(was, 1)[0]), "{:?}", follows(now, 0));
     }
 
     /// A skeleton with two bones of one name, at two places (a monkey of the game has one): each is looked for by its

@@ -87,13 +87,13 @@ fn mix<const N: usize>(share: V, of: [[f32; N]; 3]) -> [f64; N] {
 }
 
 /// Boxes in boxes around triangles, to find the closest without a look at each.
-struct Tree {
+pub(crate) struct Tree {
     nodes: Vec<Node>,
     /// the numbers of the triangles, those of a node side by side
     order: Vec<u32>,
 }
 
-struct Node {
+pub(crate) struct Node {
     low: V,
     high: V,
     /// the first child (the second is behind it), or the first place in `order`
@@ -106,7 +106,7 @@ struct Node {
 
 impl Tree {
     /// `has` says what a triangle has, for a search that wants to pass by a node without it.
-    fn new(triangles: &[[V; 3]], has: impl Fn(usize) -> [u64; 2]) -> Tree {
+    pub(crate) fn new(triangles: &[[V; 3]], has: impl Fn(usize) -> [u64; 2]) -> Tree {
         let mut t = Tree { nodes: Vec::new(), order: (0..triangles.len() as u32).collect() };
         let middle: Vec<V> = triangles.iter().map(|t| times(add(add(t[0], t[1]), t[2]), 1.0 / 3.0)).collect();
         t.nodes.push(Node { low: [0.0; 3], high: [0.0; 3], at: 0, n: triangles.len() as u32, has: [0; 2] });
@@ -144,7 +144,7 @@ impl Tree {
 
     /// The triangle with the least distance to `p` plus what `more` puts on it, and the shares of its corners there.
     /// `least`: what `more` puts at least on every triangle of a node.
-    fn find(&self, p: V, triangles: &[[V; 3]], least: impl Fn(&Node) -> f64, more: impl Fn(usize, V) -> f64) -> Option<(f64, usize, V)> {
+    pub(crate) fn find(&self, p: V, triangles: &[[V; 3]], least: impl Fn(&Node) -> f64, more: impl Fn(usize, V) -> f64) -> Option<(f64, usize, V)> {
         let away = |n: &Node| (0..3).map(|k| (n.low[k] - p[k]).max(p[k] - n.high[k]).max(0.0).powi(2)).sum::<f64>().sqrt();
         let mut best: Option<(f64, usize, V)> = None;
         let mut open = vec![(away(&self.nodes[0]), 0usize)];
