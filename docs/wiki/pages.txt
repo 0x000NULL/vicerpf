@@ -32,6 +32,7 @@ sounds.md | Sounds
 data-files.md | Data files
 patches.md | Patches
 models.md | Models
+own-gun.md | Your own gun
 animations.md | Animations
 map-edits.md | Map edits
 loose-files.md | Loose files

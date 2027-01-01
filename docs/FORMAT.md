@@ -3344,7 +3344,8 @@ dictionary's or a fragment's drawables without their own roots.
   - `gta5 weapon` gives a part the root's shader group and models. Of its skeleton it only moves the `Wpn_LOC_Ammo` bones, to a
     place inside the new gun, when a cartridge there would show. So the part has a
     DiffuseTex. The part's own numbers for how a model goes with the bones stay: 4 bytes at +0x14 and 6 at +0x30 of the model,
-    and 2 at +0x2C of the geometry. It also sets two values of the shader to what the binoculars have, which are drawn with it:
+    and 2 at +0x2C of the geometry. `weapon replace` also fills the parts that move, with every vertex on the bone that
+    moves them: `Wpn_Anim_Bolt` of a slide and `Wpn_Anim_Trigger` of a trigger. Both commands also set two values of the shader to what the binoculars have, which are drawn with it:
     0xBCDFE0E9 to 0.0 (0.2 in the root of `w_pi_duke_01`) and 0x48A892C5 to 1.0 (0.05 there). What they do is not known.
   - The SpecularTex of a gun has its roughness in green, about 128 in the middle. Blue is 127 and alpha 255 in 35 of the 40
     looked at, and red is mostly under 60. What the blue does is not known. A ped's mask has 0 there. `gta5 weapon` writes red 0

@@ -1056,6 +1056,30 @@ enum Cmd {
         #[command(subcommand)]
         cmd: PedCmd,
     },
+    /// Put a gun of your own in the game
+    Weapon {
+        #[command(subcommand)]
+        cmd: WeaponCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum WeaponCmd {
+    /// Put a gun from your own .glb in the place of one of the game's, as a mod folder for `mod install`. Name its objects
+    /// body, slide, magazine and trigger. The barrel points along X, up is Z, and a unit is a metre
+    Replace {
+        /// The gun, as a glTF binary (.glb). Blender exports one
+        glb: PathBuf,
+        /// The game folder
+        #[arg(long)]
+        game: PathBuf,
+        /// The gun that gets the looks, by its model's name, such as w_pi_duke_01
+        #[arg(long)]
+        to: String,
+        /// The mod folder to write
+        #[arg(short, long)]
+        out: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1785,7 +1809,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Info { path } | Cmd::Toc { path } | Cmd::Script { path, .. } | Cmd::Convert { path, .. } | Cmd::Ls { path, .. } | Cmd::Sounds { path, .. } | Cmd::Cat { path, .. } | Cmd::Extract { path, .. } => split(path)?.0,
         Cmd::Catalog { dir, .. } | Cmd::Map { dir, .. } | Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Refs { dir, .. } | Cmd::RefsNative { dir, .. } | Cmd::Search { dir, .. } | Cmd::Gui { dir, .. } | Cmd::Mount { dir, .. } | Cmd::Mcp { dir, .. } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Textures { dir } | NamesCmd::Stats { dir, .. } } => dir.clone(),
         Cmd::Mod { cmd: ModCmd::Pack { game, .. } | ModCmd::Install { game, .. } | ModCmd::Uninstall { game, .. } | ModCmd::Off { game, .. } | ModCmd::On { game, .. } | ModCmd::Order { game, .. } | ModCmd::Redeploy { game, .. } | ModCmd::Check { game, .. } | ModCmd::Reads { game, .. } | ModCmd::Live { game, .. } } => game.clone(),
-        Cmd::Gta5 { cmd: Gta5Cmd::Prop { game, .. } | Gta5Cmd::Weapon { game, .. } } => game.clone(),
+        Cmd::Gta5 { cmd: Gta5Cmd::Prop { game, .. } | Gta5Cmd::Weapon { game, .. } } | Cmd::Weapon { cmd: WeaponCmd::Replace { game, .. } } => game.clone(),
         Cmd::Lang { cmd: LangCmd::Export { game, .. } | LangCmd::Import { game, .. } } => game.clone(),
         Cmd::Car { cmd: CarCmd::Copy { game, .. } } | Cmd::Gta5 { cmd: Gta5Cmd::Addon { game, .. } | Gta5Cmd::AddonPed { game, .. } | Gta5Cmd::AddonMap { game, .. } | Gta5Cmd::Convert { game, .. } } => game.clone(),
         Cmd::Ped { cmd: PedCmd::Copy { game, .. } | PedCmd::Install { game, .. } } => game.clone(),
@@ -1812,6 +1836,7 @@ fn run(cli: Cli) -> Result<()> {
     match cli.cmd {
         Cmd::Gta5 { cmd: Gta5Cmd::Prop { ydr, game, into, out } } => gta5prop::print(&ctx, &ydr, &game, &into, &out),
         Cmd::Gta5 { cmd: Gta5Cmd::Weapon { ydr, game, to, out } } => gta5weapon::print(&ctx, &ydr, &game, &to, &out),
+        Cmd::Weapon { cmd: WeaponCmd::Replace { glb, game, to, out } } => gta5weapon::own::print(&ctx, &glb, &game, &to, &out),
         Cmd::Info { path } => info(&ctx, &ctx.open(&path)?.0),
         Cmd::Lang { cmd: LangCmd::Export { game, language, out, source, overwrite } } => lang::export(&ctx, &game, &language, source.as_deref(), &out, overwrite),
         Cmd::Lang { cmd: LangCmd::Import { game, po, out, overwrite } } => lang::import(&ctx, &game, &po, &out, overwrite),

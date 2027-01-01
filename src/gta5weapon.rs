@@ -16,6 +16,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use vicerpf_core::hash::{joaat, name64};
 
+pub(crate) mod own;
+
 /// Where the game has the models of its weapons.
 const MODELS: &str = "data.rpf/models/weapons.rpf";
 /// The store the new pictures go in. The weapons have two of their own, of 1.4 GB and 740 MB. This one is 35 MB.
@@ -36,10 +38,16 @@ enum Role {
     Empty,
 }
 
+/// Whether the part `part` of the gun `gun` is its `kind`, such as `slide`, with or without a number.
+fn is_kind(gun: &str, part: &str, kind: &str) -> bool {
+    let rest = part.strip_prefix(gun).and_then(|p| p.strip_prefix('_')).and_then(|p| p.strip_prefix(kind));
+    rest.is_some_and(|n| n.is_empty() || n.len() == 3 && n.starts_with('_') && n[1..].bytes().all(|c| c.is_ascii_digit()))
+}
+
 /// What the part `part` of the gun `gun` becomes. None when it isn't one of that gun's, or is the rocket it fires.
 fn role(gun: &str, part: &str) -> Option<Role> {
-    let rest = part.strip_prefix(gun)?.strip_prefix('_')?;
-    let is = |kind: &str| rest.strip_prefix(kind).is_some_and(|n| n.is_empty() || n.len() == 3 && n.starts_with('_') && n[1..].bytes().all(|c| c.is_ascii_digit()));
+    part.strip_prefix(gun)?.strip_prefix('_')?;
+    let is = |kind: &str| is_kind(gun, part, kind);
     Some(match () {
         _ if is("frame") || is("receiver") => Role::Gun,
         _ if is("mag") => Role::Magazine,
@@ -601,6 +609,12 @@ fn pictures(models: &mut [Model], stored: &[&Texture], left: &mut Vec<(String, S
             }
         }
     }
+    sheets(&mut models.iter_mut().collect::<Vec<_>>(), &looks, [colours, bumps, shine])
+}
+
+/// The files of the pictures of `models`: the colours, the bumps and the shine of each of `looks`. Those of more than one go
+/// in one picture, and the models get their places in it.
+fn sheets(models: &mut [&mut Model], looks: &[Look], [colours, bumps, shine]: [Vec<Option<Image>>; 3]) -> Result<[(&'static str, Vec<u8>); 3]> {
     let plan = if looks.len() > 1 {
         ensure!(looks.len() <= pedpicture::MOST, "it has {} pictures, and up to {} fit in one", looks.len(), pedpicture::MOST);
         let of: Vec<(&Geometry, usize)> = models.iter().flat_map(|m| m.geometries.iter().zip(&m.looks)).map(|(g, l)| (g, looks.iter().position(|o| o.same(l)).unwrap_or(0))).collect();
@@ -687,16 +701,32 @@ impl Stock {
         Ok(Stock { files })
     }
 
-    /// Where the trigger of the gun `gun` is.
-    fn trigger(&self, gun: &str) -> Result<[f32; 3]> {
-        let near = |n: &str| n.strip_suffix(FILES[0]).and_then(|n| role(gun, n));
-        let root = self.files.get(&format!("{gun}{}", FILES[0])).with_context(|| format!("the game has no {gun}{}", FILES[0]))?.1.bones()?;
-        let parts: Vec<(Vec<Bone>, Role)> = self.files.iter().filter_map(|(n, f)| Some((f.1.bones().ok()?, near(n)?))).collect();
-        let place = parts.iter().zip(seats(&root, &parts)).find_map(|((bones, _), seat)| {
-            let bone = bones.iter().find(|b| b.name.eq_ignore_ascii_case("Wpn_LOC_Trigger"))?;
+    /// The parts of the gun `gun` in its files `suffix`: the name without that, the blocks, the bones, and where it is.
+    #[allow(clippy::type_complexity)]
+    fn placed(&self, gun: &str, suffix: &str) -> Result<Vec<(&str, &Blocks, Vec<Bone>, Option<Seat>)>> {
+        let root = self.files.get(&format!("{gun}{suffix}")).with_context(|| format!("the game has no {gun}{suffix}"))?.1.bones()?;
+        let parts: Vec<(&str, &Blocks, (Vec<Bone>, Role))> = self.files.iter().filter_map(|(n, f)| {
+            let (part, level) = FILES[..2].iter().find_map(|s| Some((n.strip_suffix(s)?, *s))).unwrap_or((n, FILES[2]));
+            let role = role(gun, part).filter(|_| level == suffix)?;
+            Some((part, &f.1, (f.1.bones().ok()?, role)))
+        }).collect();
+        let (names, bones): (Vec<_>, Vec<_>) = parts.into_iter().map(|(n, b, p)| ((n, b), p)).unzip();
+        let seats = seats(&root, &bones);
+        Ok(names.into_iter().zip(bones).zip(seats).map(|(((n, b), (bones, _)), seat)| (n, b, bones, seat)).collect())
+    }
+
+    /// Where the bone `name` of a part of the gun `gun` is.
+    fn bone(&self, gun: &str, name: &str) -> Result<Option<[f32; 3]>> {
+        let place = self.placed(gun, FILES[0])?.into_iter().find_map(|(_, _, bones, seat)| {
+            let bone = bones.iter().find(|b| b.name.eq_ignore_ascii_case(name))?;
             Some(then(&yft::inverse(&bone.inverse_bind)?, &yft::inverse(&seat?.0[0])?))
         });
-        place.map(|m| [m[12], m[13], m[14]]).with_context(|| format!("{gun} has no trigger"))
+        Ok(place.map(|m| [m[12], m[13], m[14]]))
+    }
+
+    /// Where the trigger of the gun `gun` is.
+    fn trigger(&self, gun: &str) -> Result<[f32; 3]> {
+        self.bone(gun, "Wpn_LOC_Trigger")?.with_context(|| format!("{gun} has no trigger"))
     }
 
     /// The models without the levels, each once.
@@ -709,6 +739,8 @@ impl Stock {
 struct Gun {
     body: Vec<Model>,
     magazine: Vec<Model>,
+    /// The parts that move by themselves, each the stock gun's part of that kind: the slide, the trigger.
+    moving: Vec<(&'static str, Model)>,
     /// where the zero point of its file is now
     zero: [f32; 16],
 }
@@ -740,12 +772,18 @@ impl Gun {
             left.push(("the place in the hand".into(), "there is no Gun_Trigger or Gun_GripR in the model, so the gun can sit beside the hand".into()));
             return Ok(());
         };
+        self.go([stock[0] - own[0], 0.0, stock[2] - own[2]])
+    }
+
+    /// Moves the whole gun, and the magazine goes with it.
+    fn go(&mut self, [x, y, z]: [f32; 3]) -> Result<()> {
         let mut by = IDENTITY;
-        (by[12], by[14]) = (stock[0] - own[0], stock[2] - own[2]);
+        by[12..15].copy_from_slice(&[x, y, z]);
         for model in &mut self.body {
             model.geometries.iter_mut().try_for_each(|g| yft::stand(g, &by))?;
             model.world.iter_mut().for_each(|(_, m)| *m = then(m, &by));
         }
+        self.moving.iter_mut().flat_map(|(_, m)| &mut m.geometries).try_for_each(|g| yft::stand(g, &by))?;
         self.zero = then(&self.zero, &by);
         Ok(())
     }
@@ -830,7 +868,8 @@ fn game_changes(ctx: &Ctx, game: &Path, to: &str, models: &[&str]) -> Result<Cha
 fn files(stock: &Stock, to: &str, gun: &Gun, names: &[[String; 3]; 2], left: &mut Vec<(String, String)>) -> Result<BTreeMap<String, Vec<u8>>> {
     let clip = gun.clip()?;
     // the near models say where the cartridges go in all of the files, so those agree
-    let body = Solid::of(gun.body.first().context("no model")?, &IDENTITY);
+    let solid = gun.body.first().into_iter().chain(gun.moving.iter().map(|m| &m.1)).flat_map(|m| Solid::of(m, &IDENTITY).0);
+    let body = Solid(solid.collect());
     let magazine = gun.magazine.first().map(|m| Solid::of(m, &clip));
     let both = magazine.as_ref().map(|m| Solid(body.0.iter().chain(&m.0).copied().collect()));
     let size = cartridge(to);
@@ -853,12 +892,17 @@ fn files(stock: &Stock, to: &str, gun: &Gun, names: &[[String; 3]; 2], left: &mu
             between.iter().find_map(|b| onto(b, magazine, &onto(&main_bones, b, &on_main).ok()?).ok()).ok_or(why)
         });
         let places = seats(&root_bones, &parts.iter().map(|p| (p.1 .1.bones().unwrap_or_default(), p.2)).collect::<Vec<_>>());
+        let moving = |name: &str| name.strip_suffix(suffix).and_then(|n| gun.moving.iter().find(|m| is_kind(to, n, m.0)));
         let pick = |of: &'_ [Model]| if suffix == "_hi" { 0 } else { of.len().saturating_sub(1) };
         let made = parts.par_iter().zip(&places).map(|((name, (ext, part), role), on_gun)| -> Result<_> {
             let one = || -> Result<(Vec<u8>, usize)> {
                 let bones = part.bones()?;
                 let first = &bones.first().context("it has no bones")?.name;
                 let (mesh, pictures) = match role {
+                    Role::Empty if moving(name).is_some() => {
+                        let ((kind, model), (at, _)) = moving(name).zip(on_gun.as_ref()).context("it has no place on the gun")?;
+                        (model.mesh(&at[0], own::bone(kind))?, &names[0])
+                    }
                     Role::Gun => (gun.body[pick(&gun.body)].mesh(&onto(&root_bones, &bones, &IDENTITY)?, first)?, &names[0]),
                     Role::Magazine if !gun.magazine.is_empty() => {
                         // a reload moves this bone
@@ -887,7 +931,7 @@ fn files(stock: &Stock, to: &str, gun: &Gun, names: &[[String; 3]; 2], left: &mu
             match one() {
                 Ok((d, seen)) => Ok((name.to_string(), Ok((format!("{MODELS}/{name}.{ext}"), d, seen)))),
                 // without one of the small parts the gun still works
-                Err(e) if *role == Role::Empty => Ok((name.to_string(), Err(format!("{e:#}")))),
+                Err(e) if *role == Role::Empty && moving(name).is_none() => Ok((name.to_string(), Err(format!("{e:#}")))),
                 Err(e) => Err(e.context(name.to_string())),
             }
         }).collect::<Result<Vec<_>>>()?;
@@ -906,14 +950,20 @@ fn files(stock: &Stock, to: &str, gun: &Gun, names: &[[String; 3]; 2], left: &mu
     Ok(out)
 }
 
-/// `vicerpf gta5 weapon`: writes the mod folder `out`, in which the gun `to` of the game folder looks like `ydr`.
-pub fn print(ctx: &Ctx, ydr: &Path, game: &Path, to: &str, out: &Path) -> Result<()> {
+/// The name of the gun `to` when a new one can take its place and `out` can be written.
+fn target(game: &Path, to: &str, out: &Path) -> Result<String> {
     let to = to.to_ascii_lowercase();
     ensure!(guns().contains(to.as_str()), "--to {to}: give the model of one of the game's guns: {}", guns().into_iter().collect::<Vec<_>>().join(", "));
     crate::mcp::out_allowed(game, out)?;
     newcar::check_out(out)?;
+    Ok(to)
+}
+
+/// `vicerpf gta5 weapon`: writes the mod folder `out`, in which the gun `to` of the game folder looks like `ydr`.
+pub fn print(ctx: &Ctx, ydr: &Path, game: &Path, to: &str, out: &Path) -> Result<()> {
+    let to = target(game, to, out)?;
     let beside = Beside::of(ydr)?;
-    let mut gun = Gun { body: beside.models("")?, magazine: beside.models("_mag1")?, zero: IDENTITY };
+    let mut gun = Gun { body: beside.models("")?, magazine: beside.models("_mag1")?, moving: Vec::new(), zero: IDENTITY };
     let mut left = Vec::new();
     for l in gun.body.iter().chain(&gun.magazine).flat_map(|m| &m.left) {
         if !left.contains(l) {
@@ -923,8 +973,8 @@ pub fn print(ctx: &Ctx, ydr: &Path, game: &Path, to: &str, out: &Path) -> Result
     let stock = Stock::read(ctx, game, &to)?;
     gun.seat(stock.trigger(&to)?, &mut left)?;
     let models: Vec<&str> = stock.models().into_iter().collect();
-    let Changes { weapons, also, other } = game_changes(ctx, game, &to, &models)?;
-    let magazine = gun.fit_magazine(&to, models.iter().any(|m| role(&to, m) == Some(Role::Magazine)), other.as_deref(), &mut left)?;
+    let changes = game_changes(ctx, game, &to, &models)?;
+    let magazine = gun.fit_magazine(&to, models.iter().any(|m| role(&to, m) == Some(Role::Magazine)), changes.other.as_deref(), &mut left)?;
     let names = ["", "_mag"].map(|part| ["d", "n", "s"].map(|kind| format!("{to}_{}{part}_{kind}", beside.gun)));
     let mut all = BTreeMap::new();
     // a magazine can have its picture with the gun's, and it can be a part of the gun
@@ -941,38 +991,69 @@ pub fn print(ctx: &Ctx, ydr: &Path, game: &Path, to: &str, out: &Path) -> Result
             all.insert(format!("{STORE}/{name}.{ext}"), d);
         }
     }
-    let made = files(&stock, &to, &gun, &names, &mut left)?;
-    let count = made.len();
-    all.extend(made);
-    let triangles = gun.body.iter().map(Model::triangles).max().unwrap_or(0);
-    let manifest = serde_json::json!({
-        "name": format!("{} as {to}", beside.gun),
-        "version": "1.0.0",
-        "author": "",
-        "description": format!("The gun {to} looks like {}", beside.gun),
-        "build": mods::game_build(game)?,
-        "files": all.keys().collect::<Vec<_>>(),
-    });
-    newcar::write_mod(&all, &manifest, out)?;
-    if ctx.json {
-        println!("{}", serde_json::json!({ "out": crate::shown(out), "gun": beside.gun, "to": to, "triangles": triangles, "models": count, "magazine": magazine, "weapons": weapons,
-            "also_changes": also.iter().map(|(w, parts)| serde_json::json!({ "weapon": w, "parts": parts })).collect::<Vec<_>>(), "files": all.keys().collect::<Vec<_>>(),
-            "left_out": left.iter().map(|(n, why)| serde_json::json!({ "name": n, "why": why })).collect::<Vec<_>>() }));
-        return Ok(());
+    New { to, name: beside.gun, gun, names, pictures: all, magazine, changes, warnings: Vec::new(), left }.write(ctx, game, &stock, out)
+}
+
+/// A new gun that is ready to be written in the place of the stock gun `to`.
+struct New {
+    to: String,
+    name: String,
+    gun: Gun,
+    /// The pictures of the gun and of its magazine.
+    names: [[String; 3]; 2],
+    pictures: BTreeMap<String, Vec<u8>>,
+    /// whether the magazine is in it
+    magazine: bool,
+    changes: Changes,
+    warnings: Vec<String>,
+    left: Vec<(String, String)>,
+}
+
+impl New {
+    /// Writes the mod folder `out` and says what is in it.
+    fn write(self, ctx: &Ctx, game: &Path, stock: &Stock, out: &Path) -> Result<()> {
+        let New { to, name, gun, names, pictures: mut all, magazine, changes: Changes { weapons, also, .. }, warnings, mut left } = self;
+        let made = files(stock, &to, &gun, &names, &mut left)?;
+        let count = made.len();
+        all.extend(made);
+        let most = |of: &[Model]| of.iter().map(Model::triangles).max().unwrap_or(0);
+        let triangles = most(&gun.body) + most(&gun.magazine) + gun.moving.iter().map(|m| m.1.triangles()).sum::<usize>();
+        let manifest = serde_json::json!({
+            "name": format!("{name} as {to}"),
+            "version": "1.0.0",
+            "author": "",
+            "description": format!("The gun {to} looks like {name}"),
+            "build": mods::game_build(game)?,
+            "files": all.keys().collect::<Vec<_>>(),
+        });
+        newcar::write_mod(&all, &manifest, out)?;
+        if ctx.json {
+            let mut said = serde_json::json!({ "out": crate::shown(out), "gun": name, "to": to, "triangles": triangles, "models": count, "magazine": magazine, "weapons": weapons,
+                "also_changes": also.iter().map(|(w, parts)| serde_json::json!({ "weapon": w, "parts": parts })).collect::<Vec<_>>(), "files": all.keys().collect::<Vec<_>>(),
+                "left_out": left.iter().map(|(n, why)| serde_json::json!({ "name": n, "why": why })).collect::<Vec<_>>() });
+            if !warnings.is_empty() {
+                said["warnings"] = serde_json::json!(warnings);
+            }
+            println!("{said}");
+            return Ok(());
+        }
+        println!("{to} looks like {name}: {triangles} triangles, in {count} models, written in {}", out.display());
+        for w in warnings {
+            println!("  warning: {w}");
+        }
+        match weapons.len() {
+            0 => println!("  no weapon in the game's data has {to} as its model, so this may show nowhere"),
+            _ => println!("  the weapon is {}", weapons.into_iter().collect::<Vec<_>>().join(" and ")),
+        }
+        for (weapon, parts) in also {
+            println!("  this changes {weapon} too, which can have these parts: {}", parts.join(", "));
+        }
+        for (n, why) in left {
+            println!("  left out: {n}: {why}");
+        }
+        println!("Put it in the game with: vicerpf mod install \"{}\" \"{}\"", game.display(), out.display());
+        Ok(())
     }
-    println!("{to} looks like {}: {triangles} triangles, in {count} models, written in {}", beside.gun, out.display());
-    match weapons.len() {
-        0 => println!("  no weapon in the game's data has {to} as its model, so this may show nowhere"),
-        _ => println!("  the weapon is {}", weapons.into_iter().collect::<Vec<_>>().join(" and ")),
-    }
-    for (weapon, parts) in also {
-        println!("  this changes {weapon} too, which can have these parts: {}", parts.join(", "));
-    }
-    for (n, why) in left {
-        println!("  left out: {n}: {why}");
-    }
-    println!("Put it in the game with: vicerpf mod install \"{}\" \"{}\"", game.display(), out.display());
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1177,7 +1258,7 @@ mod tests {
         Blocks { d, virt }
     }
 
-    fn close(a: [f32; 3], b: [f32; 3]) -> bool {
+    pub(super) fn close(a: [f32; 3], b: [f32; 3]) -> bool {
         a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-5)
     }
 
@@ -1351,7 +1432,7 @@ mod tests {
 
     #[test]
     fn a_magazine_goes_where_the_stock_gun_can_have_one() {
-        let gun = |magazines: usize| Gun { body: (0..2).map(|_| model(&[("gun", None, None)])).collect(), magazine: (0..magazines).map(|_| Model { world: vec![("AAPClip".into(), moved(0.0, 0.0, 1.0))], ..model(&[("mag", None, None)]) }).collect(), zero: IDENTITY };
+        let gun = |magazines: usize| Gun { body: (0..2).map(|_| model(&[("gun", None, None)])).collect(), magazine: (0..magazines).map(|_| Model { world: vec![("AAPClip".into(), moved(0.0, 0.0, 1.0))], ..model(&[("mag", None, None)]) }).collect(), moving: Vec::new(), zero: IDENTITY };
         let fit = |g: &mut Gun, own, other| {
             let mut left = Vec::new();
             let is = g.fit_magazine("w_x", own, other, &mut left).unwrap();
@@ -1381,7 +1462,7 @@ mod tests {
     fn a_guns_trigger_goes_where_the_stock_one_is() {
         let gun = |bones: &[(&str, [f32; 16])]| {
             let body = || Model { world: bones.iter().map(|b| (b.0.to_string(), b.1)).collect(), ..model(&[("gun", None, None)]) };
-            Gun { body: vec![body(), body()], magazine: vec![Model { world: vec![("AAPClip".into(), moved(0.0, 0.0, 1.0))], ..model(&[("mag", None, None)]) }], zero: IDENTITY }
+            Gun { body: vec![body(), body()], magazine: vec![Model { world: vec![("AAPClip".into(), moved(0.0, 0.0, 1.0))], ..model(&[("mag", None, None)]) }], moving: Vec::new(), zero: IDENTITY }
         };
         let was = model(&[("gun", None, None)]).geometries[0].positions[0];
         let mut left = Vec::new();
@@ -1430,7 +1511,7 @@ mod tests {
         for to in guns() {
             let stock = Stock::read(&ctx, &dir, to).unwrap();
             // as thick as a GTA V gun, and lower than where a stock gun's top cartridge is
-            let mut gun = Gun { body: vec![block([-0.3, -0.012, -0.08], [0.4, 0.012, 0.01])], magazine: vec![block([-0.3, -0.012, -0.08], [0.4, 0.012, 0.01])], zero: IDENTITY };
+            let mut gun = Gun { body: vec![block([-0.3, -0.012, -0.08], [0.4, 0.012, 0.01])], magazine: vec![block([-0.3, -0.012, -0.08], [0.4, 0.012, 0.01])], moving: Vec::new(), zero: IDENTITY };
             let mut left = Vec::new();
             gun.body[0].world.push(("Gun_Trigger".into(), moved(-0.013, 0.0, 0.009)));
             match stock.trigger(to) {

@@ -2604,6 +2604,37 @@ vicerpf mod install <game folder> mycar
   the `Item` it is in from the parent's record.
 - To change how the car drives, edit the values in the mod's `vehiclehandling.zmt.patch.json` and install it again.
 
+## New guns
+
+`vicerpf weapon replace my_pistol.glb --game <game folder> --to w_pi_duke_01 -o my_pistol` puts a gun of your own in the place
+of one of the game's guns, as a mod folder for `vicerpf mod install`. The stock gun keeps its name, its damage, its sound and its
+animations, and only looks different. We haven't tried it in the game yet.
+
+- The `.glb` is in metres, with the barrel along X and up along Z as Blender shows them. In the file itself up is Y, as in every glTF.
+- The names of the objects say what they are: `body`, `slide`, `magazine` or `mag`, and `trigger`. Capitals don't matter, and a
+  number can follow, as in `slide.001`. An object belongs to the nearest named one it hangs under. One under no name is a fixed part
+  of the body, and the command names it. Without a `body` the command stops.
+- The body is drawn as the stock gun's frame or receiver. The slide and the trigger are drawn as the stock gun's own, on the bones
+  `Wpn_Anim_Bolt` and `Wpn_Anim_Trigger`. When the stock gun has none that moves by itself, they are fixed parts of the body.
+- The magazine is drawn as the stock gun's own, as in [`gta5 weapon`](#gta-v-mods). The command says when the stock gun can't have it.
+  The stock gun's cartridges move inside the new one, also as there. For those of a pistol it looks for a place 41 mm long and 12 mm
+  thick in the gun, with at least 55% of the length in the magazine. When there is none, the command says so.
+- The middle of the trigger goes to the stock gun's trigger, so a gun with a `trigger` needs no `grip`. An empty called `grip` goes
+  before the trigger: it goes where the stock gun has its place for the hand (`Wpn_LOC_GripPrimary`), if it has one. That is near the
+  top of the grip. On `w_pi_duke_01` it is 5.0 cm behind the middle of the trigger and 2.3 cm under it, and on the other pistols
+  3.9 to 5.3 cm behind and 2.0 to 4.1 cm under. With neither the command stops. Sideways, the trigger or the empty goes to the middle
+  of the stock gun, so the gun can stand anywhere in Blender.
+- It warns, with the numbers, when the gun is less than half or more than twice as long as the stock one, isn't longest along X, is
+  wider than it is high, or has its magazine on the other side of the trigger than the stock gun. It still writes the folder. A gun without a trigger isn't
+  checked for the last one.
+- Colours come from `baseColorTexture` times `baseColorFactor`, bumps from `normalTexture` (green up, as in every glTF), and the
+  roughness from the green of `metallicRoughnessTexture` times `roughnessFactor`. How metallic it is, glow and see-through places are
+  left out. Pictures have to be PNG and inside the `.glb`. All of a material's pictures use one UV map, and it can't be moved, turned
+  or scaled in the material.
+- A gun with more than one material gets their pictures next to each other in one, with the sizes of [`gta5 weapon`](#gta-v-mods).
+- Every level of detail gets the whole mesh. Each part (the body, the slide, the magazine and the trigger) can have up to 65,535 triangles.
+- `--json` gives the same as `gta5 weapon`, and `warnings` when there are any.
+
 ## Mods
 
 `vicerpf mod pack <game folder> <mod folder> -o <mods>\rpf` rebuilds every archive that the mod's

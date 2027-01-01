@@ -2095,6 +2095,38 @@
      "since": "0.11.0"
     }
    ]
+  },
+  "weapon": {
+   "since": "next",
+   "about": "Put a gun of your own in the game"
+  },
+  "weapon replace": {
+   "since": "next",
+   "about": "Put a gun from your own .glb in the place of one of the game's, as a mod folder for `mod install`. Name its objects body, slide, magazine and trigger. The barrel points along X, up is Z, and a unit is a metre",
+   "usage": "vicerpf weapon replace [OPTIONS] --game <GAME> --to <TO> --out <OUT> <GLB>",
+   "arguments": [
+    {
+     "name": "<GLB>",
+     "text": "The gun, as a glTF binary (.glb). Blender exports one"
+    }
+   ],
+   "options": [
+    {
+     "name": "--game <GAME>",
+     "text": "The game folder",
+     "since": "next"
+    },
+    {
+     "name": "--to <TO>",
+     "text": "The gun that gets the looks, by its model's name, such as w_pi_duke_01",
+     "since": "next"
+    },
+    {
+     "name": "-o, --out <OUT>",
+     "text": "The mod folder to write",
+     "since": "next"
+    }
+   ]
   }
  }
 }

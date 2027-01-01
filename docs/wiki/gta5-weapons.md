@@ -8,6 +8,8 @@ Type the commands on this page in the vicerpf folder. [Open a command line](inst
 
 Look at the mod's license first. Many authors don't allow you to share a converted copy.
 
+Did you make the gun yourself in Blender? Then use [Your own gun](own-gun.md).
+
 ## Pick the gun to replace
 
 The new gun only looks different. It keeps the old one's name, damage, sound and animations, so pick one of the same kind. Its trigger goes where the old one has it, so the grip is in the hand.

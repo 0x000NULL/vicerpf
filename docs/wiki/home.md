@@ -23,6 +23,8 @@ Is the mod an `.asi` or `.lua` file, or does its page say it needs ViceHook? The
 
 Start with [Your first mod](first-mod.md). You change one picture in the pause menu and see it in the game. [How a mod is laid out](how-a-mod-is-laid-out.md) lists every kind of file you can change, with a page for each.
 
+Made a gun in Blender? [Your own gun](own-gun.md) puts it in.
+
 ## You have a GTA V mod
 
 [What converts and what doesn't](from-gta5.md) says what you can bring over. The easy way is to [drop it on the window](gta5-window.md). Since 0.12.0.
