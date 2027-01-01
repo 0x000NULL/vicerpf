@@ -26,20 +26,20 @@ const PACK_FILE: &str = "own/rpf/pack/q/q.rpf";
 const INSTALL: &str = "package/appdata0.rpf/install.dat.patch.json";
 /// Two rows every ped can use, whose pictures are one colour: a flat bump picture, and a mask that is rough all over and
 /// takes no light away. A body with no mask at all is drawn black where the sun does not reach it.
-pub(crate) const FLAT_NORMAL: u64 = 0x683D_29B6_8D1E_A44C;
-pub(crate) const FLAT_MASK: u64 = 0x35F3_47B6_9EB6_AC27;
+const FLAT_NORMAL: u64 = 0x683D_29B6_8D1E_A44C;
+const FLAT_MASK: u64 = 0x35F3_47B6_9EB6_AC27;
 /// What a mask has two pictures for, by joaat: how rough and how metal a place is, and the small pattern on it. And the
 /// second picture of `FLAT_MASK`, which is no pattern.
 const MASK_PICTURES: [u32; 2] = [0x179E_B44A, 0x4CF4_1EF4];
 const NO_PATTERN: u64 = 0x6BAE_5CB2_7232_2C12;
 /// The archive of the peds' skeletons, in packs.rpf.
-pub(crate) const SKELETONS: &str = "packs/base/models/metaped_fragments.rpf";
+const SKELETONS: &str = "packs/base/models/metaped_fragments.rpf";
 const MANIFEST: &str = "package/vicerpf-mod.json";
 /// The texture store of our pictures: one of the four of the peds, by the low 2 bits of the picture's name64. All of
 /// ours get a name that goes in the first, so a mod rebuilds one store and not four.
 const STORE: &str = "package/data/ttdb/peds/ttdb_peds_0_3.ttpf";
 /// The levels of detail of a piece.
-pub(crate) const LEVELS: [&str; 3] = ["", "+hi", "+lo"];
+const LEVELS: [&str; 3] = ["", "+hi", "+lo"];
 /// The bytes of a ped's record, and of a place and a row in the table of outfits.
 const RECORD: usize = 0x180;
 const PLACE: usize = 24;

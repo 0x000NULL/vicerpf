@@ -2048,48 +2048,6 @@ list from its row in the archive, and a loose model has no row.
   again. With `--loose` it writes only `stream/<prop>.zdr`, which the mod loader reads, but expect the prop to be
   black that way.
 
-`vicerpf gta5 clothes jbib_000_u.ydd --game <game folder> --into jason --yft mp_m_freemode_01.yft -o <mod folder>` puts
-one piece of clothing of a GTA V mod in the place of a stock garment: a top (`jbib` or `uppr`), trousers (`lowr`) or shoes
-(`feet`). The mod folder goes into the game like any other, with `mod pack` or `mod install`. Not tried in the game yet.
-
-- `--into` is `jason` or `lucia`, for a garment of theirs that few others wear, or the name of the garment to replace, such
-  as `player_story000_01_pantswork_mr1_000_regular_mw_long`. It has to be of the same kind, for the body of Jason (`_mr1_`)
-  or Lucia (`_fr1_`), and one the players have a kit of. Without `--into` it is `jason`. A file that names
-  its ped, like `mp_f_freemode_01^jbib_000_u.ydd`, gets a line when it is for the other body.
-- Everyone who wears that garment gets the new piece, people on the street too. Wear it in the game to see it.
-- A few garments have styles that only bring pictures of their own and take their shape from the garment. Those get the new shape
-  and keep the stock picture, so they look wrong, and the command doesn't say so. The ones found so far end with
-  `jacketfur_fr1_003_slim_o_hd_long`, `bootsmotorcross_fr1_000_calf_fh` and `tshirtcrewneck_fr1_000_slim_cc_un_long`. None of the garments behind `jason` and `lucia` has one.
-  It can go the other way too: `--into` with the boots that end with `bootsmotorcross_fr1_000_high_fh` also changes the picture of that `calf_fh` style.
-- The picture: a `.ytd` with one texture, from `--ytd` or with the name of the `.ydd`, is used for the whole piece. Only a texture
-  that is inside the `.ydd` can stay. With `--ytd` it is replaced when all the textures of the piece are inside. Else
-  the texture with the number of the `.ydd` goes first (`jbib_005_u.ydd` gets `jbib_diff_005_a_uni`), then the one the
-  model asks for. When only one of another number is there it is used, and the command says so.
-- Without `--ytd` it is the `.ytd` with the first colours of the piece. The other colours
-  each need a mod of their own. The `.yft` has the bones of the GTA V ped. It is found when it is beside the `.ydd` with
-  the same name, else give it with `--yft`. A `.ydd` with no bones and no `.yft` is refused.
-- All three files of the garment get the new shape, and so do all its other models, such as the ones for under a jacket,
-  in trousers or with a holster. The ones with armour over them (`_full_armorws00`) keep the stock shape. Models with an
-  unusual ending are found by the list of names, and the command says when that list misses some.
-- Tucked in or hanging out, hood up or down and zip open or closed are garments of their own, each with its own
-  `_full`. Only the one you name is replaced.
-- The piece has one picture, drawn as it is. The stock garment's colours, prints and bumps are gone from it.
-  It goes in as `<garment>_c0_000_ab`, in the place of the garment's own first picture when it has one. Taking the mod
-  out puts that back.
-- The kits that name the picture are in up to three files: `character_kits_streamed.zmt`, and Lucia's and Jason's own
-  `player_story000_00.zkit` and `player_story000_01.zkit`. Each of them that has the garment gets a patch.
-  The people on the street have a kit file each, and those with the garment get one too. That can be hundreds of files,
-  and the command prints how many.
-- A top, trousers and shoes can go in together, each as a mod folder of its own.
-- The skin the stock garment hides stays hidden. So a piece that covers less than the garment shows a gap: pick a garment
-  that covers about as much. An `uppr` has skin of its own, and that comes on top of the skin the ped has.
-  Shorts are the same: the skin of the legs is part of the mod's own picture, so it does not match the skin of the ped.
-- Hair, hats, glasses, masks, bags and other extras are refused, and so is the file of a whole ped without
-  `--piece`.
-- `--piece jbib_003_u` takes one piece out of the file of a whole ped, by its name in the file. Without it the message
-  lists the tops, trousers and shoes the file has.
-- It prints the size of the piece beside the size of the stock garment. `--json` gives the same.
-
 `vicerpf gta5 addon-ped <ped mod> --game <game folder> -o my_peds` turns a GTA V add-on ped into one more ped of
 GTA VI. It gets its own name, body and picture, and it walks with the game's own animations. No ped of the game changes.
 Seen in game under larp (2026-12-23): two ped mods stood and walked under their own names. After that, 28 peds of one
