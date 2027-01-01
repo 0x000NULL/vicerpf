@@ -208,7 +208,8 @@ On a motorbike, these are different too:
 | Error | What to do |
 |---|---|
 | `no vehicles.meta in it. If the car is a dlc.rpf, take its files out with OpenIV first and give that folder` | Do that. If the mod has no `vehicles.meta` at all, move the `dlc.rpf` out of the folder. See [a mod that replaces a car](#a-mod-that-replaces-a-car). |
-| `... is something else than cars, motorbikes, helicopters, planes and boats, and only these can be converted yet` | It's a quad, a semi truck or a trailer, or a truck with more than two axles. Those don't work yet. The same goes for a helicopter, a plane or a boat with an unusual build. |
+| `... is something else than cars, motorbikes, helicopters, planes and boats, and only these can be converted yet` | It's a truck with more than two axles that doesn't pull a trailer, or a helicopter, plane or boat with an unusual build, such as two rotors on top. Those don't work yet. |
+| `quads can't be converted yet`, `semi trucks can't be converted yet`, `trailers can't be converted yet` | Those kinds can't be converted in this version. |
 | `The directory name is invalid. (os error 267)` | You gave a file. Give the folder. |
 | `no coolcar.yft in it, the car's model.` | Copy the `.yft` files to the folder too. |
 | `... have the same name: move one of them out of the folder` | The mod has the car twice. Keep one version in the folder. |
@@ -316,7 +317,7 @@ With `--name` the last line is `the files have a new name, so the game needs met
 | Error | What to do |
 |---|---|
 | `not a .yft of GTA V Legacy (resource version 162)` | Give the car's `.yft`, from the Legacy version of the mod. |
-| `the car has no bone wheel_lf: only cars with four wheels, bikes with two and trailers with a hitch can be fitted` | That is a part, like a bumper, or something without wheels. Give the car's main `.yft`. |
+| `the car has no bone wheel_lf: only cars with four wheels and bikes with two can be fitted` | That is a part, like a bumper, or something without wheels. Give the car's main `.yft`. |
 | `phantom can't be the donor. These can: banshee, zion2, feroci, boxville, double, maverick, shamal, duster, squalo, seashark` | Pick one of those. |
 | `banshee can't be the donor: it is a car, and this is a motorbike. double can take it` | Use `--donor double`. |
 | `double can't be the donor: it is a motorbike, and this is a car. banshee, feroci and boxville can take it` | Pick a car. |

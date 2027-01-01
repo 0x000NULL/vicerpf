@@ -240,7 +240,7 @@ fn axles(of: &HashMap<&str, [f64; 3]>, whose: &str) -> Result<(Vec<(&'static str
     let names: &[&'static str] = if is_hitched(of) { &HITCHED } else if is_bike(of) { &TWO_WHEELS } else { &WHEELS };
     let mut wheels = Vec::new();
     for &name in names {
-        let at = of.get(name).with_context(|| format!("{whose} has no bone {name}: only cars with four wheels, bikes with two and trailers with a hitch can be fitted"))?;
+        let at = of.get(name).with_context(|| format!("{whose} has no bone {name}: only cars with four wheels and bikes with two can be fitted"))?;
         wheels.push((name, *at));
     }
     let base = wheels[0].1[1] - wheels[wheels.len() / 2].1[1];

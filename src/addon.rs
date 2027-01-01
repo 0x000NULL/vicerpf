@@ -247,6 +247,7 @@ fn values(car: &Vehicle, info: &[u8], donor: &str, bones: Option<Kind>) -> Resul
 
 /// What a car that is only a body has of its own on a copy of `donor`: no make, because the donor's isn't its.
 fn body_values(s: &Source, info: &[u8], donor: &str) -> Result<Values> {
+    ensure!(s.kind.row().open(), "{} can't be converted yet", s.kind.row().many);
     let (_, make) = lends(info, donor, s.kind)?;
     let mut v = Values { kind: s.kind, ..Values::default() };
     if make != Some(0) {
