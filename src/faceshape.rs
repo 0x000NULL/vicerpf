@@ -2,10 +2,13 @@
 //! `.ztsl` (type 101): how the normals of a face follow from its vertices.
 //! docs/FORMAT.md, "Face shapes (type 103)" and "Face normals (type 101)".
 
+use std::path::Path;
+
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 
 use crate::clip::{f32_at, u32_at};
+use crate::model::R;
 
 /// Where the root's buffer of 4-byte elements lies in the file.
 fn buffer(d: &[u8], virt: usize) -> Result<std::ops::Range<usize>> {
@@ -149,6 +152,96 @@ pub fn apply(d: &[u8], virt: usize, edits: &[Edit]) -> Result<(Vec<u8>, Vec<Stri
     out[data + 0x20..end].chunks_exact_mut(8).zip(&q).for_each(|(c, q)| c.copy_from_slice(&pack(*q)));
     read(&out, virt)?;
     Ok((out, notes))
+}
+
+/// The heads that the offsets are added to, without the level of detail at the end, and their archives of packs.rpf. A
+/// `.zfid` names its own by joaat at +0x58.
+const BASES: [(&str, &str); 8] = [
+    ("head_mr1_base_000_m_full", "head_mr"), ("head_fr1_base_000_m_full", "head_fr"), ("head_mo1_base_000_m_full", "head_mo"), ("head_fo1_base_000_m_full", "head_fo"),
+    ("head_mb1_base_000_m_full", "head_mb"), ("head_fb1_base_000_m_full", "head_fb"), ("head_mk1_base_000_k_full", "h"), ("head_mi1_base_000_i_full", "h"),
+];
+
+/// A base head: where the vertex of each row is, and the lowest and the highest place on each axis that the game can draw.
+struct Base {
+    places: Vec<[f64; 3]>,
+    low: [f64; 3],
+    high: [f64; 3],
+}
+
+/// The base head in the model `d`, of the level that a `.zfid` with `rows` rows is for: the most detailed one that has no more
+/// vertices. 233 of the game's files have five rows more than their base head has vertices. The shader writes a moved vertex with the steps of
+/// the base head's own vertices, over their range and a tenth of it on each side, and takes the nearest end for a place
+/// outside that.
+fn base(d: &[u8], virt: usize, rows: usize) -> Result<Base> {
+    let r = R { d, virt };
+    for (o, _) in crate::model::locate(d, virt)? {
+        // the levels of detail; where there is none, the list does not read
+        for model in [0x50, 0x58, 0x60, 0x68].iter().filter_map(|l| r.models(r.v(o + l)?)).flatten() {
+            let vb = r.v(model + 8).and_then(|ga| r.v(ga)).and_then(|g| r.v(g + 8)).context("a base head without vertices")?;
+            let (at, decl) = (r.p(vb + 0x18).context("vertex data not in the physical block")?, r.v(vb + 0x40).context("vertices without a declaration")?);
+            let stream = |s: usize| anyhow::Ok(at + r.u32(decl + 4 * s)? as usize);
+            // a row's number is in stream 20, and stream 20 runs to the next one
+            let end = (0..52).filter(|s| d.get(decl + 0xD0 + s).is_some_and(|&b| b != 0)).filter_map(|s| stream(s).ok()).filter(|&e| stream(20).is_ok_and(|s| e > s)).min();
+            let Some(n) = end.filter(|_| d.get(decl + 0xD0 + 20) == Some(&16)).map(|e| anyhow::Ok((e - stream(20)?) / 16)).transpose()?.filter(|&n| n <= rows) else { continue };
+            ensure!((d.get(decl + 0xD0), d.get(decl + 0x104)) == (Some(&8), Some(&0x10)), "a base head whose places are not packed");
+            let mut places = vec![None; n];
+            for (i, p) in crate::model::positions(&r, at, decl, n)?.iter().enumerate() {
+                let row = r.u16(stream(20)? + 16 * i + 10)? as usize;
+                *places.get_mut(row.wrapping_sub(1)).with_context(|| format!("row {row} of {n}"))? = Some(p.map(f64::from));
+            }
+            // the three packed numbers are x, y and z in this order
+            let order = match r.u32(at + 0x6C)? {
+                0 => [2, 1, 0],
+                1 => [1, 2, 0],
+                2 => [0, 1, 2],
+                n => bail!("axis order {n} is not known"),
+            };
+            let end = |k: usize, by: f64| anyhow::Ok(r.f32(at + 0x60 + 4 * k)? as f64 + by * TOP[k] as f64 * r.f32(at + 0x70 + 4 * k)? as f64);
+            let (mut low, mut high) = ([0.0; 3], [0.0; 3]);
+            for i in 0..3 {
+                (low[i], high[i]) = (end(order[i], -0.1)?, end(order[i], 1.1)?);
+            }
+            return Ok(Base { places: places.into_iter().collect::<Option<_>>().context("a row without a vertex")?, low, high });
+        }
+    }
+    bail!("the base head has no level for {rows} rows")
+}
+
+/// What `offsets` put outside the place the game can draw: how many vertices, and a text for the one who made the mod.
+fn cut_off(base: &Base, offsets: &[[f64; 3]]) -> Option<(usize, String)> {
+    let past = |(p, o): (&[f64; 3], &[f64; 3])| (0..3).map(|k| (base.low[k] - p[k] - o[k]).max(p[k] + o[k] - base.high[k])).fold(f64::MIN, f64::max);
+    // the steps of the two files put a place at the edge a little off
+    let out: Vec<f64> = base.places.iter().zip(offsets).map(past).filter(|&x| x > 1e-4).collect();
+    let most = out.iter().copied().fold(0.0, f64::max);
+    let axis = |k: usize| format!("{} {:.3} to {:.3}", ["x", "y", "z"][k], base.low[k], base.high[k]);
+    (!out.is_empty()).then(|| (out.len(), format!(
+        "{} of its {} vertices go past the edge of what the game can draw, by up to {:.1} cm, and come out flat on that edge. It can draw a face in {}, {} and {} m (docs/REFERENCE.md, \"Face shapes\")",
+        out.len(), base.places.len(), most * 100.0, axis(0), axis(1), axis(2)
+    )))
+}
+
+/// A warning when the game cannot draw the whole face that the `.zfid` `d` gives, or when that could not be looked up.
+/// `near` is the game folder, or a file in it.
+pub fn warning(ctx: &crate::Ctx, near: &Path, name: &str, d: &[u8], virt: u64) -> Option<String> {
+    if virt == 0 || !name.ends_with(&ctx.exe.platform.ext("fid")) {
+        return None;
+    }
+    let want = u32_at(d, 0x58).ok()?;
+    let named = |b: &str| ["", "_lod", "_lod2", "_lod3"].iter().position(|l| vicerpf_core::hash::joaat(&format!("{b}{l}")) == want);
+    // one that names none is no person's face
+    let (head, group, level) = BASES.iter().find_map(|&(b, group)| Some((b, group, named(b)?)))?;
+    let look = || -> Result<Option<(usize, String)>> {
+        let game = near.ancestors().find(|g| ["packs.rpf", "packs_concat.rpf"].iter().any(|p| g.join(p).is_file())).context("no packs.rpf beside it")?;
+        let file = format!("packs/base/models/metapeds_{group}.rpf/{head}{}{}", ["+hi", "", "", "+lo"][level], ctx.exe.platform.ext("dd"));
+        let (a, e) = crate::catalog::open_top(ctx, game, "packs", &file)?;
+        let e = e.context("the base head is an archive")?;
+        let offsets = read(d, virt as usize)?;
+        Ok(cut_off(&base(&a.read(&ctx.exe, &e)?, e.virt as usize, offsets.len())?, &offsets))
+    };
+    match look() {
+        Ok(cut) => cut.map(|c| c.1),
+        Err(err) => Some(format!("could not check whether the game can draw the whole face: {err:#}")),
+    }
 }
 
 /// The rows of a `.ztsl`: four places a, b, c and d, counted from 0. The normal at a row's place is the direction of
@@ -341,6 +434,54 @@ pub(crate) mod tests {
         put(0x38, &0x6000_0000u64.to_le_bytes());
         d.extend(rows.iter().flatten().flat_map(|v| v.to_le_bytes()));
         d
+    }
+
+    /// A base head made of four vertices, 1 m on each side of 0 on all axes.
+    fn square() -> Base {
+        Base { places: vec![[0.0; 3], [0.9, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0]], low: [-1.2; 3], high: [1.2; 3] }
+    }
+
+    #[test]
+    fn a_face_past_the_edge_is_told() {
+        let none = [[0.0; 3]; 4];
+        assert_eq!(cut_off(&square(), &none), None);
+        assert_eq!(cut_off(&square(), &[[1.2, -1.2, 1.2], [0.3, 0.0, 0.0], [0.0, -0.2, 0.0], [0.0, 0.0, 0.2]]), None, "on the edge");
+        let (n, text) = cut_off(&square(), &[[0.0; 3], [0.35, 0.0, 0.0], [0.0, -0.23, 0.0], [0.0, 0.0, -2.1]]).unwrap();
+        assert_eq!(n, 2);
+        assert!(text.starts_with("2 of its 4 vertices go past the edge of what the game can draw, by up to 5.0 cm,"), "{text}");
+        assert!(text.contains("x -1.200 to 1.200, y -1.200 to 1.200 and z -1.200 to 1.200 m"), "{text}");
+    }
+
+    /// Every face of the game is inside what the game can draw, on the base head it names, and one vertex moved out is told.
+    #[test]
+    #[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
+    fn every_face_fits_its_base_head() {
+        let Some((dir, ctx)) = crate::tests::game() else { return };
+        let mut bases = std::collections::BTreeMap::new();
+        for (head, group) in BASES {
+            for (level, file) in [("", "+hi"), ("_lod", ""), ("_lod2", ""), ("_lod3", "+lo")] {
+                let (a, e) = crate::catalog::open_top(&ctx, &dir, "packs", &format!("packs/base/models/metapeds_{group}.rpf/{head}{file}{}", ctx.exe.platform.ext("dd"))).unwrap();
+                let e = e.unwrap();
+                bases.insert(vicerpf_core::hash::joaat(&format!("{head}{level}")), (a.read(&ctx.exe, &e).unwrap(), e.virt as usize));
+            }
+        }
+        let seen = std::sync::Mutex::new((0, 0));
+        crate::tests::every(&["fid"], |_, d, virt| {
+            let want = u32_at(d, 0x58)?;
+            let Some((b, v)) = bases.get(&want) else {
+                ensure!(want == 0, "it names 0x{want:08X}");
+                seen.lock().unwrap().1 += 1;
+                return Ok(());
+            };
+            let mut o = read(d, virt)?;
+            let b = base(b, *v, o.len())?;
+            ensure!(cut_off(&b, &o).is_none(), "{}", cut_off(&b, &o).unwrap().1);
+            o[7][1] = b.low[1] - b.places[7][1] - 0.01;
+            ensure!(cut_off(&b, &o).is_some_and(|c| c.0 == 1 && c.1.contains("by up to 1.0 cm")), "a vertex 1 cm out is not told");
+            seen.lock().unwrap().0 += 1;
+            Ok(())
+        });
+        println!("PASS faces inside what the game can draw, and faces that name no base head: {:?}", seen.into_inner().unwrap());
     }
 
     #[test]

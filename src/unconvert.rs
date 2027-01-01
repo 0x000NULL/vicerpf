@@ -89,7 +89,8 @@ pub fn entry_sized(plugins: &[Box<dyn Converter>], platform: &'static Platform, 
     }
     let mut grown = None;
     let bytes = converted(plugins, platform, data, name, virt, &files, keep, &mut grown)?;
-    // new textures make both blocks longer, so the dictionary's writer says how long the virtual one is
+    // new textures make both blocks longer, so the dictionary's writer says how long the virtual one is. Face shapes
+    // keep it, and have notes
     if let Some((virt, notes)) = grown {
         return Ok(Made { bytes, virt, notes });
     }
@@ -102,7 +103,7 @@ pub fn entry_sized(plugins: &[Box<dyn Converter>], platform: &'static Platform, 
 }
 
 /// `entry_sized` without the patches: the bytes. `grown` gets the virtual block's length and the notes where a form made
-/// both blocks longer.
+/// both blocks longer, or has notes for the user.
 #[allow(clippy::too_many_arguments)]
 fn converted(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: &[u8], name: &str, virt: u64, files: &[(String, PathBuf)], keep: bool, grown: &mut Option<(u64, Vec<String>)>) -> Result<Vec<u8>> {
     let read = |p: &PathBuf| std::fs::read(p).with_context(|| format!("reading {}", p.display()));
