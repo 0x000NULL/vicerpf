@@ -255,10 +255,9 @@ Since 0.19.0 it also takes a helicopter, a plane or a boat. We tried two helicop
 
 These keep their own size. The lights and collision are the donor's. So are a helicopter's seats. A new one made with [`gta5 addon`](#gta5-addon) doesn't get the donor's sound settings. The game gives it its default ones. We haven't checked what they sound like. The front seats of a plane or a boat go to its own places. Wheels under a helicopter are left out.
 
-Two things look wrong in the game:
+One thing looks wrong in the game: loose things of the `squalo`, like fishing rods, bags and a small light, hang in the air above the boat when it takes the place of the `squalo`. Since next, a new one made with `gta5 addon` doesn't have them. It sails fine.
 
-- Loose things of the `squalo`, like fishing rods, bags and a small light, hang in the air above the boat when it takes the place of the `squalo`. Since next, a new one made with `gta5 addon` doesn't have them. It sails fine.
-- On one of the two helicopters we tried, the blurred blades of the `maverick` showed over its own blades when these stood still.
+Since next, a rotor with more than two blades has no blur. In older versions the blurred blades of the `maverick` showed over its own.
 
 | Option | Default | What it does |
 |---|---|---|
