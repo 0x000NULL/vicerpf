@@ -1203,7 +1203,7 @@
   },
   "gta5 addon-map": {
    "since": "0.11.0",
-   "about": "A GTA V map mod as one more place in GTA VI: its models under names of their own, its collision and its maps, in one pack at a spot you choose. No model of the game changes",
+   "about": "A GTA V map mod as one more place in GTA VI: its models under names of their own, its collision and its maps, in one pack at a spot you choose. No model of the game changes. A mod that only changes a prop or a building of GTA V works too: its models stand there next to each other, as new ones",
    "usage": "vicerpf gta5 addon-map [OPTIONS] --game <GAME> --name <NAME> --at <AT> --out <OUT> <FOLDER>",
    "arguments": [
     {

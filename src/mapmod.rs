@@ -22,6 +22,9 @@ use vicerpf_core::hash::{joaat, name64};
 use vicerpf_core::rpf::Archive;
 use vicerpf_core::write;
 
+mod unplaced;
+pub(crate) use unplaced::InARow;
+
 /// The pack's name: a folder of one letter, as the game's own.
 const PACK: &str = "v";
 const PACK_FILE: &str = "own/rpf/pack/v/v.rpf";
@@ -147,6 +150,8 @@ pub struct Added {
     /// a spot on its floor under the open sky, in whole metres
     pub go: Option<[f32; 3]>,
     pub lacks: Lacks,
+    /// the models of a mod without a place for them, which stand in a row at the spot
+    pub row: InARow,
 }
 
 /// What a map that was made lacks, for the window to say.
@@ -358,7 +363,8 @@ impl Mod {
                 m.counts[5] += 1;
             }
         }
-        if m.maps.is_empty() {
+        // a mod that only changes a prop or a building has no map: `unplaced` gives its models a place
+        if m.maps.is_empty() && (m.models.is_empty() || !m.broken.is_empty() || packed > 0) {
             let why = match (m.broken.first(), packed) {
                 (Some((f, e)), _) => format!("no map file of it reads: {f}: {e}"),
                 (None, 0) => "it has no .ymap or .ymap.xml file, which says where the models stand".to_string(),
@@ -385,6 +391,9 @@ impl Mod {
         let mut twice: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut solid: HashSet<u32> = self.collision.keys().map(|s| joaat(s)).collect();
         let mut todo: Vec<u32> = self.maps.iter().flat_map(|x| &x.entities).filter(|e| full(e)).map(|e| e.archetype).collect();
+        if self.maps.is_empty() {
+            todo.extend(self.models.keys());
+        }
         // the parts of interiors that are on somewhere
         let on: HashSet<u32> = self.maps.iter().flat_map(|x| &x.entities).filter_map(|e| e.interior.as_ref()).flatten().copied().collect();
         // the models of the mod itself, before any of GTA V's
@@ -1351,7 +1360,7 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Added> {
             notes.push(format!("these files of the --gta5 folder do not read: {}", some(&stock.broken)));
         }
     }
-    let (stands, rooms, missing, later) = stands(&m, &mut left)?;
+    let (mut stands, rooms, missing, later) = stands(&m, &mut left)?;
     notes.extend(later_note(&later));
     let idle: Vec<String> = idle(&m).into_iter().map(String::from).collect();
     let lacking: Vec<String> = missing.iter().map(|h| m.names.get(h).cloned().unwrap_or_else(|| format!("0x{h:08X}"))).collect();
@@ -1359,12 +1368,32 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Added> {
     let idle_note = (!idle.is_empty()).then(|| {
         format!("no map of the mod places {}, so that is left out. If it takes the place of a model of GTA V, export the .ymap of GTA V that has it into the mod's folder and run this again", some(&idle))
     });
-    notes.extend(idle_note);
+    // with GTA V's own files a map that only places those is made as it is, without the models that it does not place
+    let mut row = None;
+    if stands.is_empty() && !idle.is_empty() && (m.maps.is_empty() || ask.gta5.is_none()) {
+        match unplaced::row(&mut m, ask.folder, &idle) {
+            Ok(r) => row = Some(r),
+            Err(e) if m.maps.is_empty() => return Err(e.context(ask.folder.display().to_string())),
+            Err(e) => notes.push(format!("{e:#}")),
+        }
+    }
+    let (names, mut lost_in_row) = (row.as_ref().map(|r| r.names.clone()).unwrap_or_default(), false);
+    let alone = row.is_some();
+    if let Some(r) = row {
+        ensure!(ask.from.is_none(), "--from is a point of the mod's map, and no map of it places {}", some(&names.stand));
+        (stands, lost_in_row) = (r.stands, r.lost);
+        notes.extend(r.notes);
+        if !missing.is_empty() {
+            notes.push(format!("the mod's map only places models of GTA V, and those are left out: {}. With those in a --gta5 folder you get that map, without the models above", some(&lacking)));
+        }
+    } else {
+        notes.extend(idle_note);
+    }
     if stands.is_empty() {
         let why = nothing(&left, &notes, &lacking, ask.gta5.is_some());
         return Err(if lacking.is_empty() { anyhow::anyhow!(why) } else { OnlyStock { why, models: lacking }.into() });
     }
-    if !missing.is_empty() {
+    if !missing.is_empty() && !alone {
         notes.push(export(&some(&lacking), ask.gta5.is_some()));
     }
 
@@ -1441,7 +1470,7 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Added> {
         }
     }
     let [zmap, ztyp] = place::starts(ctx, game, [(place::METADATA, place::ZMAP), (place::METADATA, place::ZTYP)])?;
-    let mut placed = place::place((&zmap.0, zmap.1), (&ztyp.0, ztyp.1), None, &[map], &[types], &known, set, ask.from, ask.at, ask.turn)?;
+    let mut placed = place::place((&zmap.0, zmap.1), (&ztyp.0, ztyp.1), None, &[map], &[types], &known, set, if alone { Some([0.0; 3]) } else { ask.from }, ask.at, ask.turn)?;
     let spot = placed.spot;
     for (why, n) in &placed.notes.out {
         *left.entry(why.to_string()).or_default() += n;
@@ -1543,6 +1572,11 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Added> {
     refuse.extend(falls);
     notes.extend(refuse.iter().map(|r| if r.why == Why::TooFar { r.text.clone() } else { format!("{FALLS}{}", r.text) }));
     notes.extend(gap);
+    if alone {
+        // GTA V has a building's collision in files of its own, which such a mod seldom brings. The notes say it
+        lost_in_row |= !refuse.is_empty();
+        refuse.clear();
+    }
     if !m.skipped.is_empty() && floor.iter().any(|f| f.size[1] >= 1.0) {
         notes.push(format!("--skip leaves out this collision, which can be what those floors stood on: {}", some(&m.skipped)));
     }
@@ -1592,6 +1626,8 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Added> {
             e.is::<TooLarge>().then(|| go_in_part(&stands, &spot, &props, &unseen, &held, b)).flatten()
         }
     };
+    // the top of a bench is no place to go to: in front of the models, where you see them
+    let go = if alone { Some([((b.0[0] + b.1[0]) / 2.0).round() + 0.0, (b.0[1] - 3.0).floor() + 0.0, spot.at[2].ceil() + 0.0]) } else { go };
     // next to a plain surface a little is left on the tops of walls
     let unseen_much = bare.filter(|b| much(*b) && b[1] * 4.0 > covered);
     if let Some([all, none]) = unseen_much {
@@ -1678,11 +1714,16 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Added> {
     let from_above = bare.map(|[all, none]| serde_json::json!({ "all": all, "shows_nothing": none, "plain": covered }));
     if crate::quiet() {
     } else if ctx.json {
-        crate::emit(&mut std::io::stdout(), serde_json::json!({
+        let mut made = serde_json::json!({
             "written": crate::shown(out), "name": set, "from": spot.from, "at": spot.at, "turn": spot.turn, "low": b.0, "high": b.1, "props": count, "placed": placed.notes.placed,
             "pictures": used, "collision": solid.len(), "solid_props": with, "ground": { "all": ground.0, "kept": ground.1, "from_above": from_above },
             "floor": floor_sizes(floor.iter().fold([0.0; 3], |a, f| plus(a, f.size))), "refuse": refuse.iter().map(Refuse::json).collect::<Vec<_>>(), "lamps": spots.len(), "lamps_in_rooms": in_rooms, "go": go, "left_out": left, "not_placed": idle, "not_converted": later, "missing_models": missing, "missing_pictures": lacking, "from_gta5": from_gta5.iter().map(crate::shown).collect::<Vec<_>>(), "notes": &notes,
-        }))?;
+        });
+        if alone {
+            made["in_a_row"] = serde_json::json!(names.stand);
+            made["no_room"] = serde_json::json!(names.no_room);
+        }
+        crate::emit(&mut std::io::stdout(), made)?;
     } else {
         let [models, ground, maps, types, textures, breakable] = m.counts;
         let and_yft = |n: usize| if n > 0 { format!(", {}", many(n, ".yft")) } else { String::new() };
@@ -1696,7 +1737,9 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Added> {
             println!("  {} with collision inside", many(with, "prop"));
         }
         println!("  in GTA VI it goes from {} to {}", b.0.map(|v| format!("{v:.1}")).join(","), b.1.map(|v| format!("{v:.1}")).join(","));
-        println!("  the point {} of the GTA V map is now at {}, turned {} degrees", at(spot.from), at(spot.at), spot.turn);
+        if !alone {
+            println!("  the point {} of the GTA V map is now at {}, turned {} degrees", at(spot.from), at(spot.at), spot.turn);
+        }
         if !spots.is_empty() {
             let at = format!(": {} at the mod's own ceiling lights, {in_rooms} more in its rooms", spots.len() - in_rooms);
             println!("  {} of the game{}", many(spots.len(), "lamp"), if own { at } else { String::new() });
@@ -1708,7 +1751,7 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Added> {
         notes.iter().for_each(|n| println!("  {n}"));
         println!("Put it in the game with the game closed: vicerpf mod install \"{}\" \"{}\"", game.display(), out.join("package").display());
     }
-    Ok(Added { refuse, go, lacks: Lacks { lost: !lost.is_empty(), unseen: unseen_much.map(|m| m[1]), plain: bare.filter(|b| much([b[0], covered])).map(|_| covered) } })
+    Ok(Added { refuse, go, lacks: Lacks { lost: !lost.is_empty() || lost_in_row, unseen: unseen_much.map(|m| m[1]), plain: bare.filter(|b| much([b[0], covered])).map(|_| covered) }, row: names })
 }
 
 /// Why there is no map to build. A map of GTA V's props alone ends here, so all of them are named.
@@ -2414,7 +2457,7 @@ mod tests {
 
     #[test]
     fn folders_are_apart_or_not() {
-        let d = std::env::temp_dir().join(format!("vicerpf-mapmod-apart-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("vicerpf-mapmod-separate-{}", std::process::id()));
         std::fs::create_dir_all(d.join("a/b")).unwrap();
         std::fs::create_dir_all(d.join("ab")).unwrap();
         for (a, b, apart_) in [("a", "ab", true), ("a", "a/b", false), ("a/b", "a", false), ("a", "a/b/..", false)] {

@@ -402,7 +402,8 @@ enum Gta5Cmd {
         mods: Option<PathBuf>,
     },
     /// A GTA V map mod as one more place in GTA VI: its models under names of their own, its collision and its maps, in one
-    /// pack at a spot you choose. No model of the game changes
+    /// pack at a spot you choose. No model of the game changes. A mod that only changes a prop or a building of GTA V works
+    /// too: its models stand there next to each other, as new ones
     AddonMap {
         /// The folder with the mod's .ymap, .ytyp, .ydr, .yft, .ytd and .ybn files, taken out of its .rpf
         folder: PathBuf,
