@@ -246,7 +246,7 @@ impl ClipView {
                 let (scene, about) = (on.scene.clone(), on.about);
                 self.controls(ui, b, t, &scene);
                 self.notes(ui, t);
-                canvas(ui, &mut self.eye, &scene, about, (self.play.take, self.play.now), &self.off);
+                canvas(ui, t, &mut self.eye, &scene, about, (self.play.take, self.play.now), &self.off);
             }
         }
     }

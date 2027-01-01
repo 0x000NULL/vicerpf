@@ -128,6 +128,7 @@
   "Some of its pictures are left out: only PNG pictures inside the file are shown.": "一部の画像は表示されません。表示されるのはファイル内の PNG 画像だけです。",
   "This file has no animation.": "このファイルにはアニメーションがありません。",
   "This is not a .glb file. In Blender, export as glTF 2.0 and pick the format glTF Binary (.glb).": "これは .glb ファイルではありません。Blender では glTF 2.0 でエクスポートし、形式に glTF Binary (.glb) を選んでください。",
+  "This model takes the graphics card too long to draw. Close other programs that use it, or try one with fewer triangles.": "このモデルはグラフィックカードでの描画に時間がかかりすぎます。グラフィックカードを使っている他のプログラムを閉じるか、三角形の少ないモデルを試してください。",
   "{i} of {n}": "{i} / {n}",
   "In": "格納先",
   "in {folder}": "場所: {folder}",

@@ -128,6 +128,7 @@
   "Some of its pictures are left out: only PNG pictures inside the file are shown.": "Некоторых изображений нет: показываются только изображения PNG внутри файла.",
   "This file has no animation.": "В этом файле нет анимации.",
   "This is not a .glb file. In Blender, export as glTF 2.0 and pick the format glTF Binary (.glb).": "Это не файл .glb. В Blender экспортируйте в glTF 2.0 и выберите формат glTF Binary (.glb).",
+  "This model takes the graphics card too long to draw. Close other programs that use it, or try one with fewer triangles.": "Видеокарта слишком долго рисует эту модель. Закройте другие программы, которые её используют, или возьмите модель с меньшим числом треугольников.",
   "{i} of {n}": "{i} из {n}",
   "In": "В",
   "in {folder}": "в {folder}",

@@ -128,6 +128,7 @@
   "Some of its pictures are left out: only PNG pictures inside the file are shown.": "일부 그림은 빠져 있습니다. 파일 안에 있는 PNG 그림만 보입니다.",
   "This file has no animation.": "이 파일에는 애니메이션이 없습니다.",
   "This is not a .glb file. In Blender, export as glTF 2.0 and pick the format glTF Binary (.glb).": ".glb 파일이 아닙니다. Blender에서 glTF 2.0으로 내보내고 형식으로 glTF Binary (.glb)를 고르세요.",
+  "This model takes the graphics card too long to draw. Close other programs that use it, or try one with fewer triangles.": "그래픽 카드가 이 모델을 그리는 데 너무 오래 걸립니다. 그래픽 카드를 쓰는 다른 프로그램을 닫거나 삼각형이 더 적은 모델을 써 보세요.",
   "{i} of {n}": "{i}/{n}",
   "In": "위치",
   "in {folder}": "위치: {folder}",

@@ -5,7 +5,9 @@
 use crate::scene::{Follows, Part, Scene, Shown, Vertex, View, M4};
 use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu, wgpu::util::DeviceExt};
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 const SHADER: &str = r#"
 struct Frame { vp: mat4x4<f32>, eye: vec3<f32>, pixel: f32, sun: vec3<f32>, pad: f32 }
@@ -127,6 +129,8 @@ pub struct Draw {
     /// the size in pixels
     pub px: [u32; 2],
     pub bg: [f64; 3],
+    /// the window, to show why there is no picture (`Scene::slow`)
+    pub window: Option<egui::Context>,
 }
 
 /// The scene on the GPU.
@@ -166,6 +170,32 @@ struct Gpu {
     uni: wgpu::Buffer,
     loaded: Option<Loaded>,
     target: Option<Target>,
+    pieces: Pieces,
+}
+
+/// A draw that takes longer than this is stopped. So a scene is drawn in pieces, each after the one before it is done. They
+/// start small and grow as long as they are quick. Large triangles on top of each other take the longest, however few bytes
+/// they are.
+#[derive(Clone, Copy)]
+struct Pieces {
+    /// indices in the first one
+    first: u32,
+    /// and at most
+    most: u32,
+    /// how long all but the last may take
+    long: Duration,
+}
+
+const PIECES: Pieces = Pieces { first: 3 << 12, most: 3 << 16, long: Duration::from_secs(2) };
+impl Pieces {
+    /// How many indices come after `size` of them that took `took`: more after a quick piece, fewer after a slow one, always whole triangles.
+    fn after(&self, size: u32, took: Duration) -> u32 {
+        match took.as_millis() {
+            0..10 => (size * 4).min(self.most),
+            10..=100 => size,
+            _ => (size / 12 * 3).max(3),
+        }
+    }
 }
 
 const COLOUR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -238,7 +268,7 @@ impl Gpu {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        Gpu { draw, blit, blit_layout, frame_layout, part_layout, look_layout, sampler, uni, loaded: None, target: None }
+        Gpu { draw, blit, blit_layout, frame_layout, part_layout, look_layout, sampler, uni, loaded: None, target: None, pieces: PIECES }
     }
 
     /// The scene's buffers and pictures (one that could not be read is white).
@@ -336,34 +366,69 @@ impl Gpu {
             layout: &self.frame_layout,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: self.uni.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&bones) }],
         });
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("scene"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &t.samples,
-                depth_slice: None,
-                resolve_target: Some(&t.colour),
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r: d.bg[0], g: d.bg[1], b: d.bg[2], a: 1.0 }), store: wgpu::StoreOp::Discard },
-            })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &t.depth, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }), stencil_ops: None }),
-            ..Default::default()
-        });
-        pass.set_bind_group(0, &frame, &[]);
-        pass.set_index_buffer(m.idx.slice(..), wgpu::IndexFormat::Uint32);
-        for s in &d.shown {
-            let Part { start, shaped: own, .. } = d.scene.parts[s.part];
-            let from = |i: usize| (i * VERTEX) as u64..;
-            match (own, &shaped) {
-                (Some(k), Some(moved)) => pass.set_vertex_buffer(0, moved.slice(from(k.at))),
-                (Some(k), None) => pass.set_vertex_buffer(0, m.verts.slice(from(k.first))),
-                (None, _) => pass.set_vertex_buffer(0, m.verts.slice(..)),
+        // the parts from `at` on, as many indices as `most`, and where the next piece goes on. The first piece starts from the background, and
+        // only the last one's samples become the picture
+        let piece = |encoder: &mut wgpu::CommandEncoder, at: (usize, u32), most: u32| {
+            let mut list = Vec::new();
+            let (mut next, mut left) = (at, most);
+            while let Some(s) = d.shown.get(next.0).filter(|_| left > 0) {
+                let n = (s.count - next.1).min(left);
+                list.push((s, next.1, n));
+                left -= n;
+                next = if next.1 + n == s.count { (next.0 + 1, 0) } else { (next.0, next.1 + n) };
             }
-            if let Some(f) = &m.follows {
-                pass.set_vertex_buffer(1, f.slice(from(own.map_or(0, |k| k.first))));
+            let (first, last) = (at == (0, 0), next.0 >= d.shown.len());
+            let store = if last { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store };
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("scene"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &t.samples,
+                    depth_slice: None,
+                    resolve_target: last.then_some(&t.colour),
+                    ops: wgpu::Operations { load: if first { wgpu::LoadOp::Clear(wgpu::Color { r: d.bg[0], g: d.bg[1], b: d.bg[2], a: 1.0 }) } else { wgpu::LoadOp::Load }, store },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &t.depth, depth_ops: Some(wgpu::Operations { load: if first { wgpu::LoadOp::Clear(1.0) } else { wgpu::LoadOp::Load }, store }), stencil_ops: None }),
+                ..Default::default()
+            });
+            pass.set_bind_group(0, &frame, &[]);
+            pass.set_index_buffer(m.idx.slice(..), wgpu::IndexFormat::Uint32);
+            for (s, from_index, n) in list {
+                let Part { start, shaped: own, .. } = d.scene.parts[s.part];
+                let from = |i: usize| (i * VERTEX) as u64..;
+                match (own, &shaped) {
+                    (Some(k), Some(moved)) => pass.set_vertex_buffer(0, moved.slice(from(k.at))),
+                    (Some(k), None) => pass.set_vertex_buffer(0, m.verts.slice(from(k.first))),
+                    (None, _) => pass.set_vertex_buffer(0, m.verts.slice(..)),
+                }
+                if let Some(f) = &m.follows {
+                    pass.set_vertex_buffer(1, f.slice(from(own.map_or(0, |k| k.first))));
+                }
+                pass.set_pipeline(&self.draw[2 * usize::from(m.follows.is_some()) + usize::from(!s.solid)]);
+                pass.set_bind_group(1, &m.parts_bind, &[(s.part * STRIDE) as u32]);
+                pass.set_bind_group(2, &m.looks[s.part], &[]);
+                pass.draw_indexed(start + from_index..start + from_index + n, 0, 0..1);
             }
-            pass.set_pipeline(&self.draw[2 * usize::from(m.follows.is_some()) + usize::from(!s.solid)]);
-            pass.set_bind_group(1, &m.parts_bind, &[(s.part * STRIDE) as u32]);
-            pass.set_bind_group(2, &m.looks[s.part], &[]);
-            pass.draw_indexed(start..start + s.count, 0, 0..1);
+            (!last).then_some(next)
+        };
+        let Pieces { first, long, .. } = self.pieces;
+        let (mut at, mut size, began) = ((0, 0), first, Instant::now());
+        loop {
+            let mut own = device.create_command_encoder(&Default::default());
+            // (the last goes with the window's own work)
+            let left: u64 = d.shown[at.0.min(d.shown.len())..].iter().map(|s| u64::from(s.count)).sum::<u64>() - u64::from(at.1);
+            let Some(next) = piece(if left <= u64::from(size) { encoder } else { &mut own }, at, size) else { return };
+            let t = Instant::now();
+            queue.submit([own.finish()]);
+            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+            if began.elapsed() >= long {
+                d.scene.slow.store(true, Relaxed);
+                if let Some(w) = &d.window {
+                    w.request_repaint();
+                }
+                return;
+            }
+            size = self.pieces.after(size, t.elapsed());
+            at = next;
         }
     }
 }
@@ -457,6 +522,45 @@ pub(crate) mod tests {
         assert_eq!(at(0.0, "closed again"), "g.r.bb");
     }
 
+    /// Drawn a triangle at a time it is the same picture, and one that takes too long is given up, until it is asked for again.
+    #[test]
+    fn a_picture_is_drawn_in_pieces() {
+        let Some((device, queue)) = device() else { return eprintln!("not tested: nothing here can draw") };
+        let (mut gpu, px) = (Gpu::new(&device), [256, 256]);
+        for (glb, t, parts) in [(made::moving(), 2.0, 2), (made::talking("LINEAR"), 1.0, 3), (made::pile(), 0.0, 1)] {
+            let s = Arc::new(read(glb).unwrap());
+            let d = picture(&s, &FRONT, ([0.0, 1.0, 0.0], 1.5), (0, t), &Default::default(), px, [0.0; 3]);
+            assert_eq!(d.shown.len(), parts);
+            let mut of = |pieces, name: &str| {
+                gpu.pieces = pieces;
+                drawn(&mut gpu, &device, &queue, &d, name)
+            };
+            let whole = of(PIECES, "whole");
+            assert!(whole.iter().any(|&b| b != whole[0] && b != 255));
+            let small = Pieces { first: 3, most: 3, long: Duration::from_secs(60) };
+            assert!(of(small, "in pieces") == whole);
+            if parts == 1 {
+                // the red triangle stays in front of the one after it, and each piece goes on where the last one ended
+                assert_eq!([(0.0, 0.9), (0.0, 0.2), (1.1, 1.95)].map(|(x, y)| colour(&whole, px, x, y)), ['r', 'g', 'g']);
+            }
+            assert!(!s.slow.load(Relaxed));
+            of(Pieces { long: Duration::ZERO, ..small }, "given up");
+            assert!(s.slow.load(Relaxed));
+        }
+    }
+
+    /// A quick piece is followed by a larger one and a slow one by a smaller one, down to one triangle.
+    #[test]
+    fn a_slow_piece_is_followed_by_a_smaller_one() {
+        let after = |size, ms| PIECES.after(size, Duration::from_millis(ms));
+        assert_eq!([after(PIECES.first, 1), after(PIECES.most, 1), after(300, 50), after(300, 150), after(18, 150), after(3, 150)], [PIECES.first * 4, PIECES.most, 300, 75, 3, 3]);
+        let mut size = PIECES.most;
+        while size > 3 {
+            size = after(size, 500);
+            assert_eq!(size % 3, 0);
+        }
+    }
+
     /// A model without animations is drawn with its picture.
     #[test]
     fn a_picture_has_the_model_s_texture() {
@@ -464,7 +568,7 @@ pub(crate) mod tests {
         let (mut gpu, s, px) = (Gpu::new(&device), Arc::new(read(made::still()).unwrap()), [256, 256]);
         let view = Eye { yaw: 0.0, pitch: 0.0, zoom: 1.0 }.view([0.0, 1.0, 0.0], 1.5, px);
         let shown = s.shown(&Default::default(), &[], &view.vp, view.pixel);
-        let p = drawn(&mut gpu, &device, &queue, &Draw { scene: s, shown, bones: vec![], shaped: vec![], view, px, bg: [0.0; 3] }, "texture");
+        let p = drawn(&mut gpu, &device, &queue, &Draw { scene: s, shown, bones: vec![], shaped: vec![], view, px, bg: [0.0; 3], window: None }, "texture");
         // the picture's left half is red, its right half green
         assert_eq!([(0.3, 0.1), (0.7, 0.1), (-0.3, 0.1)].map(|(x, y)| colour(&p, px, x, y)), ['r', 'g', '.']);
     }
@@ -490,7 +594,7 @@ pub(crate) mod tests {
             let (bones, shaped) = (s.pose(0, at), s.shaped(0, at));
             let posed = t.elapsed();
             let shown = s.shown(&Default::default(), &bones, &view.vp, view.pixel);
-            let drawn = drawn(&mut gpu, &device, &queue, &Draw { scene: s.clone(), shown, bones, shaped, view, px, bg: [0.02; 3] }, &format!("game{i}"));
+            let drawn = drawn(&mut gpu, &device, &queue, &Draw { scene: s.clone(), shown, bones, shaped, view, px, bg: [0.02; 3], window: None }, &format!("game{i}"));
             assert!(drawn.iter().any(|&b| b != drawn[0] && b != 255));
             eprintln!("{part}: posed in {posed:?}, drawn and read back in {:?}", t.elapsed() - posed);
         }
