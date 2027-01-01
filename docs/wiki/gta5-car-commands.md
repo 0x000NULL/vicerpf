@@ -133,7 +133,8 @@ carried over: 28 values of my-car\data\vehicles.meta
 carried over: 13 values of my-car\data\handling.meta
 body: my-car\stream\coolcar.yft, my-car\stream\coolcar_hi.yft
 will look wrong: badges, decals and dials are missing, and all paint has one colour
-will look wrong: these open around the donor's hinges, off by: bonnet 137.1 cm, boot 33.8 cm, door_dside_f 38.7 cm, door_pside_f 38.7 cm
+will look wrong: these open around the original's own hinges: boot, door_dside_f, door_pside_f
+will look wrong: bonnet opens around the donor's hinge, off by 137.1 cm. It could not be moved: the original has its hinge at the other end
 ...
 left out:
   audioNameHash: stays banshee's
@@ -184,15 +185,18 @@ Our test car, van and bike came to 45, 23 and 30 MB.
 - Installing writes `data.rpf`, `common.rpf` and `script.rpf` again. Have about 2 GB free. When a mod or a game update changed the line in `common.rpf` that names the game's car lists, it writes `packs.rpf` again and says so. 0.16.0 and older always do that. It needs about 6 GB.
 - One kind of material, like the paint, can have 65,000 triangles and 65,000 vertices in a level. When the paint has more, it uses a less detailed level. When no level fits, or it's the trim, glass or lamps, it makes that part with fewer triangles. The part gets a little rougher. What still doesn't fit is left out, so it can have holes. It says so each time.
 - A `.yft` can be 256 MB. A `.meta` file that is broken or over 4 MB is skipped, and the command names it.
-- Doors, hood and trunk open around the donor's hinges. The command prints how far off each one is.
+- Since 0.19.0 doors, hood and trunk open around the car's own hinges. A hood with its hinge at the other end, like on the banshee, keeps the donor's. So does what turns on a bike. The command says which ones and how far off they are.
 - Doors the donor doesn't have stay shut. The banshee has no rear doors, and the feroci does.
 - Extra parts that GTA V shows only on some cars are all there at once.
-- Three of the GTA V cars we tested have clear windows, and their plates sit on the body, front and back. Their head lamps light the road at night, but dimmer than the banshee's. One van has no plate, and its windows have blue streaks.
-- Tail lamps stay dark or glow weakly at night. Small red lights show instead. Turn signals, brake lights, reverse lights and how the windows break haven't been tested.
-- On two of the cars we tested the driver's door doesn't open right. The door panel stays shut and the inner parts swing out.
+- Three of the GTA V cars we tested have clear windows, and their plates sit on the body, front and back. Their head lamps light the road at night, but dimmer than the banshee's. One van had blue streaks in its windows.
+- Since 0.19.0 the new car has a number plate when the donor can have one. Before that, a car on the feroci or the boxville never had one.
+- Since 0.19.0 each lamp sits where your car has it, but it's much dimmer than on the game's own cars. On two two-door cars the light was beside or below the lamp, and the tail and brake lamps of one of them stayed dark. On one four-door car the turn signals were weak in front and dark at the back. Reverse lights haven't been tested. In 0.18.0 and older, tail lamps stay dark or glow weakly and small red lights show instead.
+- A lamp on the trunk lid stays in place when the trunk opens.
+- How the windows break hasn't been tested.
+- In 0.18.0 and older the driver's door of two cars we tested didn't open right, and doors, hood and trunk could tear after a hard hit. Since 0.19.0 the car bends the way its own shape needs. Two four-door cars stayed whole after hits. Convert an older car again.
 - After a hit, a wheel or a number plate can jump. When it can, the command prints how far at most.
 - With `--body`, the wheels and the number plates stay where your models have them.
-- Three add-on cars and a van made this way have been driven in the game. That was under larp, with a test version of the mod loader.
+- Three add-on cars and a van made this way have been driven in the game. That was under larp, with a test version of the mod loader. For 0.19.0 we tried four cars and a van under larp, made with test builds.
 - The paint is even on three of the GTA V cars we tested. Changing their color hasn't been tested with this version.
 
 On a motorbike, these are different too:
@@ -621,7 +625,7 @@ The donor is the GTA VI car that the new one is built on. It gives the wheels, s
 |---|---|
 | `banshee` | It has no rear doors, so those of a four-door car stay shut. Its hardtop is in files of its own, so a banshee with that roof on still shows it. |
 | `zion2` | It has no rear doors, and a folding roof. |
-| `feroci` | Its doors open around its own hinges, so they can be off from your car's. |
+| `feroci` | In 0.18.0 and older the doors open around its own hinges, and the new car has no plate. |
 | `boxville` | You have to ask for it. The wheels move to the van's own places, but both axles stay where they are. It has no trunk lid, so a car's trunk stays shut. |
 | `double` | The rider's place, the collision and how it leans stay the double's. |
 | `hauler` | The middle axle and the hitch stay the hauler's. On the one we converted all wheels did, 2 to 3 cm off. |

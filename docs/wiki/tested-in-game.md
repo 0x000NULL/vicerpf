@@ -14,6 +14,7 @@ This has passed for every release since 0.5.0:
 
 | Version | Date | Mod loader |
 |---|---|---|
+| 0.19.0 | Jan 1 | v0.2.10 |
 | 0.18.0 | Dec 31 | v0.2.10 |
 | 0.17.1 | Dec 29 | v0.2.8 |
 | 0.17.0 | Dec 28 | v0.2.8 |
@@ -32,6 +33,8 @@ This has passed for every release since 0.5.0:
 | 0.7.0, 0.8.0 | Dec 19 | v0.2.2 |
 | 0.6.0 | Dec 18 | v0.2.1 |
 | 0.5.0 | Dec 18 | v0.2.0 |
+
+For 0.19.0 this was our own build of the released code, on one PC and a copied save. vicerpf made no `levels.rpf` for the mod, and the game read all three models. The map and the pause menu opened. A bad package was refused, and the game closed cleanly both times. Nothing else that's new in 0.19.0 was part of these two runs. The table below has what earlier test builds did.
 
 For 0.18.0 this was our own build of the released code, on one PC and a copied save. vicerpf made no `levels.rpf` for the mod, and the game read all three models from the small copy. A bad package was refused, and the game closed cleanly both times. An earlier build of the preview window, `vicerpf-app.exe`, also ran once this way. It installed the mod, the game read all three models, and **Uninstall** took it out again. All the game's files were the same as before.
 
@@ -52,7 +55,8 @@ For 0.16.0 this was a test build of that version. The game's pause menu and thre
 | [A map saved as XML](gta5-maps.md) | Two small maps of our own, each a slab placed twice. They stood in the right place with the right turn and size. One got its model through `--gta5`. | larp | Dec 31 |
 | [The small install](install-a-mod.md) of 0.18.0, without a new `levels.rpf` | An edited prop, an edited building and an edited car under larp. An edited prop, an edited sign and an edited car under VODKA. | larp, VODKA | Dec 27 to 29 |
 | [The GTA V window](gta5-window.md) | One car, one ped and one map added with it, in one run. The car and the ped stood there whole. The map was a house, and the player stood on both of its floors. It had no lamp in it. | larp | Dec 24 |
-| [Cars from GTA V](gta5-cars.md) | Three add-on cars on the Banshee, driven. Three cars had clear windows, plates on the body and head lamps that light the road. Their tail lamps stayed dark or glowed weakly, and two had a driver's door that didn't open right. | larp | Dec 22 and 23 |
+| [Cars from GTA V](gta5-cars.md) as 0.19.0 makes them | Four cars and a van. Two four-door cars stayed whole after hits, and their doors, hood and trunk opened around their own hinges. A two-door car and the van looked whole too. Cars on the Feroci and the van on the Boxville had a plate. The panel over the map showed the names of three cars. All lamps were much dimmer than on the game's own cars. On the two two-door cars the light was beside or below the lamp, and the tail and brake lamps of one stayed dark. On one four-door car the turn signals were weak in front and dark at the back. | larp | Dec 28 and 30 |
+| [Cars from GTA V](gta5-cars.md) before 0.19.0 | Three add-on cars on the Banshee, driven. Three cars had clear windows, plates on the body and head lamps that light the road. Their tail lamps stayed dark or glowed weakly, and two had a driver's door that didn't open right. | larp | Dec 22 and 23 |
 | [A van and a motorbike from GTA V](gta5-bikes-vans.md) | One of each, driven. An earlier build of the bike stood on its nose the first time it was spawned. One van had no plate and blue streaks in its windows. | larp | Dec 22 and 23 |
 | [Mods that replace a GTA V vehicle](gta5-car-commands.md#a-mod-that-replaces-a-car) | A four-door car on the Feroci, a two-door car on the Banshee and a motorbike on the Double, driven. All four doors of the four-door car opened. The tail lamps of both cars weren't red. The four-door car and the bike had no plate. | larp | Dec 24 |
 | [Peds from GTA V](gta5-peds.md) | 30 peds from three mods, spawned in one run and drawn whole. Hair and cap logos were solid. | larp | Dec 23 |
@@ -90,6 +94,8 @@ For 0.16.0 this was a test build of that version. The game's pause menu and thre
 - A mod under darner, by us. Players told us that replaced speech plays there, and that mods load from a `mods` folder in the game folder.
 - Mods on a PS5.
 - Whether a sound you add plays. Replaced ones do.
+- What's new in 0.19.0: a shorter or longer clip, a clip under a new name, `.yft` props and the list of models to export for a GTA V map, the lamps of a converted bike from far away, and a plate with `car copy`. Nobody has fired a converted gun, pulled a converted trailer, or listened to the audio item or a new car.
+- 0.19.0 under a launcher other than larp, and a start of the game after a car was uninstalled with it.
 - What's new in 0.18.0: a mod's own pack that goes in with the mod, added files and edited map data with the small install, the make of a car from GTA V, and the edge of a new picture for a leaf or a fence.
 - 0.18.0 under a launcher other than larp, and a start of the game after a car was uninstalled with it.
 - What's new in 0.17.1: a sound fitted into a pack that the game loads whole, a stereo sound packed again, an item that plays from another sound pack, the lower levels of detail of an edited model, the spot on a very large GTA V map, and the switches for `.asi` files and Lua mods.

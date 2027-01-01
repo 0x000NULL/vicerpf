@@ -53,8 +53,8 @@ The last screen tells you most of this, for the kind you added.
 
 - The mod's own textures, badges and liveries don't come along. It gets one plain color.
 - The wheels and tuning parts are those of the GTA VI car it's built on. The sound is not.
-- The tail lamps of cars and vans stay dark or glow weakly at night. By day they can look clear or dark instead of red.
-- Some cars and bikes have no plate.
+- The lamps of cars and vans are much dimmer than on the game's own. Some tail lamps, brake lamps and turn signals stay dark.
+- Since 0.19.0 it has a number plate when the car it's built on can have one.
 - Dark parts, like a seat or the engine, can still take the color of the body. We didn't see it on the two cars and the bike we tried last. On the bike, a hose and a small cap that should be black came out nearly white.
 - The rear doors of a 4-door car stay shut, unless it's built on the feroci. The window picks that one for a 4-door car. They opened on the one car we tested in the game.
 - A mod that replaces a car of GTA V becomes a new car. Only its body comes along, so it drives like the GTA VI car it's built on.
