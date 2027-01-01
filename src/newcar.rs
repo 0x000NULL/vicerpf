@@ -77,6 +77,18 @@ const WRAP_SLOTS: [(&str, &str); 2] = [("0x46268FEE", "1"), ("0x805D8F10", "0")]
 const PICTURE: &str = "_0xB07176AB";
 /// The textures of a picture: a pattern, the mask and the colours.
 const TEXTURES: [&str; 3] = ["_0x4363C5D0", "_0x8AA8268C", "_0x5985B36D"];
+/// The colours and the finish of a wrap's slots, by the field of the colour: three lists of 32, one slot each.
+const SLOTS: [&str; 3] = ["_0xD6E7BE1F", "_0x984CB76A", "_0x877C2010"];
+/// A slot as the game's own wraps with a mask and colours have it: all but the three that the mask's red picks.
+const SLOT: [(&str, &str); 4] = [(SLOT_COLOUR, "0x9872324C"), ("_0xDD222AEF", "0xBBE2B9FD"), (SLOT_FINISH, "0xE4DF46D5"), ("_0xDB0F3F7C", "0x494B44AB")];
+/// Three names in a wrap's picture, as the sentinelclassic2's with a mask and colours has them. What they name is not known.
+const PICTURE_LOOK: [(&str, &str); 3] = [("_0x8366A224", NO_NAME), ("_0xD23ABE1A", "0x9E3B7264"), ("_0xAF45AAEB", "0x4EF6BC16")];
+const SLOT_COLOUR: &str = "_0x328F860C";
+const SLOT_FINISH: &str = "_0xA609A79A";
+/// What those three have else, in the first list.
+const SLOTS_WORN: [(usize, &str, &str); 6] = [(16, SLOT_COLOUR, "0xFECA9F48"), (16, SLOT_FINISH, GLOSS), (17, SLOT_COLOUR, "0xB1AA3045"), (17, SLOT_FINISH, GLOSS), (18, SLOT_COLOUR, "0x685DE4EF"), (18, SLOT_FINISH, GLOSS)];
+/// The hash of gloss.
+const GLOSS: &str = "0xB66AF745";
 /// The pattern most of the wraps all cars share have. New cars wear such a wrap in the game and show no pattern.
 const PLAIN_PATTERN: &str = "d98c994fe77a0e79";
 /// The two stores a car's textures are in, by the lowest bit of their names' hash.
@@ -536,7 +548,7 @@ fn with_liveries(d: &[u8], donor: &str, new: &str, liveries: &[usize]) -> Result
         // the values of the banshee's wrap that has a mask and colours
         let set = [(&*name, own.clone()), (&*tag("data"), hash(&livery_picture(new, n))), ("_0xB13F2C2F", "0x447688F1".into()), (&*tag("layout"), "0x91DC6B5F".into()), ("_0xB5317599", kind.into()), ("_0x1C690582", "false".into())];
         made.push(item_like(&x, wrap, &set, &[])?);
-        let set = [(&*name, hash(&livery_part(new, n))), (&*slot, at.into()), (LABEL, hash(&livery_label(new, n))), ("_0x756CB465", NO_NAME.into()), ("_0x5F648F4F", "0".repeat(16))];
+        let set = [(&*name, hash(&livery_part(new, n))), (&*slot, at.into()), (LABEL, hash(&livery_label(new, n))), ("_0x756CB465", NO_NAME.into()), ("_0x7A5C560D", NO_NAME.into()), ("_0x5F648F4F", "0".repeat(16))];
         made.push(item_like(&x, part, &set, &[(&elements, &[]), (PART_WRAPS, &[own])])?);
     }
     let mut e = Edits::default();
@@ -633,15 +645,35 @@ fn with_pictures(d: &[u8], new: &str, liveries: &[usize]) -> Result<Vec<u8>> {
         let [mask, colour] = livery_textures(new, n);
         let mut set = vec![(tag("name"), hash(&livery_picture(new, n)))];
         set.extend(TEXTURES.iter().zip([none.clone(), key(&mask), key(&colour)]).map(|(t, v)| (t.to_string(), v)));
-        // how the banshee's picture of that kind has them
-        set.extend([("0CA3D8DD", 196608), ("3B97F9DA", 65537), ("8E53DD5E", 1), ("523D6730", 1), ("4FE4A3FB", 1)].map(|(f, v)| (format!("_0x{f}"), v.to_string())));
-        set.extend(["C8972740", "825BDF52", "75C34D79", "48922A39", "EA79B532", "FCE38E29", "F2F9F588", "1D00FFEB"].map(|f| (format!("_0x{f}"), "0".into())));
+        // how the sentinelclassic2's picture of that kind has them. The banshee's has 196608 in the first, and its part names a
+        // second item beside the wrap. No part in the game has the one without the other
+        set.extend([("0CA3D8DD", 0), ("C8972740", 262144), ("3B97F9DA", 65537), ("8E53DD5E", 1), ("523D6730", 1), ("4FE4A3FB", 1)].map(|(f, v)| (format!("_0x{f}"), v.to_string())));
+        set.extend(["825BDF52", "75C34D79", "48922A39", "EA79B532", "FCE38E29", "F2F9F588", "1D00FFEB"].map(|f| (format!("_0x{f}"), "0".into())));
+        set.extend(PICTURE_LOOK.map(|(f, v)| (f.into(), v.into())));
         let set: Vec<_> = set.iter().map(|(f, v)| (&**f, v.clone())).collect();
-        made.push(item_like(&x, *like, &set, &[])?);
+        made.push(with_slots(&item_like(&x, *like, &set, &[])?)?);
     }
     let mut e = Edits::default();
     append(&mut e, child(doc.root_element(), ITEMS).unwrap(), &made)?;
     put(d, &e.apply(&x))
+}
+
+/// The picture of a wrap with its slots as the sentinelclassic2's own has them. Most donors only have one with a pattern, whose
+/// slots give the picture one flat colour.
+fn with_slots(x: &str) -> Result<String> {
+    let doc = Document::parse(x)?;
+    let mut e = Edits::default();
+    for (i, list) in SLOTS.iter().enumerate() {
+        let slots: Vec<_> = child(doc.root_element(), list).with_context(|| format!("the picture of its wrap has no list {list}"))?.children().filter(Node::is_element).collect();
+        ensure!(slots.len() == 32, "the picture of its wrap has {} slots, not 32", slots.len());
+        for (k, slot) in slots.into_iter().enumerate() {
+            for (field, usual) in SLOT {
+                let worn = SLOTS_WORN.iter().find(|w| i == 0 && (w.0, w.1) == (k, field));
+                e.set(slot, field, worn.map_or(usual, |w| w.2))?;
+            }
+        }
+    }
+    Ok(e.apply(x))
 }
 
 /// `donor`'s vehicleinfo cut to its record, its first kit that has a layout and that kit's first layout, all three
@@ -2037,7 +2069,7 @@ pub(crate) mod tests {
         let base: Vec<_> = ["e_body"].into_iter().chain(elements.iter().map(|e| e.0).filter(|n| *n == "e_base")).collect();
         for (n, slot, elements, on) in [("p_chassis", "chassis", &base[..], &["x_not_here", "e_horn"][..])].iter().chain(parts) {
             let slot = if slot.starts_with("0x") { num(slot) } else { joaat(slot) };
-            items.push((PART, [words(&[joaat(n), slot, joaat("shown"), 7]), hashes(elements), hashes(on), 5u64.to_le_bytes().to_vec(), words(&[77, 0])].concat()));
+            items.push((PART, [words(&[joaat(n), slot, joaat("shown"), 7]), hashes(elements), hashes(on), 5u64.to_le_bytes().to_vec(), words(&[77, 5])].concat()));
         }
         for (n, model, bone, hides) in [("e_body", "fast", "chassis", &[][..]), ("e_horn", "horn", "chassis", &[][..])].into_iter().chain(elements.iter().map(|e| (e.0, "fast_bump", e.1, e.2))) {
             items.push((ELEMENT, [&words(&[joaat(n), 5])[..], &name64(model).to_le_bytes(), &words(&[joaat(bone), 0]), &hashes(hides)].concat()));
@@ -2052,7 +2084,7 @@ pub(crate) mod tests {
         let car: &[_] = &[(num(MODEL_NAME), 0, 66, 0, 0), (num(TEXTURE_NAME), 8, 66, 0, 0), (num(CAR_HANDLING), 16, 74, 0, 0), (num(GAME_NAME), 20, 74, 0, 0), (num(CLASS), 24, 21, 0, 0), (0x71, 28, 21, 0, 0), (0x200, 32, 74, 0, 0)];
         let kit: &[_] = &[(num(KIT_CAR), 0, 34, 0, 0), (name, 8, 74, 0, 0), (num(LABEL), 12, 74, 0, 0), (0x71, 16, 21, 0, 0), (num(KIT_PARTS), 24, 92, 5, 0), (0x100, 0, 74, 0, 0), (num(KIT_CHOICES), 40, 92, 7, 0), (0x100, 0, 74, 0, 0)];
         let layout: &[_] = &[(name, 0, 74, 0, 0), (num(LAYOUT_KIT), 4, 74, 0, 0), (joaat("handling"), 8, 74, 0, 0), (0x71, 12, 21, 0, 0), (num(LAYOUT_PARTS), 16, 92, 5, 0), (0x100, 0, 74, 0, 0), (num(LAYOUT_COLOUR), 32, 21, 0, 0), (num(LAYOUT_LOAD), 36, 74, 0, 0)];
-        let part: &[_] = &[(name, 0, 74, 0, 0), (joaat("slot"), 4, 74, 0, 0), (num(LABEL), 8, 74, 0, 0), (0x756CB465, 12, 74, 0, 0), (joaat("elements"), 16, 92, 5, 0), (0x100, 0, 74, 0, 0), (num(PART_WRAPS), 32, 92, 7, 0), (0x100, 0, 74, 0, 0), (0x5F648F4F, 48, 34, 0, 0), (0x71, 56, 21, 0, 0)];
+        let part: &[_] = &[(name, 0, 74, 0, 0), (joaat("slot"), 4, 74, 0, 0), (num(LABEL), 8, 74, 0, 0), (0x756CB465, 12, 74, 0, 0), (joaat("elements"), 16, 92, 5, 0), (0x100, 0, 74, 0, 0), (num(PART_WRAPS), 32, 92, 7, 0), (0x100, 0, 74, 0, 0), (0x5F648F4F, 48, 34, 0, 0), (0x71, 56, 21, 0, 0), (0x7A5C560D, 60, 74, 0, 0)];
         let element: &[_] = &[(name, 0, 74, 0, 0), (0x71, 4, 21, 0, 0), (num(ELEMENT_MODEL), 8, 34, 0, 0), (num(ELEMENT_BONE), 16, 74, 0, 0), (num(ELEMENT_HIDES), 24, 92, 5, 0), (0x100, 0, 74, 0, 0)];
         let wrap: &[_] = &[(name, 0, 74, 0, 0), (joaat("data"), 4, 74, 0, 0), (0xB13F2C2F, 8, 74, 0, 0), (joaat("layout"), 12, 74, 0, 0), (0xB5317599, 16, 21, 0, 0), (0x1C690582, 20, 1, 0, 0)];
         let top: &[_] = &[(num(ITEMS), 0, 92, 1, 0), (0x100, 0, 7, 0, 0)];
@@ -2070,8 +2102,15 @@ pub(crate) mod tests {
         picture.extend(TEXTURES.iter().zip([8, 16, 24]).map(|(t, at)| (num(t), at, 34, 0, 0)));
         picture.extend(NUMBERS.iter().zip((32..).step_by(4)).map(|(f, at)| (*f, at, 21, 0, 0)));
         picture.push((0x71, 84, 21, 0, 0));
-        let one = |n: u32, keys: [u64; 3], last: u32| (NAMED, [words(&[n, 0]), keys.iter().flat_map(|k| k.to_le_bytes()).collect(), words(&[3; 13]), words(&[last, 0, 0])].concat());
-        let pictures = file(vec![one(0x5A11_0A01, [1, 0, 0], 70), a_class_item(1, "fast"), one(0x5A11_0A02, [0, 1, 1], 71)], Vec::new(), &[(0xF1, 16, top), (num(CLASS_ITEMS[1]), 16, class), (num(NAMED), 96, &picture)]);
+        picture.extend(PICTURE_LOOK.iter().zip([4, 88, 92]).map(|((f, _), at)| (num(f), at, 74, 0, 0)));
+        // three lists of 32 slots, in blocks after those of the three items
+        for (i, list) in SLOTS.iter().enumerate() {
+            picture.extend([(num(list), 96 + 16 * i as u32, 92, picture.len() as u16 + 1, 0), (0x100, 0, 5, 0, 0x825D_57AB)]);
+        }
+        let slot: &[_] = &[(0x9150_1139, 0, 21, 0, 0), (num(SLOT_COLOUR), 4, 74, 0, 0), (0xDD22_2AEF, 8, 74, 0, 0), (num(SLOT_FINISH), 12, 74, 0, 0), (0xDB0F_3F7C, 16, 74, 0, 0)];
+        let slots = vec![(0x825D_57AB, (0..32).flat_map(|k| words(&[k, 0xFECA_9F48, 0x11, 0x22, 0x33])).collect::<Vec<u8>>()); 6];
+        let one = |n: u32, keys: [u64; 3], last: u32, lists: u64| (NAMED, [words(&[n, 3]), keys.iter().flat_map(|k| k.to_le_bytes()).collect(), words(&[3; 13]), words(&[last, 3, 3]), (lists..lists + 3).flat_map(|l| [words(&[32, 32]), l.to_le_bytes().to_vec()].concat()).collect()].concat());
+        let pictures = file(vec![one(0x5A11_0A01, [1, 0, 0], 70, 7), a_class_item(1, "fast"), one(0x5A11_0A02, [0, 1, 1], 71, 10)], slots, &[(0xF1, 16, top), (num(CLASS_ITEMS[1]), 16, class), (num(NAMED), 144, &picture), (0x825D_57AB, 20, slot)]);
         Donor { info, other: vec![(OTHER_FILES[0].into(), pictures)], class: a_class_with(&["fast", "odd", "one", "two", "three", "four"]), ..donor() }
     }
 
@@ -2168,6 +2207,10 @@ pub(crate) mod tests {
                 assert!(text(element, ELEMENT_MODEL).eq_ignore_ascii_case(&model_hex(model)));
                 assert_eq!(text(element, ELEMENT_BONE), hash("chassis"));
                 assert_eq!(names(element, ELEMENT_HIDES), hides.iter().map(|h| hash(h)).collect::<Vec<_>>());
+                // the game counts them by the second number, so it is the same as the first, also where the donor's had more
+                let count = hides.len() as u32;
+                let head = [name64(model).to_le_bytes().to_vec(), words(&[joaat("chassis"), 0, count, count])].concat();
+                assert_eq!(p.files[&format!("{METADATA}/vrcar1/vehicleinfo.zmt")].windows(head.len()).filter(|w| *w == head).count(), 1, "{model}");
                 for rest in [".zft", "_mid.zft", "_hi.zft"] {
                     assert_eq!(p.files[&format!("stream/{model}{rest}")], [n as u8; 4]);
                 }
@@ -2229,14 +2272,25 @@ pub(crate) mod tests {
         assert_eq!((of(PART).len(), wraps.len(), pictures.len()), (3, 2, 3));
         for (n, id) in [1, 3].iter().zip(&mine) {
             let part = part(id);
-            assert_eq!((text(part, &tag("slot")), text(part, LABEL), text(part, "_0x756CB465")), ("0x46268FEE", &*hash(&format!("vrcar1_livery_{n}")), NO_NAME));
+            assert_eq!((text(part, &tag("slot")), text(part, LABEL), text(part, "_0x756CB465"), text(part, "_0x7A5C560D")), ("0x46268FEE", &*hash(&format!("vrcar1_livery_{n}")), NO_NAME, NO_NAME));
             assert!(names(part, &tag("elements")).is_empty());
             assert_eq!(names(part, PART_WRAPS), [hash(&format!("vrcar1_wrap_{n}"))]);
             let wrap = wraps.iter().find(|w| text(**w, &name) == hash(&format!("vrcar1_wrap_{n}"))).unwrap();
             assert_eq!(["_0xB13F2C2F", &tag("layout"), "_0xB5317599", "_0x1C690582"].map(|f| text(*wrap, f)), ["0x447688F1", "0x91DC6B5F", "1", "false"]);
             let picture = pictures.iter().find(|i| text(**i, &name) == text(*wrap, &tag("data"))).expect("the picture the wrap names");
             // like the donor's one with a mask and colours
-            assert_eq!((text(*picture, "_0x00000071"), text(*picture, "_0x0CA3D8DD"), text(*picture, "_0xC8972740")), ("71", "196608", "0"));
+            assert_eq!((text(*picture, "_0x00000071"), text(*picture, "_0x0CA3D8DD"), text(*picture, "_0xC8972740")), ("71", "0", "262144"));
+            assert_eq!(["_0x8366A224", "_0xD23ABE1A", "_0xAF45AAEB"].map(|f| text(*picture, f)), [NO_NAME, "0x9E3B7264", "0x4EF6BC16"]);
+            // but its slots are never the donor's: with those of one with a pattern the picture is a flat colour
+            for (i, list) in ["_0xD6E7BE1F", "_0x984CB76A", "_0x877C2010"].iter().enumerate() {
+                let slots: Vec<_> = child(*picture, list).unwrap().children().filter(Node::is_element).collect();
+                assert_eq!(slots.len(), 32);
+                for (k, s) in slots.into_iter().enumerate() {
+                    let (colour, finish) = match (i, k) { (0, 16) => ("0xFECA9F48", "0xB66AF745"), (0, 17) => ("0xB1AA3045", "0xB66AF745"), (0, 18) => ("0x685DE4EF", "0xB66AF745"), _ => ("0x9872324C", "0xE4DF46D5") };
+                    let want = [&*k.to_string(), colour, "0xBBE2B9FD", finish, "0x494B44AB"];
+                    assert_eq!(["_0x91501139", "_0x328F860C", "_0xDD222AEF", "_0xA609A79A", "_0xDB0F3F7C"].map(|f| text(s, f)), want, "{list} {k}");
+                }
+            }
             let files = [("mask", *n as u8), ("color", *n as u8 + 100)].map(|(t, b)| (format!("vrcar1_livery_{n}_{t}"), b));
             assert_eq!(text(*picture, TEXTURES[0]), "0".repeat(16));
             for ((file, byte), field) in files.iter().zip(&TEXTURES[1..]) {

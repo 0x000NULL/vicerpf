@@ -663,6 +663,95 @@ pub(crate) struct Soup {
     pub(crate) triangles: Vec<[u32; 3]>,
 }
 
+impl Soup {
+    /// Gives every triangle a place between 0 and 1 in the liveries, as the paint for wraps has on the game's own cars. The
+    /// picture repeats, and a car's parts can be in any of its copies. A triangle that is in two of them is cut where they meet.
+    fn in_one_picture(&mut self) {
+        // as near to the edge of the picture as that is on it
+        const NEAR: f64 = 1e-4;
+        // the smallest step a file has, and no corner that shows a livery is nearer to SPOT: it would count as one without
+        const STEP: f64 = 1.0 / 8192.0;
+        let within = |p: [f64; 2], cell: [i64; 2]| {
+            let at = [0, 1].map(|k| (p[k] - cell[k] as f64).clamp(0.0, 1.0));
+            if (0..2).all(|k| (at[k] - SPOT[k]).abs() < STEP) { [STEP, SPOT[1]] } else { at }
+        };
+        let all = std::mem::take(self);
+        let mut known = HashMap::<(u32, [i64; 2]), u32>::new();
+        self.names = all.names;
+        let mut add = |v: u32, cell: [i64; 2], sign: [f64; 2]| *known.entry((v, cell)).or_insert_with(|| {
+            let v = v as usize;
+            self.positions.push(all.positions[v]);
+            self.normals.push(all.normals[v]);
+            self.uvs.push(all.uvs[v]);
+            self.signs.push(sign);
+            self.bones.push(all.bones[v]);
+            self.positions.len() as u32 - 1
+        });
+        let mut cuts = Vec::new();
+        for t in all.triangles {
+            let at = t.map(|v| all.signs[v as usize]);
+            if at == [SPOT; 3] || !livery::fits(&at) {
+                self.triangles.push(t.map(|v| add(v, [i64::MAX; 2], SPOT)));
+                continue;
+            }
+            let [x, y] = [0, 1].map(|k| {
+                let (lo, hi) = at.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p[k]), b.max(p[k])));
+                let first = (lo + NEAR).floor() as i64;
+                first..=first.max((hi - NEAR).ceil() as i64 - 1)
+            });
+            let whole = x.start() == x.end() && y.start() == y.end();
+            for cell in y.flat_map(|y| x.clone().map(move |x| [x, y])) {
+                if whole {
+                    self.triangles.push([0, 1, 2].map(|k| add(t[k], cell, within(at[k], cell))));
+                } else {
+                    cuts.push((t, at, cell));
+                }
+            }
+        }
+        for (t, at, cell) in cuts {
+            let mix = |w: [f64; 3], of: [[f64; 3]; 3]| -> [f64; 3] { std::array::from_fn(|i| (0..3).map(|k| w[k] * of[k][i]).sum()) };
+            let flat = |p: [f64; 2]| [p[0], p[1], 0.0];
+            // the corners of the piece, each as its parts of the triangle's
+            let mut piece = vec![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+            for (k, side) in [(0, 1.0), (0, -1.0), (1, 1.0), (1, -1.0)] {
+                let edge = cell[k] as f64 + if side > 0.0 { 0.0 } else { 1.0 };
+                let over = |w: [f64; 3]| side * (mix(w, at.map(flat))[k] - edge);
+                let mut left = Vec::new();
+                for (i, &a) in piece.iter().enumerate() {
+                    let b = piece[(i + 1) % piece.len()];
+                    let (from, to) = (over(a), over(b));
+                    if from >= 0.0 {
+                        left.push(a);
+                    }
+                    if (from > 0.0 && to < 0.0) || (from < 0.0 && to > 0.0) {
+                        let part = from / (from - to);
+                        left.push(std::array::from_fn(|c| a[c] + part * (b[c] - a[c])));
+                    }
+                }
+                piece = left;
+            }
+            let corners = t.map(|v| v as usize);
+            let places: Vec<[f64; 3]> = piece.iter().map(|w| mix(*w, corners.map(|v| all.positions[v]))).collect();
+            let first = self.positions.len() as u32;
+            let fan: Vec<[usize; 3]> = (2..piece.len()).map(|i| [0, i - 1, i]).filter(|f| long(cross(sub(places[f[1]], places[0]), sub(places[f[2]], places[0]))) > 1e-9).collect();
+            if fan.is_empty() {
+                continue;
+            }
+            for (w, place) in piece.iter().zip(&places) {
+                let sign = mix(*w, at.map(flat));
+                let most = (0..3).fold(0, |m, k| if w[k] > w[m] { k } else { m });
+                self.positions.push(*place);
+                self.normals.push(unit(mix(*w, corners.map(|v| all.normals[v]))).unwrap_or(all.normals[corners[most]]));
+                let uv = mix(*w, corners.map(|v| flat(all.uvs[v])));
+                self.uvs.push([uv[0], uv[1]]);
+                self.signs.push(within([sign[0], sign[1]], cell));
+                self.bones.push(all.bones[corners[most]]);
+            }
+            self.triangles.extend(fan.iter().map(|f| f.map(|i| first + i as u32)));
+        }
+    }
+}
+
 /// What one level of the car has: the four jobs, and what no job takes.
 #[derive(Default)]
 struct Sorted {
@@ -850,6 +939,9 @@ fn sort(car: &yft::Body, level: &[yft::BodyPart], fit: &Fit, donor: &HashMap<&st
                 }
             }
         }
+    }
+    if car.shift.is_some() {
+        out.jobs[PAINT].in_one_picture();
     }
     out
 }
@@ -3745,7 +3837,8 @@ mod tests {
         let s = sorted(&car);
         let paint = &s.jobs[PAINT];
         assert_eq!(paint.signs.len(), paint.positions.len());
-        assert_eq!(paint.signs[..4], [[-0.25, 0.5], [0.0, 0.5], [0.0, 0.75], [-0.25, 0.75]]);
+        // moved to -0.25 to 0, which is 0.75 to 1 of the next copy
+        assert_eq!(paint.signs[..4], [[0.75, 0.5], [1.0, 0.5], [1.0, 0.75], [0.75, 0.75]]);
         assert!(paint.signs.len() == 16 && paint.signs[4..].iter().all(|s| *s == SPOT), "{:?}", paint.signs);
         assert!(s.jobs[1..].iter().all(|j| j.signs.is_empty()));
         // the written ones have it as their third set, and so has a lighter part
@@ -3759,6 +3852,59 @@ mod tests {
         let s = sorted(&car);
         assert!(s.jobs.iter().all(|j| j.signs.is_empty()));
         assert!(cut(&s.jobs[PAINT], &small, 1).meshes.iter().flat_map(|m| &m.vertices).all(|v| v.uv[2].is_none()));
+    }
+
+    /// The game's own paint has all its places between 0 and 1. With half a car one picture further down, and one corner
+    /// at -38, the game showed a livery on the front half only.
+    #[test]
+    fn every_triangle_shows_one_copy_of_the_livery() {
+        // a place in the picture is half as far on the sheet
+        let (x, y) = ([-1.5, -0.75, -0.25, 0.25, 0.75, 1.5], [-1.0, -0.5, 0.0, 0.5, 1.0, 1.25]);
+        let mut s = Soup { names: vec!["bodyshell".to_string()], ..Soup::default() };
+        for v in y {
+            for u in x {
+                s.positions.push([2.0 * u, 2.0 * v, 0.0]);
+                s.normals.push([0.0, 0.0, 1.0]);
+                s.uvs.push([u, v]);
+                s.signs.push([u, v]);
+                s.bones.push(0);
+            }
+        }
+        for j in 0..5 {
+            for i in 0..5 {
+                let a = 6 * j + i;
+                s.triangles.extend([[a, a + 1, a + 7], [a, a + 7, a + 6]]);
+            }
+        }
+        let area = |s: &Soup, t: &[u32; 3]| { let p = t.map(|v| s.positions[v as usize]); cross(sub(p[1], p[0]), sub(p[2], p[0]))[2] };
+        let all: f64 = s.triangles.iter().map(|t| area(&s, t)).sum();
+        // one that can't be right, and one that shows no livery
+        let n = s.positions.len() as u32;
+        for sign in [[0.5, 0.5], [0.5, 0.6], [-38.5, 0.5], SPOT, SPOT, SPOT] {
+            s.positions.push([9.0 + (s.positions.len() % 2) as f64, s.positions.len() as f64 / 3.0, 5.0]);
+            s.normals.push([0.0, 0.0, 1.0]);
+            s.uvs.push([0.0; 2]);
+            s.signs.push(sign);
+            s.bones.push(0);
+        }
+        s.triangles.extend([[n, n + 1, n + 2], [n + 3, n + 4, n + 5]]);
+        s.in_one_picture();
+        assert!([s.normals.len(), s.uvs.len(), s.signs.len(), s.bones.len()] == [s.positions.len(); 4]);
+        assert!(s.signs.iter().flatten().all(|c| (0.0..=1.0).contains(c)));
+        let (rest, on): (Vec<&[u32; 3]>, Vec<&[u32; 3]>) = s.triangles.iter().partition(|t| s.positions[t[0] as usize][2] > 4.0);
+        assert!(rest.len() == 2 && rest.iter().flat_map(|t| t.iter()).all(|&v| s.signs[v as usize] == SPOT));
+        // nothing is lost or turned over, and nothing is cut that didn't need it
+        assert!((on.iter().map(|t| area(&s, t)).sum::<f64>() - all).abs() < 1e-9 && on.iter().all(|t| area(&s, t) > 0.0));
+        // three of the five columns lie across a line, and each of their 30 triangles becomes three
+        assert_eq!(on.len(), 20 + 3 * 30);
+        for t in on {
+            // each corner shows the livery, also one in the corner of the picture that the rest has
+            assert!(t.iter().all(|&v| s.signs[v as usize] != SPOT));
+            // all three corners are off by the same whole numbers, so the picture lies as it did
+            let off = t.map(|v| { let v = v as usize; [0, 1].map(|k| s.positions[v][k] / 2.0 - s.signs[v][k]) });
+            assert!(off.iter().all(|o| (0..2).all(|k| (o[k] - off[0][k]).abs() < 2e-4 && (o[k] - o[k].round()).abs() < 2e-4)), "{off:?}");
+            assert!(t.iter().all(|&v| (0..2).all(|k| (s.uvs[v as usize][k] - s.positions[v as usize][k] / 2.0).abs() < 1e-9)));
+        }
     }
 
     /// Without the solid middle of a rear lamp, one looks through the lamp into the car.

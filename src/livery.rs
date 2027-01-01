@@ -24,6 +24,8 @@ const MOST: usize = 32;
 const SEEN: u8 = 8;
 /// The most pixels of a livery that is read: 8192 x 8192.
 const MOST_PIXELS: u32 = 1 << 26;
+/// The longest a triangle can be in the picture, in parts of its size. A longer one has a place that can't be right.
+const WIDEST: f64 = 2.0;
 /// The most cells looked at for the triangles of a car. A real one takes a few million.
 const MOST_WORK: usize = 1 << 29;
 
@@ -243,17 +245,24 @@ fn inked(img: &Image) -> Vec<bool> {
     out
 }
 
+/// Whether the corners of a triangle can be its place in the picture. One that isn't shows no livery.
+pub(crate) fn fits(t: &[[f64; 2]; 3]) -> bool {
+    (0..2).all(|k| {
+        let (lo, hi) = t.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p[k]), b.max(p[k])));
+        t.iter().all(|p| p[k].is_finite()) && hi - lo <= WIDEST && lo.abs().max(hi.abs()) < 1e6
+    })
+}
+
 /// The cells of `ink` that one of the triangles shows, each given by its corners in the picture. The picture repeats.
 fn used(triangles: impl Iterator<Item = [[f64; 2]; 3]>, ink: &[bool]) -> Vec<bool> {
     let mut out = vec![false; ink.len()];
     let mut work = 0;
-    for t in triangles {
+    for t in triangles.filter(fits) {
         let t = t.map(|p| p.map(|c| c * CELLS as f64));
         let end = |k: usize, up: bool| t.iter().map(|p| p[k]).fold(t[0][k], |a, b| if up { a.max(b) } else { a.min(b) });
         let (lo, hi) = ([0, 1].map(|k| end(k, false)), [0, 1].map(|k| end(k, true)));
         let size = [0, 1].map(|k| hi[k] - lo[k]);
-        let far = lo.iter().chain(&hi).any(|c| c.abs() > 1e9);
-        if far || size.iter().any(|&s| s > 4.0 * CELLS as f64) || size.iter().all(|&s| s >= CELLS as f64) {
+        if size.iter().all(|&s| s >= CELLS as f64) {
             return ink.to_vec();
         }
         // one that ends on a line between two cells touches both
@@ -541,7 +550,9 @@ mod tests {
         let mut some = vec![false; CELLS * CELLS];
         some[3 * CELLS + 3] = true;
         assert_eq!(cells(t, &some), [(3, 3)]);
-        // one with places that can't be right shows everything
-        assert_eq!(used(std::iter::once([[0.0, 0.0], [1e12, 0.0], [0.0, 1.0]]), &ink), ink);
+        // one with places that can't be right shows nothing, and a large one all of it
+        assert!(cells([[0.0, 0.0], [1e12, 0.0], [0.0, 1.0]], &ink).is_empty() && cells([[0.0, 0.0], [-38.5, 0.0], [0.0, 1.0]], &ink).is_empty());
+        assert!(fits(&[[0.0, 0.0], [0.5, 0.0], [0.0, 0.5]]) && !fits(&[[0.0, 0.0], [0.5, 0.0], [f64::NAN, 0.5]]));
+        assert_eq!(used(std::iter::once([[0.0, 0.0], [1.5, 0.0], [0.0, 1.0]]), &ink), ink);
     }
 }
