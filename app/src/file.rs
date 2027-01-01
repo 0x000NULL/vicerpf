@@ -29,7 +29,7 @@ pub struct FileView {
     path: PathBuf,
     rx: Option<Receiver<Result<On, Not>>>,
     on: Option<Result<On, Not>>,
-    play: Playing,
+    pub play: Playing,
     eye: Eye,
 }
 
@@ -56,8 +56,7 @@ impl FileView {
     fn read(&mut self, ctx: &egui::Context) {
         let (tx, rx) = channel();
         let (path, ctx) = (self.path.clone(), ctx.clone());
-        // (a long chain of nodes, each in the one before, takes a lot of stack)
-        let _ = std::thread::Builder::new().stack_size(256 << 20).spawn(move || {
+        std::thread::spawn(move || {
             // (where the glTF reader gives up on a damaged file, `tx` goes without a word)
             struct Then(egui::Context);
             impl Drop for Then {
@@ -79,10 +78,13 @@ impl FileView {
             Ok(r) => Some(r),
         });
         if let Some(r) = got {
-            (self.on, self.rx) = (Some(r), None);
+            let was = std::mem::replace(&mut self.on, Some(r));
+            self.rx = None;
             if let Some(Ok(on)) = &mut self.on {
-                // read again, it stays at its moment
-                self.play.take = self.play.take.min(on.scene.takes.len().saturating_sub(1));
+                // read again, it stays at its animation (another one can be before it now) and its moment
+                let name = was.and_then(Result::ok).and_then(|was| was.scene.takes.get(self.play.take).map(|t| t.name.clone()));
+                let same = on.scene.takes.iter().position(|t| Some(&t.name) == name.as_ref());
+                self.play.take = same.unwrap_or(self.play.take).min(on.scene.takes.len().saturating_sub(1));
                 self.play.now = self.play.now.min(seconds(&on.scene, self.play.take));
                 if self.play.take > 0 {
                     on.about = about(&on.scene, self.play.take);

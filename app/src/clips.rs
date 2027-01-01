@@ -331,7 +331,18 @@ mod tests {
         p.click("talk");
         p.click("turn");
         p.click("Pause");
-        // saved again without an animation, it is read again from where it is
+        // saved again with one more animation before the others, it is read again from where it is and stays at its moment
+        p.v.0.file.as_mut().unwrap().play.now = 1.25;
+        file("face.glb", &made::faces("LINEAR", |j| {
+            let talk = j["animations"][0].clone();
+            j["animations"].as_array_mut().unwrap().insert(0, talk);
+            j["animations"][0]["name"] = "blink".into();
+        }));
+        p.click("Read again");
+        p.until("the file with one more", |v, _| v.0.file.as_ref().unwrap().play.take == 2);
+        let now = p.frame(vec![]);
+        assert!(has(&now, "turn") && has(&now, "Play") && has(&now, "1.25 / 2.00 s"), "{now:?}");
+        // and saved again without an animation
         file("face.glb", &made::faces("LINEAR", |j| j["animations"] = serde_json::json!([])));
         p.click("Read again");
         let now = p.until("the file again", |_, now| has(now, "This file has no animation."));
