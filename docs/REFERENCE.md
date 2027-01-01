@@ -1874,8 +1874,9 @@ One car, with `--to`:
 - `--car NAME` picks the car when the file has more than one. Without it the command stops and lists the cars.
 - GTA VI cars that take their values from the car you name change too. This way reads no game file, so it can't say which
   ones. `--game` names them.
-- A name that vicerpf doesn't know from the game gets a line about `fDriveBiasFront`: for a trailer or an aircraft of
-  another mod, take that change out of the patch, and for a helicopter the `fMass` one too. With `--json` it's in `note`.
+- A name that vicerpf doesn't know from the game gets a line about `fDriveBiasFront` and `fMass`, if they are in the
+  patch. For a trailer or an aircraft of another mod, take the `fDriveBiasFront` change out of it, and for a helicopter
+  the `fMass` one too. With `--json` it's in `note`.
 - The GTA VI car needs its own handling records. If it takes one from another car, `mod pack` says the path finds
   nothing.
 

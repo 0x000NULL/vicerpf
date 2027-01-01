@@ -614,14 +614,28 @@ pub(crate) fn text_of(b: &[u8], meta: &Path) -> Result<String> {
     Ok(String::from_utf8_lossy(b).into_owned())
 }
 
+/// What to take out of the patch of `h` by hand if `to`, a name of another mod, is a trailer or an aircraft. No game file
+/// is read here, so nothing tells what it is.
+fn unknown_note(h: &Handling, to: &str) -> Option<String> {
+    if KEEP_DRIVE.contains(&crate::handling::key(to)) || crate::catalog::vehicle_names().any(|n| n.eq_ignore_ascii_case(to)) {
+        return None;
+    }
+    let has = |field| h.done.iter().any(|d| d.0 == field);
+    let what = match (has(DRIVE), has(MASS)) {
+        (true, true) => format!("for a trailer or an aircraft, take the {DRIVE} change out of the patch, and for a helicopter the {MASS} one too"),
+        (true, false) => format!("for a trailer or an aircraft, take the {DRIVE} change out of the patch"),
+        (false, true) => format!("for a helicopter, take the {MASS} change out of the patch"),
+        (false, false) => return None,
+    };
+    Some(format!("{to} isn't a name of the game's that vicerpf knows: {what}"))
+}
+
 /// `vicerpf gta5 handling` with `--to`: writes one car's patch into the mod folder `out`, and says what was left out.
 pub fn print_handling(meta: &Path, car: Option<&str>, to: &str, out: &Path, json: bool) -> Result<()> {
     let mut h = handling(&meta_text(meta)?, car, to).with_context(|| meta.display().to_string())?;
     let kept = h.keep(to, KEEP_DRIVE.contains(&crate::handling::key(to)));
     ensure!(!h.done.is_empty(), "{}: {} has only {}, and the GTA VI vehicle keeps its own", meta.display(), h.car, kept.join(" and "));
-    // no game file is read here, so nothing tells what a name of another mod is
-    let unknown = h.done.iter().any(|d| d.0 == DRIVE) && !crate::catalog::vehicle_names().any(|n| n.eq_ignore_ascii_case(to));
-    let note = unknown.then(|| format!("{to} isn't a name of the game's that vicerpf knows: for a trailer or an aircraft, take the {DRIVE} change out of the patch, and for a helicopter the {MASS} one too"));
+    let note = unknown_note(&h, to);
     let file = out.join("data.rpf").join("data").join("vehiclehandling.zmt.patch.json");
     ensure!(!file.exists(), "{} is there already: give another folder", file.display());
     crate::put_new(&file, serde_json::to_string_pretty(&h.patch)?.as_bytes(), false)?;
@@ -938,6 +952,28 @@ pub(crate) mod tests {
         assert!(run(&format!("{mass}{drive}"), "buzzard").unwrap_err().ends_with("x has only fMass and fDriveBiasFront, and the GTA VI vehicle keeps its own"));
         assert!(!d.join("buzzard").exists());
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// The note names what is in the patch, also when GTA V's file marks a helicopter and its drive is out already.
+    #[test]
+    fn a_name_of_another_mod_gets_a_note_for_what_is_in_the_patch() {
+        let note = |fields: &str, mark: &str, to: &str| {
+            let meta = format!("<M><Item type=\"CHandlingData\"><handlingName>x</handlingName>{fields}<fBrakeForce value=\"0.4\" /><SubHandlingData><Item type=\"{mark}\" /></SubHandlingData></Item></M>");
+            let mut h = handling(&meta, None, to).unwrap();
+            h.keep(to, KEEP_DRIVE.contains(&crate::handling::key(to)));
+            unknown_note(&h, to).map(|n| (n.contains(DRIVE), n.contains(MASS)))
+        };
+        let (mass, drive) = ("<fMass value=\"6500\" />", "<fDriveBiasFront value=\"0\" />");
+        let both = format!("{mass}{drive}");
+        assert_eq!(note(&both, "CFlyingHandlingData", "otherheli"), Some((false, true)));
+        assert_eq!(note(&both, "", "otherheli"), Some((true, true)));
+        assert_eq!(note(mass, "", "otherheli"), Some((false, true)));
+        assert_eq!(note(drive, "", "otherheli"), Some((true, false)));
+        assert_eq!(note("", "", "otherheli"), None);
+        // the game's own, one of them a trailer with no name in the list
+        for to in ["banshee", "MAVERICK", "duster", "0x5C27AA11", "0xFCFCB68B"] {
+            assert_eq!(note(&both, "CFlyingHandlingData", to), None, "{to}");
+        }
     }
 
     #[test]
