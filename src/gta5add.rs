@@ -416,7 +416,8 @@ fn differs(w: &Want, came: Option<Came>, lacks: Lacks) -> Vec<String> {
         "handling" => own(&[say::GRIP]),
         kind => {
             let car = ("car", w.base.as_str());
-            let mut out = vec![say::PLAIN_COLOR.into(), fill(say::PARTS_OF, &[car])];
+            let liveries = if came.as_ref().is_some_and(|c| c.liveries > 0) { say::LIVERIES } else { say::NO_LIVERIES };
+            let mut out = vec![say::PLAIN_COLOR.into(), liveries.into(), fill(say::PARTS_OF, &[car])];
             if matches!(w.item.from, Source::Vehicle { meta: None, .. }) {
                 out.push(fill(say::DRIVES_LIKE, &[car]));
             }
@@ -1850,7 +1851,7 @@ mod tests {
         let (body, whole) = (of(None, None), of(Some(String::new()), None));
         assert_eq!(body.iter().filter(|l| !whole.contains(l)).collect::<Vec<_>>(), ["It drives like the boxville. A handling file in the mod isn't used."]);
         // one that had to grow or shrink a lot says so, also when it is a whole car
-        let with = |size, lost| of(Some(String::new()), Some(Came { size, lost })).into_iter().filter(|l| !whole.contains(l)).collect::<Vec<_>>();
+        let with = |size, lost| of(Some(String::new()), Some(Came { size, lost, liveries: 0 })).into_iter().filter(|l| !whole.contains(l)).collect::<Vec<_>>();
         let sized = |size| with(size, 0.0);
         assert_eq!(sized(1.386), ["Its body is 139% of its own size, so that its wheels fit the boxville's."]);
         assert_eq!(sized(0.8), ["Its body is 80% of its own size, so that its wheels fit the boxville's."]);
@@ -1858,6 +1859,10 @@ mod tests {
         // and so does one with more triangles than fit
         assert_eq!(with(1.0, 0.411), ["Its body has more triangles than fit. 41% of them are left out, so it can have holes."]);
         assert!(with(1.0, 0.009).is_empty());
+        // liveries that came along are in the shop, and without them it says what happened to those of the mod
+        let some = of(Some(String::new()), Some(Came { size: 1.0, lost: 0.0, liveries: 2 }));
+        let has = |lines: &[String]| [say::LIVERIES, say::NO_LIVERIES].map(|s| lines.iter().any(|l| l == s));
+        assert_eq!((has(&some), has(&whole)), ([true, false], [false, true]));
         // the rear doors open only on the one that has some
         let shut = |base: &str| {
             let car = item(Source::Vehicle { meta: None, handling: None, yft: String::new(), hi: None, model: "car".into() });
@@ -1869,7 +1874,7 @@ mod tests {
         assert!(whole.iter().any(|l| l == say::LAMPS));
         bike.kind = "bike";
         let bike = differs(&want(&bike, &json!({})).unwrap(), None, Lacks::default());
-        assert_eq!(bike, [say::PLAIN_COLOR, "The wheels, sound and tuning parts are those of the banshee.", "It drives like the banshee. A handling file in the mod isn't used."]);
+        assert_eq!(bike, [say::PLAIN_COLOR, say::NO_LIVERIES, "The wheels, sound and tuning parts are those of the banshee.", "It drives like the banshee. A handling file in the mod isn't used."]);
     }
 
     #[test]

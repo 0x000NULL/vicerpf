@@ -2768,6 +2768,8 @@ pub struct Came {
     pub size: f64,
     /// the part of its triangles there was no room for, seen from close up: 0.0 for none
     pub lost: f64,
+    /// how many liveries came along
+    pub liveries: usize,
 }
 
 /// The donor's parts in all levels that don't draw and keep their vertices, and how many those have.
@@ -2795,7 +2797,7 @@ pub fn make(exe: &Exe, yft: &Path, hi: Option<&Path>, ytds: Result<&[PathBuf]>, 
     let done = convert(&car, more.as_ref(), donor, stock(exe, game, donor)?).with_context(|| yft.display().to_string())?;
     let (looks, mut left) = (looks(donor, &done, false), left(&car, more.as_ref(), donor, &done));
     left.extend(unused);
-    let came = Came { size: done.fit.scale, lost: lost(&done.levels) };
+    let came = Came { size: done.fit.scale, lost: lost(&done.levels), liveries: liveries.len() };
     Ok(Made { came, liveries, folded: folded(&done.levels), files: ENDS.into_iter().zip(done.files).collect(), looks, left })
 }
 

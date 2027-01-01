@@ -68,7 +68,9 @@ pub const MAP_UNSEEN: &str = "You can walk on about {n} square meters of this ma
 pub const MAP_PLAIN: &str = "About {n} square meters of this map's ground are plain gray, because the mod doesn't bring how it looks. It's most likely with a mod that only changes the buildings.";
 pub const MAP_LOST: &str = "This map has collision that vicerpf couldn't place, so you may fall through a floor or walk through a wall.";
 pub const GRIP: &str = "Grip isn't carried over in full.";
-pub const PLAIN_COLOR: &str = "The mod's own textures, badges and liveries don't come along. It gets one plain color.";
+pub const PLAIN_COLOR: &str = "The mod's own textures and badges don't come along. It gets one plain color.";
+pub const LIVERIES: &str = "The mod's liveries are wraps in the shop, and it has the first one on.";
+pub const NO_LIVERIES: &str = "If the mod has liveries, they didn't come along.";
 pub const PARTS_OF: &str = "The wheels, sound and tuning parts are those of the {car}.";
 pub const DRIVES_LIKE: &str = "It drives like the {car}. A handling file in the mod isn't used.";
 pub const SIZE: &str = "Its body is {n}% of its own size, so that its wheels fit the {car}'s.";
@@ -124,6 +126,8 @@ pub fn all() -> impl Iterator<Item = &'static str> {
         MAP_LOST,
         GRIP,
         PLAIN_COLOR,
+        LIVERIES,
+        NO_LIVERIES,
         PARTS_OF,
         DRIVES_LIKE,
         SIZE,
