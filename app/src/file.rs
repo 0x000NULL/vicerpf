@@ -127,7 +127,7 @@ impl FileView {
                     ui.label(t.t("Some of its pictures are left out: only PNG pictures inside the file are shown."));
                 }
                 ui.label(t.t("Drag to turn, wheel to zoom."));
-                canvas(ui, &mut self.eye, &scene, on.about, (self.play.take, self.play.now), &HashSet::new());
+                canvas(ui, t, &mut self.eye, &scene, on.about, (self.play.take, self.play.now), &HashSet::new());
             }
         }
         if again {

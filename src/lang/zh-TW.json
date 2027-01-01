@@ -128,6 +128,7 @@
   "Some of its pictures are left out: only PNG pictures inside the file are shown.": "部分圖片未顯示：只顯示檔案內的 PNG 圖片。",
   "This file has no animation.": "此檔案沒有動畫。",
   "This is not a .glb file. In Blender, export as glTF 2.0 and pick the format glTF Binary (.glb).": "這不是 .glb 檔案。請在 Blender 中匯出為 glTF 2.0，並選擇格式 glTF Binary (.glb)。",
+  "This model takes the graphics card too long to draw. Close other programs that use it, or try one with fewer triangles.": "顯示卡繪製此模型的時間太長。請關閉其他使用顯示卡的程式，或換一個三角形較少的模型。",
   "{i} of {n}": "第 {i} 個，共 {n} 個",
   "In": "位於",
   "in {folder}": "位於 {folder}",

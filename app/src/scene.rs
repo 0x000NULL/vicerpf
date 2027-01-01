@@ -154,6 +154,8 @@ struct Node {
 pub struct Scene {
     /// tells one scene from the next, so the GPU buffers are made again only for a new one
     pub id: usize,
+    /// it took too long to draw (gpu.rs), so it isn't drawn until somebody asks for it again
+    pub slow: std::sync::atomic::AtomicBool,
     pub verts: Vec<Vertex>,
     /// one for each vertex in a file with animations, else none
     pub follows: Vec<Follows>,
@@ -863,14 +865,34 @@ pub(crate) mod tests {
         }
     }
 
-    /// One triangle textured by a 2x1 PNG, and the same triangle again, unindexed, moved by its node and plain red.
-    pub(crate) fn still() -> Vec<u8> {
+    /// A 2x1 PNG, red and green.
+    fn red_green() -> Vec<u8> {
         let mut png = Vec::new();
         {
             let mut e = png::Encoder::new(&mut png, 2, 1);
             e.set_color(png::ColorType::Rgb);
             e.write_header().unwrap().write_image_data(&[255, 0, 0, 0, 255, 0]).unwrap();
         }
+        png
+    }
+
+    /// One part of three triangles: a red one, a larger green one behind it, and a green one up on the right.
+    pub(crate) fn pile() -> Vec<u8> {
+        let mut b = Bin::default();
+        let pos = b.numbers("VEC3", 3, &[-0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0., 1.5, 0.5, -1.2, 0., -0.5, 1.2, 0., -0.5, 0., 2.4, -0.5, 1., 1.8, 0., 1.5, 1.8, 0., 1., 2.4, 0.]);
+        let uv = b.numbers("VEC2", 2, &[[0.25, 0.5].repeat(3), [0.75, 0.5].repeat(6)].concat());
+        let png = b.view(&red_green());
+        b.glb(json!({
+            "scenes": [{ "nodes": [0] }], "nodes": [{ "mesh": 0 }],
+            "meshes": [{ "primitives": [{ "attributes": { "POSITION": pos, "TEXCOORD_0": uv }, "material": 0 }] }],
+            "materials": [{ "pbrMetallicRoughness": { "baseColorTexture": { "index": 0 } } }],
+            "textures": [{ "source": 0 }], "images": [{ "bufferView": png, "mimeType": "image/png" }]
+        }))
+    }
+
+    /// One triangle textured by a 2x1 PNG, and the same triangle again, unindexed, moved by its node and plain red.
+    pub(crate) fn still() -> Vec<u8> {
+        let png = red_green();
         let mut b = Bin::default();
         let pos = b.numbers("VEC3", 3, &[0., 0., 0., 1., 0., 0., 0., 1., 0.]);
         let uv = b.numbers("VEC2", 2, &[0., 0., 1., 0., 0., 1.]);
