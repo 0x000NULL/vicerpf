@@ -4216,6 +4216,10 @@ pub(crate) mod tests {
         let head = |f: &[u8], h: &[u8]| f.windows(h.len()).filter(|w| *w == h).count();
         let (old, new) = ([u32s(&[2, 2]), 3u64.to_le_bytes().to_vec()].concat(), [u32s(&[1, 1]), 3u64.to_le_bytes().to_vec()].concat());
         assert_eq!([&d, &g, &second].map(|f| (head(f, &old), head(f, &new))), [(1, 0), (0, 1), (0, 1)]);
+        // the type 82 one before it, which loses its only item, and the type 92 one after it, which keeps both
+        let only = apply(&d, 0, &x.replacen("<Item type=", "<Item delete=\"1\" type=", 1)).unwrap();
+        let short = |n: u8| [2u64.to_le_bytes(), [n, 0, n, 0, 0, 0, 0, 0]].concat().into_iter().chain(old.iter().copied()).collect::<Vec<u8>>();
+        assert_eq!([&d, &only].map(|f| (head(f, &short(1)), head(f, &short(0)))), [(1, 0), (0, 1)]);
         assert!(apply(&d, 0, &x.replacen("<Item type=", "<Item delete=\"1\" type=", 1).replace("    <Item>20</Item>\n", "    <Item>20</Item>\n    <Item delete=\"1\">30</Item>\n")).is_err());
 
         let mut root = 5u32.to_le_bytes().to_vec();
