@@ -3330,7 +3330,8 @@ dictionary's or a fragment's drawables without their own roots.
   not always: one primitive of that barrel had 241 vertices for the entry's 239, and some normals were 0.006 off.
   The extras of a glTF primitive do not survive Blender, a material's name does.
 - What a change of topology needs. `modeledit` does it for a `.zdr` without bones (`newshape`, which writes with
-  `carwrite`) and refuses a different number of triangles in a `.zdd` or a `.zft`. (1) The writer keeps the physical block's length, unless the
+  `carwrite`) and for a ped's part (`partshape`, which writes with `pedwrite`), and refuses a different number of triangles in
+  any other `.zdd` and in a `.zft`. (1) The writer keeps the physical block's length, unless the
   file is stored with its own sizes in front (`VRES`): a resource with a physical block
   takes new contents of its old length unless `Change::virt` says the virtual block moved (core/src/write.rs
   `new_item`), and nothing sets the physical size word (u32[1] of the location). (2) Every buffer in the
@@ -3433,8 +3434,20 @@ dictionary's or a fragment's drawables without their own roots.
   anew. The game loads and draws a part it wrote (under larp, 2026-12-22). Of 519 stock parts written back, 517 keep
   their meshes. It refuses the other two: one has a vertex stream of 8 bytes in format 0x10, and one has a texture
   coordinate outside -4 to 4. The counts below come from 296 parts with about 760 geometries.
-  - A part is one drawable without a skeleton, with level 0 or levels 0 and 1, one model a level and 1 to 45 geometries a
-    model. No geometry shares a record or a buffer with another. 5 parts have another pointer into the physical
+  - Which `.zdd` is a part: of all 48,584 stock ones, 25,217 are a dictionary of one drawable (the u16 at +0x28 and +0x38
+    are 1, and +0x30 leads to a list of its pointer) whose models list their bones by hash. `pedwrite` refuses 256 of them, which
+    have another pointer into the physical block. Of the other 24,961, 13,863 have a skeleton of their own at +0x18 too, and the
+    vertices count in the model's list all the same.
+  - `pedwrite` can also write only some of the geometries (`put`). The others keep their buffers, and the models keep their
+    lists of bones, so a new vertex follows no bone that isn't in the list. What the mesh doesn't say a vertex takes from the
+    closest old one. The drawable's box moves by as much as the box of the models does.
+  - Tangents: those in slot 9 follow the second UV set (slot 29), those in slot 11 the fourth (slot 31). Of 21,035
+    geometries with both, slot 9 lies within 26 degrees of the second set's U in at least 85% of the vertices in 20,342.
+    Slot 11 does so with the fourth set in 15,395, and in 4,279 with no set at all. Of 4,945 with slot 11 alone, mostly
+    heads, it does so with the fourth in 4,940. Where the fourth set is flat (every vertex at one place), slot 11 still has
+    a direction across the normal, and what it follows isn't known.
+  - A part has level 0 or levels 0 and 1, one model a level and 1 to 45 geometries a
+    model. None of the 296 has a skeleton. No geometry shares a record or a buffer with another. 5 parts have another pointer into the physical
     block, and `pedwrite` refuses those.
   - A model's bones are the joaats of their names, u32 each, at +0x28. They rise and none is there twice. The u16 at
     +0x14 is their number, the byte at +0x30 is its low 8 bits, and the u32 at +0x2C of each geometry repeats it. A
