@@ -922,14 +922,10 @@ UTF-8. A refusal names the file and says what to give instead.
 - `<entry>.glb`, a model (`.zdr`, `.zdd`, `.zft`) as `convert` wrote it, edited. The moved vertices, normals
   and texture coordinates (every UV set the entry has) go back into the entry's own vertex data, the bounds and the meshlet radii
   follow, and nothing else changes: a glb you did not edit gives the entry's own bytes (checked on 6,780
-  models). You can move, scale, sculpt and re-UV in Blender, on the mesh or on its object. In a
-  `.zdd` or a `.zft`, keep the faces: the same triangles in the same order, so no loop cuts, extrudes, deletes or
-  merges. Blender may write vertices in another order or twice; that is taken. A mesh of a `.zdr` can have other faces,
-  up to 65,536 vertices and 65,535 triangles: it is written new in the place of the entry's own, with tangents made
-  from its texture coordinates and the colours of the closest old vertex, and the entry gets longer. The lower levels
-  of detail get it too, on the same material, with no more triangles than they had. That needs a `.zdr` whose meshes
-  follow no bones, and was not tried in the game yet. A mesh left out or added, another material, another skeleton or
-  a moved bone is refused, and the message says what to do.
+  models). You can move, scale, sculpt and re-UV in Blender, on the mesh or on its object. Keep the faces:
+  the same triangles in the same order, so no loop cuts, extrudes, deletes or merges. Blender may write
+  vertices in another order or twice; that is taken. A different number of triangles, a mesh left out or
+  added, another material, another skeleton or a moved bone is refused, and the message says what to do.
   Keep the number and the order of a mesh's UV maps, or only the first: a file with one of the others gone is refused.
   Tried in the game with one stock car whose second UV set was changed: it loads and draws. Sets 3 and 4 were not tried there.
   Not written: bone numbers and weights, tangents, colours, a UV set the entry does not have, a set that
