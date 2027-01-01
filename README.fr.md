@@ -155,18 +155,18 @@ même façon. [Desktop app](docs/REFERENCE.md#desktop-app) et [Mods](docs/REFERE
 ## Utilisation
 
 ```
-vicerpf names build D:\Games\GTA6     # once: collect names from your copy (about 9 min on a fast PC)
-vicerpf names stats D:\Games\GTA6     # how many entries of each archive have a name
-vicerpf names stats D:\Games\GTA6 --unnamed   # archives and entry types by unnamed entries
+vicerpf names build D:\Games\GTA6     # une seule fois : relève les noms dans ta copie (environ 9 min sur un PC rapide)
+vicerpf names stats D:\Games\GTA6     # combien d'entrées de chaque archive ont un nom
+vicerpf names stats D:\Games\GTA6 --unnamed   # archives et types d'entrées, selon les entrées sans nom
 
 vicerpf info  common.rpf
-vicerpf ls    levels.rpf -r -l              # -r: inside nested archives, -l: sizes and storage
+vicerpf ls    levels.rpf -r -l              # -r : dans les archives imbriquées, -l : tailles et stockage
 vicerpf cat   common.rpf/data/version.txt
-vicerpf cat   --raw appdata0.rpf/092df78629f7833a   # stored bytes, undecoded; unnamed entries by hash
-vicerpf extract data.rpf -o out -r          # -r: nested archives' contents instead of the .rpf files
+vicerpf cat   --raw appdata0.rpf/092df78629f7833a   # octets stockés, non décodés ; entrées sans nom par leur hash
+vicerpf extract data.rpf -o out -r          # -r : le contenu des archives imbriquées au lieu des fichiers .rpf
 vicerpf extract common.rpf -p "*.meta"
 vicerpf find  D:\Games\GTA6 "*picador*"
-vicerpf verify D:\Games\GTA6        # signatures, layout, names; --data decodes everything, --deep reads it
+vicerpf verify D:\Games\GTA6        # signatures, structure, noms ; --data décode tout, --deep lit tout
 ```
 
 Un chemin nomme une archive sur le disque, puis les entrées qu'elle contient, à travers les archives imbriquées :
@@ -210,9 +210,9 @@ let bytes = a.read(&exe, &a.entries[0])?;
 ```python
 import vicerpf
 a = vicerpf.Archive(r"D:\Games\GTA6\common.rpf")
-for e in a.entries():                      # name, hash, type, size, stored, encrypted, archive
+for e in a.entries():                      # champs : name, hash, type, size, stored, encrypted, archive
     print(e["name"], e["size"])
-text = a.read("data/version.txt")          # bytes
+text = a.read("data/version.txt")          # des octets (bytes)
 credits = vicerpf.Archive(r"...\data.rpf").open("data/credits/credits.rpf")
 ```
 
