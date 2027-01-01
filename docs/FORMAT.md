@@ -2726,7 +2726,8 @@ of 16-byte IDs (+0x50), and lays the regions out anew. These rules are from the 
 
 - One region for each type of thing, and a second one of a type only when the first would pass 1 MiB. The kind of a region is the
   structure's name, or the type code of the member for plain values (7 for references).
-- The capacity of an array is its count. An empty array is a null reference.
+- The capacity of an array is its count. An empty array is a null reference. The two have to stay the same: the game's
+  code goes over a type 92 array by the second number, so an item that is taken out lowers both.
 - A structure is aligned to 1 << the high byte of the u16 at +28 of its schema.
 - The fourth number of a type 51 value is its x again. Bytes no member covers are 0.
 - The head of a type 113 map starts with the bytes 01 00.
