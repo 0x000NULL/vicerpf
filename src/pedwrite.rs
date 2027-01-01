@@ -234,9 +234,14 @@ pub(crate) fn bone_list(r: &R, m: usize) -> Result<Vec<u32>> {
     (0..count).map(|i| r.u32(list + 4 * i)).collect()
 }
 
+/// How many bones a vertex can have in the geometry whose vertex declaration is at `decl`.
+pub(crate) fn slots(r: &R, decl: usize) -> usize {
+    if r.d.get(decl + 0xD0 + 17).is_some_and(|&size| size != 0) { 8 } else { 4 }
+}
+
 /// The weights of the mesh's vertices as the geometry holds them: four or eight.
 fn weights(r: &R, g: &Geometry, mesh: &Mesh) -> Result<Vec<Vec<(u32, u8)>>> {
-    let slots = if r.d[g.decl + 0xD0 + 17] != 0 { 8 } else { 4 };
+    let slots = slots(r, g.decl);
     mesh.bones.iter().enumerate().map(|(v, b)| in_bytes(b, slots).with_context(|| format!("vertex {v}"))).collect()
 }
 

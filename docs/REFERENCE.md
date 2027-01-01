@@ -928,8 +928,8 @@ UTF-8. A refusal names the file and says what to give instead.
   of detail get it too, on the same material, with no more triangles than they had. That needs a `.zdr` whose meshes
   follow no bones. In the game on larp, two props with a new shape, a ring and a letter F, were seen from both sides and from 68 and 75 m. They stood right, with light and their own picture on them. A mesh of a ped's part (a `.zdd` of clothes, a hat or hair) can have
   other faces too, with the same limits and its texture coordinates between -4 and 4. It follows the bones its weights
-  say, as far as the part's model lists them. A vertex without such a weight gets the weights of the closest old one, which
-  is a guess, and a note says how many did. 201 of the game's heads are refused, because their vertices also say how the face
+  say, as far as the part's model lists them. A vertex without such a weight gets the weights the game's part has at the
+  closest place, all its meshes counted, which is a guess, and a note says how many did. 201 of the game's heads are refused, because their vertices also say how the face
   moves. In some other parts the vertices have numbers beside their bones too. What they do isn't known, the new vertices don't have them, and a
   note says how many are gone. This was not tried in the game yet. A mesh left out or added, another material, another skeleton or
   a moved bone is refused, and the message says what to do.
