@@ -1481,6 +1481,10 @@ fn not_the_games_of(dest: &Path, game: &Path, rel: &str, root: Option<&Path>, fo
         },
         _ => return Ok(()),
     };
+    #[cfg(test)]
+    if dest.to_string_lossy().contains("liveheld") {
+        eprintln!("CHECK {} there {there:?} now {:?} own {:?} id {:?}", dest.display(), dest.canonicalize(), game.join(rel).canonicalize(), folder_id(&at).map(|_| ()));
+    }
     let dir = at.parent().unwrap_or(&at);
     let id = |p: &Path| folder_id(p).with_context(|| format!("reading {}", p.display()));
     let own = match real(&game.join(rel))?.filter(|_| there.is_some()) {
