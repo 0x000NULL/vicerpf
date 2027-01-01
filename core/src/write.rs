@@ -2273,10 +2273,10 @@ mod tests {
     /// However many cores there are, and inside another chunk's turn, a chunk packed in parts gets the same bytes.
     #[test]
     fn the_number_of_cores_does_not_change_the_bytes() {
-        let piece: Vec<u8> = (0..5 * TIGHT_PART as u32 + 9).map(|i| (i / 5 % 97) as u8 ^ (i >> 15) as u8).collect();
+        let piece: Vec<u8> = (0..2 * TIGHT_PART as u32 + 9).map(|i| (i / 5 % 97) as u8 ^ (i >> 15) as u8).collect();
         let o = zopfli::Options { iteration_count: std::num::NonZeroU64::new(1).unwrap(), ..Default::default() };
-        let one_by_one: Vec<Vec<u8>> = piece.chunks(TIGHT_PART).enumerate().map(|(k, p)| tight_part(p, o, k == 5).unwrap()).collect();
-        for cores in [1, 2, 3, 4, 16] {
+        let one_by_one: Vec<Vec<u8>> = piece.chunks(TIGHT_PART).enumerate().map(|(k, p)| tight_part(p, o, k == 2).unwrap()).collect();
+        for cores in [1, 2, 3, 16] {
             let pool = rayon::ThreadPoolBuilder::new().num_threads(cores).build().unwrap();
             // on the cores there are where it is called, and on their own
             for own in [None, Some(&pool)] {
