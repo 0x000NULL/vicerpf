@@ -2562,6 +2562,9 @@ These don't:
 - a tuning bumper that takes the place of something the new car can't hide, or of a kind the stock car has none of. The
   command names each one and says why. Lamps and glass on a bumper give no light and can't be seen through.
 - the stock car's wraps. The new car has none of them.
+- what the stock car wears that is made for its own body: loads like crates, bags and dirt, and parts with a model of their
+  own, like a truck's bed, a mudflap or an aerial. A car's shop still has the parts with a model, but not the loads. The
+  wheels, brakes and number plates stay. `vicerpf car copy` keeps all of it. This has not been tried in the game yet.
 - its liveries, when the car that `--to` names has no wrap in the shop, when the pictures are not in the folder, or when
   no corner of them is clear in all of them. The command says which. The car is made without them then.
 - a livery whose number comes after a missing one, those in a `.ytd` file that can't be read, and every set of them but the
