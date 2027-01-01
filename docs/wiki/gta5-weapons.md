@@ -14,7 +14,7 @@ The new gun only looks different. It keeps the old one's name, damage, sound and
 
 `--to` takes the name of the gun's model, like `w_pi_duke_01`. If the name is wrong, the command stops and prints a list of them.
 
-Guns of the game share parts. A new gun in the place of `w_smg_wortham_01` also puts its magazine on another submachine gun, `weapon_smg_heavy`. The command names each gun that changes and the parts.
+Guns of the game share parts, so other guns can change too. The command names each of them and the parts.
 
 ## Put it in
 
@@ -42,6 +42,7 @@ The check warns about each new picture. That's fine here. The install writes abo
 - The new magazine moves in a reload only if the old gun has a magazine of its own. If the old gun uses another gun's magazine, that one stays. The command says so. The magazines of the shotguns `w_sg_fortune_01`, `w_sg_girardi_01` and `w_sg_goodwin_01` have no bone that a reload moves.
 - Grips, stocks and other parts named after the old gun, like `w_ar_duke_01_pgrip_01`, are gone from the new one. Other guns that can take those parts lose them too. The command names those guns.
 - Sights, lamps, silencers and grips with another name stay where the old gun has them, so they can be a bit off on the new one.
+- The game draws the cartridges of a gun itself. They go inside the new gun, so you don't see them. If there is no room for them in it, the command says so and they can show. A launcher's stay where they were.
 - Glass and decals don't come over.
 - A gun with a palette gets its normal finish. The green, gold and other finishes don't come over.
 - The flare gun `w_lr_flaregun_01` and the `w_lr_speargun` can't be replaced yet.

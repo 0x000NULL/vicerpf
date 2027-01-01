@@ -3332,7 +3332,17 @@ dictionary's or a fragment's drawables without their own roots.
     root has the places of the parts as bones named `WAP_x`. The first bone of a part is the `AAP_x` that goes there. A frame
     or a receiver has places of its own, such as `WAP_Mag`. The root's own model seems to be a stand-in that is not
     drawn. That is read from the files, not seen in the game.
-  - `gta5 weapon` gives a part the root's shader group and models and leaves its skeleton as it is. So the part has a
+  - The cartridges of a gun are models of their own. The game draws them at the bones `Wpn_LOC_Ammo_01` and up, which most frames
+    and receivers have, and also followers, cylinders, ammo loaders and a few barrels. They lie along x. The frame of
+    `w_pi_duke_01` has three, the first at (0.002, 0, 0.029). `WAP_Ammo`, `WAP_ShellSaddle` and `Wpn_LOC_AmmoEject` are other places.
+  - A magazine has `Wpn_LOC_Follower_01` to `_05` for its follower, from the highest down. The follower of most guns has four
+    cartridges over it, and the places fit together so that the top one is always at the top of the magazine: with one round
+    the follower is at `_02`, with two at `_03`, with four or more at `_05`. That comes from the numbers in the files.
+  - To move a bone of a weapon, three places have to agree: its translation at +0x10 of its 0x50 bytes (pointer at +0x28 of the
+    skeleton), the same translation in its own matrix (+0x38, 0x40 bytes a bone, at +48), and the inverse binds (+0x30) of that bone
+    and of all bones under it. The value at +0x68 of the skeleton stays as it was. In a car that works in the game.
+  - `gta5 weapon` gives a part the root's shader group and models. Of its skeleton it only moves the `Wpn_LOC_Ammo` bones, to a
+    place inside the new gun, when a cartridge there would show. So the part has a
     DiffuseTex. The part's own numbers for how a model goes with the bones stay: 4 bytes at +0x14 and 6 at +0x30 of the model,
     and 2 at +0x2C of the geometry. It also sets two values of the shader to what the binoculars have, which are drawn with it:
     0xBCDFE0E9 to 0.0 (0.2 in the root of `w_pi_duke_01`) and 0x48A892C5 to 1.0 (0.05 there). What they do is not known.

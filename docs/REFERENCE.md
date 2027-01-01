@@ -2216,13 +2216,13 @@ vicerpf gta5 addon-map "C:\Mods\my place" --game "C:\Games\GTA6" --name my_place
 
 `vicerpf gta5 weapon w_pi_pistol.ydr --game <game folder> --to w_pi_duke_01 -o my_pistol` puts a GTA V gun in the place of
 one of the game's guns, as a mod folder for `vicerpf mod install`. The stock gun keeps its name, its damage, its sound and
-its animations, and only looks different. Not seen in game yet, only checked against the files.
+its animations, and only looks different. Not tried in the game yet, only checked against the files.
 
 - `--to` takes the model name of a gun with a frame or a receiver of its own. A wrong name stops with a list of them.
   The flare gun `w_lr_flaregun_01` and the `w_lr_speargun` are made another way and don't work yet.
-- Guns of the game share parts, so a new gun can change others. The command names each of them with the parts. In the place of
-  `w_smg_wortham_01`, for example, the magazine is also on `weapon_smg_heavy`. In the place of `w_ar_duke_01`, its grips and stocks
-  are gone from the other guns that can take them. `w_sg_girardi_01` is the model of two shotguns, and both change.
+- Guns of the game share parts, so a new gun can change others. The command names each of them with the parts. In the
+  place of `w_ar_duke_01`, for example, its grips and stocks are gone from the other guns that can take them.
+  `w_sg_girardi_01` is the model of two shotguns, and both change.
 - The other files of the GTA V gun are read from the folder of the `.ydr`: `<gun>_hi.ydr`, `<gun>.ytd`, `<gun>+hi.ytd`, and
   for the magazine `<gun>_mag1.ydr`, `<gun>_mag1_hi.ydr`, `<gun>_mag1.ytd` and `<gun>_mag1+hi.ytd`. Only the `.ydr` has to be there,
   but the pictures have to be in one of them.
@@ -2233,6 +2233,9 @@ its animations, and only looks different. Not seen in game yet, only checked aga
   `_mag1.ydr` the new gun shows no magazine. The command says so for a stock magazine that stays or is gone.
 - The new gun is one part. The stock gun's slide, barrel and other own parts are as good as empty: nothing moves on
   the new gun when it fires.
+- The game draws the cartridges of a gun itself, at places that the stock gun's parts have for them. Where one would show on
+  the new gun, its place moves inside. When there is no room for it, the command says so and it can show. The places of the
+  launchers (`w_lr_`) stay as they are, and so do those of a revolver's loader, which is in the hand.
 - Sights, lamps, silencers and grips with a model name of their own (not the stock gun's) stay the game's own, in the places
   the stock gun has for them. So does the rocket that a launcher fires.
 - Colours, bumps and shine come from the GTA V textures (`DiffuseSampler`, `BumpSampler` and `SpecSampler`). A gun with more

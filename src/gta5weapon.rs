@@ -200,6 +200,200 @@ fn onto(on: &[Bone], part: &[Bone], to: &[f32; 16]) -> Result<[f32; 16]> {
     Ok(then(&then(to, &bone.inverse_bind), &place))
 }
 
+/// What takes a point of the gun's file to the follower `part`, at each of the places the magazine `on` has for it.
+fn in_magazine(on: &[Bone], part: &[Bone], to: &[f32; 16]) -> Option<Vec<[f32; 16]>> {
+    let first = part.first().filter(|b| b.name.ends_with("_Follower"))?;
+    let place = yft::inverse(&first.inverse_bind)?;
+    let all: Vec<_> = on.iter().filter(|b| b.name.starts_with("Wpn_LOC_Follower_0")).map(|b| then(&then(to, &b.inverse_bind), &place)).collect();
+    (!all.is_empty()).then_some(all)
+}
+
+/// The names of the bones that have a cartridge of the stock gun on them start with this.
+const CARTRIDGE: &str = "Wpn_LOC_Ammo_0";
+
+/// How long and how thick (from its middle) a cartridge of the gun `gun` can be, in metres. None for a launcher, whose
+/// bones can have what it fires.
+fn cartridge(gun: &str) -> Option<[f32; 2]> {
+    Some(match gun.get(..4)? {
+        "w_lr" => return None,
+        "w_pi" | "w_rv" => [0.041, 0.006],
+        "w_sm" => [0.032, 0.006],
+        "w_sg" => [0.062, 0.010],
+        "w_sr" => [0.093, 0.008],
+        _ => [0.071, 0.007],
+    })
+}
+
+/// The triangles of the new gun or of its magazine, in the gun's space.
+struct Solid(Vec<[[f32; 3]; 3]>);
+
+impl Solid {
+    fn of(model: &Model, m: &[f32; 16]) -> Solid {
+        Solid(model.geometries.iter().flat_map(|g| {
+            g.indices.chunks_exact(3).filter_map(|t| {
+                let corner = |i: usize| g.positions.get(t[i] as usize).map(|p| place(m, *p));
+                Some([corner(0)?, corner(1)?, corner(2)?])
+            })
+        }).collect())
+    }
+
+    /// The first and the last place on the line through `p` along `axis` where a triangle is.
+    fn span(&self, p: [f32; 3], axis: usize) -> Option<[f32; 2]> {
+        let (u, w) = ((axis + 1) % 3, (axis + 2) % 3);
+        let mut out: Option<[f32; 2]> = None;
+        for t in &self.0 {
+            let outside = |k: usize| t.iter().all(|c| c[k] < p[k]) || t.iter().all(|c| c[k] > p[k]);
+            if outside(u) || outside(w) {
+                continue;
+            }
+            let side = |a: [f32; 3], b: [f32; 3]| (a[u] - p[u]) * (b[w] - p[w]) - (b[u] - p[u]) * (a[w] - p[w]);
+            let of = [side(t[1], t[2]), side(t[2], t[0]), side(t[0], t[1])];
+            let all = of[0] + of[1] + of[2];
+            if all == 0.0 || of.iter().any(|s| s * all < 0.0) {
+                continue;
+            }
+            let at = (0..3).map(|i| of[i] / all * t[i][axis]).sum::<f32>();
+            let [low, high] = out.unwrap_or([at; 2]);
+            out = Some([low.min(at), high.max(at)]);
+        }
+        out
+    }
+
+    /// Whether a cartridge at `at` that goes along `along` is inside: on each side of it there is a part of the gun.
+    fn hides(&self, at: [f32; 3], along: [f32; 3], [long, thick]: [f32; 2]) -> bool {
+        let steps = (long / 0.008).ceil();
+        (0..=steps as usize).all(|i| {
+            let p: [f32; 3] = std::array::from_fn(|k| at[k] + along[k] * long * i as f32 / steps);
+            [1, 2, 0].iter().all(|&k| {
+                let most = if k == 0 { 0.0 } else { thick };
+                self.span(p, k).is_some_and(|[low, high]| low <= p[k] - most && high >= p[k] + most)
+            })
+        })
+    }
+
+    /// The place nearest to `from` where a cartridge is inside.
+    fn nearest(&self, from: [f32; 3], along: [f32; 3], size: [f32; 2]) -> Option<[f32; 3]> {
+        nearest(from, |p| self.hides(p, along, size))
+    }
+
+    /// The place nearest to `from` for a cartridge on a follower. It is in the magazine, which comes out of the gun, and
+    /// with the magazine in, all of it is inside this. Where the magazine is too short for it, its point sticks out in front.
+    fn nearest_in(&self, magazine: &Solid, from: [f32; 3], along: [f32; 3], [long, thick]: [f32; 2]) -> Option<[f32; 3]> {
+        [1.0, 0.85, 0.7, 0.55].iter().find_map(|f| nearest(from, |p| magazine.hides(p, along, [long * f, thick]) && self.hides(p, along, [long, thick])))
+    }
+}
+
+/// The place nearest to `from` that is `good`, up to 20 cm away. It looks on the sides' middle too.
+fn nearest(from: [f32; 3], good: impl Fn([f32; 3]) -> bool) -> Option<[f32; 3]> {
+    const STEP: f32 = 0.004;
+    const MOST: i32 = 50;
+    if good(from) {
+        return Some(from);
+    }
+    let mut all: Vec<(i32, i32)> = (-MOST..=MOST).flat_map(|x| (-MOST..=MOST).map(move |z| (x, z))).filter(|(x, z)| x * x + z * z <= MOST * MOST).collect();
+    all.sort_by_key(|(x, z)| (x * x + z * z, *x, *z));
+    let at = |(x, z): (i32, i32), y: f32| [from[0] + x as f32 * STEP, y, from[2] + z as f32 * STEP];
+    [from[1], 0.0].into_iter().find_map(|y| all.iter().map(|c| at(*c, y)).find(|p| good(*p)))
+}
+
+/// Where a part is: what takes a point of the gun's file to the part's, and whether the part is the magazine or on it. A
+/// follower goes up in the magazine with each shot. It has one for each of its places, from the highest down.
+type Seat = (Vec<[f32; 16]>, bool);
+
+/// The one of `to` that puts the cartridge `name` at the highest place the game draws it at. With one round left the
+/// follower is at its second place and has only the first cartridge on it, with two it is at the third, and so on.
+fn highest<'a>(to: &'a [[f32; 16]], name: &str) -> &'a [f32; 16] {
+    let number = name.strip_prefix(CARTRIDGE).and_then(|n| n.parse().ok()).unwrap_or(0);
+    &to[usize::min(number, to.len() - 1)]
+}
+
+/// The seat of each of the parts `parts`. None for a part that has no place on the gun.
+fn seats(root: &[Bone], parts: &[(Vec<Bone>, Role)]) -> Vec<Option<Seat>> {
+    let mut out: Vec<Option<Seat>> = vec![None; parts.len()];
+    loop {
+        let mut more = false;
+        for (i, (bones, role)) in parts.iter().enumerate() {
+            if out[i].is_none() {
+                let on_part = || parts.iter().zip(&out).find_map(|((on, _), seat)| {
+                    let (to, clip) = seat.as_ref()?;
+                    Some((onto(on, bones, &to[0]).map(|to| vec![to]).ok().or_else(|| in_magazine(on, bones, &to[0]))?, *clip))
+                });
+                out[i] = onto(root, bones, &IDENTITY).ok().map(|to| (vec![to], false)).or_else(on_part).map(|(to, clip)| (to, clip || *role == Role::Magazine));
+                more |= out[i].is_some();
+            }
+        }
+        if !more {
+            return out;
+        }
+    }
+}
+
+impl Blocks {
+    /// Moves the cartridges of the stock gun to the nearest places inside `solid`, and says how many can show. `to` is from
+    /// the part's seat. Those on a follower go in the `magazine`, or only in `solid` when it has no room, and then they show
+    /// when it is out.
+    fn hide(&mut self, to: &[[f32; 16]], solid: &Solid, magazine: Option<&Solid>, size: [f32; 2]) -> Result<usize> {
+        let bones = self.bones()?;
+        let mut seen = 0;
+        for (i, b) in bones.iter().enumerate().filter(|(_, b)| b.name.starts_with(CARTRIDGE)) {
+            let to = highest(to, &b.name);
+            let back = yft::inverse(to).context("it has no usable place")?;
+            let in_gun = |b: &Bone| yft::inverse(&b.inverse_bind).map(|m| then(&m, &back)).with_context(|| format!("the bone {} has no usable place", b.name));
+            let m = in_gun(b)?;
+            let was = [m[12], m[13], m[14]];
+            let mut from = was;
+            // those of a revolver turn with the cylinder, and in its middle they stay where they are
+            if let Some(cylinder) = b.parent.map(|p| &bones[p]).filter(|p| p.name.ends_with("Cylinder")) {
+                let axis = in_gun(cylinder)?;
+                (from[1], from[2]) = (axis[13], axis[14]);
+            }
+            let along = [m[0], m[1], m[2]];
+            let clipped = magazine.and_then(|clip| solid.nearest_in(clip, from, along, size));
+            seen += usize::from(magazine.is_some() && clipped.is_none());
+            match clipped.or_else(|| solid.nearest(from, along, size)) {
+                Some(new) if new == was => (),
+                Some(new) => {
+                    let by: [f32; 3] = std::array::from_fn(|k| new[k] - was[k]);
+                    self.move_bone(&bones, i, turned(to, by))?;
+                }
+                None if magazine.is_none() => seen += 1,
+                None => (),
+            }
+        }
+        Ok(seen)
+    }
+
+    /// Moves the bone `top` of `bones`, and all that is under it, by `by` in the part's space.
+    fn move_bone(&mut self, bones: &[Bone], top: usize, by: [f32; 3]) -> Result<()> {
+        let (r, drawable) = (self.r(), self.drawable()?);
+        ensure!(drawable == 0 || r.v(0xA0).is_none(), "it has one more table of its bones");
+        let skeleton = r.v(drawable + 0x18).context("it has no bones")?;
+        let list = |at: usize, size: usize| r.v(skeleton + at).filter(|l| l + size * bones.len() <= self.virt).with_context(|| format!("its bones have no list at 0x{at:X}"));
+        let (records, inverse, own) = (list(0x28, 0x50)?, list(0x30, 64)?, list(0x38, 64)?);
+        // the move on the axes of the bone it hangs on
+        let on = bones[top].parent.map_or(by, |p| turned(&bones[p].inverse_bind, by));
+        let mut spots = vec![(records + 0x50 * top + 0x10, on), (own + 64 * top + 48, on)];
+        for (i, b) in bones.iter().enumerate() {
+            let under = std::iter::successors(Some(i), |i| bones[*i].parent).take(bones.len()).any(|i| i == top);
+            if under {
+                spots.push((inverse + 64 * i + 48, turned(&b.inverse_bind, by).map(|c| -c)));
+            }
+        }
+        for (at, by) in spots {
+            for (k, by) in by.iter().enumerate() {
+                let new = self.r().f32(at + 4 * k)? + by;
+                put(&mut self.d, at + 4 * k, &new.to_le_bytes());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The direction `by` turned as `m` does.
+fn turned(m: &[f32; 16], by: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|k| (0..3).map(|i| by[i] * m[4 * i + k]).sum())
+}
+
 /// The textures of one geometry of a GTA V model, in lower case.
 #[derive(Clone, PartialEq, Debug)]
 struct Look {
@@ -591,6 +785,11 @@ fn game_changes(ctx: &Ctx, game: &Path, to: &str, models: &[&str]) -> Result<Cha
 /// The stock gun's files with the new one in them. `names` are the pictures of the gun and of its magazine.
 fn files(stock: &Stock, to: &str, gun: &Gun, names: &[[String; 3]; 2], left: &mut Vec<(String, String)>) -> Result<BTreeMap<String, Vec<u8>>> {
     let clip = gun.clip()?;
+    // the near models say where the cartridges go in all of the files, so those agree
+    let body = Solid::of(gun.body.first().context("no model")?, &IDENTITY);
+    let magazine = gun.magazine.first().map(|m| Solid::of(m, &clip));
+    let both = magazine.as_ref().map(|m| Solid(body.0.iter().chain(&m.0).copied().collect()));
+    let size = cartridge(to);
     let mut out = BTreeMap::new();
     for suffix in FILES {
         let Some((_, root)) = stock.files.get(&format!("{to}{suffix}")) else { bail!("the game has no {to}{suffix}") };
@@ -609,9 +808,10 @@ fn files(stock: &Stock, to: &str, gun: &Gun, names: &[[String; 3]; 2], left: &mu
         let seat = |magazine: &[Bone]| onto(&main_bones, magazine, &on_main).or_else(|why| {
             between.iter().find_map(|b| onto(b, magazine, &onto(&main_bones, b, &on_main).ok()?).ok()).ok_or(why)
         });
+        let places = seats(&root_bones, &parts.iter().map(|p| (p.1 .1.bones().unwrap_or_default(), p.2)).collect::<Vec<_>>());
         let pick = |of: &'_ [Model]| if suffix == "_hi" { 0 } else { of.len().saturating_sub(1) };
-        let made = parts.par_iter().map(|(name, (ext, part), role)| -> Result<_> {
-            let one = || -> Result<Vec<u8>> {
+        let made = parts.par_iter().zip(&places).map(|((name, (ext, part), role), on_gun)| -> Result<_> {
+            let one = || -> Result<(Vec<u8>, usize)> {
                 let bones = part.bones()?;
                 let first = &bones.first().context("it has no bones")?.name;
                 let (mesh, pictures) = match role {
@@ -628,11 +828,20 @@ fn files(stock: &Stock, to: &str, gun: &Gun, names: &[[String; 3]; 2], left: &mu
                 };
                 let mut new = graft(part, root)?;
                 new.paint(pictures)?;
+                let seen = match (size, on_gun) {
+                    (Some(size), Some((to, clip))) => {
+                        let (solid, magazine) = both.as_ref().filter(|_| *clip).map_or((&body, None), |both| (both, magazine.as_ref()));
+                        new.hide(to, solid, magazine, size)?
+                    }
+                    // those of a revolver's loader are in the hand
+                    (Some(_), None) if first != "Wpn_LOC_Mag" => bones.iter().filter(|b| b.name.starts_with(CARTRIDGE)).count(),
+                    _ => 0,
+                };
                 let new = new.draw(&mesh)?;
-                Ok(carwrite::to_sized(&new.d, new.virt))
+                Ok((carwrite::to_sized(&new.d, new.virt), seen))
             };
             match one() {
-                Ok(d) => Ok((format!("{MODELS}/{name}.{ext}"), Ok(d))),
+                Ok((d, seen)) => Ok((name.to_string(), Ok((format!("{MODELS}/{name}.{ext}"), d, seen)))),
                 // without one of the small parts the gun still works
                 Err(e) if *role == Role::Empty => Ok((name.to_string(), Err(format!("{e:#}")))),
                 Err(e) => Err(e.context(name.to_string())),
@@ -640,7 +849,12 @@ fn files(stock: &Stock, to: &str, gun: &Gun, names: &[[String; 3]; 2], left: &mu
         }).collect::<Result<Vec<_>>>()?;
         for (name, made) in made {
             match made {
-                Ok(d) => drop(out.insert(name, d)),
+                Ok((path, d, seen)) => {
+                    out.insert(path, d);
+                    if seen > 0 {
+                        left.push((format!("the cartridges of {name} ({seen})"), "no place inside the new gun was found for them, so they can show on it".into()));
+                    }
+                }
                 Err(why) => left.push((format!("the stock {name} stays"), why)),
             }
         }
@@ -880,6 +1094,136 @@ mod tests {
         assert_eq!(onto(&gun, &gun, &IDENTITY).unwrap_err().to_string(), "its first bone is \"gun_root\", not one that says where it goes");
     }
 
+    /// A box as a gun without its pictures.
+    fn block(low: [f32; 3], high: [f32; 3]) -> Model {
+        let mut g = triangle(0.0, [[0.0; 2]; 3]);
+        g.positions = (0..8).map(|i| std::array::from_fn(|k| if i >> k & 1 == 1 { high[k] } else { low[k] })).collect();
+        (g.normals, g.uvs) = (vec![[0.0, 0.0, 1.0]; 8], Some(vec![[0.0; 2]; 8]));
+        g.indices = [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]].iter().flat_map(|q| [q[0], q[1], q[2], q[0], q[2], q[3]]).collect();
+        Model { geometries: vec![g], looks: vec![Look { colours: "box".into(), palette: None, bumps: None, shine: None }], world: Vec::new(), inside: Vec::new(), left: Vec::new() }
+    }
+
+    /// `part` with the bones `bones`: the name, the one it hangs on and the place in the file. None is turned.
+    fn with_bones(bones: &[(&str, i16, [f32; 3])]) -> Blocks {
+        let Blocks { mut d, virt } = part();
+        let (records, inverse, own, names) = (GROUP + 0x80, GROUP + 0x210, GROUP + 0x350, GROUP + 0x490);
+        assert!(bones.len() <= 5, "the lists have room for five");
+        d[GROUP..GROUP + 0x530].fill(0);
+        for (at, to) in [(DRAWABLE + 0x18, GROUP), (GROUP + 0x28, records), (GROUP + 0x30, inverse), (GROUP + 0x38, own)] {
+            put(&mut d, at, &(V + to as u64).to_le_bytes());
+        }
+        put(&mut d, GROUP + 0x6C, &(bones.len() as u16).to_le_bytes());
+        for (i, (name, parent, at)) in bones.iter().enumerate() {
+            let on = usize::try_from(*parent).map_or([0.0; 3], |p| bones[p].2);
+            let from: [f32; 3] = std::array::from_fn(|k| at[k] - on[k]);
+            let bytes = |f: &[f32]| f.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>();
+            let b = records + 0x50 * i;
+            put(&mut d, b, &bytes(&[0.0, 0.0, 0.0, 1.0]));
+            put(&mut d, b + 0x10, &bytes(&from));
+            put(&mut d, b + 0x20, &bytes(&[1.0; 3]));
+            put(&mut d, b + 0x30, &(V + (names + 0x20 * i) as u64).to_le_bytes());
+            put(&mut d, b + 0x46, &parent.to_le_bytes());
+            put(&mut d, names + 0x20 * i, name.as_bytes());
+            put(&mut d, inverse + 64 * i, &bytes(&moved(-at[0], -at[1], -at[2])));
+            put(&mut d, own + 64 * i, &bytes(&moved(from[0], from[1], from[2])));
+        }
+        Blocks { d, virt }
+    }
+
+    fn close(a: [f32; 3], b: [f32; 3]) -> bool {
+        a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-5)
+    }
+
+    #[test]
+    fn a_cartridge_over_the_gun_goes_inside_and_one_inside_stays() {
+        let solid = Solid::of(&block([-0.1, -0.012, -0.1], [0.1, 0.012, 0.02]), &IDENTITY);
+        let along = [1.0, 0.0, 0.0];
+        assert!(solid.span([0.05, 0.001, 0.003], 2).is_some_and(|[low, high]| close([low, high, 0.0], [-0.1, 0.02, 0.0])));
+        assert_eq!(solid.span([0.05, 0.02, 0.003], 2), None);
+        assert!(solid.hides([0.0, 0.0, 0.01], along, [0.041, 0.006]));
+        // it sticks out of the top with a half of it, and out of the front with its point
+        assert!(!solid.hides([0.0, 0.0, 0.017], along, [0.041, 0.006]));
+        assert!(!solid.hides([0.08, 0.0, 0.0], along, [0.041, 0.006]));
+        // straight down, in steps of 4 mm
+        assert!(close(solid.nearest([0.0, 0.0, 0.029], along, [0.041, 0.006]).unwrap(), [0.0, 0.0, 0.013]));
+        // one beside the gun goes to its middle
+        assert!(close(solid.nearest([0.0, 0.03, 0.0], along, [0.041, 0.006]).unwrap(), [0.0; 3]));
+        // the gun is too thin for it
+        assert_eq!(solid.nearest([0.0; 3], along, [0.041, 0.013]), None);
+
+        // the part stands 1 m up in its own file
+        let bones = [("AAP_Frame", -1, [0.0, 0.0, 1.0]), ("Wpn_LOC_Ammo_01", 0, [0.0, 0.0, 1.029]), ("Wpn_Anim_Ammo_01", 1, [0.0, 0.0, 1.029]), ("Wpn_LOC_Ammo_02", 0, [-0.05, 0.0, 1.0]), ("Wpn_LOC_Mag", 0, [0.0, 0.0, 1.05])];
+        let mut b = with_bones(&bones);
+        let was = b.clone();
+        assert_eq!(b.hide(&[moved(0.0, 0.0, 1.0)], &solid, None, [0.041, 0.006]).unwrap(), 0);
+        let (old, new) = (was.bones().unwrap(), b.bones().unwrap());
+        let at = |b: &Bone| place(&yft::inverse(&b.inverse_bind).unwrap(), [0.0; 3]);
+        assert!(close(at(&new[1]), [0.0, 0.0, 1.013]) && close(at(&new[2]), at(&new[1])));
+        // the place on the bone it hangs on is in two lists, and the bone under it keeps its own
+        assert!(close(new[1].translation, [0.0, 0.0, 0.013]) && close(new[2].translation, [0.0; 3]));
+        assert!((float(&b.d, GROUP + 0x350 + 64 + 56) - 0.013).abs() < 1e-5);
+        for i in [0, 3, 4] {
+            assert_eq!((new[i].translation, new[i].inverse_bind), (old[i].translation, old[i].inverse_bind));
+        }
+        // nothing else in the file is other than it was
+        let changed = was.d.iter().zip(&b.d).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| i).collect::<Vec<_>>();
+        let of = |i: usize| [GROUP + 0x80 + 0x50 + 0x18, GROUP + 0x350 + 64 + 56, GROUP + 0x210 + 64 + 56, GROUP + 0x210 + 128 + 56].iter().any(|o| (*o..o + 4).contains(&i));
+        assert!(!changed.is_empty() && changed.iter().all(|i| of(*i)), "{changed:X?}");
+        // it says what stays in sight
+        let mut b = was.clone();
+        assert_eq!(b.hide(&[moved(0.0, 0.0, 1.0)], &solid, None, [0.041, 0.013]).unwrap(), 2);
+        assert!(b.d == was.d);
+    }
+
+    #[test]
+    fn the_cartridges_of_a_revolver_go_to_the_middle_of_its_cylinder() {
+        let solid = Solid::of(&block([-0.1, -0.02, -0.1], [0.1, 0.02, 0.02]), &IDENTITY);
+        let mut b = with_bones(&[("AAP_Cylinder", -1, [0.0; 3]), ("Wpn_LOC_Ammo_01", 0, [0.01, 0.012, 0.004]), ("Wpn_LOC_Ammo_02", 0, [0.01, -0.012, 0.004])]);
+        assert_eq!(b.hide(&[IDENTITY], &solid, None, [0.041, 0.006]).unwrap(), 0);
+        for b in &b.bones().unwrap()[1..] {
+            assert!(close(b.translation, [0.01, 0.0, 0.0]), "{:?}", b.translation);
+        }
+    }
+
+    #[test]
+    fn a_part_is_found_through_the_parts_it_hangs_on() {
+        let at = |x: f32| moved(-x, 0.0, 0.0);
+        let root = [bone("gun_root", IDENTITY), bone("WAP_Frame", at(1.0))];
+        // the follower comes before the magazine it is on
+        let parts = [
+            (vec![bone("AAP_Follower", IDENTITY)], Role::Empty),
+            (vec![bone("AAP_Frame", IDENTITY), bone("WAP_Mag", at(2.0)), bone("WAP_Slide", at(4.0))], Role::Gun),
+            (vec![bone("AAP_Mag", IDENTITY), bone("WAP_Follower", at(8.0)), bone("Wpn_LOC_Follower_01", at(9.0)), bone("Wpn_LOC_Follower_02", at(10.0))], Role::Magazine),
+            (vec![bone("AAP_Slide", IDENTITY)], Role::Empty),
+            (vec![bone("AAP_Sight", IDENTITY)], Role::Empty),
+            (vec![bone("Wpn_LOC_Follower", IDENTITY)], Role::Empty),
+        ];
+        let seats: Vec<Option<(Vec<f32>, bool)>> = seats(&root, &parts).iter().map(|s| s.as_ref().map(|(to, clip)| (to.iter().map(|m| m[12]).collect(), *clip))).collect();
+        assert_eq!(seats, [Some((vec![-11.0], true)), Some((vec![-1.0], false)), Some((vec![-3.0], true)), Some((vec![-5.0], false)), None, Some((vec![-12.0, -13.0], true))]);
+        // a launcher keeps what it fires
+        assert!(cartridge("w_lr_hauners_01").is_none() && cartridge("w_pi_duke_01").is_some());
+    }
+
+    #[test]
+    fn a_cartridge_on_a_follower_is_hidden_at_its_highest_place() {
+        let places = [0.0, -0.01, -0.02].map(|z| moved(0.0, 0.0, -z));
+        assert_eq!(["Wpn_LOC_Ammo_01", "Wpn_LOC_Ammo_02", "Wpn_LOC_Ammo_04"].map(|n| highest(&places, n)[14]), [0.01, 0.02, 0.02]);
+        assert_eq!(highest(&places[..1], "Wpn_LOC_Ammo_02")[14], 0.0);
+        // the magazine is lower than the stock one, and 31 mm long
+        let gun = Solid::of(&block([-0.1, -0.012, -0.1], [0.1, 0.012, 0.001]), &IDENTITY);
+        let clip = Solid::of(&block([-0.002, -0.009, -0.1], [0.029, 0.009, -0.015]), &IDENTITY);
+        let follower = with_bones(&[("Wpn_LOC_Follower", -1, [0.0; 3]), ("Wpn_LOC_Ammo_01", 0, [0.0, 0.0, 0.012])]);
+        let hidden = |clip: &Solid| {
+            let mut b = follower.clone();
+            (b.hide(&places, &gun, Some(clip), [0.041, 0.006]).unwrap(), b.bones().unwrap()[1].translation)
+        };
+        let (seen, at) = hidden(&clip);
+        assert!(seen == 0 && close(at, [0.0, 0.0, -0.012]), "{seen} {at:?}");
+        // in one that is too thin they can only go in the gun
+        let (seen, at) = hidden(&Solid::of(&block([-0.002, -0.004, -0.1], [0.029, 0.004, -0.015]), &IDENTITY));
+        assert!(seen == 1 && close(at, [0.0, 0.0, 0.004]), "{seen} {at:?}");
+    }
+
     fn model(looks: &[(&str, Option<&str>, Option<&str>)]) -> Model {
         let looks: Vec<Look> = looks.iter().map(|(c, b, s)| Look { colours: c.to_string(), palette: None, bumps: b.map(String::from), shine: s.map(String::from) }).collect();
         let geometries = (0..looks.len()).map(|i| triangle(i as f32, [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]])).collect();
@@ -1005,14 +1349,42 @@ mod tests {
     fn every_stock_gun_takes_a_new_one() {
         let Some((dir, ctx)) = crate::tests::game() else { return };
         let names = [["a_d", "a_n", "a_s"], ["b_d", "b_n", "b_s"]].map(|n| n.map(String::from));
-        let mut bad = Vec::new();
+        let (mut bad, mut cartridges) = (Vec::new(), 0);
         for to in guns() {
             let stock = Stock::read(&ctx, &dir, to).unwrap();
-            let gun = Gun { body: vec![model(&[("gun", None, None)])], magazine: vec![model(&[("gun", None, None)])] };
+            // as thick as a GTA V gun, and lower than where a stock gun's top cartridge is
+            let gun = Gun { body: vec![block([-0.3, -0.012, -0.08], [0.4, 0.012, 0.01])], magazine: vec![block([-0.3, -0.012, -0.08], [0.4, 0.012, 0.01])] };
+            let solid = Solid::of(&gun.body[0], &IDENTITY);
             let mut left = Vec::new();
             match files(&stock, to, &gun, &names, &mut left) {
                 Ok(f) => {
                     let models = stock.models();
+                    if let Some(size) = cartridge(to) {
+                        for suffix in FILES {
+                            let of = |n: &String, d: &[u8], virt: usize| (n.clone(), role(to, n.strip_suffix(suffix).unwrap_or(n)), Blocks { d: d.to_vec(), virt }.bones().unwrap_or_default());
+                            let named: Vec<&String> = stock.files.keys().filter(|n| n.ends_with(suffix) && (!suffix.is_empty() || !n.ends_with(FILES[0]) && !n.ends_with(FILES[1])) && role(to, &n[..n.len() - suffix.len()]).is_some()).collect();
+                            let root = stock.files[&format!("{to}{suffix}")].1.bones().unwrap();
+                            let new: Vec<_> = named.iter().map(|n| {
+                                let (ext, old) = &stock.files[*n];
+                                of(n, &f[&format!("{MODELS}/{n}.{ext}")][16..], old.virt)
+                            }).collect();
+                            let parts: Vec<(Vec<Bone>, Role)> = new.into_iter().map(|(_, r, b)| (b, r.unwrap())).collect();
+                            for ((bones, _), seat) in parts.iter().zip(seats(&root, &parts)) {
+                                // a revolver's loader is in the hand
+                                for b in bones.iter().filter(|b| b.name.starts_with(CARTRIDGE) && bones[0].name != "Wpn_LOC_Mag") {
+                                    let Some((to_part, _)) = &seat else {
+                                        bad.push(format!("{to}{suffix}: {} has no place on the gun", bones[0].name));
+                                        continue;
+                                    };
+                                    let m = then(&yft::inverse(&b.inverse_bind).unwrap(), &yft::inverse(highest(to_part, &b.name)).unwrap());
+                                    cartridges += 1;
+                                    if !solid.hides([m[12], m[13], m[14]], [m[0], m[1], m[2]], size.map(|s| s - 0.0005)) {
+                                        bad.push(format!("{to}{suffix}: {} of {} shows at {:?}", b.name, bones[0].name, &m[12..15]));
+                                    }
+                                }
+                            }
+                        }
+                    }
                     let Changes { weapons, also, other } = game_changes(&ctx, &dir, to, &models.iter().copied().collect::<Vec<_>>()).unwrap();
                     println!("{to}: {} of {} files, {:.1} MB, own magazine {}, other {other:?}, {weapons:?}, also {also:?}", f.len(), stock.files.len(), f.values().map(Vec::len).sum::<usize>() as f64 / 1e6, models.iter().any(|m| role(to, m) == Some(Role::Magazine)));
                     bad.extend(left.iter().map(|(n, w)| format!("{to}: {n}: {w}")));
@@ -1028,7 +1400,8 @@ mod tests {
                 Err(e) => bad.push(format!("{to}: {e:#}")),
             }
         }
-        assert!(bad.is_empty(), "{}", bad.join("\n"));
+        println!("{cartridges} cartridges");
+        assert!(bad.is_empty() && cartridges > 0, "{}", bad.join("\n"));
     }
 
     #[test]
