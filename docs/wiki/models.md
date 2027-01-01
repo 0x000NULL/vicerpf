@@ -47,6 +47,7 @@ Since 0.19.0, a prop (`.zdr`) takes your own model as it is, with any number of 
 - Your model gets the prop's texture, laid out by your model's UVs. To change the picture, see [Textures](textures.md).
 - The lower levels of detail in the same file get a simpler version of your model, with no more triangles than the game's own. `mod pack` names a level that can't take it. That one stays the game's own.
 - You still bump into the old shape, because the prop's collision stays.
+- The game also keeps the old prop's size for working out what's on the screen. So a shape that's much bigger can vanish when the middle of it is off the screen. We haven't tried that in the game yet.
 - A prop with bones doesn't take a new shape.
 - We haven't tried this in the game yet.
 
