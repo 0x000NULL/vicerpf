@@ -248,12 +248,16 @@ impl<'a> Mod<'a> {
         let mut out: Vec<(&gta5::Item, String, &str)> = Vec::new();
         for (end, xml) in [(".ymap", ".ymap.xml"), (".ytyp", ".ytyp.xml")] {
             let own: Vec<_> = self.of(end).collect();
-            let reads = |i: &gta5::Item| self.bytes.get(&i.path).is_some_and(|b| ymap::read(b).is_ok());
-            let twins: Vec<_> = self.of(xml).filter(|(i, s)| matches!(i.kind, Kind::File(_)) && !own.iter().any(|(o, n)| n == s && reads(o))).collect();
+            let twins: Vec<_> = self.of(xml).filter(|(i, s)| matches!(i.kind, Kind::File(_)) && !own.iter().any(|(o, n)| n == s && self.reads(o))).collect();
             out.extend(own.into_iter().map(|(i, s)| (i, s, end)));
             out.extend(twins.into_iter().map(|(i, s)| (i, s, xml)));
         }
         out
+    }
+
+    /// Whether a map or its types read.
+    fn reads(&self, i: &gta5::Item) -> bool {
+        self.bytes.get(&i.path).is_some_and(|b| ymap::read(b).is_ok())
     }
 
     fn load(&mut self) -> Result<()> {
@@ -488,7 +492,8 @@ impl<'a> Mod<'a> {
                 _ => MOVES,
             }));
         }
-        // one file of each name: a map that is there twice would stand there twice
+        // one file of each name: a map that is there twice would stand there twice. One that reads goes before one that does
+        // not, and a loose one before one in an archive
         let mut files: BTreeMap<String, &gta5::Item> = BTreeMap::new();
         let places = placing.into_iter().filter(|(i, ..)| matches!(i.kind, Kind::File(_)) || ours(i, ymap::MAP));
         let others = [(".ydr", crate::ydr::YDR), (".ydd", crate::ydr::YDR), (".yft", crate::yft::YFT), (".ybn", crate::zbn::YBN), (".ytd", ytd::YTD)]
@@ -496,7 +501,8 @@ impl<'a> Mod<'a> {
             .flat_map(|(end, version)| self.of(end).filter(move |(i, _)| ours(i, version)).map(move |(i, s)| (i, s, end)));
         for (i, s, end) in places.chain(others) {
             let had = files.entry(format!("{s}{end}")).or_insert(i);
-            if in_archive(&had.path) && !in_archive(&i.path) {
+            let worse = |i: &gta5::Item| (end.starts_with(".ym") || end.starts_with(".yty")) && !self.reads(i);
+            if had.path != i.path && (worse(i), in_archive(&i.path)) < (worse(had), in_archive(&had.path)) {
                 *had = i;
             }
         }
@@ -825,6 +831,10 @@ pub(crate) mod tests {
         // one that does not read does not hide the other form of it
         let got = items(&[model, ("My Map/xml/a.ymap.xml", xml_map(&["my_house"])), ("My Map/a.ymap", part(2, "nothing"))]);
         assert_eq!(files(got), ["My Map/a.ymap", "My Map/xml/a.ymap.xml", "My Map/my_house.ydr"]);
+        // nor the same file in an archive
+        let archive = rpf(&[("my_house.ydr", part(165, "")), ("a.ymap", ymap_of(&[joaat("my_house")]))]);
+        let got = items(&[("My Map/a.ymap", part(2, "nothing")), ("My Map/dlc.rpf", archive)]);
+        assert_eq!(files(got), ["My Map/dlc.rpf/a.ymap", "My Map/dlc.rpf/my_house.ydr"]);
         let loose = items(&[("a_model.ydr", part(165, "")), ("big_hall.ymap.xml", xml_map(&["a_model"]))]);
         assert_eq!((loose[0].name.as_str(), loose[0].title.as_str()), ("big_hall", "Big Hall"));
     }
