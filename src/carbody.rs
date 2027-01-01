@@ -2622,6 +2622,12 @@ fn looks_flying(donor: &Donor, done: &Done) -> Vec<String> {
     if donor.kind == Kind::Boat {
         out.push("the wake is the donor's, and so is the shape that keeps the water out, in the size of the original's hull".to_string());
     }
+    // seen in the game
+    match donor.name {
+        "maverick" => out.push("the maverick's blurred blades can show over the original's own when these stand still".to_string()),
+        "squalo" => out.push("loose things of the squalo, like fishing rods, bags and a small light, hang in the air above it".to_string()),
+        _ => {}
+    }
     if donor.kind == Kind::Plane {
         out.push(match &done.wheels {
             Ok(sizes) if sizes.iter().zip(&done.fit.wheels).all(|(s, _)| s.is_some()) => "the wheels are the donor's, at the places and in the sizes of the original's own".to_string(),
@@ -3511,8 +3517,10 @@ mod tests {
 
         let d = done(Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new(), rotors: Vec::new() }, Vec::new(), Ok(Sizes::default()), 0);
         let text = looks(squalo, &d, false).join("\n");
-        has(&text, &["two boats differ", "the wake is the donor's", "light of each lamp is where the squalo has it"]);
+        has(&text, &["hang in the air above it", "two boats differ", "the wake is the donor's", "light of each lamp is where the squalo has it"]);
         assert!(!text.contains("wheel") && !text.contains("propeller") && !text.contains("plate"), "{text}");
+        let text = looks(named("maverick").unwrap(), &d, false).join("\n");
+        assert!(text.contains("the maverick's blurred blades can show") && !text.contains("hang in the air"), "{text}");
     }
 
     /// The blur of the donor's rotor stays, and a file that has lost it is refused.
