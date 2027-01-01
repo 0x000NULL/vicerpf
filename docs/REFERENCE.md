@@ -1050,10 +1050,12 @@ UTF-8. A refusal names the file and says what to give instead.
     Where the items of that kind hold the hash of their own name, the copy gets its new one. You can give the copy other `uses`,
     `banks`, `groups` or `data` too, by the rules above; what you leave out stays as in the item it starts as. GameObjects and
     DynamicMixer need the name itself, a hash is not enough. An audio config cannot have new items, and no file can lose one.
+    In the game under larp, a new car took the new item with its own name (2026-12-31), from a mod packed with `--loose`.
+    Nobody has listened to it yet.
 
   Two mods can each change one file. If both change the `data` or `value` of one item, or the names of one group, the last one wins. If
   both add an item with the same name, it has to start as the same one, else it is an error. An
-  unedited one gives back the entry's own bytes. Not tried in the game yet.
+  unedited one gives back the entry's own bytes. The other edits were not tried in the game yet.
 - `<entry>.json`, data tables (`.zdatb`): written in place. You can change a `text` (up to 33 bytes), a `place`, the two names in
   `script`, and the bytes of the other columns, as long as their length stays. Any other change is an error: the rows stay in their
   order, with their `key`, `page`, `slot`, ids, `name` and `kind`. Two mods can each change one file. If both change the same number,

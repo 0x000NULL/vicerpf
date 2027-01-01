@@ -57,6 +57,7 @@ For 0.16.0 this was a test build of that version. The game's pause menu and thre
 | [Maps made step by step](gta5-map-commands.md) | A house and a footbridge, with their collision | larp | Dec 22 |
 | [A prop from GTA V](gta5-props.md) | A footbridge, a garage door and some girders had the right shape, with the old props' textures | larp | Dec 23 |
 | [Handling from GTA V](gta5-handling.md) | Seven of the converted values were right on the Banshee. With one converted file it took longer to stop and turned wider, and the top speed the game estimates went up, as the file says. | larp | Dec 22 and 29 |
+| [A new item in the audio settings](convert.md#four-more-kinds-since-0170) | A new car took the item with its own name. Nobody has listened to it yet. | larp | Dec 31 |
 | [Items in a data file](data-files.md) | A copied item was given to the player and showed in the weapon wheel | larp | Dec 20 |
 | [A model](models.md) with more data than before | Drawn | larp | Dec 20 |
 | [A copied map object](map-edits.md) | Drawn | larp | Dec 19 |
