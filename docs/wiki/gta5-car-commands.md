@@ -116,7 +116,7 @@ It takes a folder. The files can be anywhere in it:
 A mod that puts its model in the place of one of GTA V's cars has `.yft` files and no `vehicles.meta`. Since 0.13.0, it becomes a new car, and no car of the game is replaced. We tried three in the game: a four-door car, a two-door car and a motorbike. All three drive.
 
 - Only the body comes from the mod. The car drives and seats people like the donor, also when the mod has a `handling.meta`.
-- It takes cars with four wheels and motorbikes, and since 0.19.0 also helicopters, boats, semi trucks and trailers. A plane, a jet ski, a quad, a truck with two axles or a trailer with two axles can't be converted in this version yet, so the `shamal`, `duster`, `seashark`, `blazer4`, `mule` and `trailers` are no donors. It stops at other trucks with more than two axles.
+- It takes cars with four wheels and motorbikes, and since 0.19.0 also helicopters, boats, semi trucks and trailers. A plane, a jet ski, a quad or a trailer with two axles can't be converted in this version yet, and a truck with two axles has no donor of its own. So the `shamal`, `duster`, `seashark`, `blazer4`, `mule` and `trailers` are no donors. The command takes a truck with two axles for a car. It doesn't stop, but it isn't made for that. It stops at other trucks with more than two axles.
 - The mod can't say if it is a van. Use `--to boxville` for one.
 - The files are named after GTA V's car, so give yours a name with `--name` and `--shown`.
 - A `dlc.rpf` in the folder stops it, because the whole car can be in there. Take its files out with OpenIV, and then move the `dlc.rpf` out of the folder. Any other `.rpf` is skipped, and the result names it.
@@ -219,7 +219,7 @@ On a motorbike, these are different too:
 | `double is a motorbike and this is a car: give --to a car` | Use `--to banshee`, `feroci` for a car with four doors, or `boxville` for a van. |
 | `it is a VEHICLE_TYPE_TRAIN: only cars (VEHICLE_TYPE_CAR), motorbikes (VEHICLE_TYPE_BIKE), ... can be converted yet` | It's a train or something else that isn't in the list. It can't be converted. |
 | `... Helicopters with two rotors on top can't be converted yet` | That helicopter doesn't work yet. |
-| `what goes on the shamal can't be converted yet` | A plane, a jet ski, a quad, a truck with two axles or a trailer with two axles can't be converted in this version yet, so the `shamal`, `duster`, `seashark`, `blazer4`, `mule` and `trailers` are no donors. |
+| `what goes on the shamal can't be converted yet` | A plane, a jet ski, a quad or a trailer with two axles can't be converted in this version yet, and a truck with two axles has no donor of its own. So the `shamal`, `duster`, `seashark`, `blazer4`, `mule` and `trailers` are no donors. The command takes a truck with two axles for a car. It doesn't stop, but it isn't made for that. |
 | `zion2 can't be the donor of a new car. These can: banshee, feroci and boxville, and double for a motorbike, and maverick for a helicopter, and squalo for a boat, and hauler for a semi truck, and trailerboats2 for a trailer` | Pick one of those. |
 | `"My-Car" can't be a car's name: use 1 to 15 of a-z, 0-9 and _` | Pick another `--name`. |
 | `the game has a car named zion2: use another name` | Pick another `--name`. |

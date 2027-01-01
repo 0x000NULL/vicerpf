@@ -1921,7 +1921,7 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   handlebars and swingarm can sit a few cm off. All of the bike's extras show at once, and its badges and decals are
   missing. Two bikes made this way have been driven in the game. An earlier build of one stood on its nose
   the first time it was spawned, and that is not fixed yet.
-- A plane, a jet ski, a quad, a truck with two axles or a trailer with two axles can't be converted in this version yet, so the `shamal`, `duster`, `seashark`, `blazer4`, `mule` and `trailers` are no donors.
+- A plane, a jet ski, a quad or a trailer with two axles can't be converted in this version yet, and a truck with two axles has no donor of its own. So the `shamal`, `duster`, `seashark`, `blazer4`, `mule` and `trailers` are no donors. The command takes a truck with two axles for a car. It doesn't stop, but it isn't made for that.
 - A helicopter goes on the `maverick` and a boat on the `squalo`. Two helicopters and one boat were tried in the game. They
   keep their own size. The lights and collision are the donor's, badges and decals are missing, and all paint has one
   colour.
@@ -2492,7 +2492,7 @@ vicerpf mod install <game folder> mymod
   bones in the `.yft`: it takes cars with four wheels, motorbikes, helicopters, boats, semi trucks with three axles and trailers with one. It stops at any other count of axles, and at one with front wheels
   and the hitch of a trailer (`attach_male`). It also stops when there is a `dlc.rpf` in the folder, because the whole car can be in it. Any other
   `.rpf` is skipped, and the result names it. We tried three in the game: a four-door car, a two-door car and a motorbike. All three drive.
-- A plane, a jet ski, a quad, a truck with two axles or a trailer with two axles can't be converted in this version yet, so the `shamal`, `duster`, `seashark`, `blazer4`, `mule` and `trailers` are no donors.
+- A plane, a jet ski, a quad or a trailer with two axles can't be converted in this version yet, and a truck with two axles has no donor of its own. So the `shamal`, `duster`, `seashark`, `blazer4`, `mule` and `trailers` are no donors. The command takes a truck with two axles for a car. It doesn't stop, but it isn't made for that.
 - `--to` is the game's car to build on: `banshee` for a car, `feroci` for a car with four doors, `boxville` for a van,
   `double` for a motorbike, `maverick` for a helicopter, `squalo` for a boat, `hauler` for a semi truck or
   `trailerboats2` for a trailer with a single axle. On the `hauler` and `trailerboats2` the body is sized to the donor's
