@@ -2192,6 +2192,11 @@ vicerpf gta5 addon-map "C:\Mods\my place" --game "C:\Games\GTA6" --name my_place
 3. Close the game and run `vicerpf mod install "C:\Games\GTA6" my_place\package`. It puts in the pack from `my_place\own`
    too. If another converted map is in, it stops and names it.
 
+- A mod that only changes a prop or a building has no `.ymap`. Its models then stand in a row at `--at` as new ones, along
+  the x axis, 2 m apart and with the lowest point of each at that height. A row has 20 models and 200 m at most. It goes by name and
+  leaves out what has no room. `--from` doesn't work then. `_lod` and `_slod` models, models with nothing but see-through parts, parts of a car and collision that fits no model are left out. A car, a
+  ped or a gun stops it, and the message names the right command. `--json` has the names under `in_a_row`, those without room under `no_room`, and under `models_left_out` those that don't read, show nothing or are parts of a car. The same goes
+  for a mod whose map only places models of GTA V, when there is no `--gta5`. In the game on larp, two boxes of our own, both `.ydr` files, stood in the row in the right place with the right colors. We haven't tried a `.yft` or someone else's mod there yet.
 - It needs mod loader v0.2.6 or newer. With an older one the game stops at start.
 - The command prints the box the map fills in GTA VI, and all that it left out.
 - Every part of a model with a picture of its own becomes one prop. Glass, decals, leaves, railings and other parts

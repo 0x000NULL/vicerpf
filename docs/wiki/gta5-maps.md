@@ -25,14 +25,14 @@ The examples use larp and a game in `D:\Games\GTA6`. Put your own folders there.
 
 ## What you need
 
-- **A map mod that places its own models.** It has the files in the table below, or an `.rpf` with them inside.
+- **A map mod that places its own models.** It has the files in the table below, or an `.rpf` with them inside. A mod that only changes a prop or a building has no map, and since next it [works too](#a-mod-that-only-changes-a-prop-or-a-building).
 - **The version for GTA V Legacy.** Models made for GTA V Enhanced don't work.
 - **About 40 MB of free space** on the drive with your mods folder for a small map. The game files that vicerpf copies for it are 35 MB. The rest is the map itself.
 - **No other converted map in the game.** Only one can be in at a time. If you copy a second one in, it replaces the first one's files. So [take the old one out](#take-it-out-again) first.
 
 | File | What it is |
 |---|---|
-| `.ymap` or `.ymap.xml` | The map. It says what stands where. You need at least one. |
+| `.ymap` or `.ymap.xml` | The map. It says what stands where. Without one, the models stand in a row. |
 | `.ydr` | A model, such as a wall or a door. You need at least one, or a `.yft`. |
 | `.yft` | A model that can break, such as a barrier. It stands still in GTA VI. |
 | `.ytyp` or `.ytyp.xml` | The list that describes the models and the rooms. |
@@ -42,7 +42,6 @@ The examples use larp and a game in `D:\Games\GTA6`. Put your own folders there.
 These don't work this way:
 
 - Other files saved as `.xml`, such as a model's `.ydr.xml`. Only `.ymap.xml` and `.ytyp.xml` are read.
-- A mod with only `.ydr` and `.ytyp` files. That is a prop, and nothing says where it stands. [Props from GTA V](gta5-props.md) has another way.
 - Models in `.ydd` files. The rest of the map still converts, and the command names the ones it left out.
 
 Look at the mod's license first. Many authors don't allow you to share a converted copy.
@@ -147,6 +146,22 @@ vicerpf gta5 addon-map my-map --game "D:\Games\GTA6" --name my_place --at=-2436,
 
 You can give `--skip` more than once. When you skip a `.ybn`, you fall through the floor it was for.
 
+### A mod that only changes a prop or a building
+
+Such a mod has the new model, but no `.ymap` that says where it stands. GTA V's own map does that. Since next, `gta5 addon-map` puts each of its models at your spot as a new one, next to each other. GTA VI's own models stay as they are. In the game on larp, two boxes of our own, both `.ydr` files, stood in the row in the right place with the right colors. We haven't tried a `.yft` or someone else's mod there yet.
+
+- The same command as above works, with a folder that has only the `.ydr` or `.yft` and its `.ytd`.
+- A row has at most 20 models and is up to 200 m long. It goes by name, and the command says which ones have no room. Leave some of the others out with `--skip` to get them.
+- Only the first model is sure to stand on the ground. The others are at the same height, so pick a flat spot.
+- A building in GTA V often has its collision and some pictures in other files, which the mod doesn't bring. Then you can walk or fall through it, and parts of it are plain grey. The command says so.
+- Models for far away, with `_lod` or `_slod` in the name, are left out. So is a model that is all glass, because vicerpf can't make see-through parts yet.
+- It counts as a converted map, and only one fits in the game at a time.
+- A car, a ped or a gun isn't a prop. The command stops and names the right one: `gta5 addon`, `gta5 addon-ped` or `gta5 weapon`.
+
+If the mod has a map that only places GTA V's own things, you get its models this way too. With `--gta5` you get that map, without the models.
+
+To change the shape of a prop that GTA VI has, use [`gta5 prop`](gta5-props.md).
+
 ### Models that are GTA V's own
 
 Many map mods are built with walls, chairs and lamps that are already in GTA V. The mod only says where they stand. The models belong to GTA V, so the mod doesn't have them, and vicerpf doesn't either. They are left out, and a map can lose most of itself that way.
@@ -213,7 +228,9 @@ To move the map, take it out, convert it again with another `--at`, and put the 
 | It says | What it means | What to do |
 |---|---|---|
 | `'vicerpf' is not recognized as an internal or external command` | The black window is in another folder. | Open it from the folder that has `vicerpf.exe`, as in [Get ready](#get-ready). |
-| `it has no .ymap file, which says where the models stand` | The folder has no map in it. | Look for a `.ymap` in the mod. If it has none, it's a prop, not a map. |
+| `it has no .ymap file, which says where the models stand` | The folder has no map and no model in it. Since next, a folder with only models works. | Look for a `.ymap`, `.ydr` or `.yft` in the mod. |
+| `is a vehicle`, `is a ped` or `is a gun` | The mod has no map, and that model is no prop. | Use the command it names. |
+| `it only has models for far away` | The mod has no model for close by. | Look for the same name without `_lod` or `_slod`. |
 | `it has no .ymap file. Take the files out of its .rpf or .oiv first, and give that folder` | The files are still in an archive. | [Take them out](#1-put-the-mods-files-in-one-folder). |
 | `the maps place nothing that can be built` | Everything the map places is GTA V's own, or of a kind that doesn't convert. | See [Models that are GTA V's own](#models-that-are-gta-vs-own). |
 | `is there already: give -o a new folder` | It never writes over a folder. | Use another name after `-o`, or delete the old folder. |
