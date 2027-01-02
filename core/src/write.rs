@@ -3415,6 +3415,25 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A resource's entry has the first two words of its location as stored, the physical block's size too.
+    #[test]
+    fn a_resource_entry_has_its_location_words() {
+        let exe = Exe::empty();
+        let dir = std::env::temp_dir().join(format!("vicerpf-rsc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("r.rpf");
+        let cols = [(COL_LOC, 24), (COL_NAME, 8), (COL_TEXTURES, 8), (COL_LOC_RSC, 20), (COL_CHUNKS, 8)];
+        // a virtual block of 0x120 bytes, then a physical one of 0x2000
+        resource_archive(&p, &cols, 7, 11, 0x120, &[5; 0x2120]);
+        let a = Archive::open(&exe, &p).unwrap();
+        let e = &a.entries[0];
+        let stored = a.resource_location(&exe, e).unwrap();
+        assert_eq!(e.rsc, Some([rd32(&stored, 0), rd32(&stored, 4)]));
+        // a physical block's size in the second
+        assert_ne!(rd32(&stored, 4) & !0xF, 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn a_new_or_replaced_zbn_gets_its_own_box() {
         let exe = Exe::empty();
