@@ -926,12 +926,14 @@ UTF-8. A refusal names the file and says what to give instead.
   up to 65,536 vertices and 65,535 triangles: it is written new in the place of the entry's own, with tangents made
   from its texture coordinates and the colours of the closest old vertex, and the entry gets longer. The lower levels
   of detail get it too, on the same material, with no more triangles than they had. That needs a `.zdr` whose meshes
-  follow no bones. In the game on larp, two props with a new shape, a ring and a letter F, were seen from both sides and from 68 and 75 m. They stood right, with light and their own picture on them. A mesh of a ped's part (a `.zdd` of clothes, a hat or hair) can have
+  follow no bones. In the game on larp, two props with a new shape, a ring and a letter F, were seen from both sides and from 68 and 75 m. They stood right, with light and their own picture on them. A mesh of a ped's part (a `.zdd` of clothes or hair) can have
   other faces too, with the same limits and its texture coordinates between -4 and 4. It follows the bones its weights
   say, as far as the part's model lists them. A vertex without such a weight gets the weights the game's part has at the
   closest place, all its meshes counted, which is a guess, and a note says how many did. 201 of the game's heads are refused, because their vertices also say how the face
   moves. In some other parts the vertices have numbers beside their bones too. What they do isn't known, the new vertices don't have them, and a
-  note says how many are gone. This was not tried in the game yet. A mesh left out or added, another material, another skeleton or
+  note says how many are gone. A part whose models list a hat's bones (`HatBandRoot`, `HatBandTilt`, `HatBandTip`, `HatBand0` to `HatBand9`) is
+  refused too, which is nearly all hats and some helmets and bandanas: in the game the forehead came through a beanie with a new shape, and why isn't known. In the game on larp, a T-shirt with a new shape was seen from near, once without weights and once with weights from Blender. Its seams stayed closed with the arms down, up and turned. Hair, and
+  the `+lo` file from far away, were not checked there. A mesh left out or added, another material, another skeleton or
   a moved bone is refused, and the message says what to do.
   Keep the number and the order of a mesh's UV maps, or only the first: a file with one of the others gone is refused.
   Tried in the game with one stock car whose second UV set was changed: it loads and draws. Sets 3 and 4 were not tried there.
