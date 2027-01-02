@@ -2,7 +2,7 @@
 
 Make a gun in Blender and put it in the place of one of the game's guns. You don't need a file from GTA V.
 
-Since next. We haven't tried it in the game yet.
+Since next. We tried it in the game with one pistol in the place of the Duke 1922 Pistol. It was in the hand, whole and with its colours, and full after a reload. We haven't tried firing it, the moving slide, a long gun or another stock gun yet.
 
 Type the commands on this page in the vicerpf folder. [Open a command line](install-from-a-command-line.md#open-a-command-line) shows how.
 
@@ -72,7 +72,7 @@ The check warns about each new picture. That's fine here. The install writes abo
 | `warning: ... Its barrel has to point along X` | Turn the gun. |
 | `warning: the gun lies on its side` | Turn it around the barrel. |
 | `warning: the gun points backwards` or `is upside down` | Its magazine is on the other side of the trigger than the old gun's. Turn it. A gun without a `trigger` doesn't get this one. |
-| `no place inside the new gun was found` | The game draws the cartridges itself, and they can show on this gun. Run the magazine up into the slide and make the grip about 5 cm from front to back. |
+| `no place was found where the new gun and its magazine cover them` | The game draws the cartridges itself, and they can show on this gun. Run the magazine up into the slide and make the grip about 5 cm from front to back. |
 
 With a warning it still writes the folder. The others stop it.
 

@@ -2,7 +2,7 @@
 
 Give one of the game's guns the looks of a GTA V gun, with its pictures and its magazine.
 
-Since 0.19.0. We tried it in the game with one gun: GTA V's pistol in the place of the Duke 1922 Pistol and a micro SMG. It was in the hand, whole and with its colours, and the Duke was full after a reload. We haven't tried firing it, a save, or another GTA V gun yet.
+Since 0.19.0. We tried it in the game with three: GTA V's pistol in the place of a pistol and two SMGs, its carbine in the place of a rifle and its pump shotgun in the place of a shotgun. They were in the hand the right way round, whole and with their colours, and full after a reload. We haven't tried firing them or a save yet.
 
 Type the commands on this page in the vicerpf folder. [Open a command line](install-from-a-command-line.md#open-a-command-line) shows how.
 
@@ -44,7 +44,7 @@ The name and the author are in `my_pistol\vicerpf-mod.json`. You can change them
 - Grips, stocks and other parts named after the old gun, like `w_ar_duke_01_pgrip_01`, are gone from the new one. Other guns that can take those parts lose them too. The command names those guns.
 - Sights and silencers with another name are still the game's own. They go on the new gun's top and its muzzle, and so does the flash of a shot. We measured that in the files and haven't looked at it in the game yet.
 - Lamps and grips with another name stay about where the old gun has them, so they can be a bit off on the new one. On a shorter gun they can be in front of it.
-- The game draws the cartridges of a gun itself. They go inside the new gun, so you don't see them. If there is no room for them in it, the command says so and they can show. A launcher's stay where they were.
+- The game draws the cartridges of a gun itself. They go inside the new gun, with a small gap round them, so you don't see them, near or far away. If there is no room for them in it, the command says so and they can show. We measured that in the files of every stock gun and haven't looked at it in the game yet. A launcher's stay where they were.
 - Glass and decals don't come over.
 - A gun with a palette gets its normal finish. The green, gold and other finishes don't come over.
 - The flare gun `w_lr_flaregun_01` and the `w_lr_speargun` can't be replaced yet.

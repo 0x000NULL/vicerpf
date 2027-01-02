@@ -220,21 +220,47 @@ fn in_magazine(on: &[Bone], part: &[Bone], to: &[f32; 16]) -> Option<Vec<[f32; 1
 /// The names of the bones that have a cartridge of the stock gun on them start with this.
 const CARTRIDGE: &str = "Wpn_LOC_Ammo_0";
 
-/// How long and how thick (from its middle) a cartridge of the gun `gun` can be, in metres. None for a launcher, whose
-/// bones can have what it fires.
+/// The stock guns by the cartridge the game draws in them, with how long and how thick (from its middle) its model is, in
+/// metres. The game's weaponinfos and weaponammoinfos have the pairs. Those of the two belts are without their links.
+const CARTRIDGES: [(&str, [f32; 2]); 16] = [
+    ("w_tr_wortham_01", [0.0254, 0.0028]),                                           // .22
+    ("w_pi_scorpio_01", [0.025, 0.0052]),                                            // .380
+    ("w_pi_girardi_01 w_pi_klose_01 w_pi_schlamm_01 w_tr_hawklittle_01 w_smg_bzi_01 w_smg_deever_01 w_smg_schlamm_01 w_smg_vomfeuer_01 w_smg_wortham_01 w_smg_zhangwu_01", [0.0296, 0.005]), // 9 mm
+    ("w_pi_duke_01", [0.0325, 0.0058]),                                              // .45
+    ("w_pi_fairview_01", [0.0414, 0.0075]),                                          // .50
+    ("w_rv_hawklittle_01 w_rv_wortham_01", [0.0379, 0.0053]),                        // .38
+    ("w_rv_duke_01", [0.0387, 0.0056]),                                              // .357
+    ("w_rv_hawklittle_02 w_rv_scorpio_01", [0.0394, 0.0066]),                        // .44
+    ("w_smg_adb_01", [0.0405, 0.004]),                                               // 5.7 mm
+    ("w_ar_duke_01 w_ar_hillinger_01 w_ar_vomfeuer_01 w_tr_wortham_02 w_mg_adb_01", [0.0574, 0.0047]), // 5.56 mm
+    ("w_ar_kozlov_01", [0.056, 0.006]),                                              // 7.62 mm, short
+    ("w_ar_adb_01 w_sr_shrewsbury_01 w_tr_hillinger_01 w_mg_goodwin_01", [0.0711, 0.006]), // 7.62 mm
+    ("w_sr_fortune_01", [0.0718, 0.0061]),                                           // 6.5 mm
+    ("w_sr_fairview_01", [0.0935, 0.0074]),                                          // .338
+    ("w_sr_fairview_02", [0.138, 0.0102]),                                           // .50 rifle
+    ("w_sg_fortune_01 w_sg_girardi_01 w_sg_goodwin_01 w_sg_kozlov_01 w_sg_masonkeen_01 w_sg_shrewsbury_01", [0.0623, 0.011]), // 12 gauge
+];
+
+/// How long and how thick (from its middle) a cartridge of the gun `gun` is, in metres. None for a launcher, whose bones can
+/// have what it fires. For a gun of a later build it is the biggest of its kind.
 fn cartridge(gun: &str) -> Option<[f32; 2]> {
-    Some(match gun.get(..4)? {
+    let known = CARTRIDGES.iter().find(|c| c.0.split(' ').any(|g| g == gun)).map(|c| c.1);
+    known.or(Some(match gun.get(..4)? {
         "w_lr" => return None,
-        "w_pi" | "w_rv" => [0.041, 0.006],
-        "w_sm" => [0.032, 0.006],
-        "w_sg" => [0.062, 0.010],
-        "w_sr" => [0.093, 0.008],
-        _ => [0.071, 0.007],
-    })
+        "w_pi" | "w_rv" => [0.0414, 0.0075],
+        "w_sm" => [0.0405, 0.0058],
+        "w_sg" => [0.0623, 0.011],
+        "w_sr" => [0.138, 0.0102],
+        _ => [0.0718, 0.0061],
+    }))
 }
 
 /// The triangles of the new gun or of its magazine, in the gun's space.
 struct Solid(Vec<[[f32; 3]; 3]>);
+
+/// The new gun or its magazine at each level of detail it has, the near one first. The game draws the others from a little
+/// farther away, with the cartridges in the same place, so a cartridge has to be inside in all of them.
+struct Levels(Vec<Solid>);
 
 impl Solid {
     fn of(model: &Model, m: &[f32; 16]) -> Solid {
@@ -267,42 +293,169 @@ impl Solid {
         }
         out
     }
+}
 
+impl Levels {
     /// Whether a cartridge at `at` that goes along `along` is inside: on each side of it there is a part of the gun.
     fn hides(&self, at: [f32; 3], along: [f32; 3], [long, thick]: [f32; 2]) -> bool {
-        let steps = (long / 0.008).ceil();
+        let steps = ((long + RIM) / 0.008).ceil();
         (0..=steps as usize).all(|i| {
-            let p: [f32; 3] = std::array::from_fn(|k| at[k] + along[k] * long * i as f32 / steps);
+            let p: [f32; 3] = std::array::from_fn(|k| at[k] + along[k] * ((long + RIM) * i as f32 / steps - RIM));
             [1, 2, 0].iter().all(|&k| {
                 let most = if k == 0 { 0.0 } else { thick };
-                self.span(p, k).is_some_and(|[low, high]| low <= p[k] - most && high >= p[k] + most)
+                self.0.iter().all(|l| l.span(p, k).is_some_and(|[low, high]| low <= p[k] - most && high >= p[k] + most))
             })
         })
     }
 
-    /// The place nearest to `from` where a cartridge is inside.
+    /// What is round a cartridge at `at` that goes along `along`.
+    fn round(&self, at: [f32; 3], along: [f32; 3], long: f32) -> Round {
+        let steps = ((long + RIM) / 0.004).ceil() as usize;
+        let side = if along[2].abs() < 0.9 { [0.0, 0.0, 1.0] } else { [0.0, 1.0, 0.0] };
+        let side = unit(cross(along, side));
+        let axes = [side, cross(side, along)];
+        let all = self.0.iter().flat_map(|l| (0..=steps).map(move |i| (l, i))).map(|(l, i)| {
+            let far = (long + RIM) * i as f32 / steps as f32 - RIM;
+            l.0.iter().filter_map(|t| {
+                // how far each corner is from the plane across the cartridge, and where the triangle goes through it
+                let from = t.map(|c| dot(minus(c, at), along) - far);
+                let mut ends = [(0, 1), (1, 2), (2, 0)].into_iter().filter(|&(a, b)| (from[a] < 0.0) != (from[b] < 0.0)).map(|(a, b)| {
+                    let f = from[a] / (from[a] - from[b]);
+                    let p = minus(std::array::from_fn(|k| t[a][k] + (t[b][k] - t[a][k]) * f), at);
+                    axes.map(|x| dot(p, x))
+                });
+                Some([ends.next()?, ends.next()?])
+            }).collect()
+        }).collect();
+        Round { axes, all }
+    }
+
+    /// The place at `at`, or one near it in the middle of what is round it, where a cartridge is inside with a small gap.
+    fn fit(&self, at: [f32; 3], along: [f32; 3], [long, thick]: [f32; 2]) -> Option<[f32; 3]> {
+        let round = self.round(at, along, long);
+        let (by, room) = round.middle(thick + ROOM);
+        let new = std::array::from_fn(|k| at[k] + by[0] * round.axes[0][k] + by[1] * round.axes[1][k]);
+        (room >= thick + GAP && self.hides(new, along, [long, thick])).then_some(new)
+    }
+
+    /// Whether nothing of a cartridge at `at` comes out of this, on no side and with `gap` of room.
+    fn covers(&self, at: [f32; 3], along: [f32; 3], [long, thick]: [f32; 2], gap: f32) -> bool {
+        self.hides(at, along, [long, thick + gap]) && self.round(at, along, long).room([0.0; 2], thick + gap) >= thick + gap
+    }
+
+    /// The place near `from` where a cartridge is inside. `from` itself when it is.
     fn nearest(&self, from: [f32; 3], along: [f32; 3], size: [f32; 2]) -> Option<[f32; 3]> {
-        nearest(from, |p| self.hides(p, along, size))
+        self.near(from, along, size, |_| true)
+    }
+
+    /// `nearest` for the places that are `good` too. It looks for one with room on all sides first. Where there is none, as
+    /// in a barrel just as wide as the cartridge, it starts from places that are a little off.
+    fn near(&self, from: [f32; 3], along: [f32; 3], [long, thick]: [f32; 2], good: impl Fn([f32; 3]) -> bool) -> Option<[f32; 3]> {
+        if self.covers(from, along, [long, thick], ROOM) && good(from) {
+            return Some(from);
+        }
+        places_near(from).find(|p| self.covers(*p, along, [long, thick], ROOM) && good(*p)).or_else(|| {
+            let loose = [long, (thick - 0.003).max(0.001)];
+            places_near(from).filter(|p| self.hides(*p, along, loose)).take(60).find_map(|p| self.fit(p, along, [long, thick]).filter(|p| good(*p)))
+        })
     }
 
     /// The place nearest to `from` for a cartridge on a follower. It is in the magazine, which comes out of the gun, and
     /// with the magazine in, all of it is inside this. Where the magazine is too short for it, its point sticks out in front.
-    fn nearest_in(&self, magazine: &Solid, from: [f32; 3], along: [f32; 3], [long, thick]: [f32; 2]) -> Option<[f32; 3]> {
-        [1.0, 0.85, 0.7, 0.55].iter().find_map(|f| nearest(from, |p| magazine.hides(p, along, [long * f, thick]) && self.hides(p, along, [long, thick])))
+    /// In one that is hardly wider than the cartridge it is between the magazine's sides, without the gap: nothing is open there.
+    fn nearest_in(&self, magazine: &Levels, from: [f32; 3], along: [f32; 3], [long, thick]: [f32; 2]) -> Option<[f32; 3]> {
+        let parts = [1.0, 0.85, 0.7, 0.55].map(|f| [long * f, thick]);
+        parts.iter().find_map(|part| magazine.near(from, along, *part, |p| self.covers(p, along, [long, thick], GAP))).or_else(|| {
+            let tight = |part: [f32; 2]| places_near(from).filter(move |p| magazine.hides(*p, along, part)).take(60);
+            parts.iter().find_map(|part| tight(*part).find_map(|p| self.fit(p, along, [long, thick]).filter(|p| magazine.hides(*p, along, *part))))
+        })
     }
 }
 
-/// The place nearest to `from` that is `good`, up to 20 cm away. It looks on the sides' middle too.
-fn nearest(from: [f32; 3], good: impl Fn([f32; 3]) -> bool) -> Option<[f32; 3]> {
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|k| a[(k + 1) % 3] * b[(k + 2) % 3] - a[(k + 2) % 3] * b[(k + 1) % 3])
+}
+
+fn minus(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|k| a[k] - b[k])
+}
+
+fn unit(a: [f32; 3]) -> [f32; 3] {
+    let long = dot(a, a).sqrt();
+    a.map(|v| v / long)
+}
+
+/// How much room a cartridge should have round it, in metres, and how much it has to have. With 0.1 mm it showed in the game.
+const ROOM: f32 = 0.001;
+const GAP: f32 = 0.0003;
+/// How far the rim of a revolver's cartridge is behind its bone.
+const RIM: f32 = 0.0016;
+
+/// The gun cut across the cartridge every 4 mm, each level of it: the lines of each cut, on the two axes across it and from its middle.
+struct Round {
+    axes: [[f32; 3]; 2],
+    all: Vec<Vec<[[f32; 2]; 2]>>,
+}
+
+impl Round {
+    /// How far the gun goes out from the cartridge on the side where it is the least, with the cartridge moved by `by`. It
+    /// looks to 64 sides. A side without anything is 0. It stops under `least`, and then says what it has so far.
+    fn room(&self, by: [f32; 2], least: f32) -> f32 {
+        let mut room = f32::MAX;
+        for lines in &self.all {
+            let mut out = [0f32; 64];
+            for l in lines {
+                let [a, b] = l.map(|p| [p[0] - by[0], p[1] - by[1]]);
+                let (from, to) = (a[1].atan2(a[0]), b[1].atan2(b[0]));
+                // the short way round, in sides
+                let turn = (to - from + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+                let (low, high) = if turn < 0.0 { (from + turn, from) } else { (from, from + turn) };
+                let side = std::f32::consts::TAU / 64.0;
+                for i in (low / side).ceil() as i32..=(high / side).floor() as i32 {
+                    let (s, c) = (i as f32 * side).sin_cos();
+                    let (d, e) = ([b[0] - a[0], b[1] - a[1]], c * (b[1] - a[1]) - s * (b[0] - a[0]));
+                    if e.abs() > 1e-12 {
+                        let far = (a[0] * d[1] - a[1] * d[0]) / e;
+                        let at = &mut out[i.rem_euclid(64) as usize];
+                        *at = at.max(far);
+                    }
+                }
+            }
+            room = out.iter().copied().fold(room, f32::min);
+            if room < least {
+                break;
+            }
+        }
+        room
+    }
+
+    /// Moves the cartridge, in smaller and smaller steps, to where it has the most room. `enough` is where it stops.
+    fn middle(&self, enough: f32) -> ([f32; 2], f32) {
+        let mut best = ([0.0; 2], self.room([0.0; 2], 0.0));
+        for step in [0.002, 0.001, 0.0005, 0.00025] {
+            while best.1 < enough {
+                let sides = (0..9).filter(|i| *i != 4).map(|i| [best.0[0] + (i % 3 - 1) as f32 * step, best.0[1] + (i / 3 - 1) as f32 * step]);
+                let Some(next) = sides.map(|by| (by, self.room(by, best.1))).filter(|n| n.1 > best.1 + 1e-6).max_by(|a, b| a.1.total_cmp(&b.1)) else { break };
+                best = next;
+            }
+        }
+        best
+    }
+}
+
+/// The places up to 20 cm from `from`, from the nearest on and 4 mm apart, and then those in the sides' middle.
+fn places_near(from: [f32; 3]) -> impl Iterator<Item = [f32; 3]> {
     const STEP: f32 = 0.004;
     const MOST: i32 = 50;
-    if good(from) {
-        return Some(from);
-    }
     let mut all: Vec<(i32, i32)> = (-MOST..=MOST).flat_map(|x| (-MOST..=MOST).map(move |z| (x, z))).filter(|(x, z)| x * x + z * z <= MOST * MOST).collect();
     all.sort_by_key(|(x, z)| (x * x + z * z, *x, *z));
-    let at = |(x, z): (i32, i32), y: f32| [from[0] + x as f32 * STEP, y, from[2] + z as f32 * STEP];
-    [from[1], 0.0].into_iter().find_map(|y| all.iter().map(|c| at(*c, y)).find(|p| good(*p)))
+    let other = all.clone();
+    let at = move |(x, z): (i32, i32), y: f32| [from[0] + x as f32 * STEP, y, from[2] + z as f32 * STEP];
+    all.into_iter().map(move |c| at(c, from[1])).chain(other.into_iter().map(move |c| at(c, 0.0)))
 }
 
 /// Where a part is: what takes a point of the gun's file to the part's, and whether the part is the magazine or on it. A
@@ -341,7 +494,7 @@ impl Blocks {
     /// Moves the cartridges of the stock gun to the nearest places inside `solid`, and says how many can show. `to` is from
     /// the part's seat. Those on a follower go in the `magazine`, or only in `solid` when it has no room, and then they show
     /// when it is out.
-    fn hide(&mut self, to: &[[f32; 16]], solid: &Solid, magazine: Option<&Solid>, size: [f32; 2]) -> Result<usize> {
+    fn hide(&mut self, to: &[[f32; 16]], solid: &Levels, magazine: Option<&Levels>, size: [f32; 2]) -> Result<usize> {
         let bones = self.bones()?;
         let mut seen = 0;
         for (i, b) in bones.iter().enumerate().filter(|(_, b)| b.name.starts_with(CARTRIDGE)) {
@@ -362,11 +515,15 @@ impl Blocks {
             match clipped.or_else(|| solid.nearest(from, along, size)) {
                 Some(new) if new == was => (),
                 Some(new) => {
-                    let by: [f32; 3] = std::array::from_fn(|k| new[k] - was[k]);
-                    self.move_bone(&bones, i, turned(to, by))?;
+                    self.move_bone(&bones, i, turned(to, minus(new, was)))?;
                 }
-                None if magazine.is_none() => seen += 1,
-                None => (),
+                None => {
+                    seen += usize::from(magazine.is_none());
+                    // where it is covered from the top, the bottom and both sides it shows the least
+                    if let Some(new) = places_near(from).find(|p| solid.hides(*p, along, size)) {
+                        self.move_bone(&bones, i, turned(to, minus(new, was)))?;
+                    }
+                }
             }
         }
         Ok(seen)
@@ -868,13 +1025,18 @@ fn game_changes(ctx: &Ctx, game: &Path, to: &str, models: &[&str]) -> Result<Cha
 /// The stock gun's files with the new one in them. `names` are the pictures of the gun and of its magazine.
 fn files(stock: &Stock, to: &str, gun: &Gun, names: &[[String; 3]; 2], left: &mut Vec<(String, String)>) -> Result<BTreeMap<String, Vec<u8>>> {
     let clip = gun.clip()?;
-    // the near models say where the cartridges go in all of the files, so those agree
-    let solid = gun.body.first().into_iter().chain(gun.moving.iter().map(|m| &m.1)).flat_map(|m| Solid::of(m, &IDENTITY).0);
-    let body = Solid(solid.collect());
-    let magazine = gun.magazine.first().map(|m| Solid::of(m, &clip));
-    let both = magazine.as_ref().map(|m| Solid(body.0.iter().chain(&m.0).copied().collect()));
+    let of = |m: &Model, at: &[f32; 16]| Solid::of(m, at).0;
+    // the near one, and the one the other two files get
+    let two = |of: &[Model]| if of.len() > 1 { vec![0, of.len() - 1] } else { vec![0; of.len()] };
+    let body = Levels(two(&gun.body).into_iter().map(|i| Solid([&gun.body[i]].into_iter().chain(gun.moving.iter().map(|m| &m.1)).flat_map(|m| of(m, &IDENTITY)).collect())).collect());
+    let magazine = (!gun.magazine.is_empty()).then(|| Levels(two(&gun.magazine).into_iter().map(|i| Solid(of(&gun.magazine[i], &clip))).collect()));
+    // the gun with its magazine in, for each pair of files that is drawn together
+    let both = magazine.as_ref().map(|m| {
+        let pairs = (0..body.0.len().max(m.0.len())).map(|i| [&body.0[i.min(body.0.len() - 1)], &m.0[i.min(m.0.len() - 1)]]);
+        Levels(pairs.map(|p| Solid(p.into_iter().flat_map(|s| s.0.iter().copied()).collect())).collect())
+    });
     let size = cartridge(to);
-    let ends = gun.body.first().and_then(|m| places::Ends::of(m, &body)).context("it has no triangles")?;
+    let ends = gun.body.first().and_then(|m| places::Ends::of(m, body.0.first()?)).context("it has no triangles")?;
     let mut stay: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut out = BTreeMap::new();
     for suffix in FILES {
@@ -951,7 +1113,7 @@ fn files(stock: &Stock, to: &str, gun: &Gun, names: &[[String; 3]; 2], left: &mu
                 Ok((path, d, seen)) => {
                     out.insert(path, d);
                     if seen > 0 {
-                        left.push((format!("the cartridges of {name} ({seen})"), "no place inside the new gun was found for them, so they can show on it".into()));
+                        left.push((format!("the cartridges of {name} ({seen})"), "no place was found where the new gun and its magazine cover them, so they can show".into()));
                     }
                 }
                 Err(why) => left.push((format!("the stock {name} stays"), why)),
@@ -1279,10 +1441,10 @@ mod tests {
 
     #[test]
     fn a_cartridge_over_the_gun_goes_inside_and_one_inside_stays() {
-        let solid = Solid::of(&block([-0.1, -0.012, -0.1], [0.1, 0.012, 0.02]), &IDENTITY);
+        let solid = Levels(vec![Solid::of(&block([-0.1, -0.012, -0.1], [0.1, 0.012, 0.0205]), &IDENTITY)]);
         let along = [1.0, 0.0, 0.0];
-        assert!(solid.span([0.05, 0.001, 0.003], 2).is_some_and(|[low, high]| close([low, high, 0.0], [-0.1, 0.02, 0.0])));
-        assert_eq!(solid.span([0.05, 0.02, 0.003], 2), None);
+        assert!(solid.0[0].span([0.05, 0.001, 0.003], 2).is_some_and(|[low, high]| close([low, high, 0.0], [-0.1, 0.0205, 0.0])));
+        assert_eq!(solid.0[0].span([0.05, 0.02, 0.003], 2), None);
         assert!(solid.hides([0.0, 0.0, 0.01], along, [0.041, 0.006]));
         // it sticks out of the top with a half of it, and out of the front with its point
         assert!(!solid.hides([0.0, 0.0, 0.017], along, [0.041, 0.006]));
@@ -1318,9 +1480,60 @@ mod tests {
         assert!(b.d == was.d);
     }
 
+    /// A tube along x, with flat sides as a game's barrel has.
+    fn tube(x: [f32; 2], middle: [f32; 2], wide: f32, sides: usize) -> Levels {
+        let at = |x: f32, i: usize| {
+            let (s, c) = (i as f32 / sides as f32 * std::f32::consts::TAU).sin_cos();
+            [x, middle[0] + wide * c, middle[1] + wide * s]
+        };
+        Levels(vec![Solid((0..sides).flat_map(|i| [
+            [at(x[0], i), at(x[1], i), at(x[1], i + 1)],
+            [at(x[0], i), at(x[1], i + 1), at(x[0], i + 1)],
+            [at(x[0], i), at(x[0], i + 1), [x[0], middle[0], middle[1]]],
+            [at(x[1], i), at(x[1], i + 1), [x[1], middle[0], middle[1]]],
+        ]).collect())])
+    }
+
+    #[test]
+    fn a_cartridge_in_a_barrel_under_an_open_port_goes_to_its_middle() {
+        // the Duke of run 5: the barrel's middle is 0.7 mm under the cartridge, and over it the slide is open
+        let (along, size) = ([1.0, 0.0, 0.0], cartridge("w_pi_duke_01").unwrap());
+        let barrel = tube([-0.02, 0.1], [0.0, 0.0243], 0.0067, 12);
+        let from = [0.0, 0.0, 0.0250];
+        // it fits on the four sides the old rule looked at, and comes out between two of them
+        assert!(barrel.hides(from, along, size) && !barrel.covers(from, along, size, GAP));
+        let new = barrel.nearest(from, along, size).unwrap();
+        assert!(barrel.covers(new, along, size, GAP) && (new[2] - 0.0243).hypot(new[1]) < 0.0004 && new[0].abs() < 1e-5, "{new:?}");
+        // where the barrel is between two of the 4 mm steps it's found too
+        let new = barrel.nearest([0.0, 0.0, 0.0363], along, size).unwrap();
+        assert!(barrel.covers(new, along, size, GAP) && (new[2] - 0.0243).hypot(new[1]) < 0.0004, "{new:?}");
+        // one in the middle of a wider one stays, and in one that is too thin there is no place
+        assert_eq!(tube([-0.02, 0.1], [0.0, 0.0243], 0.0075, 12).nearest([0.01, 0.0, 0.0243], along, size), Some([0.01, 0.0, 0.0243]));
+        assert_eq!(tube([-0.02, 0.1], [0.0, 0.0243], 0.0059, 12).nearest(from, along, size), None);
+        // a cut on one side only is seen: a tube with one of its twelve sides open
+        let mut open = tube([-0.02, 0.1], [0.0, 0.0243], 0.009, 12);
+        open.0[0].0.drain(4..6);
+        assert!(open.hides([0.0, 0.0, 0.0243], along, size) && !open.covers([0.0, 0.0, 0.0243], along, size, GAP));
+        // the far model's barrel is 0.5 mm lower and has six sides: the place is inside in both
+        let mut two = tube([-0.02, 0.1], [0.0, 0.0243], 0.0075, 12);
+        two.0.append(&mut tube([-0.02, 0.1], [0.0, 0.0238], 0.0075, 6).0);
+        let near = Levels(vec![tube([-0.02, 0.1], [0.0, 0.0243], 0.0075, 12).0.remove(0)]);
+        let high = [0.0, 0.0, 0.0248];
+        assert!(near.covers(high, along, size, GAP) && !two.covers(high, along, size, GAP));
+        assert!(two.covers(two.nearest(high, along, size).unwrap(), along, size, GAP));
+    }
+
+    #[test]
+    fn every_stock_gun_has_its_cartridge() {
+        // the stun gun fires none
+        let named: Vec<&str> = CARTRIDGES.iter().flat_map(|c| c.0.split(' ')).collect();
+        let (all, named): (BTreeSet<&str>, BTreeSet<&str>) = (guns().into_iter().filter(|g| cartridge(g).is_some() && *g != "w_pi_shocker").collect(), named.into_iter().collect());
+        assert_eq!(all, named);
+    }
+
     #[test]
     fn the_cartridges_of_a_revolver_go_to_the_middle_of_its_cylinder() {
-        let solid = Solid::of(&block([-0.1, -0.02, -0.1], [0.1, 0.02, 0.02]), &IDENTITY);
+        let solid = Levels(vec![Solid::of(&block([-0.1, -0.02, -0.1], [0.1, 0.02, 0.02]), &IDENTITY)]);
         let mut b = with_bones(&[("AAP_Cylinder", -1, [0.0; 3]), ("Wpn_LOC_Ammo_01", 0, [0.01, 0.012, 0.004]), ("Wpn_LOC_Ammo_02", 0, [0.01, -0.012, 0.004])]);
         assert_eq!(b.hide(&[IDENTITY], &solid, None, [0.041, 0.006]).unwrap(), 0);
         for b in &b.bones().unwrap()[1..] {
@@ -1353,17 +1566,20 @@ mod tests {
         assert_eq!(["Wpn_LOC_Ammo_01", "Wpn_LOC_Ammo_02", "Wpn_LOC_Ammo_04"].map(|n| highest(&places, n)[14]), [0.01, 0.02, 0.02]);
         assert_eq!(highest(&places[..1], "Wpn_LOC_Ammo_02")[14], 0.0);
         // the magazine is lower than the stock one, and 31 mm long
-        let gun = Solid::of(&block([-0.1, -0.012, -0.1], [0.1, 0.012, 0.001]), &IDENTITY);
-        let clip = Solid::of(&block([-0.002, -0.009, -0.1], [0.029, 0.009, -0.015]), &IDENTITY);
+        let gun = Levels(vec![Solid::of(&block([-0.1, -0.012, -0.1], [0.1, 0.012, 0.0015]), &IDENTITY)]);
+        let clip = Levels(vec![Solid::of(&block([-0.002, -0.009, -0.1], [0.029, 0.009, -0.0145]), &IDENTITY)]);
         let follower = with_bones(&[("Wpn_LOC_Follower", -1, [0.0; 3]), ("Wpn_LOC_Ammo_01", 0, [0.0, 0.0, 0.012])]);
-        let hidden = |clip: &Solid| {
+        let hidden = |clip: &Levels| {
             let mut b = follower.clone();
             (b.hide(&places, &gun, Some(clip), [0.041, 0.006]).unwrap(), b.bones().unwrap()[1].translation)
         };
         let (seen, at) = hidden(&clip);
         assert!(seen == 0 && close(at, [0.0, 0.0, -0.012]), "{seen} {at:?}");
+        // one just as wide as the cartridge takes it without a gap
+        let (seen, at) = hidden(&Levels(vec![Solid::of(&block([-0.002, -0.0061, -0.1], [0.029, 0.0061, -0.0145]), &IDENTITY)]));
+        assert!(seen == 0 && at[2] < -0.008, "{seen} {at:?}");
         // in one that is too thin they can only go in the gun
-        let (seen, at) = hidden(&Solid::of(&block([-0.002, -0.004, -0.1], [0.029, 0.004, -0.015]), &IDENTITY));
+        let (seen, at) = hidden(&Levels(vec![Solid::of(&block([-0.002, -0.004, -0.1], [0.029, 0.004, -0.0145]), &IDENTITY)]));
         assert!(seen == 1 && close(at, [0.0, 0.0, 0.004]), "{seen} {at:?}");
     }
 
@@ -1538,7 +1754,7 @@ mod tests {
                 }
                 Err(e) => bad.push(format!("{to}: {e:#}")),
             }
-            let solid = Solid::of(&gun.body[0], &IDENTITY);
+            let solid = Levels(gun.body.iter().map(|m| Solid::of(m, &IDENTITY)).collect());
             match files(&stock, to, &gun, &names, &mut left) {
                 Ok(f) => {
                     let models = stock.models();
@@ -1565,7 +1781,7 @@ mod tests {
                                     };
                                     let m = then(&yft::inverse(&b.inverse_bind).unwrap(), &yft::inverse(highest(to_part, &b.name)).unwrap());
                                     cartridges += 1;
-                                    if !solid.hides([m[12], m[13], m[14]], [m[0], m[1], m[2]], size.map(|s| s - 0.0005)) {
+                                    if !solid.covers([m[12], m[13], m[14]], [m[0], m[1], m[2]], size, GAP - 0.0001) {
                                         bad.push(format!("{to}{suffix}: {} of {} shows at {:?}", b.name, bones[0].name, &m[12..15]));
                                     }
                                 }

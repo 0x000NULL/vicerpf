@@ -2219,7 +2219,7 @@ vicerpf gta5 addon-map "C:\Mods\my place" --game "C:\Games\GTA6" --name my_place
 
 `vicerpf gta5 weapon w_pi_pistol.ydr --game <game folder> --to w_pi_duke_01 -o my_pistol` puts a GTA V gun in the place of
 one of the game's guns, as a mod folder for `vicerpf mod install`. The stock gun keeps its name, its damage, its sound and
-its animations, and only looks different. We tried it in the game with one gun: GTA V's pistol in the place of the Duke 1922 Pistol and a micro SMG. It was in the hand, whole and with its colours, and the Duke was full after a reload. We haven't tried firing it, a save, or another GTA V gun yet.
+its animations, and only looks different. We tried it in the game with three: GTA V's pistol in the place of a pistol and two SMGs, its carbine in the place of a rifle and its pump shotgun in the place of a shotgun. They were in the hand the right way round, whole and with their colours, and full after a reload. We haven't tried firing them or a save yet.
 
 - `--to` takes the model name of a gun with a frame or a receiver of its own. A wrong name stops with a list of them.
   The flare gun `w_lr_flaregun_01` and the `w_lr_speargun` are made another way and don't work yet.
@@ -2240,7 +2240,9 @@ its animations, and only looks different. We tried it in the game with one gun: 
 - The new gun is one part. The stock gun's slide, barrel and other own parts are as good as empty: nothing moves on
   the new gun when it fires.
 - The game draws the cartridges of a gun itself, at places that the stock gun's parts have for them. Where one would show on
-  the new gun, its place moves inside. When there is no room for it, the command says so and it can show. The places of the
+  the new gun, its place moves inside, with the real size of that gun's cartridge and a gap of at least 0.3 mm all round it. It has to be inside
+  the near model and the far one, because the far one of a round barrel has fewer sides and is thinner. When there is no room for it, the
+  command says so and it can show. We measured that in the files and haven't looked at it in the game yet. The places of the
   launchers (`w_lr_`) stay as they are, and so do those of a revolver's loader, which is in the hand.
 - Sights, lamps, silencers and grips with a model name of their own (not the stock gun's) stay the game's own. So does the rocket
   that a launcher fires.
@@ -2616,7 +2618,9 @@ vicerpf mod install <game folder> mycar
 
 `vicerpf weapon replace my_pistol.glb --game <game folder> --to w_pi_duke_01 -o my_pistol` puts a gun of your own in the place
 of one of the game's guns, as a mod folder for `vicerpf mod install`. The stock gun keeps its name, its damage, its sound and its
-animations, and only looks different. We haven't tried it in the game yet.
+animations, and only looks different. We tried it in the game with one pistol in the
+place of the Duke 1922 Pistol. It was in the hand, whole and with its colours, and full after a reload. We haven't tried firing it, the moving
+slide, a long gun or another stock gun yet.
 
 - The `.glb` is in metres, with the barrel along X and up along Z as Blender shows them. In the file itself up is Y, as in every glTF.
 - The names of the objects say what they are: `body`, `slide`, `magazine` or `mag`, and `trigger`. Capitals don't matter, and a
@@ -2625,8 +2629,8 @@ animations, and only looks different. We haven't tried it in the game yet.
 - The body is drawn as the stock gun's frame or receiver. The slide and the trigger are drawn as the stock gun's own, on the bones
   `Wpn_Anim_Bolt` and `Wpn_Anim_Trigger`. When the stock gun has none that moves by itself, they are fixed parts of the body.
 - The magazine is drawn as the stock gun's own, as in [`gta5 weapon`](#gta-v-mods). The command says when the stock gun can't have it.
-  The stock gun's cartridges move inside the new one, also as there. For those of a pistol it looks for a place 41 mm long and 12 mm
-  thick in the gun, with at least 55% of the length in the magazine. When there is none, the command says so.
+  The stock gun's cartridges move inside the new one, also as there. It looks for a place with the real size of the stock gun's
+  cartridge, which is 10 to 11.6 mm thick on most pistols, with at least 55% of the length in the magazine. In a magazine that is hardly wider than the cartridge there is no gap, as in GTA V's pistol on the Duke. When there is no place, the command says so.
 - The middle of the trigger goes to the stock gun's trigger, so a gun with a `trigger` needs no `grip`. An empty called `grip` goes
   before the trigger: it goes where the stock gun has its place for the hand (`Wpn_LOC_GripPrimary`), if it has one. That is near the
   top of the grip. On `w_pi_duke_01` it is 5.0 cm behind the middle of the trigger and 2.3 cm under it, and on the other pistols
