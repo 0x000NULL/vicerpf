@@ -917,7 +917,8 @@ impl ChangesView {
                 // the only launcher there is needs no question
                 if let Some(l) = self.launcher.as_ref().filter(|l| !l.chosen && idle && !self.gta5.picked) {
                     let mut there = l.choices.iter().filter(|c| c.found);
-                    let only = there.next().filter(|_| there.next().is_none()).cloned();
+                    // (not when a folder that was picked is gone: then it is a question again)
+                    let only = there.next().filter(|_| there.next().is_none() && l.choices.iter().all(|c| c.gone.is_none())).cloned();
                     self.gta5.picked = true;
                     if let Some(c) = only {
                         self.pick(ctx, b, t, &c);

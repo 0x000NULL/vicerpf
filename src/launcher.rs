@@ -69,14 +69,15 @@ impl Launcher {
         let text = l.file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
         let mut lines = text.lines().map(str::trim);
         let mut saved = lines.next().and_then(Layer::from_id);
-        let mut folder = |layer| lines.next().filter(|m| !m.is_empty()).map(PathBuf::from).map(|m| Some(m).filter(|m| m.is_absolute() && beside(layer, m)));
-        l.vodka = folder(Layer::Vodka).flatten();
-        let own = folder(Layer::Darner);
-        if saved == Some(Layer::Darner) && own == Some(None) {
-            // the folder picked for darner is gone: asked again, so nothing goes into another one unseen
+        let mut folder = || lines.next().filter(|m| !m.is_empty()).map(PathBuf::from);
+        l.vodka = folder().filter(|m| m.is_absolute() && beside(Layer::Vodka, m));
+        let own = folder();
+        // one that is gone is kept, so that it is asked for when darner is picked
+        l.darner = own.clone().filter(|m| m.is_absolute());
+        if saved == Some(Layer::Darner) && own.is_some() && l.own(Layer::Darner).is_none() {
+            // asked again, so nothing goes into another one unseen
             saved = None;
         }
-        l.darner = own.flatten();
         if let Some(m) = mods {
             (l.root, l.fixed) = (Some(m), true);
         } else if let Some(layer) = layer {
@@ -117,6 +118,11 @@ impl Launcher {
         }
     }
 
+    /// The mods folder that was picked beside darner.exe, when that program is not there any more.
+    pub fn gone(&self) -> Option<&PathBuf> {
+        self.darner.as_ref().filter(|m| !beside(Layer::Darner, m))
+    }
+
     /// darner's mods folder is its usual one again.
     pub fn usual(&mut self) {
         self.darner = None;
@@ -131,12 +137,13 @@ impl Launcher {
                 *(if layer == Layer::Vodka { &mut self.vodka } else { &mut self.darner }) = Some(m.clone());
                 m
             }
-            None => self.root_of(layer, env)?,
+            None => {
+                if let Some(m) = self.gone().filter(|_| layer == Layer::Darner) {
+                    bail!("darner.exe is not in {} any more: give the folder it is in now, or go back to darner's usual mods folder", m.parent().unwrap_or(m).display());
+                }
+                self.root_of(layer, env)?
+            }
         };
-        if layer == Layer::Darner {
-            // one that is gone is not what was picked now
-            self.darner = self.own(layer);
-        }
         (self.root, self.layer) = (Some(root), Some(layer));
         Ok(self.save().err().map(|e| format!("{e:#}")))
     }
@@ -154,7 +161,9 @@ impl Launcher {
             .into_iter()
             .map(|l| {
                 let root = self.root_of(l, env).ok();
-                json!({ "id": l.id(), "name": l.name(), "root": root.as_ref().map(crate::shown), "found": root.as_deref().is_some_and(|r| found(l, r, env)) })
+                // `gone`: the folder picked beside darner.exe, which has to be picked again
+                let gone = self.gone().filter(|_| l == Layer::Darner);
+                json!({ "id": l.id(), "name": l.name(), "root": root.as_ref().map(crate::shown), "found": gone.is_none() && root.as_deref().is_some_and(|r| found(l, r, env)), "gone": gone.map(crate::shown) })
             })
             .collect();
         let darner = self.layer == Some(Layer::Darner);
@@ -255,9 +264,21 @@ pub(crate) mod tests {
         // it goes away: asked again, while the window is open and at the next start
         std::fs::rename(&apps, d.join("away")).unwrap();
         assert!(!l.chosen() && !open(None).chosen());
-        assert_eq!(l.json(&env)["choices"][2]["root"], json!(crate::shown(&usual)));
+        // and no pick of darner goes to another folder unseen, also with another launcher saved and at the next start
+        l.pick(Layer::Larp, None, &env).unwrap();
+        for mut l in [l.clone(), open(None)] {
+            let c = &l.json(&env)["choices"][2];
+            assert_eq!((&c["gone"], &c["found"]), (&json!(crate::shown(&own)), &json!(false)));
+            assert!(l.pick(Layer::Darner, None, &env).unwrap_err().to_string().contains("not in"));
+            assert_eq!((l.layer, l.chosen()), (Some(Layer::Larp), true), "a pick that failed changes nothing");
+        }
         std::fs::rename(d.join("away"), &apps).unwrap();
-        assert!(l.chosen() && open(None).chosen());
+        l = open(None);
+        assert!(l.json(&env)["choices"][2]["gone"].is_null());
+        l.pick(Layer::Darner, None, &env).unwrap();
+        assert_eq!((l.root.clone(), l.chosen(), open(None).chosen()), (Some(own.clone()), true, true));
+        // back to the usual one while it is gone
+        std::fs::rename(&apps, d.join("away")).unwrap();
         l.usual();
         l.pick(Layer::Darner, None, &env).unwrap();
         for l in [&l, &open(None)] {

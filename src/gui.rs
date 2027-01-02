@@ -1344,7 +1344,8 @@ impl App<'_> {
             // LARP_MODS_DIR names VODKA's folder to VODKA too, so there is nothing to ask
             _ if now.fixed || usual || exe.is_empty() || (layer == mods::Layer::Vodka && mods::layer_root(layer, env).is_ok()) => None,
             Some(f) => Some(PathBuf::from(f)),
-            None if now.root_of(layer, &env).is_ok() => None,
+            // (one picked for darner that is gone is asked for again)
+            None if now.root_of(layer, &env).is_ok() && (layer != mods::Layer::Darner || now.gone().is_none()) => None,
             None => bail!(give()),
         };
         let beside = beside.map(|v| crate::launcher::mods_beside(layer, &v)).transpose().map_err(refuse)?;
