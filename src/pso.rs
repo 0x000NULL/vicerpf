@@ -1643,15 +1643,18 @@ fn removed(d: &[u8], virt: u64, x: &roxmltree::Document) -> Result<Option<(Vec<u
         if moved.insert(base) {
             let keep: Vec<u8> = (0..a.count).filter(|k| !ks.contains(k)).flat_map(|k| out[base + k * a.stride..base + (k + 1) * a.stride].to_vec()).collect();
             out[base..base + keep.len()].copy_from_slice(&keep);
-            // the freed tail is zeroed; the capacity after the count stays as it was
+            // the freed tail is zeroed: nothing may read it as items (the capacity goes down with the count, below)
             out[base + keep.len()..base + a.count * a.stride].fill(0);
         }
         let n = a.count - ks.len();
-        match a.ty {
-            82 => out[a.at + 8..a.at + 10].copy_from_slice(&(n as u16).to_le_bytes()),
-            113 => out[a.at + 16..a.at + 18].copy_from_slice(&(n as u16).to_le_bytes()),
-            _ => out[a.at..a.at + 4].copy_from_slice(&(n as u32).to_le_bytes()),
-        }
+        // the capacity too: the game goes over a type 92 array by the second number, so zeros it still counted would be items
+        let (at, twice) = match a.ty {
+            82 => (a.at + 8, [(n as u16).to_le_bytes(); 2].concat()),
+            113 => (a.at + 16, [(n as u16).to_le_bytes(); 2].concat()),
+            _ => (a.at, [(n as u32).to_le_bytes(); 2].concat()),
+        };
+        // the walk reads the count, not the capacity after it: a damaged file may end before it
+        out.get_mut(at..at + twice.len()).with_context(|| format!("line {}: an array's header is past the end", line(*p)))?.copy_from_slice(&twice);
     }
     if out.starts_with(b"PSIN") {
         checksum(&mut out);
@@ -4208,6 +4211,15 @@ pub(crate) mod tests {
         let mut c = g.clone();
         checksum(&mut c);
         assert_eq!(c, g, "the checksum holds");
+        // the capacity goes down with the count, in both kinds of array: the game counts a type 92 one by it
+        let second = apply(&d, 0, &x.replace("    <Item>20</Item>\n", "    <Item delete=\"1\">20</Item>\n")).unwrap();
+        let head = |f: &[u8], h: &[u8]| f.windows(h.len()).filter(|w| *w == h).count();
+        let (old, new) = ([u32s(&[2, 2]), 3u64.to_le_bytes().to_vec()].concat(), [u32s(&[1, 1]), 3u64.to_le_bytes().to_vec()].concat());
+        assert_eq!([&d, &g, &second].map(|f| (head(f, &old), head(f, &new))), [(1, 0), (0, 1), (0, 1)]);
+        // the type 82 one before it, which loses its only item, and the type 92 one after it, which keeps both
+        let only = apply(&d, 0, &x.replacen("<Item type=", "<Item delete=\"1\" type=", 1)).unwrap();
+        let short = |n: u8| [2u64.to_le_bytes(), [n, 0, n, 0, 0, 0, 0, 0]].concat().into_iter().chain(old.iter().copied()).collect::<Vec<u8>>();
+        assert_eq!([&d, &only].map(|f| (head(f, &short(1)), head(f, &short(0)))), [(1, 0), (0, 1)]);
         assert!(apply(&d, 0, &x.replacen("<Item type=", "<Item delete=\"1\" type=", 1).replace("    <Item>20</Item>\n", "    <Item>20</Item>\n    <Item delete=\"1\">30</Item>\n")).is_err());
 
         let mut root = 5u32.to_le_bytes().to_vec();
@@ -4227,6 +4239,9 @@ pub(crate) mod tests {
         let f = apply(&e, nv, &y.replace(&first, &first.replacen("<Item ", "<Item delete=\"1\" ", 1))).unwrap();
         assert_eq!(f.len(), e.len());
         assert_eq!(to_xml(&f, nv, &Dict(&none)).unwrap().unwrap(), x);
+        // the map's u16 count and capacity, after its reference
+        let heads = |f: &[u8]| f.windows(24).filter(|w| w[..8] == [1, 0, 0, 0, 0, 0, 0, 0] && w[8] == 1 && w[16..20] == w[16..18].repeat(2)[..] && w[20..] == [0; 4]).map(|w| w[16]).collect::<Vec<_>>();
+        assert_eq!((heads(&e), heads(&f)), (vec![2], vec![1]));
     }
 
     /// An array (82) or a map (113) whose header ends at its count, the file's last bytes, and that gets an
