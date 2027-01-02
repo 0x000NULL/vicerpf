@@ -1744,7 +1744,7 @@ mod tests {
                 let (_, chunks) = table_of(&it);
                 let e = crate::rpf::Entry {
                     name: 1, hash32: None, ty: Some(5), offset: 0, size: (virt + phys) as u64, stored: stored_len(&it),
-                    cipher: None, chunks, chunk_fmt: fmt, digest: None, virt: virt_now,
+                    cipher: None, chunks, chunk_fmt: fmt, digest: None, virt: virt_now, rsc: None,
                 };
                 assert_eq!(crate::verify::placement(&e), None, "virtual {virt:#x}, physical {phys:#x}, format {fmt}, stored {raw}");
             }
@@ -3454,8 +3454,12 @@ mod tests {
             l[..4].copy_from_slice(&(2 | b.len() as u32).to_le_bytes());
             assert_eq!((loc(&a1, n), e.ty, e.chunk_fmt), (l.to_vec(), Some(6), 2));
             assert!(a1.read(&exe, e).unwrap() == b);
+            // the entry has the location's first two words
+            let stored = a1.resource_location(&exe, e).unwrap();
+            assert_eq!(e.rsc, Some([rd32(&stored, 0), rd32(&stored, 4)]));
         }
         assert!(a1.resource_location(&exe, a1.entries.iter().find(|e| e.name == 3).unwrap()).is_err());
+        assert_eq!(a1.entries.iter().find(|e| e.name == 3).unwrap().rsc, None);
         // their own contents back: the same boxes
         let own = a1.entries.iter().map(|e| change(e.name, e.ty.unwrap(), a1.read(&exe, e).unwrap())).collect();
         assert_eq!(boxes(&build(&a1, own, &p[2])), want);

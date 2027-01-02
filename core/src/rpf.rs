@@ -165,6 +165,10 @@ pub struct Entry {
     /// Resources: bytes of the virtual block, which the physical block (pixels, vertices) follows in
     /// the decoded entry. 0 for other entries.
     pub virt: u64,
+    /// Resources: the first two words of the resource location as stored, the blocks' sizes with the
+    /// version bits in their low ones, which a loose copy's RSC8 header repeats (`write::loose_header`).
+    /// None for other entries.
+    pub rsc: Option<[u32; 2]>,
 }
 
 pub struct Header {
@@ -744,8 +748,10 @@ pub(crate) fn parse_toc(h: &Header, buf: &[u8], keep_raw: bool) -> Result<(Vec<E
         }
         // location: 0x1400C6950 (offset), 0x141330AD0 (stored), 0x141331670 (size); type byte: 0x14056ED70
         let mut virt = 0;
+        let mut words = None;
         let (offset, stored, size, ty) = if let Some(o) = get(rsc) {
             virt = (rd32(buf, o) & 0x7FFF_FFF0) as u64;
+            words = Some([rd32(buf, o), rd32(buf, o + 4)]);
             ((rd32(buf, o + 12) as u64) << 4, (rd32(buf, o + 8) as u64) << 4,
              (rd32(buf, o + 4) & 0xFFFF_FFF0) as u64 + virt, buf[o + 0x10])
         } else if let Some(o) = get(loc) {
@@ -784,6 +790,7 @@ pub(crate) fn parse_toc(h: &Header, buf: &[u8], keep_raw: bool) -> Result<(Vec<E
             chunk_fmt,
             digest: get(digest).map(|o| rd64(buf, o)),
             virt,
+            rsc: words,
         });
     }
     Ok((entries, cols.iter().map(|c| (c.0, c.1, c.3)).collect(), raws))
@@ -851,7 +858,7 @@ mod tests {
 
     /// An archive holding `data`, and an entry of `stored` bytes at its start that says it holds `size`.
     fn one(data: &[u8], stored: u64, size: u64, chunks: Vec<Chunk>) -> (Archive, Entry) {
-        let e = Entry { name: 1, hash32: None, ty: None, offset: 0, stored, size, cipher: None, chunk_fmt: if chunks.is_empty() { 0 } else { 3 }, chunks, digest: None, virt: 0 };
+        let e = Entry { name: 1, hash32: None, ty: None, offset: 0, stored, size, cipher: None, chunk_fmt: if chunks.is_empty() { 0 } else { 3 }, chunks, digest: None, virt: 0, rsc: None };
         let a = Archive {
             path: PathBuf::new(), src: Arc::new(Mem(data.to_vec())), base: 0, label: "t.rpf".into(), header: Header { raw: [0; 0x40] },
             entries: vec![e.clone()], columns: Vec::new(), len: data.len() as u64, toc_chunks: Vec::new(), platform: &crate::platform::XBOX_SERIES, depth: 0,

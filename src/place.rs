@@ -1104,7 +1104,7 @@ pub(crate) mod tests {
 
     #[test]
     fn an_entry_is_found_by_its_name_and_type() {
-        let one = |name: &str, ty| Entry { name: hash::name64(name), hash32: None, ty: Some(ty), offset: 0, stored: 0, size: 0, cipher: None, chunks: vec![], chunk_fmt: 0, digest: None, virt: 0 };
+        let one = |name: &str, ty| Entry { name: hash::name64(name), hash32: None, ty: Some(ty), offset: 0, stored: 0, size: 0, cipher: None, chunks: vec![], chunk_fmt: 0, digest: None, virt: 0, rsc: None };
         let (exe, all) = (Exe::with_exts(&["rpf", "ztyp", "zmap"]), [one("other", 2), one("spot", 1), one("spot", 2)]);
         for (name, at) in [("spot.zmap", Some(2)), ("spot.ztyp", Some(1)), ("other.ztyp", None), ("nowhere.zmap", None)] {
             assert_eq!(entry(&exe, &all, name).map(|e| all.iter().position(|x| std::ptr::eq(x, e)).unwrap()), at, "{name}");
