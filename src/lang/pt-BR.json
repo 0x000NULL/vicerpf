@@ -380,6 +380,7 @@
   "The text inside entries (words, \"a phrase\")": "O texto dentro das entradas (palavras, \"uma frase\")",
   "The staged file changed. Your typed text is still here, but staging it puts back the version it was made from. Choose the entry again to start from the new one.": "O arquivo preparado mudou. O texto que você digitou continua aqui, mas prepará-lo traz de volta a versão de que ele partiu. Escolha a entrada de novo para partir da nova.",
   "There was no room for {n} of its models.": "Não houve espaço para {n} dos modelos dele.",
+  "{n} of the mod's models couldn't be converted.": "Não foi possível converter {n} dos modelos do mod.",
   "They become a mod, installed for the mod loader in your mods folder.": "Eles viram um mod, instalado para o carregador de mods na sua pasta de mods.",
   "This picture is not shown here: save it to open it.": "Esta imagem não é exibida aqui: salve-a para abri-la.",
   "Tile": "Bloco",

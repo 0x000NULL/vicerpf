@@ -380,6 +380,7 @@
   "The text inside entries (words, \"a phrase\")": "Öğelerin içindeki metin (sözcükler, \"bir ifade\")",
   "The staged file changed. Your typed text is still here, but staging it puts back the version it was made from. Choose the entry again to start from the new one.": "Hazırlanan dosya değişti. Yazdığınız metin hâlâ burada, ancak bu metni hazırlarsanız dayandığı önceki sürüm geri yüklenir. Yeni sürümden başlamak için öğeyi yeniden seçin.",
   "There was no room for {n} of its models.": "Modellerinden {n} tanesi için yer yoktu.",
+  "{n} of the mod's models couldn't be converted.": "Modun modellerinden {n} tanesi dönüştürülemedi.",
   "They become a mod, installed for the mod loader in your mods folder.": "Bu değişiklikler bir mod hâline getirilir ve mod yükleyicinin kullanması için mod klasörünüze yüklenir.",
   "This picture is not shown here: save it to open it.": "Bu resim burada gösterilmiyor: açmak için kaydedin.",
   "Tile": "Karo",
