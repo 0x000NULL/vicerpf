@@ -2159,7 +2159,8 @@ newer than that and only checked on the files.
 - Each vertex follows the bones of the closest place on the ped's own skin, up to eight, and not the ones the mod gives it.
   The skin follows the soft bones of the skeleton (`BM_`, `MH_`, `RB_`, `SEC_`), which a GTA V ped doesn't have. Left cloth
   follows left skin only, so the two legs of trousers stay apart. Vertices in one place get the same bones. A wide coat or a
-  skirt moves with the body and doesn't swing.
+  skirt moves with the body and doesn't swing. Loose trousers made for a man can still let skin through on
+  Lucia, and clothes on Lucia weren't seen in the game. A top that covers the fingers wasn't tried.
 - An `uppr` has skin of its own, and that shows in the place of the ped's own. Shorts are the same: the skin of the legs is part of the mod's own picture, so it does not match the skin of the ped.
 - Hair, hats, glasses, masks, bags and other extras are refused, and so is the file of a whole ped without
   `--piece`.

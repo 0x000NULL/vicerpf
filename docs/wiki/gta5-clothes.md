@@ -51,6 +51,9 @@ Wear the garment in the game to see it.
 
 - The piece has one picture. A mod's other colors each need a folder of their own.
 - The skin under the new piece is hidden, and the rest of the skin shows. It is worked out on a ped that stands still, so in some poses a bit of skin can come through loose cloth.
+- Loose trousers made for a man can still let skin through on Lucia.
+- Clothes on Lucia were only checked on the files. We haven't seen them in the game yet.
+- A top that covers the fingers wasn't tried.
 - The piece moves with the skin under it, not with the bones of the GTA V mod. A wide coat or a skirt doesn't swing by itself.
 - Some garments hide no skin in the game, like the boots that `--into lucia` takes. There the skin stays, and the command says so.
 - The skin on shorts and on `uppr_` tops is part of the mod's picture, so it doesn't match Jason's or Lucia's.
