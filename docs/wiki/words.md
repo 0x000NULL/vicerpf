@@ -16,7 +16,7 @@ Short answers for the words these pages use.
 | Manifest | The file `vicerpf-mod.json` in a mod. It has the mod's name, version, author, game version and list of files. |
 | Mod loader | `vicerpf_mods.dll`. It makes the game open the changed files from your mods folder. See [The mod loader](mod-loader.md). |
 | Mods folder | The folder where your launcher looks for mods. See [Launchers](launchers.md). |
-| Name list | The list that turns hashes back into names. vicerpf makes it at the first start, behind the window. |
+| Name list | The list that turns hashes back into names. vicerpf makes it [when you click a button](install.md#the-first-start) in its window. |
 | Patch | A `.patch.json` file. It changes a part of one file, so two mods can both change that file. |
 | Rebuilt archive | A copy of a game archive with your mods in it. vicerpf writes it into the mods folder. |
 | Redeploy | Make all rebuilt archives again. You do it after a game update. |

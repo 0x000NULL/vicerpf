@@ -51,7 +51,7 @@ GitHub 上有几个仓库排在真正的 GTA VI 工具旁边，看起来像恶�
 6. 等到它说模组已安装。如果它说没有安装，同一行会写明原因和解决办法。这时你的游戏没有任何改变。
 7. 像平常一样在启动器中启动游戏。
 
-**为 GTA V 制作的模组：** 点击“Add a GTA V mod”，把模组拖放进去，再点击“Add to GTA VI”。它接受汽车、厢式车、摩托车、人物和操控数据。这个版本会拒绝大多数下载来的地图。并不是所有内容都能转换过来。[指南](https://vicehook.com/vicerpf/wiki/gta5-window.html)（英文）写明了哪些地方不同。
+**为 GTA V 制作的模组：** 点击“Player”，再点击“Add a GTA V mod...”，把模组拖放进去，再点击“Add to GTA VI”。它接受汽车、厢式车、摩托车、人物和操控数据。这个版本会拒绝大多数下载来的地图。并不是所有内容都能转换过来。[指南](https://vicehook.com/vicerpf/wiki/gta5-window.html)（英文）写明了哪些地方不同。
 
 如果模组是为另一个游戏版本做的，窗口会先问你。点击 **Cancel**，去找这个模组的新版本。如果没有新版本，可以点击
 **Install it anyway**，但游戏可能因此无法启动。
@@ -63,7 +63,7 @@ GitHub 上有几个仓库排在真正的 GTA VI 工具旁边，看起来像恶�
 如果游戏启动时仍然停止，就逐个卸载模组，直到游戏能运行。最后卸载的那个模组需要作者发布新版本。
 
 如果更新后的游戏在新文件夹里，而旧文件夹还在，vicerpf 仍会打开旧的。关闭 vicerpf，删除
-`%LOCALAPPDATA%\vicerpf\gui-folder.txt`，再启动它。它会重新询问文件夹。
+`%LOCALAPPDATA%\vicerpf` 里的 `app.json` 和 `gui-folder.txt`，再启动它。它会重新询问文件夹。
 
 如果模组页面说它需要 ViceHook，或者下载的是 `.asi` 或 `.lua` 文件，那它不是给 vicerpf 用的。请按模组页面上的步骤操作。
 

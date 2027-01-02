@@ -88,4 +88,14 @@ vicerpf mod install "D:\Games\GTA6" mymod --mods "%LOCALAPPDATA%\larp\mods"
 
 ## A map you can click on
 
-vicerpf's new desktop app has a map where you move, copy and delete things with buttons. It isn't in the downloads yet.
+Since next, [the window](window.md) has a map where you move, copy and delete things with buttons.
+
+1. Click **Map**. The first time, click **Build the map index**. It takes a few minutes. When it's done, click **Try again**.
+2. Find your place. Drag to move and use the wheel to zoom. **Jump to coordinates** takes numbers such as `X, Y` or `X, Y, Z` from the game. **Jump to map file** takes part of a file's name.
+3. Click a point. You see its name, its place and its map file.
+4. Change the numbers at **New place**. Click **Move here** to move it, or **Copy here** to put a second one there. **Delete** takes it out.
+5. Click **Changes** and [build the mod](window-changes.md#build-the-mod).
+
+**2D** looks from above. **3D** turns when you drag. Every thing on the map is a point there. The models aren't drawn.
+
+Did you delete something and still see it from far away? The game has a simple version of it in another file. [Delete it](#delete-it) has more about that.

@@ -30,17 +30,24 @@ If Windows shows a blue warning, read [Check your download](check-your-download.
 
 ## The first start
 
-The game's archives store a number for each file, not its name. So on the first start vicerpf reads your game and builds a name list. The window opens right away, and the list is made behind it. A line at the top shows how far it is. That took about 5 minutes on a fast PC, and it only happens once.
+The game's archives store a number for each file, not its name. vicerpf can make a list of the names from your game. You only need it to look for files and to change them. To install a mod you can skip it.
 
-You don't have to wait for it. You can install a mod while it runs. Until the first names are in, files show as codes. Click **Show them** when the line at the top says the names are ready.
+With no list yet, the window asks at the top:
 
-After that the line says vicerpf is still finding the last few names. If your game feels slow while it does, close the window. vicerpf finishes them another time.
+| Button | What it does |
+|---|---|
+| **Build it from the game's files** | Makes the list from your own files. It downloads nothing. |
+| **Build it and add ViceViewerVI's list** | Also downloads a public name list from GitHub, from the ViceViewerVI project. More files have a name then. |
 
-If you close vicerpf before the list is done, it goes on with it the next time you double-click it. There is also a black window. Leave it open. vicerpf closes when you close it.
+With the second one, nearly all the names were there after about 5 minutes on a fast PC. You do this once. Until then files show as codes. You can go on working, and even install a mod.
 
-It also downloads a public name list from GitHub, from the ViceViewerVI project, so more files have a name.
+Click **Show them** when the line says that new names are ready. With the second button it comes after a few seconds with the first names, again when nearly all of them are in, and again after the last few.
 
-If it can't build the list, the line at the top says why. Click **Try again**.
+Closing the window stops it. If only the last few names are missing, vicerpf goes on with them by itself the next time you open it. If more are missing, the line at the top says so. Click the same button again.
+
+If it can't make the list, the line says why. Click the button again.
+
+In 0.19.1 and older, vicerpf starts the list by itself, with the public list in it. There's also a black window there. Leave it open, because vicerpf closes when you close it. Since next, the black window only shows for a moment, when you double-click `vicerpf.exe`.
 
 ## Update vicerpf
 
@@ -50,7 +57,7 @@ Nothing checks for updates by itself. You can look at the [releases](https://git
 2. Type `vicerpf update` and press Enter.
 3. If there's a newer version, it asks before it downloads. Type `y`.
 4. Close vicerpf. Unpack the new zip like the first time.
-5. Use the `vicerpf.exe` in the new folder, and delete the old folder.
+5. Use the `vicerpf.exe` in the new folder, and delete the old folder. Since next, the window is a second file, `vicerpf-app.exe`. Keep both in that folder.
 
 Your mods, your game folder pick and your name list stay. They aren't in the vicerpf folder.
 
@@ -63,5 +70,6 @@ Your mods, your game folder pick and your name list stay. They aren't in the vic
 vicerpf keeps opening the folder you picked first, as long as it's there. To pick another one:
 
 1. Close vicerpf.
-2. Delete `%LOCALAPPDATA%\vicerpf\gui-folder.txt`. You can paste that folder into the address bar of a File Explorer window.
-3. Start vicerpf. It asks for the folder again.
+2. Paste `%LOCALAPPDATA%\vicerpf` into the address bar of a File Explorer window and press Enter.
+3. Delete `app.json` and `gui-folder.txt` there. Versions up to 0.19.1 only have the second one.
+4. Start vicerpf. It asks for the folder again.

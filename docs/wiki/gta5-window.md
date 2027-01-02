@@ -10,7 +10,7 @@ This is early. [What isn't the same](#not-the-same-as-in-gta-v) is worth a look 
 
 You need the newest [vicerpf](install.md), and a game that already runs in [your launcher](launchers.md). To spawn a car or a ped you also need a mod menu, such as [ViceMenu](https://vicehook.com/).
 
-1. **Open.** Close the game, double-click `vicerpf.exe` and click **Add a GTA V mod** at the top. The first time, it asks for your game folder. [The first start](install.md#the-first-start) also makes a list of file names, and you don't have to wait for it.
+1. **Open.** Close the game, double-click `vicerpf.exe`, click **Player** and then **Add a GTA V mod...**. In 0.19.1 and older that button is at the top. The first time, it asks for your game folder. The pictures here are from 0.19.1. The new window looks a bit different.
 
    ![The empty screen, with room to drop a mod](../images/gta5-window-start.png)
 
@@ -39,7 +39,7 @@ Look at the mod's license too. Many authors don't allow you to share a converted
 Close the game first.
 
 - **Right after you added it:** press **Undo** on the last screen. It takes out what you just added. If a map took the place of another one, the old map comes back.
-- **Later:** click **Player** at the top left, find the mod in the list and click **Uninstall** twice. In 0.17.0 and older, click **Changes** at the top and **Uninstall** once.
+- **Later:** click **Player** at the top, find the mod in the list and click **Uninstall** twice. In 0.17.0 and older, click **Changes** at the top and **Uninstall** once.
 
 All converted peds are one mod in that list, `gta5_peds`. **Uninstall** takes out all of them. **Undo** only takes out the ones you just added.
 

@@ -42,7 +42,7 @@ A file in `stream\` with a name the game doesn't have is added under that name. 
 
 A new prop can need a `.ztyp` of its own, the file that describes its model. Put it in `stream\` too. Mod loader 0.2.11 and newer ask the game to load it when a session loads. With an older one the game doesn't know the prop, because it only asks for the `.ztyp` files its own archives have. This is for props and other models you spawn by name. A map in a pack still needs its `.ztyp` in the same pack. We have only tried a new `.ztyp` under larp.
 
-vicerpf 0.19.1 still gets mod loader 0.2.10. [Get it](mod-loader.md#get-it) says how to put in 0.2.11.
+vicerpf 0.19.1 and older get an older mod loader. [Get it](mod-loader.md#get-it) says how to put in 0.2.11.
 
 ## Change a few bytes in a very large file
 

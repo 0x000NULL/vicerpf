@@ -31,7 +31,7 @@ The examples use larp and a game in `D:\Games\GTA6`. Put your own folders there.
 
 You do this once too. Peds need it, even when the rest of vicerpf works without it. The game's files have numbers for names, and this list says which name belongs to which number.
 
-If you have opened vicerpf's own window before, it built the list the first time. Go to the next part then.
+Did you already make the list in vicerpf's window, with the button that adds ViceViewerVI's list? Then go to the next part. The window of 0.19.1 and older made it by itself.
 
 ```bat
 vicerpf names build "D:\Games\GTA6"

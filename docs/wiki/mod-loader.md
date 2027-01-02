@@ -12,7 +12,7 @@ It has nothing to do with ViceHook. You can use both.
 
 ## Get it
 
-In the window, click **Changes**. If the loader is missing, there's a warning with the button **Download the mod loader**.
+In the window, click **Player** or **Changes**. If the loader is missing, there's a warning with the button **Download the mod loader**.
 
 From a command line:
 
@@ -22,19 +22,19 @@ vicerpf mod loader --mods "%LOCALAPPDATA%\larp\mods"
 
 | Command | What it does |
 |---|---|
-| `vicerpf mod loader` | Downloads the mod loader, checks its hash and puts it in the mods folder. It asks first, `--yes` skips that. `--from` takes a loader file you already have. |
+| `vicerpf mod loader` | Downloads the mod loader, checks its hash and puts it in the mods folder. It asks first, `--yes` skips that. `--from` takes a loader file you already have. Since next, it warns you before it replaces a loader it doesn't know, which can be a newer one. With `--yes` it still replaces it. |
 
 You can also download `vicerpf_mods.dll` from [its releases](https://github.com/0x000NULL/vicerpf-modloader/releases) and put it in the mods folder yourself.
 
 To get a newer one, run the same command again with the newest vicerpf.
 
-vicerpf 0.18.0 to 0.19.1 get mod loader 0.2.10. The newest one is 0.2.11, and for now you put that in by hand:
+Since next, vicerpf gets mod loader 0.2.11, the newest one. 0.18.0 to 0.19.1 get 0.2.10. If you have one of those, get [the newest vicerpf](install.md#update-vicerpf) and run the command, or put 0.2.11 in by hand:
 
 1. Close the game.
 2. Download `vicerpf_mods.dll` from [the 0.2.11 release](https://github.com/0x000NULL/vicerpf-modloader/releases/tag/v0.2.11).
 3. Put it in your mods folder, in place of the old one.
 
-Don't run `vicerpf mod loader` from one of those versions after that. It puts 0.2.10 back. ViceHook 0.40.1's installer leaves the new file alone. It says it's a build it doesn't know, and that's fine.
+Don't run `vicerpf mod loader` from 0.18.0 to 0.19.1 after that. It puts 0.2.10 back. ViceHook's installer puts 0.2.11 over an older one too, since ViceHook 0.40.2. The installer of 0.40.1 leaves the new file alone. It says it's a build it doesn't know, and that's fine.
 
 0.2.11 has two changes:
 
