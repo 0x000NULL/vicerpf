@@ -2,8 +2,9 @@
 //! the user's own `game_scarlett_master.exe` (`exe`); name their entries (`hash`, `names`); check them
 //! (`verify`); and write changed copies (`write`). What differs per platform is in `platform`. With the
 //! `data` feature, off by default, it also converts the game's data files to XML or JSON and back: PSIN
-//! and PSO (`psin`, `pso`), text tables (`texttable`) and RBF0 (`rbf`). The format is described in
-//! docs/FORMAT.md of the repository. Nothing from the game is part of this crate.
+//! and PSO (`psin`, `pso`), text tables (`texttable`) and RBF0 (`rbf`), and applies a mod's `.patch.json`
+//! to them (`patch`). The format is described in docs/FORMAT.md of the repository. Nothing from the game
+//! is part of this crate.
 //!
 //! ```no_run
 //! use vicerpf_core::{exe::Exe, rpf::Archive};
@@ -24,6 +25,8 @@ pub mod names;
 pub mod platform;
 #[cfg(all(feature = "plugin", not(target_arch = "wasm32")))]
 pub mod plugin;
+#[cfg(feature = "data")]
+pub mod patch;
 #[cfg(feature = "data")]
 pub mod psin;
 #[cfg(feature = "data")]

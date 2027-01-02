@@ -84,7 +84,6 @@ mod newshape;
 mod package;
 mod particles;
 mod partshape;
-mod patch;
 mod pedfit;
 mod pedhair;
 mod pedmod;
@@ -127,7 +126,7 @@ mod zasd;
 mod zbn;
 mod ztdnew;
 
-use vicerpf_core::{exe, hash, names, psin, pso, rbf, rpf, texttable, verify, write};
+use vicerpf_core::{exe, hash, names, patch, psin, pso, rbf, rpf, texttable, verify, write};
 
 use anyhow::{bail, ensure, Context, Result};
 use clap::{Parser, Subcommand};

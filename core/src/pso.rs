@@ -241,12 +241,9 @@ pub fn maps(d: &[u8], virt: u64, n: usize) -> Vec<Option<Rc<MapKey>>> {
 /// enum's values.
 #[derive(Debug)]
 pub struct MapKey {
-    #[doc(hidden)]
-    pub ty: u8,
-    #[doc(hidden)]
-    pub be: bool,
-    #[doc(hidden)]
-    pub values: Vec<(i64, u32)>,
+    ty: u8,
+    be: bool,
+    values: Vec<(i64, u32)>,
 }
 
 impl MapKey {
@@ -2314,7 +2311,7 @@ pub mod tests {
         p
     }
 
-    pub fn u32s(v: &[u32]) -> Vec<u8> {
+    fn u32s(v: &[u32]) -> Vec<u8> {
         v.iter().flat_map(|x| x.to_le_bytes()).collect()
     }
 
@@ -2795,6 +2792,156 @@ pub mod tests {
         let mut c = g.clone();
         checksum(&mut c);
         assert_eq!(c, g, "the checksum holds");
+    }
+
+    /// A patch's `add` into a sorted map puts each new key at its place, also on top of another mod's
+    /// add; a key the map has is refused.
+    #[test]
+    fn a_patch_adds_to_a_sorted_map_in_order() {
+        let mut root = 5u32.to_le_bytes().to_vec();
+        root.extend([0; 4]);
+        root.extend([1, 0, 0, 0, 0, 0, 0, 0]);
+        root.extend(1u64.to_le_bytes());
+        root.extend([2, 0, 2, 0, 0, 0, 0, 0]);
+        let top: &[_] = &[(0x61, 0, 21, 0, 0), (0x62, 8, 113, 0, 0x30002), (0x100, 0, 74, 0, 0), (0x100, 0, 74, 0, 0)];
+        let pair: &[_] = &[(0x31, 0, 74, 0, 0), (0x32, 4, 74, 0, 0)];
+        let d = psin(&[(0x101, u32s(&[0x21, 0x22, 0x71, 0x72])), (0xC1, root)], &[(0xC1, 0x20, top), (0x101, 8, pair)], 2);
+        let dir = std::env::temp_dir().join(format!("vicerpf-sortedmap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let add = |base: &[u8], n: &str, keys: &[u32]| {
+            let item = |k: &u32| format!("<Item type=\"_0x00000101\"><_0x00000031>0x{k:08X}</_0x00000031><_0x00000032>0x00000001</_0x00000032></Item>");
+            let f = dir.join(n);
+            std::fs::write(&f, serde_json::json!({"patches": [{"xpath": "/*/_0x00000062", "add": keys.iter().map(item).collect::<String>()}]}).to_string()).unwrap();
+            crate::patch::apply(&f, base, base.to_vec(), 0, "m.zmt").map(|x| x.0)
+        };
+        let keys = |b: &[u8]| -> Vec<String> {
+            let x = to_xml(b, 0, &Dict(&|_| None)).unwrap().unwrap();
+            x.lines().filter_map(|l| l.trim().strip_prefix("<_0x00000031>0x").map(|k| k[..8].to_string())).collect()
+        };
+        let a = add(&d, "a.patch.json", &[0x91, 0x11, 0x51]).unwrap();
+        assert_eq!(keys(&a), ["00000011", "00000021", "00000051", "00000071", "00000091"]);
+        let b = add(&a, "b.patch.json", &[0x31]).unwrap();
+        assert_eq!(keys(&b), ["00000011", "00000021", "00000031", "00000051", "00000071", "00000091"]);
+        let e = format!("{:#}", add(&d, "c.patch.json", &[0x71]).unwrap_err());
+        assert!(e.contains("has the key 0x00000071 already"), "{e}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A file with one sorted map: its keys are of type `ty`, `len` bytes each, and each item's value is its number
+    /// (from 0xA0) as a hash.
+    fn sorted_map(ty: u8, len: u32, keys: &[u64]) -> Vec<u8> {
+        let pairs: Vec<u8> = keys.iter().zip(0xA0u32..).flat_map(|(k, i)| [&k.to_le_bytes()[..len as usize], &i.to_le_bytes(), &[0; 4][..len as usize % 8]].concat()).collect();
+        let size = (pairs.len() / keys.len()) as u32;
+        let mut root = [0u8; 8].to_vec();
+        root.extend(1u64.to_le_bytes());
+        root.extend([keys.len() as u8, 0, keys.len() as u8, 0, 0, 0, 0, 0]);
+        let top: &[_] = &[(0x62, 0, 113, 0, 0x20001), (0x100, 0, 74, 0, 0), (0x100, 0, 74, 0, 0)];
+        psin(&[(0x101, pairs), (0xC1, root)], &[(0xC1, 0x18, top), (0x101, size, &[(0x31, 0, ty, 0, 0), (0x32, len, 74, 0, 0)])], 2)
+    }
+
+    /// `d` with the patch `ops` on it, and its XML on one line.
+    fn patched(name: &str, d: &[u8], ops: serde_json::Value) -> Result<String> {
+        let f = std::env::temp_dir().join(format!("vicerpf-{name}-{}.json", std::process::id()));
+        std::fs::write(&f, serde_json::json!({ "patches": ops }).to_string()).unwrap();
+        let got = crate::patch::apply(&f, d, d.to_vec(), 0, "m.zmt");
+        let _ = std::fs::remove_file(&f);
+        Ok(to_xml(&got?.0, 0, &Dict(&|_| None))?.unwrap().lines().map(str::trim).collect())
+    }
+
+    /// An added key goes to its place whatever its type is: 64-bit hashes shown as bytes, enums in signed or unsigned
+    /// order, a name of digits. After the equal ones where a key repeats already, and refused where none does.
+    #[test]
+    fn a_patch_adds_to_maps_with_other_keys() {
+        let add = |ty: u8, len: u32, had: &[u64], new: &str| -> Result<Vec<String>> {
+            let item = format!("<Item type=\"_0x00000101\"><_0x00000031>{new}</_0x00000031><_0x00000032>0x000000FF</_0x00000032></Item>");
+            let x = patched(&format!("keys{ty}"), &sorted_map(ty, len, had), serde_json::json!([{"xpath": "/*/_0x00000062", "add": item}]))?;
+            Ok(x.split("<_0x00000031").skip(1).map(|s| {
+                let (k, rest) = s[s.find('>').unwrap() + 1..].split_once('<').unwrap();
+                format!("{k}{}", if rest.contains(">0x000000FF<") { " new" } else { "" })
+            }).collect())
+        };
+        let digits = joaat("100");
+        for (what, ty, len, had, new, want) in [
+            ("bytes of a 64-bit hash", 79, 8, vec![1, 0x200], "1000000000000000", vec!["0100000000000000", "1000000000000000 new", "0002000000000000"]),
+            ("an enum of hashes", 98, 4, vec![0x1000_0000, 0x9000_0000], "1342177280", vec!["268435456", "1342177280 new", "-1879048192"]),
+            ("an enum of hashes, past them", 98, 4, vec![0x1000_0000, 0x9000_0000], "-1342177280", vec!["268435456", "-1879048192", "-1342177280 new"]),
+            ("a signed enum", 98, 4, vec![0xFFFF_FFFB, 3], "-1", vec!["-5", "-1 new", "3"]),
+            ("an enum that fits both ways, a small number", 98, 4, vec![5], "-1", vec!["-1 new", "5"]),
+            ("an enum that fits both ways, a hash", 98, 4, vec![5], "-1879048192", vec!["5", "-1879048192 new"]),
+            ("signed numbers", 20, 4, vec![0xFFFF_FFFB, 3], "-1", vec!["-5", "-1 new", "3"]),
+            ("a repeated key", 23, 8, vec![4, 4, 9], "4", vec!["4", "4", "4 new", "9"]),
+            ("among repeated keys", 23, 8, vec![4, 4, 9], "7", vec!["4", "4", "7 new", "9"]),
+            ("no order", 21, 4, vec![9, 4], "7", vec!["9", "4", "7 new"]),
+        ] {
+            assert_eq!(add(ty, len, &had, new).unwrap(), want, "{what}");
+        }
+        // a hash with no 0x is a name, digits too
+        let (low, high) = (digits as u64 - 1, digits as u64 + 1);
+        assert_eq!(add(74, 4, &[low, high], "100").unwrap(), [format!("0x{low:08X}"), format!("0x{digits:08X} new"), format!("0x{high:08X}")]);
+        for (ty, had, new) in [(21, 4, "4"), (74, digits as u64, "100")] {
+            let e = format!("{:#}", add(ty, 4, &[had, had + 9], new).unwrap_err());
+            assert!(e.contains(&format!("has the key {new} already")), "{e}");
+        }
+        let names = MapKey { ty: 98, be: false, values: vec![(-7, joaat("seven"))] };
+        assert_eq!((names.read("seven"), names.read("-7"), names.read("eight")), (Some(-7), Some(-7), None));
+        assert_eq!(MapKey { ty: 79, be: true, values: Vec::new() }.read("0000000000000010"), Some(16));
+    }
+
+    /// A sorted map whose items hold arrays of their own, of different lengths: an item added in the middle brings its
+    /// own array and the others keep theirs, also when the same patch takes items out or changes them.
+    #[test]
+    fn a_patch_adds_to_a_sorted_map_of_arrays() {
+        let rec: &[_] = &[(0x31, 0, 74, 0, 0), (0x32, 8, 82, 2, 0), (0x100, 0, 74, 0, 0)];
+        let top: &[_] = &[(0x62, 0, 113, 0, 0x20001), (0x100, 0, 74, 0, 0), (0x100, 0, 74, 0, 0)];
+        let make = |items: &[(u32, u64, u8)]| {
+            let mut recs = Vec::new();
+            for &(k, off, n) in items {
+                recs.extend(u32s(&[k, 0]));
+                recs.extend((2u64 | off << 20).to_le_bytes());
+                recs.extend([n, 0, n, 0, 0, 0, 0, 0]);
+            }
+            let mut root = [0u8; 8].to_vec();
+            root.extend(1u64.to_le_bytes());
+            root.extend([items.len() as u8, 0, items.len() as u8, 0, 0, 0, 0, 0]);
+            psin(&[(0xA1, recs), (0x4A, u32s(&[1, 2, 3, 4])), (0xC1, root)], &[(0xA1, 0x18, rec), (0xC1, 0x18, top)], 3)
+        };
+        let item = |k: u32, v: &[u32]| format!("<Item type=\"_0x000000A1\"><_0x00000031>0x{k:08X}</_0x00000031><_0x00000032 n=\"{}\">{}</_0x00000032></Item>", v.len(), v.iter().map(|v| format!("<Item>0x{v:08X}</Item>")).collect::<String>());
+        let two = make(&[(0x21, 0, 1), (0x71, 4, 2)]); // 21[1], 71[2 3]
+        let three = make(&[(0x21, 0, 1), (0x71, 4, 3)]); // 21[1], 71[2 3 4]
+        let short = make(&[(0x21, 0, 1), (0x71, 4, 1)]); // 21[1], 71[2]
+        let map = "/*/_0x00000062";
+        let (first, second) = (format!("{map}/Item[1]"), format!("{map}/Item[2]"));
+        let inner = format!("{second}/_0x00000032");
+        let add = |k: u32, v: &[u32]| serde_json::json!({"xpath": map, "add": item(k, v)});
+        let remove = |p: &str| serde_json::json!({"xpath": p, "remove": true});
+        let delete = |p: &str| serde_json::json!({"xpath": format!("{p}/@delete"), "set": "1"});
+        type Items<'a> = &'a [(u32, &'a [u32])];
+        let cases: Vec<(&str, &Vec<u8>, serde_json::Value, Items)> = vec![
+            ("middle, short", &two, serde_json::json!([add(0x51, &[9])]), &[(0x21, &[1]), (0x51, &[9]), (0x71, &[2, 3])]),
+            ("middle, long", &two, serde_json::json!([add(0x51, &[8, 9])]), &[(0x21, &[1]), (0x51, &[8, 9]), (0x71, &[2, 3])]),
+            ("last and first", &two, serde_json::json!([add(0x81, &[9]), add(0x11, &[7])]), &[(0x11, &[7]), (0x21, &[1]), (0x71, &[2, 3]), (0x81, &[9])]),
+            ("an added item replaced", &two, serde_json::json!([add(0x51, &[9]), {"xpath": second, "replace": item(0x52, &[6, 7])}]), &[(0x21, &[1]), (0x52, &[6, 7]), (0x71, &[2, 3])]),
+            ("replace, then add", &two, serde_json::json!([{"xpath": first, "replace": item(0x31, &[6])}, add(0x51, &[9])]), &[(0x31, &[6]), (0x51, &[9]), (0x71, &[2, 3])]),
+            ("remove, then add one", &two, serde_json::json!([remove(&first), add(0x51, &[9])]), &[(0x51, &[9]), (0x71, &[2, 3])]),
+            ("remove, then add two", &two, serde_json::json!([remove(&first), add(0x51, &[9]), add(0x81, &[8, 7])]), &[(0x51, &[9]), (0x71, &[2, 3]), (0x81, &[8, 7])]),
+            ("remove, add inside another, add", &short, serde_json::json!([{"xpath": inner, "add": "<Item>0x00000009</Item>"}, remove(&first), add(0x81, &[5])]), &[(0x71, &[2, 9]), (0x81, &[5])]),
+            ("remove, replace with a shorter one, add", &three, serde_json::json!([{"xpath": second, "replace": item(0x71, &[5, 6])}, remove(&first), add(0x81, &[7, 8, 9])]), &[(0x71, &[5, 6]), (0x81, &[7, 8, 9])]),
+            ("remove, take out inside another, add", &three, serde_json::json!([remove(&format!("{inner}/Item[1]")), remove(&first), add(0x81, &[7, 8, 9])]), &[(0x71, &[3, 4]), (0x81, &[7, 8, 9])]),
+            ("delete, then add", &two, serde_json::json!([delete(&first), add(0x51, &[8, 9])]), &[(0x51, &[8, 9]), (0x71, &[2, 3])]),
+            ("a deleted item's key is free", &two, serde_json::json!([delete(&second), add(0x71, &[9])]), &[(0x21, &[1]), (0x71, &[9])]),
+            // 21[1] can not go where 71[2 3] was, so the new one goes last, as in builds before
+            ("only last fits", &two, serde_json::json!([remove(&second), add(0x11, &[7, 8])]), &[(0x21, &[1]), (0x11, &[7, 8])]),
+        ];
+        let mut wrong = Vec::new();
+        for (what, d, ops, want) in cases {
+            let want: String = want.iter().map(|(k, v)| item(*k, v)).collect();
+            match patched("arraymap", d, ops) {
+                Ok(x) if x.contains(&format!(">{want}</_0x00000062>")) => {}
+                Ok(x) => wrong.push(format!("{what}: {x}")),
+                Err(e) => wrong.push(format!("{what}: refused: {e:#}")),
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     /// A PSIN array of references (82) gets an item at its end while an array of numbers (92) gets one
