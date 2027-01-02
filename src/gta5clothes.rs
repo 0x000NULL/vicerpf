@@ -472,7 +472,7 @@ pub fn print(ctx: &Ctx, a: &Clothes) -> Result<()> {
     let entry = entry.context("the skeleton is an archive")?;
     let to: Vec<Bone> = ydd::theirs(&carwrite::to_sized(&bodies.read(&ctx.exe, &entry)?, entry.virt as usize)).with_context(|| skeleton.clone())?;
     let (mesh, textures) = ydd::worn(&ped, &parts, Some(&geometries), &to)?;
-    let (mesh, rougher) = ydd::fitted(mesh);
+    let (mut mesh, rougher) = ydd::fitted(mesh);
     wrong.extend(unsure);
     if models.unnamed > 0 {
         wrong.push(format!("maybe its other models: {} files beside it have no name on this PC, so one of this garment can keep the stock shape. `vicerpf names build` makes the list of names", models.unnamed));
@@ -483,7 +483,7 @@ pub fn print(ctx: &Ctx, a: &Clothes) -> Result<()> {
         wrong.push("maybe the arms: an uppr has skin of its own, and that shows in the place of the ped's own".into());
     }
 
-    // what it hides of the skin, which is another area than the stock garment's
+    // the skin under it: what the piece hides of it is another area than the stock garment's, and the piece moves with it
     let mut skin = Vec::new();
     for part in SKIN[usize::from(woman)] {
         let path = catalog::metaped_paths(ctx, a.game, &[name64(&format!("{part}+hi"))])?.pop().with_context(|| format!("the game has no {part}"))?;
@@ -493,6 +493,7 @@ pub fn print(ctx: &Ctx, a: &Clothes) -> Result<()> {
         skin.push(gta5skin::Skin::new(&model::drawables(&parts.read(&ctx.exe, e)?, e.virt as usize)?).with_context(|| part)?);
     }
     let (mask, hides) = gta5skin::mask(&mesh.shape, [&skin[0], &skin[1]]);
+    gta5skin::follow(&mut mesh, [&skin[0], &skin[1]])?;
 
     // the three files with the shape, before they have a name
     let ab = format!("{set}_c0_000_ab");

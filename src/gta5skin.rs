@@ -1,13 +1,19 @@
 //! What a converted piece of clothing hides of the skin of the ped who wears it. The game draws no skin where the mask of a
 //! garment is dark, and a stock garment's mask fits the stock shape only. So the piece gets a mask of its own, made from where
 //! its cloth is.
+//!
+//! The piece follows the skin too. The body of a ped hangs on soft bones of the skeleton (`BM_`, `MH_`, `RB_`) that the other game
+//! doesn't have, and they move on their own. Cloth on the hard ones only stays behind, and the skin comes through it. A stock
+//! garment can't lend its bones: those are in its own file.
 
 use crate::carwrite::{bounds, Mesh};
+use crate::levels::Tree;
 use crate::model::Drawable;
+use crate::pedwrite;
 use crate::texture::{Image, Px};
 use anyhow::{ensure, Context, Result};
 use rayon::prelude::*;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The sides of a mask, like the stock ones.
 const SIDE: usize = 256;
@@ -21,6 +27,13 @@ const ANGLE: f64 = 45.0;
 const UNDER: f64 = 0.04;
 /// From how far off, in metres, skin that shares a pixel of a mask with a triangle is another part of the body.
 const APART: f64 = 0.1;
+/// Cloth closer than this to the middle of the body, in metres, can follow the skin of either side.
+const MIDDLE: f64 = 0.005;
+/// How often the bones of the cloth are mixed with those of the cloth beside it. The closest skin changes at once from the arm to
+/// the chest. More than twice makes no difference that is worth the skin it lets through.
+const MIXED: usize = 2;
+/// The most bones of a vertex.
+const MOST: usize = 8;
 
 type V3 = [f64; 3];
 
@@ -137,13 +150,15 @@ pub(crate) struct Skin {
     normals: Vec<V3>,
     /// Where each point is in a mask: the third UV set.
     places: Vec<[f64; 2]>,
+    /// The joaat of the name of each bone a point follows, and its weight.
+    bones: Vec<Vec<(u32, f64)>>,
     triangles: Vec<[u32; 3]>,
 }
 
 impl Skin {
     pub fn new(drawables: &[Drawable]) -> Result<Skin> {
         let mut out = Skin::default();
-        for g in drawables.iter().flat_map(|d| &d.geometries) {
+        for (d, g) in drawables.iter().flat_map(|d| d.geometries.iter().map(move |g| (d, g))) {
             let places = g.more_uvs.get(1).and_then(Option::as_ref).context("the skin has no place in a mask")?;
             ensure!(g.normals.len() == g.positions.len() && places.len() == g.positions.len(), "the skin has points without a normal or a place in a mask");
             let first = out.points.len() as u32;
@@ -151,6 +166,10 @@ impl Skin {
             out.normals.extend(g.normals.iter().map(|n| n.map(f64::from)));
             out.places.extend(places.iter().map(|p| p.map(f64::from)));
             out.triangles.extend(g.indices.as_chunks::<3>().0.iter().map(|t| t.map(|i| first + i)));
+            let bone = |(&j, &w): (&u16, &u8)| (w > 0).then(|| Some((d.bones.get(j as usize)?.hash, f64::from(w))));
+            let bones = g.joints.iter().zip(&g.weights).map(|(j, w)| j.iter().zip(w).filter_map(bone).collect::<Option<Vec<_>>>().context("the skin follows a bone it doesn't have")).collect::<Result<Vec<_>>>()?;
+            out.bones.extend(bones);
+            out.bones.resize(out.points.len(), Vec::new());
         }
         ensure!(!out.triangles.is_empty(), "the skin has no triangles");
         Ok(out)
@@ -253,6 +272,68 @@ pub(crate) fn mask(cloth: &Mesh, skin: [&Skin; 2]) -> (Image, [usize; 2]) {
     (Image { width: SIDE as u32, height: SIDE as u32, kind: Px::Rgba8, px }, hidden.map(|h| h.iter().filter(|h| **h).count()))
 }
 
+/// Gives every vertex of the cloth the bones of the skin at the place closest to it, and mixes them with those of the cloth
+/// beside it. Two vertices in one place get the same, or the cloth would open at its seams.
+pub(crate) fn follow(cloth: &mut pedwrite::Mesh, skin: [&Skin; 2]) -> Result<()> {
+    let (mut triangles, mut bones) = (Vec::new(), Vec::new());
+    for s in skin {
+        for t in &s.triangles {
+            let t = t.map(|i| i as usize);
+            triangles.push(t.map(|i| s.points[i]));
+            bones.push(t.map(|i| &s.bones[i]));
+        }
+    }
+    ensure!(bones.iter().flatten().all(|b| !b.is_empty()), "the skin has points that follow no bone");
+    let mut places: HashMap<[i64; 3], u32> = HashMap::new();
+    let mut points = Vec::new();
+    let place: Vec<u32> = cloth.shape.vertices.iter().map(|v| {
+        *places.entry(v.position.map(|x| (x * 10_000.0).round() as i64)).or_insert_with(|| {
+            points.push(v.position);
+            points.len() as u32 - 1
+        })
+    }).collect();
+    let tree = Tree::new(&triangles, |_| [0; 2]);
+    // the inside of one leg is as close to the other
+    let other = |k: usize, p: V3| p[0].abs() > MIDDLE && p[0] * triangles[k].iter().map(|c| c[0]).sum::<f64>() < 0.0;
+    let mut all: Vec<BTreeMap<u32, f64>> = points.par_iter().map(|&p| {
+        let (_, k, share) = tree.find(p, &triangles, |_| 0.0, |k, _| if other(k, p) { f64::INFINITY } else { 0.0 }).context("the skin has no triangles")?;
+        let mut out = BTreeMap::new();
+        for (corner, share) in bones[k].iter().zip(share) {
+            let whole: f64 = corner.iter().map(|b| b.1).sum();
+            corner.iter().for_each(|b| *out.entry(b.0).or_default() += share * b.1 / whole);
+        }
+        Ok(out)
+    }).collect::<Result<_>>()?;
+    let mut beside = vec![BTreeSet::new(); points.len()];
+    for t in &cloth.shape.triangles {
+        let t = t.map(|i| place[i as usize]);
+        for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])].into_iter().filter(|e| e.0 != e.1) {
+            beside[a as usize].insert(b);
+            beside[b as usize].insert(a);
+        }
+    }
+    for _ in 0..MIXED {
+        all = all.par_iter().zip(&beside).map(|(own, beside)| {
+            if beside.is_empty() {
+                return own.clone();
+            }
+            let mut out: BTreeMap<u32, f64> = own.iter().map(|(&b, w)| (b, w / 2.0)).collect();
+            for (&b, w) in beside.iter().flat_map(|&i| &all[i as usize]) {
+                *out.entry(b).or_default() += w / 2.0 / beside.len() as f64;
+            }
+            out
+        }).collect();
+    }
+    let strongest: Vec<Vec<(u32, f64)>> = all.into_iter().map(|b| {
+        let mut b: Vec<(u32, f64)> = b.into_iter().filter(|b| b.1 > 0.0).collect();
+        b.sort_by(|a, b| b.1.total_cmp(&a.1));
+        b.truncate(MOST);
+        b
+    }).collect();
+    cloth.bones = place.iter().map(|&i| strongest[i as usize].clone()).collect();
+    Ok(())
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -269,6 +350,7 @@ pub(crate) mod tests {
                 out.points.push([radius * a.cos(), radius * a.sin(), low + (high - low) * z]);
                 out.normals.push([a.cos(), a.sin(), 0.0]);
                 out.places.push([0.1 + 0.5 * f64::from(i) / f64::from(round), 0.1 + 0.8 * z]);
+                out.bones.push(vec![(1, z), (2, 1.0 - z)]);
                 if i < round && j < up {
                     let at = (j * (round + 1) + i) as u32;
                     let above = at + round as u32 + 1;
@@ -325,10 +407,49 @@ pub(crate) mod tests {
         assert_eq!(hidden, [0, 0]);
     }
 
+    /// A sleeve gets what the arm under it follows, by how far up it is, and not what the leg does.
+    #[test]
+    fn cloth_follows_the_skin_under_it() {
+        let (arm, mut leg) = (tube(0.05, 0.0, 1.0), tube(0.05, 2.0, 3.0));
+        leg.bones.fill(vec![(3, 255.0)]);
+        let of = |skin: &Skin| pedwrite::Mesh { shape: cloth(skin), bones: vec![vec![(9, 1.0)]; skin.points.len()] };
+        let mut sleeve = of(&tube(0.07, 0.2, 0.6));
+        follow(&mut sleeve, [&arm, &leg]).unwrap();
+        for (v, bones) in sleeve.shape.vertices.iter().zip(&sleeve.bones) {
+            let of = |bone: u32| bones.iter().find(|b| b.0 == bone).map_or(0.0, |b| b.1);
+            assert!((of(1) - v.position[2]).abs() < 0.02 && (of(1) + of(2) - 1.0).abs() < 1e-9 && bones.len() == 2, "{bones:?} at {}", v.position[2]);
+        }
+        // the two edges of the seam lie in one place
+        assert!((0..=20).all(|j| sleeve.bones[25 * j] == sleeve.bones[25 * j + 24]));
+        let mut trousers = of(&tube(0.07, 2.2, 2.6));
+        follow(&mut trousers, [&arm, &leg]).unwrap();
+        assert!(trousers.bones.iter().all(|b| b.len() == 1 && b[0].0 == 3 && (b[0].1 - 1.0).abs() < 1e-9));
+        leg.bones[7].clear();
+        assert!(follow(&mut trousers, [&arm, &leg]).unwrap_err().to_string().contains("follow no bone"));
+    }
+
+    /// Cloth of one leg that is closer to the other leg keeps to its own.
+    #[test]
+    fn a_trouser_leg_keeps_to_its_side() {
+        let leg = |x: f64, bone: u32| {
+            let mut leg = tube(0.05, 0.0, 1.0);
+            leg.points.iter_mut().for_each(|p| p[0] += x);
+            leg.bones.fill(vec![(bone, 1.0)]);
+            leg
+        };
+        // the left one is 3 cm from the middle and the right one 1 cm
+        let (left, right) = (leg(-0.08, 1), leg(0.06, 2));
+        let points = vec![[-0.008, 0.0, 0.5], [-0.008, 0.0, 0.6], [-0.03, 0.0, 0.5]];
+        let inside = Skin { normals: vec![[1.0, 0.0, 0.0]; 3], places: vec![[0.0; 2]; 3], bones: vec![Vec::new(); 3], points, triangles: vec![[0, 1, 2]] };
+        let mut piece = pedwrite::Mesh { shape: cloth(&inside), bones: Vec::new() };
+        follow(&mut piece, [&left, &right]).unwrap();
+        assert!(piece.bones.iter().all(|b| b.len() == 1 && b[0].0 == 1), "{:?}", piece.bones);
+    }
+
     /// The pixels where no skin is get what is closest to them.
     #[test]
     fn the_empty_part_of_a_mask_follows_its_edge() {
-        let skin = Skin { points: vec![[0.0; 3]; 6], normals: vec![[0.0; 3]; 6], places: vec![[0.0, 0.0], [0.2, 0.0], [0.0, 0.2], [0.9, 0.9], [0.99, 0.9], [0.9, 0.99]], triangles: vec![[0, 1, 2], [3, 4, 5]] };
+        let skin = Skin { points: vec![[0.0; 3]; 6], normals: vec![[0.0; 3]; 6], places: vec![[0.0, 0.0], [0.2, 0.0], [0.0, 0.2], [0.9, 0.9], [0.99, 0.9], [0.9, 0.99]], bones: vec![Vec::new(); 6], triangles: vec![[0, 1, 2], [3, 4, 5]] };
         let dark = skin.paint(&[true, true, true, false, false, false]);
         let at = |x: usize, y: usize| dark[y * SIDE + x];
         assert!(at(5, 5) && at(60, 60) && !at(235, 235) && !at(255, 255) && !at(200, 200));
@@ -345,7 +466,7 @@ pub(crate) mod tests {
         let mut places = vec![[0.2, 0.2], [0.4, 0.2], [0.2, 0.4], [0.4, 0.4]];
         // all of it between the middles of four pixels
         places.extend([[76.6, 76.6], [76.9, 76.6], [76.6, 76.9]].map(|p: [f64; 2]| p.map(|x| x / SIDE as f64)));
-        let skin = |far: f64| Skin { points: hip.iter().copied().chain([[far, 0.0, 0.0], [far, 0.01, 0.0], [far, 0.0, 0.01]]).collect(), normals: vec![[0.0; 3]; 7], places: places.clone(), triangles: vec![[0, 1, 2], [1, 3, 2], [4, 5, 6]] };
+        let skin = |far: f64| Skin { points: hip.iter().copied().chain([[far, 0.0, 0.0], [far, 0.01, 0.0], [far, 0.0, 0.01]]).collect(), normals: vec![[0.0; 3]; 7], places: places.clone(), bones: vec![Vec::new(); 7], triangles: vec![[0, 1, 2], [1, 3, 2], [4, 5, 6]] };
         assert!(skin(0.5).covers(&[4, 5, 6]).is_empty());
         let finger = |far: f64, seen: bool| skin(far).paint(&[true, true, true, true, !seen, !seen, !seen])[76 * SIDE + 76];
         assert!(!finger(0.5, true) && finger(0.5, false));

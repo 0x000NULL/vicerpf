@@ -2,7 +2,7 @@
 
 Give Jason or Lucia a top, trousers or shoes out of a GTA V clothes mod.
 
-Since next. It's only checked against the files. We haven't tried it in the game yet.
+Since next. We wore a top, trousers and shoes in the game, and bits of skin came through the top. We changed how the piece moves after that. The change is only checked against the files.
 
 Type the commands on this page in the vicerpf folder. [Open a command line](install-from-a-command-line.md#open-a-command-line) shows how.
 
@@ -51,6 +51,7 @@ Wear the garment in the game to see it.
 
 - The piece has one picture. A mod's other colors each need a folder of their own.
 - The skin under the new piece is hidden, and the rest of the skin shows. It is worked out on a ped that stands still, so in some poses a bit of skin can come through loose cloth.
+- The piece moves with the skin under it, not with the bones of the GTA V mod. A wide coat or a skirt doesn't swing by itself.
 - Some garments hide no skin in the game, like the boots that `--into lucia` takes. There the skin stays, and the command says so.
 - The skin on shorts and on `uppr_` tops is part of the mod's picture, so it doesn't match Jason's or Lucia's.
 - A garment has one version tucked in and one hanging out, and one for each way to wear a hood or a zip. Only the one you name is replaced.

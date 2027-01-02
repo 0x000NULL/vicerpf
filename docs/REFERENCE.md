@@ -2117,7 +2117,9 @@ list from its row in the archive, and a loose model has no row.
 
 `vicerpf gta5 clothes jbib_000_u.ydd --game <game folder> --into jason --yft mp_m_freemode_01.yft -o <mod folder>` puts
 one piece of clothing of a GTA V mod in the place of a stock garment: a top (`jbib` or `uppr`), trousers (`lowr`) or shoes
-(`feet`). The mod folder goes into the game like any other, with `mod pack` or `mod install`. Not tried in the game yet.
+(`feet`). The mod folder goes into the game like any other, with `mod pack` or `mod install`. Worn in the game under larp
+(2026-12-31 and 2027-01-01) with earlier builds: the pieces were drawn, and skin came through the top. The bones below are
+newer than that and only checked on the files.
 
 - `--into` is `jason` or `lucia`, for a garment of theirs that few others wear, or the name of the garment to replace, such
   as `player_story000_01_pantswork_mr1_000_regular_mw_long`. It has to be of the same kind, for the body of Jason (`_mr1_`)
@@ -2154,6 +2156,10 @@ one piece of clothing of a GTA V mod in the place of a stock garment: a top (`jb
   when the cloth lies under it. It is measured on the body as it stands in the file. So a piece that covers less than
   the stock garment shows the skin there. The command prints how many points of the skin are hidden.
   Fingers and toes share pixels of the mask with the skin of the hips, so a little of the hips stays drawn under the cloth.
+- Each vertex follows the bones of the closest place on the ped's own skin, up to eight, and not the ones the mod gives it.
+  The skin follows the soft bones of the skeleton (`BM_`, `MH_`, `RB_`, `SEC_`), which a GTA V ped doesn't have. Left cloth
+  follows left skin only, so the two legs of trousers stay apart. Vertices in one place get the same bones. A wide coat or a
+  skirt moves with the body and doesn't swing.
 - An `uppr` has skin of its own, and that shows in the place of the ped's own. Shorts are the same: the skin of the legs is part of the mod's own picture, so it does not match the skin of the ped.
 - Hair, hats, glasses, masks, bags and other extras are refused, and so is the file of a whole ped without
   `--piece`.
