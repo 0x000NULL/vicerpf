@@ -297,7 +297,8 @@ impl App<'_> {
     /// The name list and what is to be said of it: `n` names are shown, and `state` is `building` (`line`: how far it is), `failed`
     /// (`line`: why), `none` or `ok`. `ready`: a list is there that is not shown yet, also the first names of one that is being
     /// made. `part`: why names are missing in it. While only the last names are missing, which that job goes on with by itself, the list
-    /// counts as made. `finishing`: that job is at them now.
+    /// counts as made. `finishing`: that job is at them now. `rest`: they are missing and nothing was started for them in this window, so
+    /// the app starts that job again. It downloads nothing then.
     fn names_state(&self) -> Value {
         let n = self.ctx().names.len();
         let path = self.list_path();
@@ -306,6 +307,7 @@ impl App<'_> {
         let part = path.filter(|_| now.is_some()).and_then(|p| Names::part(&p));
         let quick = part.as_deref() == Some(vicerpf_core::names::PART_QUICK);
         let job = self.jobs.lock().unwrap().iter().rev().find(|j| names_job(&j.kind)).cloned();
+        let rest = quick && job.is_none();
         let finishing = quick && job.as_ref().is_some_and(|j| j.kind == "names-build-quick" && j.running());
         let job = job.filter(|j| !quick || j.kind != "names-build-quick");
         let running = job.as_ref().is_some_and(|j| j.running());
@@ -326,7 +328,7 @@ impl App<'_> {
             let mut lines = log.iter().skip(1).rev();
             if running { lines.find(|l| l.starts_with("step ")).and_then(|l| l.split(':').next()).map(str::to_string) } else { lines.next().cloned() }
         });
-        json!({ "n": n, "state": state, "line": line, "secs": secs, "ready": now.is_some() && now != shown, "part": part.filter(|_| !quick), "finishing": finishing })
+        json!({ "n": n, "state": state, "line": line, "secs": secs, "ready": now.is_some() && now != shown, "part": part.filter(|_| !quick), "finishing": finishing, "rest": rest })
     }
 
     /// Shows the names of the list as it is now, in the open window: staged files, installs and jobs go on. Everything open keeps its
@@ -2535,7 +2537,8 @@ mod tests {
         assert!(since.elapsed() < Duration::from_secs(20) && !list.running() && other.running());
         // ended in the rest it says nothing, in the quick part it does
         let s = get(&app, "/api/names");
-        assert_eq!((&s["state"], &s["finishing"]), (&json!("none"), &json!(false)));
+        // (and it is not started again in this window)
+        assert_eq!((&s["state"], &s["finishing"], &s["rest"]), (&json!("none"), &json!(false), &json!(false)));
         Names::set_part(&dir.join("names.txt"), Some(vicerpf_core::names::PART_STOPPED)).unwrap();
         assert_eq!(get(&app, "/api/names")["state"], json!("failed"));
     }
@@ -3401,7 +3404,7 @@ mod tests {
         let (mut app, paths) = window_on(&ctx, &game, vec![("m", a_map(7)), ("n", a_map(8))]);
         let list = dir.join("names.txt");
         (app.game, app.work, app.names) = (game.clone(), dir.join("work"), Some(list.clone()));
-        let state = |n: usize, state: &str, ready: bool, part: Option<&str>| assert_eq!(get(&app, "/api/names"), json!({ "n": n, "state": state, "line": null, "secs": null, "ready": ready, "part": part, "finishing": false }));
+        let state = |n: usize, state: &str, ready: bool, part: Option<&str>| assert_eq!(get(&app, "/api/names"), json!({ "n": n, "state": state, "line": null, "secs": null, "ready": ready, "part": part, "finishing": false, "rest": false }));
         let show = || post(&app, "/api/names/show?", None, b"");
         state(0, "none", false, None);
         let r = show();
@@ -3417,6 +3420,10 @@ mod tests {
         assert_eq!(app.staged().unwrap(), json!(["x.rpf/m"]));
         assert_eq!(*app.bytes("/x.rpf/m").unwrap(), a_map(7));
         assert_eq!(*app.bytes(&paths[1]).unwrap(), a_map(8));
+        // a window that was closed at the last names: nothing is said, and the next one goes on with them
+        Names::set_part(&list, Some(vicerpf_core::names::PART_QUICK)).unwrap();
+        let s = get(&app, "/api/names");
+        assert_eq!((&s["state"], &s["part"], &s["finishing"], &s["rest"]), (&json!("ok"), &json!(null), &json!(false), &json!(true)));
         // the whole list
         std::fs::write(&list, "m\nn\n").unwrap();
         Names::set_part(&list, None).unwrap();

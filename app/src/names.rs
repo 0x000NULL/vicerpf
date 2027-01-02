@@ -17,6 +17,7 @@ pub(crate) const WAYS: [(&str, &str, &str); 2] = [
 enum Msg {
     State(Result<Value, String>),
     Started(Result<Value, String>),
+    Rest,
     Shown(Result<Value, String>),
 }
 
@@ -30,6 +31,8 @@ pub struct NamesLine {
     /// a click is on its way: a job is started
     busy: bool,
     showing: bool,
+    /// the job for the last names was asked for
+    rest: bool,
     /// why the last click did nothing
     why: Option<String>,
 }
@@ -37,7 +40,7 @@ pub struct NamesLine {
 impl Default for NamesLine {
     fn default() -> Self {
         let (tx, rx) = channel();
-        NamesLine { tx, rx, state: None, asking: false, asked: None, busy: false, showing: false, why: None }
+        NamesLine { tx, rx, state: None, asking: false, asked: None, busy: false, showing: false, rest: false, why: None }
     }
 }
 
@@ -69,6 +72,11 @@ impl NamesLine {
                     self.state = s.ok().or(self.state.take());
                     continue;
                 }
+                // it says nothing, also when it doesn't start: the list can be used as it is
+                Msg::Rest => {
+                    self.asked = None;
+                    continue;
+                }
                 Msg::Started(r) => self.why = r.err().map(|e| format!("{} {e}", t.t("Not started:"))),
                 Msg::Shown(r) => {
                     self.showing = false;
@@ -86,6 +94,15 @@ impl NamesLine {
             self.asking = self.work(ui.ctx(), b, |api| Msg::State(api.json("/api/names")));
         }
         ui.ctx().request_repaint_after(every);
+        // the window was closed before the last names were found: this one goes on with them, once
+        if now["rest"] != true {
+            self.rest = false;
+        } else if !self.rest {
+            self.rest = self.work(ui.ctx(), b, |api| {
+                let _ = api.post("/api/job?kind=names-build-quick", &[]);
+                Msg::Rest
+            });
+        }
 
         let ready = now["ready"] == true;
         let [state, line, part] = ["state", "line", "part"].map(|k| now[k].as_str().unwrap_or_default());
@@ -225,6 +242,8 @@ mod tests {
                                 None => f.names = list("ok", None, false, None),
                             },
                             "/api/langs" => body = json!([{ "code": "en", "name": "English", "machine": false }]).to_string(),
+                            // the last names: refused, another job of that kind runs
+                            p if p.starts_with("/api/job?") && f.names["rest"] == true => (code, body) = ("400 Bad Request", "running already".into()),
                             p if p.starts_with("/api/job?") => f.names = list("building", Some("step 1 of 2"), false, None),
                             p if p.starts_with("/api/ls?") => {
                                 f.read += 1;
@@ -354,6 +373,31 @@ mod tests {
         w.fake.lock().unwrap().names = list("ok", None, false, None);
         let shown = w.until("no line", |s| !s.iter().any(|t| t.contains("names are missing")));
         assert!(!has(&shown, WAYS[1].1) && has(&shown, BROWSE), "{shown:?}");
+    }
+
+    /// The window before was closed at the last names: this one asks for them once, without a word, also when that is refused.
+    #[test]
+    fn the_last_names_are_gone_on_with() {
+        let mut names = list("ok", None, false, None);
+        names["rest"] = true.into();
+        let mut w = Win::new(names);
+        // one post, however often the list's state is read after it
+        let asked = |w: &Win| w.fake.lock().unwrap().posts.len();
+        for _ in 0..1000 {
+            if asked(&w) > 0 {
+                break;
+            }
+            w.frame(vec![]);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let from = w.fake.lock().unwrap().asked;
+        while w.fake.lock().unwrap().asked < from + 5 {
+            w.frame(vec![]);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(w.posts(), ["/api/job?kind=names-build-quick"]);
+        let shown = w.shows(BROWSE);
+        assert!(!has(&shown, WAYS[1].1) && !shown.iter().any(|t| t.contains("running already")) && has(&shown, BROWSE), "{shown:?}");
     }
 
     /// A read of the list's state that fails changes nothing: the line stays, and it is read again.
