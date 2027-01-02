@@ -17,13 +17,15 @@
 pub mod crypto;
 pub mod exe;
 pub mod hash;
+#[cfg(feature = "names")]
 pub mod names;
 pub mod platform;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "plugin", not(target_arch = "wasm32")))]
 pub mod plugin;
 #[doc(hidden)]
 #[cfg(not(target_arch = "wasm32"))]
 pub mod temp;
 pub mod rpf;
+#[cfg(feature = "verify")]
 pub mod verify;
 pub mod write;

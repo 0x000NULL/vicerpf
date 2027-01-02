@@ -13,4 +13,9 @@ for e in &a.entries {
 }
 ```
 
+Its features, all on by default: `names` (the name lists), `verify` (signature and placement checks),
+`plugin` (conversions by other programs) and `parallel` (rebuilt entries packed on every core). With
+`default-features = false` it still reads archives and writes changed copies, without rayon, sha2,
+num-bigint and serde_json.
+
 The format is in [docs/FORMAT.md](https://github.com/0x000NULL/vicerpf/blob/main/docs/FORMAT.md). MIT.

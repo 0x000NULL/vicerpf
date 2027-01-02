@@ -18,10 +18,13 @@
 use crate::exe::Exe;
 use crate::rpf::{align, array_field, array_runs, block_kinds, block_with_list, chunk_word, rd16, rd32, rd64, Archive, Chunk, Header, RawValues, BLOCK_INTERIOR, BLOCK_LEN, BLOCK_MAP, COL_BOX, COL_CHUNKS, COL_CIPHER, COL_DIGEST, COL_EA2E, COL_HASH32, COL_LOC, COL_LOC_ALT, COL_LOC_RSC, COL_NAME, COL_NAMES, COL_BLOCKS, COL_PARENT, COL_TEXTURES};
 use anyhow::{bail, ensure, Context, Result};
+#[cfg(feature = "parallel")]
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
+#[cfg(feature = "parallel")]
 use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(feature = "parallel")]
 use std::sync::OnceLock;
 
 /// Sets the size words of a resource location (`COL_LOC_RSC`, its first 8 bytes) for new contents of
@@ -249,12 +252,21 @@ fn tight_parts(piece: &[u8], o: zopfli::Options) -> Result<Vec<u8>> {
     tight_parts_on(part_threads(), piece, o)
 }
 
+/// Threads of their own for the parts of large chunks. Without the `parallel` feature there are none.
+#[cfg(feature = "parallel")]
+type Threads = rayon::ThreadPool;
+#[cfg(not(feature = "parallel"))]
+type Threads = std::convert::Infallible;
+
 /// `tight_parts` on `threads`, or on as many as `side_by_side` has.
-fn tight_parts_on(threads: Option<&rayon::ThreadPool>, piece: &[u8], o: zopfli::Options) -> Result<Vec<u8>> {
+fn tight_parts_on(threads: Option<&Threads>, piece: &[u8], o: zopfli::Options) -> Result<Vec<u8>> {
     let parts: Vec<&[u8]> = piece.chunks(TIGHT_PART).collect();
     let one = |k: usize, part: &&[u8]| tight_part(part, o, k + 1 == parts.len());
     let packed = match threads {
+        #[cfg(feature = "parallel")]
         Some(threads) => threads.install(|| all_of(&parts, one))?,
+        #[cfg(not(feature = "parallel"))]
+        Some(never) => match *never {},
         None => side_by_side(&parts, one)?,
     };
     let sum = adler32(piece).to_be_bytes();
@@ -263,13 +275,20 @@ fn tight_parts_on(threads: Option<&rayon::ThreadPool>, piece: &[u8], o: zopfli::
 
 /// The threads the parts of large chunks are packed on: half of the processor's, up to eight, and the same ones for every
 /// chunk, so that several at a time don't take more memory than one. None where that is no more than `side_by_side` has.
-fn part_threads() -> Option<&'static rayon::ThreadPool> {
+#[cfg(feature = "parallel")]
+fn part_threads() -> Option<&'static Threads> {
     static THREADS: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
     let make = || {
         let n = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).min(8);
         (n > 4).then(|| rayon::ThreadPoolBuilder::new().num_threads(n).build().ok()).flatten()
     };
     THREADS.get_or_init(make).as_ref()
+}
+
+/// Without the `parallel` feature: none, one part after the other.
+#[cfg(not(feature = "parallel"))]
+fn part_threads() -> Option<&'static Threads> {
+    None
 }
 
 /// One part of a deflate stream, packed without a look at the part before it. All but the last end on a whole byte, so that
@@ -367,19 +386,22 @@ fn pack(piece: &[u8], compress: bool) -> Result<(u8, Vec<u8>)> {
 
 /// What `f` makes of each of `items`, in their order, up to four at a time. The first in that order that fails gives the
 /// error, as one after the other would, and those after it that have not started are left.
+/// Without the `parallel` feature, one after the other.
 fn side_by_side<T: Sync, R: Send>(items: &[T], f: impl Fn(usize, &T) -> Result<R> + Sync) -> Result<Vec<R>> {
-    if items.len() < 2 {
-        return items.iter().enumerate().map(|(k, t)| f(k, t)).collect();
+    #[cfg(feature = "parallel")]
+    if items.len() > 1 {
+        // items inside an item stay on the same four
+        let four = (rayon::current_num_threads() > 4).then(|| rayon::ThreadPoolBuilder::new().num_threads(4).build());
+        return match four {
+            Some(Ok(four)) => four.install(|| all_of(items, &f)),
+            _ => all_of(items, &f),
+        };
     }
-    // items inside an item stay on the same four
-    let four = (rayon::current_num_threads() > 4).then(|| rayon::ThreadPoolBuilder::new().num_threads(4).build());
-    match four {
-        Some(Ok(four)) => four.install(|| all_of(items, &f)),
-        _ => all_of(items, &f),
-    }
+    items.iter().enumerate().map(|(k, t)| f(k, t)).collect()
 }
 
 /// `side_by_side` on as many threads as there are where it is called.
+#[cfg(feature = "parallel")]
 fn all_of<T: Sync, R: Send>(items: &[T], f: impl Fn(usize, &T) -> Result<R> + Sync) -> Result<Vec<R>> {
     let failed = AtomicUsize::new(usize::MAX);
     let one = |(k, t)| {
@@ -1731,6 +1753,7 @@ mod tests {
     /// (`verify::placement`), compressed or stored, under format 2 or 4: across the 64 KiB parts and
     /// the 8 and 32 MiB caps.
     #[test]
+    #[cfg(feature = "verify")]
     fn replaced_resources_can_be_placed() {
         for (virt, phys) in [(16, 0), (0xFFF0, 0), (0x1_0000, 0x1_0010), (0x1_2340, 0x80_0000), (0x80_0010, 0xFFF0), (0x200_0010, 0x10)] {
             for (fmt, raw) in [(2, false), (2, true), (4, false), (4, true)] {
@@ -2272,6 +2295,7 @@ mod tests {
 
     /// However many cores there are, and inside another chunk's turn, a chunk packed in parts gets the same bytes.
     #[test]
+    #[cfg(feature = "parallel")]
     fn the_number_of_cores_does_not_change_the_bytes() {
         let piece: Vec<u8> = (0..2 * TIGHT_PART as u32 + 9).map(|i| (i / 5 % 97) as u8 ^ (i >> 15) as u8).collect();
         let o = zopfli::Options { iteration_count: std::num::NonZeroU64::new(1).unwrap(), ..Default::default() };
