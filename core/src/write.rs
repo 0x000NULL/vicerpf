@@ -1524,6 +1524,12 @@ pub fn read_back(exe: &Exe, path: &std::path::Path) -> Result<Archive> {
 /// `rebuild` (tests).
 #[doc(hidden)]
 pub fn empty_archive(path: &std::path::Path, cols: &[(u64, u16)]) {
+    std::fs::write(path, empty_archive_bytes(cols)).unwrap();
+}
+
+/// `empty_archive`'s bytes, for an archive read from elsewhere than a file (`rpf::Source`).
+#[doc(hidden)]
+pub fn empty_archive_bytes(cols: &[(u64, u16)]) -> Vec<u8> {
     let size = align(0x40 + cols.len() * 24, 16);
     let mut b = vec![0u8; size];
     b[..4].copy_from_slice(b"9FPR");
@@ -1537,7 +1543,7 @@ pub fn empty_archive(path: &std::path::Path, cols: &[(u64, u16)]) {
         b[0x40 + j * 24..0x48 + j * 24].copy_from_slice(&h.to_le_bytes());
         b[0x50 + j * 24..0x52 + j * 24].copy_from_slice(&stride.to_le_bytes());
     }
-    std::fs::write(path, b).unwrap();
+    b
 }
 
 /// An archive with columns `cols`, one texture hash (chunk 4) and one entry, `name` of type `ty`, stored as a
