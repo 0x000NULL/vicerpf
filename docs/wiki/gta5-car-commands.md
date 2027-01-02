@@ -259,7 +259,7 @@ One thing looks wrong in the game: loose things of the `squalo`, like fishing ro
 
 Since next, a rotor with more than two blades has no blur. In older versions the blurred blades of the `maverick` showed over its own.
 
-In a later test, two helicopters with GTA V's handling flew slower than the game's `maverick`, and slowly lost height with the game's pilot. We haven't tried flying one as the player.
+With 0.19.1, two helicopters with GTA V's handling flew slower than the game's `maverick`, and slowly lost height with the game's pilot. That came from GTA V's mass. Since next, a new one keeps the game's own mass. We tried one: it was as fast as the game's `maverick` and held its height as well. If you made one with 0.19.1 or before from a mod with a `handling.meta`, uninstall it, convert it again, then install the new one. We haven't tried flying one as the player.
 
 | Option | Default | What it does |
 |---|---|---|
@@ -452,7 +452,7 @@ It guesses when a GTA VI name begins with the whole GTA V name, if that has 7 le
 
 - The grip curve isn't converted, so the car won't feel exactly like in GTA V.
 - A trailer, a helicopter, a plane and the train keep the game's own `fDriveBiasFront` since 0.19.1.
-- A helicopter keeps the game's own `fMass` too. That hasn't been tried in the game yet.
+- A helicopter keeps the game's own `fMass` too. Since next. We tried that in the game with a new one from `gta5 addon`, but not with this command yet.
 - `fInitialDriveMaxFlatVel` is the speed the game's own drivers aim for. It doesn't cap the car.
 - The car after `--to` needs handling of its own. If it has none, `mod check` says the patch finds nothing.
 - `SubHandlingData`, like how a bike leans, is not converted and not listed.

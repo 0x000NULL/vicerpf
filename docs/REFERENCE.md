@@ -1891,7 +1891,9 @@ Both:
   `fSuspensionLowerLimit` and `fSuspensionRaise`.
 - A trailer, a helicopter, a plane and the train keep GTA VI's own `fDriveBiasFront`. The list says so.
   A patch from 0.19.0 or before that stays installed still sets it: take that mod out first.
-- A helicopter keeps GTA VI's own `fMass` too, and the list says so. That has not been tried in the game yet.
+- A helicopter keeps GTA VI's own `fMass` too, and the list says so. That was tried in the game with a new one from
+  `gta5 addon`, but not with `gta5 handling` yet. A patch from 0.19.1 or before that stays installed still sets it: take
+  that mod out first, then make the patch again.
 - `fSteeringLock` goes from degrees to radians, and `fInitialDriveMaxFlatVel` to m/s. The game's AI drivers aim for that
   speed. It does not cap the car.
 - Every other field is listed with why it was left out, except `SubHandlingData`, which is skipped. The grip curve is one of them: GTA VI keeps it by tyre.
