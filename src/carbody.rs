@@ -2494,10 +2494,11 @@ fn cm(v: [f64; 3]) -> f64 {
     (long(v) * 1000.0).round() / 10.0
 }
 
-/// What will look wrong in the game, in plain words. `roof`: the car can have the donor's own roof on.
-fn looks(donor: &Donor, done: &Done, roof: bool) -> Vec<String> {
+/// What will look wrong in the game, in plain words. `placed`: the body goes in the donor's place, so the car can have the
+/// donor's own roof and loose things on.
+fn looks(donor: &Donor, done: &Done, placed: bool) -> Vec<String> {
     if !donor.kind.rolls() {
-        let mut out = looks_flying(donor, done);
+        let mut out = looks_flying(donor, done, placed);
         out.extend(looks_levels(donor, done));
         return out;
     }
@@ -2594,7 +2595,7 @@ fn looks(donor: &Donor, done: &Done, roof: bool) -> Vec<String> {
         }
     }
     out.extend(looks_extras(done));
-    if roof && donor.name == "banshee" {
+    if placed && donor.name == "banshee" {
         out.push("the banshee's hardtop is in files of its own (banshee_roof_stock), so a car with that roof on still shows it".to_string());
     }
     out.extend(looks_levels(donor, done));
@@ -2611,7 +2612,7 @@ fn looks_extras(done: &Done) -> Option<String> {
 }
 
 /// What will look wrong on a helicopter, a plane or a boat.
-fn looks_flying(donor: &Donor, done: &Done) -> Vec<String> {
+fn looks_flying(donor: &Donor, done: &Done, placed: bool) -> Vec<String> {
     let also = match donor.kind {
         _ if done.fit.rotors.is_empty() => "",
         Kind::Plane => ", also that of the propeller",
@@ -2632,7 +2633,7 @@ fn looks_flying(donor: &Donor, done: &Done) -> Vec<String> {
     // seen in the game
     match donor.name {
         "maverick" => out.push("the maverick's blurred blades can show over the original's own when these stand still".to_string()),
-        "squalo" => out.push("loose things of the squalo, like fishing rods, bags and a small light, hang in the air above it".to_string()),
+        "squalo" if placed => out.push("loose things of the squalo, like fishing rods, bags and a small light, hang in the air above it".to_string()),
         _ => {}
     }
     if donor.kind == Kind::Plane {
@@ -3537,9 +3538,11 @@ mod tests {
         has(&out, &["the turning of its propellers: the shamal has none, so they stand still", "the plane's own wheels (4 triangles): the donor's are used", "propeller that turns fast (7 triangles)"]);
 
         let d = done(Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new(), rotors: Vec::new() }, Vec::new(), Ok(Sizes::default()), 0);
-        let text = looks(squalo, &d, false).join("\n");
+        let text = looks(squalo, &d, true).join("\n");
         has(&text, &["hang in the air above it", "two boats differ", "the wake is the donor's", "light of each lamp is where the squalo has it"]);
         assert!(!text.contains("wheel") && !text.contains("propeller") && !text.contains("plate"), "{text}");
+        // a new boat is made without them
+        assert!(!looks(squalo, &d, false).join("\n").contains("hang in the air"));
         let text = looks(named("maverick").unwrap(), &d, false).join("\n");
         assert!(text.contains("the maverick's blurred blades can show") && !text.contains("hang in the air"), "{text}");
     }

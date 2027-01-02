@@ -1,0 +1,1 @@
+- A vehicle made with `vicerpf gta5 addon` no longer wears a wrap of the stock one that has a pattern, like camo. In the game the right side of a converted test trailer was plain. We haven't seen its left side and front yet.

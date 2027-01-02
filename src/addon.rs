@@ -530,7 +530,7 @@ fn own(s: &Source, donor: &Donor, new: &str, colour: Option<u32>, bones: Option<
     let records = h.as_ref().map_or(Vec::new(), |h| h.records.clone());
     let ops = h.iter().flat_map(|h| h.patch["patches"].as_array().cloned().unwrap_or_default()).collect();
     // a body has its roof on it: the donor's would sit on top. A bike's shop has mudguards and exhausts for its own frame, so it is left without
-    Ok((Own { record: v.record.clone(), colour, without: vec![joaat("roof")], bare: v.kind.row().bare, wraps: false, records, handling: ops }, v, h))
+    Ok((Own { record: v.record.clone(), colour, without: vec![joaat("roof")], bare: v.kind.row().bare, other_shape: true, wraps: false, records, handling: ops }, v, h))
 }
 
 /// What no field stands for: the parts the new car has from its donor, and the ones it has none of.
@@ -699,7 +699,7 @@ mod tests {
         assert!(v.left.is_empty(), "{:?}", v.left);
         // in the new car's file each field has its value, and the donor's record is still the donor's
         let own = Own { record: v.record.clone(), ..Own::default() };
-        let new = newcar::info(&donor.info, "fast", "vrcar", Some(&own), &Default::default()).unwrap();
+        let new = newcar::info(&donor.info, "fast", "vrcar", Some(&own), &Default::default(), &Default::default()).unwrap();
         assert_eq!(new.class, 6);
         let got = fields_of(&new.bytes, "vrcar");
         for (f, t) in &v.record {

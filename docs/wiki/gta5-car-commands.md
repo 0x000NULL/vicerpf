@@ -257,7 +257,7 @@ These keep their own size. The lights and collision are the donor's. So are a he
 
 Two things look wrong in the game:
 
-- Loose things of the `squalo`, like fishing rods, bags and a small light, hang in the air above the converted boat. It sails fine.
+- Loose things of the `squalo`, like fishing rods, bags and a small light, hang in the air above the boat when it takes the place of the `squalo`. Since next, a new one made with `gta5 addon` doesn't have them. It sails fine.
 - On one of the two helicopters we tried, the blurred blades of the `maverick` showed over its own blades when these stood still.
 
 In a later test, two helicopters with GTA V's handling flew slower than the game's `maverick`, and slowly lost height with the game's pilot. We haven't tried flying one as the player.
