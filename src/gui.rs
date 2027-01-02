@@ -732,13 +732,7 @@ impl App<'_> {
         let s = ss.get(i).context("no such stream")?;
         let body = match s.codec {
             0x00 => awc::wav(s)?,
-            0x0B => {
-                let ch = if s.packets.first().is_some_and(|p| p.first().is_some_and(|t| t & 4 != 0)) { 2 } else { 1 };
-                let pcm = crate::sound::decode_opus(&s.packets, ch)?;
-                // the encoder's delay left out, as the game's sample count has it
-                let skip = (awc::PRE_SKIP as usize * ch).min(pcm.len());
-                crate::sound::wav16(&crate::sound::Pcm { samples: pcm[skip..].iter().map(|&v| v as f32 / 32768.0).collect(), channels: ch, rate: 48_000 })
-            }
+            0x0B => crate::sound::wav16(&crate::sound::of_stream(s)?),
             c => bail!("stream {i} is codec 0x{c:02X}, which is not decoded"),
         };
         Ok(Reply { status: "200 OK", kind: "audio/wav", body, name: Some(format!("{i:03}_{:08x}.wav", s.hash)) })

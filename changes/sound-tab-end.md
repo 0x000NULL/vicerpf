@@ -1,0 +1,1 @@
+- The Sound tab ends a sound where its own length says, the same as `convert --wav`. Before this it also played the filler after that.

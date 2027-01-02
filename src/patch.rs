@@ -215,10 +215,9 @@ impl<'x> El<'x> {
             let last = self.elements().filter(|e| !e.added).count();
             let out: Vec<usize> = self.elements().enumerate().filter(|(i, e)| e.added && *i < last).map(|x| x.0).collect();
             if !out.is_empty() {
-                let (mut n, mut moved) = (0, Vec::new());
+                let mut moved = Vec::new();
                 self.kids.retain(|k| {
                     let Node::El(e) = k else { return true };
-                    n += 1;
                     if e.added {
                         moved.push(e.clone());
                     }
