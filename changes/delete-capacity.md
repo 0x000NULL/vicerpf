@@ -1,0 +1,1 @@
+- An item taken out of an array with `<Item delete="1">` is now really gone for the game. Before, the array kept its old capacity, and the game read the empty places at its end as items.
