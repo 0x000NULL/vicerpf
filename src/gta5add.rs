@@ -597,7 +597,7 @@ fn one(ctx: &Ctx, game: &Path, dir: &Path, root: Option<&Path>, w: &Want, work: 
                 let p = under(&from, path.rsplit(['/', '\\']).next().unwrap_or(path))?;
                 std::fs::write(&p, b).with_context(|| format!("writing {}", p.display()))?;
             }
-            let mapmod::Added { refuse, go, lacks, row } = mapmod::addon(ctx, &mapmod::Ask { folder: &from, game, gta5: w.gta5.as_deref(), name: &w.name, at: w.at, from: None, turn: w.turn, skip: &[], lamps: &[], no_lamps: !w.lamps, whole_ground: false, out })
+            let mapmod::Added { refuse, go, lacks, row, .. } = mapmod::addon(ctx, &mapmod::Ask { folder: &from, game, gta5: w.gta5.as_deref(), name: &w.name, at: w.at, from: None, turn: w.turn, skip: &[], lamps: &[], no_lamps: !w.lamps, whole_ground: false, out })
                 .map_err(|e| w.gta5.iter().fold(e, |e, dir| folder_error(e, dir)))?;
             // GTA V's ground under the map would lie over the whole place
             let far = refuse.iter().find(|r| r.why == mapmod::Why::TooFar);

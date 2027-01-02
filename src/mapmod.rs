@@ -152,6 +152,8 @@ pub struct Added {
     pub lacks: Lacks,
     /// the models of a mod without a place for them, which stand in a row at the spot
     pub row: InARow,
+    /// a mod menu's lists that are left out, because a map of the same name counts. The notes name both files
+    pub same_name: Vec<String>,
 }
 
 /// What a map that was made lacks, for the window to say.
@@ -252,6 +254,8 @@ struct Mod {
     names: HashMap<u32, String>,
     /// files that do not read, with why
     broken: Vec<(String, String)>,
+    /// a mod menu's lists that are left out, with the map of the same name that counts
+    same_name: Vec<(String, String)>,
     /// the collision files that `--skip` leaves out
     skipped: Vec<String>,
     counts: [usize; 6],
@@ -294,6 +298,12 @@ impl Mod {
         true
     }
 
+    /// What to say about files that do not count: those that do not read, and the lists beside a map of their name.
+    fn file_notes(&self) -> Vec<String> {
+        let broken = self.broken.iter().map(|(f, e)| format!("{f} does not read: {e}"));
+        broken.chain(self.same_name.iter().map(|(list, map)| format!("{list} is left out, because {map} has the same name. If it's another map, give it another name"))).collect()
+    }
+
     fn read(folder: &Path, skip: &[String]) -> Result<Mod> {
         let mut files = modpack::files(folder).with_context(|| folder.display().to_string())?;
         files.sort();
@@ -315,7 +325,7 @@ impl Mod {
         let mut breakable = Vec::new();
         // a map or its types as XML count when no file of that name in the game's own form reads, which often is beside it
         // and so does a mod menu's list beside a map of its name, in either form: both are the same map
-        let (mut twins, mut lists, mut reads) = (Vec::new(), Vec::new(), HashSet::new());
+        let (mut twins, mut lists, mut reads) = (Vec::new(), Vec::new(), HashMap::new());
         let named = |rel: &str| rel.to_lowercase().rsplit('/').next().map(str::to_string).unwrap_or_default();
         let compiled: HashSet<String> = files.iter().map(|f| named(&f.0)).filter(|n| n.ends_with(".ymap") || n.ends_with(".ytyp")).collect();
         let as_xml: HashSet<String> = files.iter().filter_map(|f| named(&f.0).strip_suffix(".xml").filter(|n| n.ends_with(".ymap")).map(str::to_string)).collect();
@@ -365,7 +375,7 @@ impl Mod {
                 }
                 "ymap" | "ytyp" => {
                     if m.add_map(&rel, &path) {
-                        reads.insert(named(&low));
+                        reads.entry(named(&low)).or_insert(rel);
                     }
                     if ext == "ymap" { 2 } else { 3 }
                 }
@@ -377,15 +387,16 @@ impl Mod {
             };
             m.counts[kind] += 1;
         }
-        let mut read_as_xml = HashSet::new();
+        let mut read_as_xml = HashMap::new();
         for (name, rel, path) in twins {
-            if !reads.contains(&name) && m.add_map(&rel, &path) {
-                read_as_xml.insert(name);
+            if !reads.contains_key(&name) && m.add_map(&rel, &path) {
+                read_as_xml.entry(name).or_insert(rel);
             }
         }
         for (name, rel, path) in lists {
-            if !reads.contains(&name) && !read_as_xml.contains(&name) {
-                m.add_map(&rel, &path);
+            match reads.get(&name).or(read_as_xml.get(&name)) {
+                Some(map) => m.same_name.push((rel, map.clone())),
+                None => _ = m.add_map(&rel, &path),
             }
         }
         // a .ydr of the same name counts before it
@@ -1417,7 +1428,7 @@ fn build(ctx: &Ctx, ask: &Ask, empty: &[(String, String)]) -> Result<Result<Adde
     let build = crate::mods::game_build(game)?;
     let mut m = Mod::read(ask.folder, ask.skip)?;
     let mut left = Left::new();
-    let mut notes: Vec<String> = m.broken.iter().map(|(f, e)| format!("{f} does not read: {e}")).collect();
+    let mut notes = m.file_notes();
     let mut from_gta5 = Vec::new();
     // `fill` puts GTA V's after these
     let mods = m.textures.len();
@@ -1833,7 +1844,7 @@ fn build(ctx: &Ctx, ask: &Ask, empty: &[(String, String)]) -> Result<Result<Adde
         notes.iter().for_each(|n| println!("  {n}"));
         println!("Put it in the game with the game closed: vicerpf mod install \"{}\" \"{}\"", game.display(), out.join("package").display());
     }
-    Ok(Ok(Added { refuse, go, lacks: Lacks { lost: !lost.is_empty() || lost_in_row, unseen: unseen_much.map(|m| m[1]), plain: bare.filter(|b| much([b[0], covered])).map(|_| covered) }, row: names }))
+    Ok(Ok(Added { refuse, go, lacks: Lacks { lost: !lost.is_empty() || lost_in_row, unseen: unseen_much.map(|m| m[1]), plain: bare.filter(|b| much([b[0], covered])).map(|_| covered) }, row: names, same_name: m.same_name.into_iter().map(|s| s.0).collect() }))
 }
 
 /// Why there is no map to build. A map of GTA V's props alone ends here, so all of them are named.
@@ -2565,18 +2576,18 @@ mod tests {
         let (own, bad) = (made.file(root), b"no map".to_vec());
         let (two, four, eight, wrong) = (map(2).into_bytes(), list(4).into_bytes(), list(8).into_bytes(), b"<CMapData><entities>".to_vec());
         let (ymap, xml, menu, more) = ("stream/hall.ymap", "stream/hall.ymap.xml", "menu/Hall.XML", "menu/more.xml");
-        for (files, things, maps, broken) in [
-            (vec![(menu, &four)], vec![4], 1, 0),
-            (vec![(menu, &four), (ymap, &own)], vec![1], 1, 0),
-            (vec![(menu, &four), (xml, &two)], vec![2], 1, 0),
-            (vec![(menu, &four), (ymap, &own), (xml, &two)], vec![1], 1, 0),
-            (vec![(menu, &four), (ymap, &bad), (xml, &two)], vec![2], 1, 1),
-            (vec![(menu, &four), (ymap, &bad)], vec![4], 1, 1),
-            (vec![(menu, &four), (xml, &wrong)], vec![4], 1, 1),
-            (vec![(menu, &four), (ymap, &bad), (xml, &wrong)], vec![4], 1, 2),
+        for (files, things, maps, broken, beside) in [
+            (vec![(menu, &four)], vec![4], 1, 0, None),
+            (vec![(menu, &four), (ymap, &own)], vec![1], 1, 0, Some(ymap)),
+            (vec![(menu, &four), (xml, &two)], vec![2], 1, 0, Some(xml)),
+            (vec![(menu, &four), (ymap, &own), (xml, &two)], vec![1], 1, 0, Some(ymap)),
+            (vec![(menu, &four), (ymap, &bad), (xml, &two)], vec![2], 1, 1, Some(xml)),
+            (vec![(menu, &four), (ymap, &bad)], vec![4], 1, 1, None),
+            (vec![(menu, &four), (xml, &wrong)], vec![4], 1, 1, None),
+            (vec![(menu, &four), (ymap, &bad), (xml, &wrong)], vec![4], 1, 2, None),
             // a list of another name is another map, and two lists of one name both count
-            (vec![(menu, &four), (more, &eight), (ymap, &own)], vec![1, 8], 2, 0),
-            (vec![(menu, &four), ("other/hall.xml", &eight)], vec![4, 8], 2, 0),
+            (vec![(menu, &four), (more, &eight), (ymap, &own)], vec![1, 8], 2, 0, Some(ymap)),
+            (vec![(menu, &four), ("other/hall.xml", &eight)], vec![4, 8], 2, 0, None),
         ] {
             std::fs::remove_dir_all(&d).unwrap();
             for (name, bytes) in &files {
@@ -2587,6 +2598,10 @@ mod tests {
             let mut got: Vec<_> = m.maps.iter().map(|x| x.entities.len()).collect();
             got.sort();
             assert_eq!((got, m.counts[2], m.broken.len()), (things, maps, broken), "{:?}", files.iter().map(|f| f.0).collect::<Vec<_>>());
+            // the command says so when the list is left out, and only then
+            let mut says = m.file_notes();
+            says.retain(|n| !n.contains(" does not read: "));
+            assert_eq!(says, beside.map(|b| format!("menu/Hall.XML is left out, because {b} has the same name. If it's another map, give it another name")).into_iter().collect::<Vec<_>>());
         }
         std::fs::remove_dir_all(&d).unwrap();
     }
