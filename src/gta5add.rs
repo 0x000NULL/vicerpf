@@ -125,6 +125,8 @@ pub(super) struct Made {
     lacks: Lacks,
     /// the models that got a place next to each other, because no map of the mod places them
     row: mapmod::InARow,
+    /// the lists of a mod menu that were left out beside a map of the same name
+    same_name: Vec<String>,
     /// a folder outside the set's, which goes when this does
     _gone: Option<Gone>,
 }
@@ -399,8 +401,8 @@ fn want(item: &Item, a: &Value) -> Result<Want> {
 }
 
 /// What is known not to be as in GTA V, for the page's last screen. `came` is how a car's body came over, `lacks`
-/// what a map has too little of, `row` the models that no map places.
-fn differs(w: &Want, came: Option<Came>, lacks: Lacks, row: &mapmod::InARow) -> Vec<String> {
+/// what a map has too little of, `row` the models that no map places, `same_name` the lists left out beside a map.
+fn differs(w: &Want, came: Option<Came>, lacks: Lacks, row: &mapmod::InARow, same_name: &[String]) -> Vec<String> {
     let own = |all: &[&str]| all.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let percent = |part: f64| format!("{:.0}", part * 100.0);
     match w.item.kind {
@@ -414,6 +416,9 @@ fn differs(w: &Want, came: Option<Came>, lacks: Lacks, row: &mapmod::InARow) -> 
                 if matches!(&w.item.from, Source::Map { files } if files.iter().any(is_map)) {
                     out.push(say::MAP_LEFT_OUT.into());
                 }
+            }
+            if !same_name.is_empty() {
+                out.push(fill(say::MAP_SAME_NAME, &[("files", &same_name.join(", "))]));
             }
             if !row.no_room.is_empty() {
                 out.push(fill(say::MAP_NO_ROOM, &[("n", &row.no_room.len().to_string())]));
@@ -564,7 +569,7 @@ fn one(ctx: &Ctx, game: &Path, dir: &Path, root: Option<&Path>, w: &Want, work: 
         std::fs::write(&p, b).with_context(|| format!("writing {}", p.display()))?;
         Ok(p)
     };
-    let plain = || Made { dir: out.into(), package: out.into(), pack: None, name: w.name.clone(), came: None, go: None, lacks: Lacks::default(), row: Default::default(), _gone: None };
+    let plain = || Made { dir: out.into(), package: out.into(), pack: None, name: w.name.clone(), came: None, go: None, lacks: Lacks::default(), row: Default::default(), same_name: Vec::new(), _gone: None };
     match &w.item.from {
         Source::Vehicle { meta, handling, yft, hi, model } => {
             let [y] = files(dir, [yft])?;
@@ -597,12 +602,12 @@ fn one(ctx: &Ctx, game: &Path, dir: &Path, root: Option<&Path>, w: &Want, work: 
                 let p = under(&from, path.rsplit(['/', '\\']).next().unwrap_or(path))?;
                 std::fs::write(&p, b).with_context(|| format!("writing {}", p.display()))?;
             }
-            let mapmod::Added { refuse, go, lacks, row, .. } = mapmod::addon(ctx, &mapmod::Ask { folder: &from, game, gta5: w.gta5.as_deref(), name: &w.name, at: w.at, from: None, turn: w.turn, skip: &[], lamps: &[], no_lamps: !w.lamps, whole_ground: false, out })
+            let mapmod::Added { refuse, go, lacks, row, same_name } = mapmod::addon(ctx, &mapmod::Ask { folder: &from, game, gta5: w.gta5.as_deref(), name: &w.name, at: w.at, from: None, turn: w.turn, skip: &[], lamps: &[], no_lamps: !w.lamps, whole_ground: false, out })
                 .map_err(|e| w.gta5.iter().fold(e, |e, dir| folder_error(e, dir)))?;
             // GTA V's ground under the map would lie over the whole place
             let far = refuse.iter().find(|r| r.why == mapmod::Why::TooFar);
             let why = far.or(refuse.first()).map(|r| fail(if far.is_some() { say::GROUND_FAR } else { say::FALL_THROUGH }, Some(r.text.clone())));
-            Ok((Made { package: out.join("package"), pack: Some(out.join("own").join(PACK)), go, lacks, row, ..plain() }, why))
+            Ok((Made { package: out.join("package"), pack: Some(out.join("own").join(PACK)), go, lacks, row, same_name, ..plain() }, why))
         }
         Source::Ped { at } => {
             let to = match w.base.as_str() {
@@ -942,7 +947,7 @@ impl App<'_> {
             }
         }
         let go = (w.item.kind == "map").then(|| typed(made.go.unwrap_or_else(|| beside(w.at))));
-        Ok((json!({ "kind": w.item.kind, "title": w.item.title, "name": made.name, "base": w.base, "differs": differs(w, made.came, made.lacks, &made.row), "row": made.row.stand, "no_room": made.row.no_room, "go": go }), dir))
+        Ok((json!({ "kind": w.item.kind, "title": w.item.title, "name": made.name, "base": w.base, "differs": differs(w, made.came, made.lacks, &made.row, &made.same_name), "row": made.row.stand, "no_room": made.row.no_room, "go": go }), dir))
     }
 
     /// The converted map in the mods folder, copied so that it can go back.
@@ -1188,7 +1193,7 @@ mod tests {
 
     fn a_car(dir: &Path, w: &Want, files: &[(&str, &[u8])]) -> Result<Made> {
         let out = a_mod(&dir.join("work"), &w.name, files);
-        Ok(Made { dir: out.clone(), package: out, pack: None, name: w.name.clone(), came: None, go: None, lacks: Lacks::default(), row: Default::default(), _gone: None })
+        Ok(Made { dir: out.clone(), package: out, pack: None, name: w.name.clone(), came: None, go: None, lacks: Lacks::default(), row: Default::default(), same_name: Vec::new(), _gone: None })
     }
 
     fn change(package: &Path, with: impl FnOnce(&mut Value)) {
@@ -1230,7 +1235,7 @@ mod tests {
             m["peds"] = json!(peds);
             m["pack"] = mods::sha256(pack.as_bytes()).into();
         });
-        Ok(Made { package: dir.join("package"), dir, pack: None, name: w.name.clone(), came: None, go: None, lacks: Lacks::default(), row: Default::default(), _gone: Some(Gone(new)) })
+        Ok(Made { package: dir.join("package"), dir, pack: None, name: w.name.clone(), came: None, go: None, lacks: Lacks::default(), row: Default::default(), same_name: Vec::new(), _gone: Some(Gone(new)) })
     }
 
     fn never(_: &Path, w: &Want) -> Result<Made> {
@@ -1509,6 +1514,14 @@ mod tests {
         assert_eq!(more[usual.len()], "You can walk on about 2340 square meters of this map where nothing is drawn, so buildings can seem to float above GTA VI's ground there. It's most likely with a mod that only changes the buildings.");
         assert_eq!(more[usual.len() + 1], "About 1260 square meters of this map's ground are plain gray, because the mod doesn't bring how it looks. It's most likely with a mod that only changes the buildings.");
         assert_eq!(more[usual.len() + 2], "This map has collision that vicerpf couldn't place, so you may fall through a floor or walk through a wall.");
+        app.g5_undo(&id).unwrap();
+        assert_eq!(snapshot(&f.root), one);
+
+        // and a mod menu's list beside a map of its name is named
+        let id = found(&app, &map());
+        let v = add(&app, &f, &id, true, json!([{ "n": 0 }]), &|d, w| Ok(Made { same_name: vec!["hall.xml".into(), "b.xml".into()], ..a_map(d, w, HELLO)? }));
+        let more = v["added"][0]["differs"].as_array().unwrap();
+        assert_eq!((more[0].as_str().unwrap(), &more[1..]), ("Left out, because the mod also has a map of the same name: hall.xml, b.xml. If it's another map, give the file another name and add the mod again.", &usual[..]));
         app.g5_undo(&id).unwrap();
         assert_eq!(snapshot(&f.root), one);
 
@@ -1822,7 +1835,7 @@ mod tests {
 
     #[test]
     fn a_car_says_how_it_drives_and_how_its_body_came_over() {
-        let of = |meta, came| differs(&want(&item(Source::Vehicle { meta, handling: None, yft: String::new(), hi: None, model: "car".into() }), &json!({ "base": "boxville" })).unwrap(), came, Lacks::default(), &Default::default());
+        let of = |meta, came| differs(&want(&item(Source::Vehicle { meta, handling: None, yft: String::new(), hi: None, model: "car".into() }), &json!({ "base": "boxville" })).unwrap(), came, Lacks::default(), &Default::default(), &[]);
         let (body, whole) = (of(None, None), of(Some(String::new()), None));
         assert_eq!(body.iter().filter(|l| !whole.contains(l)).collect::<Vec<_>>(), ["It drives like the boxville. A handling file in the mod isn't used."]);
         // one that had to grow or shrink a lot says so, also when it is a whole car
@@ -1837,14 +1850,14 @@ mod tests {
         // the rear doors open only on the one that has some
         let shut = |base: &str| {
             let car = item(Source::Vehicle { meta: None, handling: None, yft: String::new(), hi: None, model: "car".into() });
-            differs(&want(&car, &json!({ "base": base })).unwrap(), None, Lacks::default(), &Default::default()).iter().any(|l| l == "The rear doors of a 4-door car don't open.")
+            differs(&want(&car, &json!({ "base": base })).unwrap(), None, Lacks::default(), &Default::default(), &[]).iter().any(|l| l == "The rear doors of a 4-door car don't open.")
         };
         assert_eq!(["banshee", "feroci", "boxville"].map(shut), [true, false, true]);
         // a bike has no rear doors, and its lamps aren't talked about
         let mut bike = item(Source::Vehicle { meta: None, handling: None, yft: String::new(), hi: None, model: "bike".into() });
         assert!(whole.iter().any(|l| l == say::LAMPS));
         bike.kind = "bike";
-        let bike = differs(&want(&bike, &json!({})).unwrap(), None, Lacks::default(), &Default::default());
+        let bike = differs(&want(&bike, &json!({})).unwrap(), None, Lacks::default(), &Default::default(), &[]);
         assert_eq!(bike, [say::PLAIN_COLOR, "The wheels and tuning parts are those of the banshee.", "It drives like the banshee. A handling file in the mod isn't used."]);
     }
 

@@ -167,6 +167,7 @@
   "Its body is {n}% of its own size, so that its wheels fit the {car}'s.": "Sa carrosserie est à {n} % de sa taille d'origine, pour que ses roues correspondent à celles de ce véhicule du jeu : {car}.",
   "The mod doesn't say where its models go. Each one is a new model at your spot, and GTA VI's own stay as they are.": "Le mod ne dit pas où vont ses modèles. Chacun est un nouveau modèle à l'endroit choisi, et ceux de GTA VI restent tels quels.",
   "The mod's own map was left out, because it doesn't place any of these models.": "La carte du mod a été laissée de côté, car elle ne place aucun de ces modèles.",
+  "Left out, because the mod also has a map of the same name: {files}. If it's another map, give the file another name and add the mod again.": "Laissé de côté, car le mod a aussi une carte du même nom : {files}. Si c'est une autre carte, donne un autre nom au fichier et ajoute de nouveau le mod.",
   "{m} animations": "{m} animations",
   "Man": "Homme",
   "{n} of {m} animations": "{n} animations sur {m}",

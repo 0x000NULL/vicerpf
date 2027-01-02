@@ -167,6 +167,7 @@
   "Its body is {n}% of its own size, so that its wheels fit the {car}'s.": "Its body is {n}% of its own size, so that its wheels fit the {car}'s.",
   "The mod doesn't say where its models go. Each one is a new model at your spot, and GTA VI's own stay as they are.": "The mod doesn't say where its models go. Each one is a new model at your spot, and GTA VI's own stay as they are.",
   "The mod's own map was left out, because it doesn't place any of these models.": "The mod's own map was left out, because it doesn't place any of these models.",
+  "Left out, because the mod also has a map of the same name: {files}. If it's another map, give the file another name and add the mod again.": "Left out, because the mod also has a map of the same name: {files}. If it's another map, give the file another name and add the mod again.",
   "{m} animations": "{m} animations",
   "Man": "Man",
   "{n} of {m} animations": "{n} of {m} animations",

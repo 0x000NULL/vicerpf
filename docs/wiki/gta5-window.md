@@ -83,6 +83,8 @@ A mod that only changes a prop or a building, and doesn't say where it stands, g
 
 Since 0.19.0 the window also takes a map saved as `.ymap.xml` and `.ytyp.xml`. We haven't tried one in the game yet.
 
+Since next the window also knows the `.xml` list that a mod menu saves. When the mod has a `.ymap` or `.ymap.xml` of the same name, the list is left out, and the last screen names it. We haven't tried one in the game yet.
+
 A map that does go in isn't the same as in GTA V either:
 
 - Only one converted map fits at a time.

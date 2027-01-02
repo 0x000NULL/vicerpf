@@ -167,6 +167,7 @@
   "Its body is {n}% of its own size, so that its wheels fit the {car}'s.": "車身是原尺寸的 {n}%，這樣車輪才能與 {car} 的吻合。",
   "The mod doesn't say where its models go. Each one is a new model at your spot, and GTA VI's own stay as they are.": "這個模組沒有說明模型放在哪裡。每個模型都會作為新模型放在你選的位置，GTA VI 自己的模型保持不變。",
   "The mod's own map was left out, because it doesn't place any of these models.": "模組自帶的地圖沒有放置這些模型中的任何一個，所以被省略了。",
+  "Left out, because the mod also has a map of the same name: {files}. If it's another map, give the file another name and add the mod again.": "模組裡還有一個同名的地圖，所以省略了：{files}。如果是另一張地圖，請幫檔案換個名字，然後重新加入模組。",
   "{m} animations": "{m} 個動畫",
   "Man": "男性",
   "{n} of {m} animations": "{m} 個動畫中的 {n} 個",

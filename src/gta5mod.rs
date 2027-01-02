@@ -267,9 +267,8 @@ impl<'a> Mod<'a> {
             out.extend(own.into_iter().map(|(i, s)| (i, s, end)));
             out.extend(twins.into_iter().map(|(i, s)| (i, s, xml)));
         }
-        // the list of placed things that a mod menu saves. Beside a map of its name it is the same map again
-        let lists: Vec<_> = self.of(".xml").filter(|(i, s)| may_be_list(&i.path) && self.bytes.get(&i.path).is_some_and(|b| ymap::is_placed(b)) && !out.iter().any(|(o, n, end)| n == s && end.starts_with(".ymap") && self.reads(o))).collect();
-        out.extend(lists.into_iter().map(|(i, s)| (i, s, ".ymap.xml")));
+        // the list of placed things that a mod menu saves. `mapmod` leaves out one beside a map of its name
+        out.extend(self.of(".xml").filter(|(i, _)| may_be_list(&i.path) && self.bytes.get(&i.path).is_some_and(|b| ymap::is_placed(b))).map(|(i, s)| (i, s, ".xml")));
         out
     }
 
@@ -488,7 +487,7 @@ impl<'a> Mod<'a> {
             }
         }
         if maps.is_empty() {
-            return (None, (unread && !self.enhanced() && placing.iter().any(|p| p.2.starts_with(".ymap"))).then_some(DAMAGED));
+            return (None, (unread && !self.enhanced() && placing.iter().any(|p| !p.2.starts_with(".ytyp"))).then_some(DAMAGED));
         }
         // a building's rooms have things of their own, and so on
         let mut seen = HashSet::new();
@@ -528,7 +527,7 @@ impl<'a> Mod<'a> {
             .flat_map(|(end, version)| self.of(end).filter(move |(i, _)| ours(i, version)).map(move |(i, s)| (i, s, end)));
         for (i, s, end) in places.chain(others) {
             let had = files.entry(format!("{s}{end}")).or_insert(i);
-            let worse = |i: &gta5::Item| (end.starts_with(".ym") || end.starts_with(".yty")) && !self.reads(i);
+            let worse = |i: &gta5::Item| (end.starts_with(".ym") || end.starts_with(".yty") || end == ".xml") && !self.reads(i);
             if had.path != i.path && (worse(i), in_archive(&i.path)) < (worse(had), in_archive(&had.path)) {
                 *had = i;
             }
@@ -881,10 +880,9 @@ pub(crate) mod tests {
         let mut large = menu("");
         large.resize(ymap::MOST_XML as usize + 1, b' ');
         refused(&[("m/My Park 4.1.xml", large)], NOTHING);
-        // the same map often comes as both, and would stand there twice
+        // the same map often comes as both: the converter takes one of them, and says so
         let both = |map| [("m/map.ymap", map), ("m/menu/Map.xml", menu("")), ("m/menu/more.xml", menu("")), ("m/prop.ydr", part(165, ""))];
-        row(&both(ymap_of(&[5])), "m", &["m/map.ymap", "m/menu/more.xml", "m/prop.ydr"]);
-        row(&both(part(2, "nothing")), "m", &["m/map.ymap", "m/menu/Map.xml", "m/menu/more.xml", "m/prop.ydr"]);
+        row(&both(ymap_of(&[5])), "m", &["m/menu/Map.xml", "m/map.ymap", "m/menu/more.xml", "m/prop.ydr"]);
         assert_eq!(["a/My Park 4.1.xml", "a.XML", "a.ydr.xml", "a.ymap.xml", "a.ymap"].map(may_be_list), [true, true, false, false, false]);
         refused(&[("m/a.ymap.xml", b"<CMapData><entities>".to_vec()), ("m/prop.ydr", part(165, ""))], DAMAGED);
     }
