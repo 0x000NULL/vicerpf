@@ -1,0 +1,1 @@
+- For programs that use the library `vicerpf-core`: `Entry` has a new field `rsc`, the first two words of a resource's location, so they don't read the table again for each one. Code that builds an `Entry` by hand needs `rsc` too. Thanks to AlphaJack (#41).

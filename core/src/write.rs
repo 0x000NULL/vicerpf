@@ -1773,7 +1773,7 @@ mod tests {
                 let (_, chunks) = table_of(&it);
                 let e = crate::rpf::Entry {
                     name: 1, hash32: None, ty: Some(5), offset: 0, size: (virt + phys) as u64, stored: stored_len(&it),
-                    cipher: None, chunks, chunk_fmt: fmt, digest: None, virt: virt_now,
+                    cipher: None, chunks, chunk_fmt: fmt, digest: None, virt: virt_now, rsc: None,
                 };
                 assert_eq!(crate::verify::placement(&e), None, "virtual {virt:#x}, physical {phys:#x}, format {fmt}, stored {raw}");
             }
@@ -3445,6 +3445,25 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A resource's entry has the first two words of its location as stored, the physical block's size too.
+    #[test]
+    fn a_resource_entry_has_its_location_words() {
+        let exe = Exe::empty();
+        let dir = std::env::temp_dir().join(format!("vicerpf-rsc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("r.rpf");
+        let cols = [(COL_LOC, 24), (COL_NAME, 8), (COL_TEXTURES, 8), (COL_LOC_RSC, 20), (COL_CHUNKS, 8)];
+        // a virtual block of 0x120 bytes, then a physical one of 0x2000
+        resource_archive(&p, &cols, 7, 11, 0x120, &[5; 0x2120]);
+        let a = Archive::open(&exe, &p).unwrap();
+        let e = &a.entries[0];
+        let stored = a.resource_location(&exe, e).unwrap();
+        assert_eq!(e.rsc, Some([rd32(&stored, 0), rd32(&stored, 4)]));
+        // a physical block's size in the second
+        assert_ne!(rd32(&stored, 4) & !0xF, 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn a_new_or_replaced_zbn_gets_its_own_box() {
         let exe = Exe::empty();
@@ -3484,8 +3503,12 @@ mod tests {
             l[..4].copy_from_slice(&(2 | b.len() as u32).to_le_bytes());
             assert_eq!((loc(&a1, n), e.ty, e.chunk_fmt), (l.to_vec(), Some(6), 2));
             assert!(a1.read(&exe, e).unwrap() == b);
+            // the entry has the location's first two words
+            let stored = a1.resource_location(&exe, e).unwrap();
+            assert_eq!(e.rsc, Some([rd32(&stored, 0), rd32(&stored, 4)]));
         }
         assert!(a1.resource_location(&exe, a1.entries.iter().find(|e| e.name == 3).unwrap()).is_err());
+        assert_eq!(a1.entries.iter().find(|e| e.name == 3).unwrap().rsc, None);
         // their own contents back: the same boxes
         let own = a1.entries.iter().map(|e| change(e.name, e.ty.unwrap(), a1.read(&exe, e).unwrap())).collect();
         assert_eq!(boxes(&build(&a1, own, &p[2])), want);

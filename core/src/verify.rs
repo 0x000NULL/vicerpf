@@ -208,7 +208,7 @@ mod tests {
                 Ok(self.0[off as usize..off as usize + len].to_vec())
             }
         }
-        let entry = |name: u64, offset: u64| Entry { name, hash32: None, ty: Some(0), offset, size: 0x40, stored: 0x40, cipher: None, chunks: Vec::new(), chunk_fmt: 0, digest: None, virt: 0 };
+        let entry = |name: u64, offset: u64| Entry { name, hash32: None, ty: Some(0), offset, size: 0x40, stored: 0x40, cipher: None, chunks: Vec::new(), chunk_fmt: 0, digest: None, virt: 0, rsc: None };
         let mut data = vec![0; 0x80];
         data[..4].copy_from_slice(b"9FPR");
         let a = Archive {
@@ -228,7 +228,7 @@ mod tests {
         let resource = |virt: u64, phys: u64, lead: u64, chunks: Vec<Chunk>| Entry {
             name: 1, hash32: None, ty: Some(5), offset: 0, size: virt + phys,
             stored: lead + chunks.iter().map(|c| (c.stored + c.pad) as u64).sum::<u64>(),
-            cipher: None, chunks, chunk_fmt: 2, digest: None, virt,
+            cipher: None, chunks, chunk_fmt: 2, digest: None, virt, rsc: None,
         };
         // as the game stores a texture dictionary: the virtual block, then the 64 KiB part and the rest
         // of the physical block; a stored chunk counts like a zlib one
