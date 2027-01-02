@@ -22,7 +22,7 @@ plugin = ["dep:serde_json"]
 # rebuilt entries packed on every core
 parallel = ["dep:rayon"]
 # the game's data files to XML or JSON and back: PSIN and PSO (`psin`, `pso`), text tables (`texttable`) and RBF0
-# (`rbf`), and a mod's `.patch.json` applied to them (`patch`). Off by default
+# (`rbf`), a mod's `.patch.json` applied to them (`patch`) and the files of a new car (`newcar`). Off by default
 data = ["dep:roxmltree", "dep:serde_json", "dep:sha2"]
 # the made-up files of the `data` modules' tests, for vicerpf's own tests (not for other programs)
 test-data = ["data"]
