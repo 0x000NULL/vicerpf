@@ -314,9 +314,11 @@ impl Mod {
         let mut packed = 0;
         let mut breakable = Vec::new();
         // a map or its types as XML count when no file of that name in the game's own form reads, which often is beside it
-        let (mut twins, mut reads) = (Vec::new(), HashSet::new());
+        // and so does a mod menu's list beside a map of its name, in either form: both are the same map
+        let (mut twins, mut lists, mut reads) = (Vec::new(), Vec::new(), HashSet::new());
         let named = |rel: &str| rel.to_lowercase().rsplit('/').next().map(str::to_string).unwrap_or_default();
         let compiled: HashSet<String> = files.iter().map(|f| named(&f.0)).filter(|n| n.ends_with(".ymap") || n.ends_with(".ytyp")).collect();
+        let as_xml: HashSet<String> = files.iter().filter_map(|f| named(&f.0).strip_suffix(".xml").filter(|n| n.ends_with(".ymap")).map(str::to_string)).collect();
         for (rel, path) in files {
             let mut low = rel.to_lowercase();
             if let Some(n) = low.strip_suffix(".xml").filter(|n| n.ends_with(".ymap") || n.ends_with(".ytyp")).map(str::len) {
@@ -326,9 +328,14 @@ impl Mod {
                     continue;
                 }
             }
-            if low.ends_with(".xml") && is_placed(&path) {
-                m.add_map(&rel, &path);
-                m.counts[2] += 1;
+            if let Some(list) = low.strip_suffix(".xml").filter(|_| is_placed(&path)) {
+                let map = named(list) + ".ymap";
+                if compiled.contains(&map) || as_xml.contains(&map) {
+                    lists.push((map, rel, path));
+                } else {
+                    m.add_map(&rel, &path);
+                    m.counts[2] += 1;
+                }
                 continue;
             }
             let Some((stem, ext)) = low.rsplit('/').next().and_then(|n| n.rsplit_once('.')) else { continue };
@@ -370,8 +377,14 @@ impl Mod {
             };
             m.counts[kind] += 1;
         }
+        let mut read_as_xml = HashSet::new();
         for (name, rel, path) in twins {
-            if !reads.contains(&name) {
+            if !reads.contains(&name) && m.add_map(&rel, &path) {
+                read_as_xml.insert(name);
+            }
+        }
+        for (name, rel, path) in lists {
+            if !reads.contains(&name) && !read_as_xml.contains(&name) {
                 m.add_map(&rel, &path);
             }
         }
@@ -2543,6 +2556,38 @@ mod tests {
         // the model's front points along -x after a quarter turn to the left
         near(&place::turned(stand[0].rotation, [0.0, 1.0, 0.0]), &[-1.0, 0.0, 0.0]);
         assert_eq!(left["vehicles"], 1);
+        // the same map as both would stand there twice. Every map here places another number of things
+        let list = |n: usize| format!("<SpoonerPlacements>{}</SpoonerPlacements>", thing(3, "prop_x", [0.0; 3], [0.0; 3]).repeat(n));
+        let map = |n: usize| format!("<CMapData><entities>{}</entities></CMapData>", "<Item type=\"CEntityDef\"><archetypeName>prop_x</archetypeName><position x=\"0\" y=\"0\" z=\"0\" /><rotation x=\"0\" y=\"0\" z=\"0\" w=\"1\" /></Item>".repeat(n));
+        let mut made = Made::default();
+        let e = made.put("CEntityDef", ymap::tests::thing(joaat("prop_x"), [1.0, 2.0, 3.0], u32::MAX));
+        let root = made.put("CMapData", vec![("entities", V::P(vec![e]))]);
+        let (own, bad) = (made.file(root), b"no map".to_vec());
+        let (two, four, eight, wrong) = (map(2).into_bytes(), list(4).into_bytes(), list(8).into_bytes(), b"<CMapData><entities>".to_vec());
+        let (ymap, xml, menu, more) = ("stream/hall.ymap", "stream/hall.ymap.xml", "menu/Hall.XML", "menu/more.xml");
+        for (files, things, maps, broken) in [
+            (vec![(menu, &four)], vec![4], 1, 0),
+            (vec![(menu, &four), (ymap, &own)], vec![1], 1, 0),
+            (vec![(menu, &four), (xml, &two)], vec![2], 1, 0),
+            (vec![(menu, &four), (ymap, &own), (xml, &two)], vec![1], 1, 0),
+            (vec![(menu, &four), (ymap, &bad), (xml, &two)], vec![2], 1, 1),
+            (vec![(menu, &four), (ymap, &bad)], vec![4], 1, 1),
+            (vec![(menu, &four), (xml, &wrong)], vec![4], 1, 1),
+            (vec![(menu, &four), (ymap, &bad), (xml, &wrong)], vec![4], 1, 2),
+            // a list of another name is another map, and two lists of one name both count
+            (vec![(menu, &four), (more, &eight), (ymap, &own)], vec![1, 8], 2, 0),
+            (vec![(menu, &four), ("other/hall.xml", &eight)], vec![4, 8], 2, 0),
+        ] {
+            std::fs::remove_dir_all(&d).unwrap();
+            for (name, bytes) in &files {
+                std::fs::create_dir_all(d.join(name).parent().unwrap()).unwrap();
+                std::fs::write(d.join(name), bytes).unwrap();
+            }
+            let m = Mod::read(&d, &[]).unwrap();
+            let mut got: Vec<_> = m.maps.iter().map(|x| x.entities.len()).collect();
+            got.sort();
+            assert_eq!((got, m.counts[2], m.broken.len()), (things, maps, broken), "{:?}", files.iter().map(|f| f.0).collect::<Vec<_>>());
+        }
         std::fs::remove_dir_all(&d).unwrap();
     }
 

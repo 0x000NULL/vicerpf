@@ -65,6 +65,7 @@ Some maps are only an `.xml` file for a mod menu of GTA V. The file starts with 
 - The models are GTA V's own, so you have to [export them](#files-from-your-own-gta-v) and give the folder with `--gta5`. Without it nothing can be placed, and the command names the models.
 - Only objects are placed. Vehicles, peds, markers and things that are set to not show are left out, and the command says how many.
 - Some stunt pieces come in more than one colour. The file's choice isn't read.
+- A mod can have the same map as a `.ymap` too. When a `.ymap` or `.ymap.xml` of the same name reads, the list is left out, so nothing stands there twice.
 
 Since next. Not tried in the game yet. Files of other tools with another start aren't read.
 
