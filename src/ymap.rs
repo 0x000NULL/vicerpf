@@ -503,6 +503,12 @@ pub fn is_placed(d: &[u8]) -> bool {
     is_xml(d) && d.windows(PLACED.len() + 1).any(|w| w[0] == b'<' && &w[1..] == PLACED.as_bytes())
 }
 
+/// The model that such a list gives: a number in any form, or a name. `None` for a number that doesn't read.
+fn model_of(t: &str) -> Option<u32> {
+    let t = t.to_ascii_lowercase();
+    if t.starts_with(|c: char| c.is_ascii_digit() || c == '-') { whole(&t) } else { Some(hash_of(&t)) }
+}
+
 /// The list of placed things that a mod menu saves, as a map. Only objects can stand in one.
 fn placed(root: Node, names: &mut HashMap<u32, String>) -> Result<Map> {
     let (mut entities, mut other) = (Vec::new(), BTreeMap::new());
@@ -511,12 +517,14 @@ fn placed(root: Node, names: &mut HashMap<u32, String>) -> Result<Map> {
     for (i, p) in root.children().filter(|c| c.has_tag_name("Placement")).enumerate() {
         let said = |name: &str| child(p, name).map(text_in).unwrap_or_default();
         let kind = said("Type");
+        let none = |name: &str| whole(&said(name).to_ascii_lowercase()) == Some(0);
         match &*kind {
             "1" => add("ped"),
             "2" => add("vehicle"),
-            "3" if said("IsVisible") == "false" || said("OpacityLevel") == "0" => add("hidden thing"),
+            "3" if none("IsVisible") || none("OpacityLevel") => add("hidden thing"),
             "3" => {
-                let archetype = hash_of(&said("ModelHash"));
+                let model = said("ModelHash");
+                let archetype = model_of(&model).with_context(|| format!("placement {i} has \"{model}\" for its model, which is not a number that fits"))?;
                 ensure!(archetype != 0, "placement {i} does not say which model it is");
                 let name = said("HashName").to_lowercase();
                 if vicerpf_core::hash::joaat(&name) == archetype {
@@ -1448,10 +1456,18 @@ pub mod tests {
         let File::Map(m) = read_named(&bytes, &mut names).unwrap() else { panic!() };
         assert_eq!(names, HashMap::from([(hash("my_tube"), "my_tube".to_string())]));
         assert_eq!(m.other, BTreeMap::from([("marker", 1), ("vehicle", 1), ("ped", 1), ("hidden thing", 2), ("colour choice", 1)]));
+        for (said, want) in [("1234567", 1234567), ("-1234567", 0xFFED_2979), ("0X12ab", 0x12AB), ("4294967295", u32::MAX), ("My_Tube", hash("my_tube"))] {
+            let File::Map(m) = read(list(&thing(3, "x", "").replace(&format!("0x{:08x}", hash("x")), said)).as_bytes()).unwrap() else { panic!() };
+            assert_eq!(m.entities[0].archetype, want, "{said}");
+        }
+        for hidden in ["False", "0"] {
+            let File::Map(m) = read(list(&thing(3, "x", &format!("<IsVisible>{hidden}</IsVisible>"))).as_bytes()).unwrap() else { panic!() };
+            assert!(m.entities.is_empty(), "{hidden}");
+        }
         let [a, b] = &m.entities[..] else { panic!() };
         assert_eq!((a.archetype, a.position, a.lod, a.level, b.archetype), (hash("my_tube"), [1.0, -2.5, 3.0], 300.0, 5, 0x12AB));
         assert_eq!(b.rotation.map(f32::abs), [0.0, 0.0, 0.0, 1.0]);
-        for (bad, why) in [(thing(3, "x", "").replace("<X>1</X>", "<X>nan</X>"), "not a number"), (thing(3, "x", "").replace("<X>1</X>", ""), "lacks a number"), (thing(7, "x", ""), "kind \"7\""), (placed_xml(3, 0, "", [0.0; 3], [0.0; 3], ""), "which model")] {
+        for (bad, why) in [(thing(3, "x", "").replace("<X>1</X>", "<X>nan</X>"), "not a number"), (thing(3, "x", "").replace("<X>1</X>", ""), "lacks a number"), (thing(7, "x", ""), "kind \"7\""), (placed_xml(3, 0, "", [0.0; 3], [0.0; 3], ""), "which model"), (thing(3, "x", "").replace("<ModelHash>0x", "<ModelHash>12z"), "not a number that fits"), (thing(3, "x", "").replace("<ModelHash>0x", "<ModelHash>0x1"), "not a number that fits")] {
             let e = format!("{:#}", read(list(&bad).as_bytes()).unwrap_err());
             assert!(e.contains(why), "{e}");
         }
