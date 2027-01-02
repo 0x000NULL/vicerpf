@@ -297,8 +297,8 @@ impl App<'_> {
     /// The name list and what is to be said of it: `n` names are shown, and `state` is `building` (`line`: how far it is), `failed`
     /// (`line`: why), `none` or `ok`. `ready`: a list is there that is not shown yet, also the first names of one that is being
     /// made. `part`: why names are missing in it. While only the last names are missing, which that job goes on with by itself, the list
-    /// counts as made. `finishing`: that job is at them now. `rest`: they are missing and nothing was started for them in this window, so
-    /// the app starts that job again. It downloads nothing then.
+    /// counts as made, until that job failed: `part` is then the last line it wrote. `finishing`: that job is at them now.
+    /// `rest`: they are missing and nothing was started for them in this window, so the app starts that job again. It downloads nothing then.
     fn names_state(&self) -> Value {
         let n = self.ctx().names.len();
         let path = self.list_path();
@@ -309,6 +309,10 @@ impl App<'_> {
         let job = self.jobs.lock().unwrap().iter().rev().find(|j| names_job(&j.kind)).cloned();
         let rest = quick && job.is_none();
         let finishing = quick && job.as_ref().is_some_and(|j| j.kind == "names-build-quick" && j.running());
+        // one that was stopped says nothing: the next start goes on with it
+        let why = job.as_ref().filter(|j| quick && j.kind == "names-build-quick" && !j.running())
+            .filter(|j| j.ended.lock().unwrap().as_deref().is_some_and(|e| e.starts_with("failed")))
+            .and_then(|j| j.log.lock().unwrap().iter().skip(1).next_back().cloned());
         let job = job.filter(|j| !quick || j.kind != "names-build-quick");
         let running = job.as_ref().is_some_and(|j| j.running());
         let failed = job.clone().filter(|j| !running && j.ended.lock().unwrap().as_deref() != Some("done"));
@@ -328,7 +332,7 @@ impl App<'_> {
             let mut lines = log.iter().skip(1).rev();
             if running { lines.find(|l| l.starts_with("step ")).and_then(|l| l.split(':').next()).map(str::to_string) } else { lines.next().cloned() }
         });
-        json!({ "n": n, "state": state, "line": line, "secs": secs, "ready": now.is_some() && now != shown, "part": part.filter(|_| !quick), "finishing": finishing, "rest": rest })
+        json!({ "n": n, "state": state, "line": line, "secs": secs, "ready": now.is_some() && now != shown, "part": if quick { why } else { part }, "finishing": finishing, "rest": rest })
     }
 
     /// Shows the names of the list as it is now, in the open window: staged files, installs and jobs go on. Everything open keeps its
@@ -2540,6 +2544,12 @@ mod tests {
         let s = get(&app, "/api/names");
         // (and it is not started again in this window)
         assert_eq!((&s["state"], &s["finishing"], &s["rest"]), (&json!("none"), &json!(false), &json!(false)));
+        assert_eq!(s["part"], json!(null));
+        // it failed there: the window says why
+        list.log.lock().unwrap().push("error: the disk is full".into());
+        *list.ended.lock().unwrap() = Some("failed (exit 1)".into());
+        let s = get(&app, "/api/names");
+        assert_eq!((&s["state"], &s["part"], &s["rest"]), (&json!("none"), &json!("error: the disk is full"), &json!(false)));
         Names::set_part(&dir.join("names.txt"), Some(vicerpf_core::names::PART_STOPPED)).unwrap();
         assert_eq!(get(&app, "/api/names")["state"], json!("failed"));
     }
