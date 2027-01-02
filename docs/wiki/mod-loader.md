@@ -34,7 +34,7 @@ Since next, vicerpf gets mod loader 0.2.11, the newest one. 0.18.0 to 0.19.1 get
 2. Download `vicerpf_mods.dll` from [the 0.2.11 release](https://github.com/0x000NULL/vicerpf-modloader/releases/tag/v0.2.11).
 3. Put it in your mods folder, in place of the old one.
 
-Don't run `vicerpf mod loader` from 0.18.0 to 0.19.1 after that. It puts 0.2.10 back. ViceHook 0.40.1's installer leaves the new file alone. It says it's a build it doesn't know, and that's fine.
+Don't run `vicerpf mod loader` from 0.18.0 to 0.19.1 after that. It puts 0.2.10 back. ViceHook's installer puts 0.2.11 over an older one too, since ViceHook 0.40.2. The installer of 0.40.1 leaves the new file alone. It says it's a build it doesn't know, and that's fine.
 
 0.2.11 has two changes:
 
