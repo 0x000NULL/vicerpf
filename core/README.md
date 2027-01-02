@@ -16,6 +16,8 @@ for e in &a.entries {
 Its features, all on by default: `names` (the name lists), `verify` (signature and placement checks),
 `plugin` (conversions by other programs) and `parallel` (rebuilt entries packed on every core). With
 `default-features = false` it still reads archives and writes changed copies, without rayon, sha2,
-num-bigint and serde_json.
+num-bigint and serde_json. One more, off by default: `data` converts the game's data files to XML or JSON and
+back (PSIN and PSO, text tables, RBF0) and applies a mod's `.patch.json` to them, with roxmltree, serde_json
+and sha2.
 
 The format is in [docs/FORMAT.md](https://github.com/0x000NULL/vicerpf/blob/main/docs/FORMAT.md). MIT.

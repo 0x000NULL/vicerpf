@@ -23,7 +23,8 @@
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::HashMap;
 
-fn rd32(d: &[u8], o: usize) -> Option<u32> {
+#[doc(hidden)]
+pub fn rd32(d: &[u8], o: usize) -> Option<u32> {
     Some(u32::from_le_bytes(d.get(o..o + 4)?.try_into().ok()?))
 }
 fn rd64(d: &[u8], o: usize) -> Option<u64> {
@@ -37,22 +38,25 @@ pub fn is_table(d: &[u8]) -> bool {
 
 /// A table's layout: string pages (region record, offset, size), and key -> the offset of its
 /// value's string word.
-struct Layout {
+#[doc(hidden)]
+pub struct Layout {
     pages: Vec<(usize, usize, usize)>,
     keys: Vec<(u32, usize)>,
     /// the values (region record, offset, size), the map (offset, size) and the root, where there is one
-    values: (usize, usize, usize),
-    map: (usize, usize),
-    root: Option<usize>,
+    pub values: (usize, usize, usize),
+    pub map: (usize, usize),
+    pub root: Option<usize>,
 }
 
 /// The most a string page holds: a string's offset in its page has 20 bits.
 const PAGE: usize = 0x10_0000;
 
 /// The size of one group of the map: 16 control bytes and 16 slots of 16 bytes.
-const GROUP: usize = 16 + 16 * 16;
+#[doc(hidden)]
+pub const GROUP: usize = 16 + 16 * 16;
 
-fn layout(d: &[u8]) -> Result<Option<Layout>> {
+#[doc(hidden)]
+pub fn layout(d: &[u8]) -> Result<Option<Layout>> {
     ensure!(is_table(d), "not a text table");
     let ptr = |p: u64| -> Result<usize> {
         ensure!(p >= 0x5000_0000 && ((p - 0x5000_0000) as usize) < d.len(), "pointer 0x{p:x} out of range");
@@ -116,6 +120,11 @@ pub fn entries(d: &[u8]) -> Result<Option<Vec<(u32, String)>>> {
     out.sort_unstable_by_key(|e| e.0);
     out.dedup_by_key(|e| e.0);
     Ok(Some(out))
+}
+
+/// Whether `data` is a PSO resource that is not a text table: `convert` writes its data as XML.
+pub fn pso_resource(data: &[u8]) -> bool {
+    is_table(data) && !matches!(entries(data), Ok(Some(_)))
 }
 
 /// `d` with the texts of `edits` (key, text) put in; the same bytes when every text is already the
@@ -357,8 +366,9 @@ fn insert(map: &mut [u8], key: u32, index: u64) {
 
 /// The value index of `key` as the game finds it: the slots of its home group whose control byte is its
 /// low 7 bits, then the next group while the group is full.
-#[cfg(test)]
-fn lookup(map: &[u8], key: u32) -> Option<u64> {
+#[cfg(any(test, feature = "test-data"))]
+#[doc(hidden)]
+pub fn lookup(map: &[u8], key: u32) -> Option<u64> {
     let groups = map.len() / GROUP;
     let home = (key as usize >> 7) & (groups - 1);
     for j in 0..groups {
@@ -381,7 +391,7 @@ pub fn from_json(json: &[u8]) -> Result<Vec<(u32, String)>> {
     let map: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(json).context("not a JSON object")?;
     let key = |k: &str| match k.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok()) {
         Some(h) if k.len() == 10 => h,
-        _ => vicerpf_core::hash::joaat(k),
+        _ => crate::hash::joaat(k),
     };
     let mut seen = std::collections::HashMap::new();
     for k in keys(json)? {
@@ -417,7 +427,9 @@ fn keys(json: &[u8]) -> Result<Vec<String>> {
     Ok(out)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-data"))]
+#[cfg_attr(not(test), allow(dead_code, unused_imports))]
+#[doc(hidden)]
 pub mod tests {
     use super::*;
 
@@ -476,9 +488,9 @@ pub mod tests {
         let twice = |j: &str| from_json(j.as_bytes()).unwrap_err().to_string();
         assert_eq!(twice(r#"{"cash": "a", "b": "x", "cash" : "c"}"#), "label cash is there twice: keep one of them");
         assert_eq!(twice(r#"{"cash": "a", "CASH": "a"}"#), "cash and CASH are the same label: keep one of them");
-        assert_eq!(twice(&format!(r#"{{"cash": "a", "0x{:08X}": "b"}}"#, vicerpf_core::hash::joaat("cash"))), format!("cash and 0x{:08X} are the same label: keep one of them", vicerpf_core::hash::joaat("cash")));
+        assert_eq!(twice(&format!(r#"{{"cash": "a", "0x{:08X}": "b"}}"#, crate::hash::joaat("cash"))), format!("cash and 0x{:08X} are the same label: keep one of them", crate::hash::joaat("cash")));
         assert_eq!(from_json(br#"{"cash": "b", "b": "say \"cash\": {", "c": "cash"}"#).unwrap().len(), 3);
-        assert_eq!(from_json(br#"{"0x7C407083": "a", "cash": "b"}"#).unwrap(), vec![(0x7C40_7083, "a".into()), (vicerpf_core::hash::joaat("cash"), "b".into())]);
+        assert_eq!(from_json(br#"{"0x7C407083": "a", "cash": "b"}"#).unwrap(), vec![(0x7C40_7083, "a".into()), (crate::hash::joaat("cash"), "b".into())]);
     }
 
     /// A text that fits the label's own bytes goes over them and the table keeps its size; one whose bytes
@@ -584,7 +596,7 @@ pub mod tests {
     }
 
     /// The map of the table (offset, size) in `d`, as `layout` finds it.
-    fn map_of(d: &[u8]) -> (usize, usize) {
+    pub fn map_of(d: &[u8]) -> (usize, usize) {
         layout(d).unwrap().unwrap().map
     }
 
@@ -593,7 +605,7 @@ pub mod tests {
     #[test]
     fn labels_are_added() {
         let d = table();
-        let new: Vec<(u32, String)> = ["MY_MOD_TITLE", "MY_MOD_HELP", "MY_MOD_DONE"].iter().map(|l| (vicerpf_core::hash::joaat(l), format!("text of {l}"))).collect();
+        let new: Vec<(u32, String)> = ["MY_MOD_TITLE", "MY_MOD_HELP", "MY_MOD_DONE"].iter().map(|l| (crate::hash::joaat(l), format!("text of {l}"))).collect();
         let e = apply(&d, &[vec![(0x7C40_7083, "Money".into())], new.clone()].concat()).unwrap();
         let mut want: Vec<(u32, String)> = [vec![(0x7C40_7083, "Money".to_string())], new.clone()].concat();
         want.sort_unstable_by_key(|x| x.0);
@@ -616,70 +628,5 @@ pub mod tests {
         let err = apply(&d, &many).unwrap_err().to_string();
         assert!(err.contains("past 7/8"), "{err}");
         assert!(apply(&d, &many[..13]).is_ok());
-    }
-
-    /// Every text table of the package (VICERPF_GAME_DIR) has its map laid out as `insert` and
-    /// `lookup` take it: each key's control byte is its low 7 bits, it is in its home group or past
-    /// full groups only, the lookup finds it, and the root holds the groups and the values; and each
-    /// takes three new labels, found by the lookup, its own labels unchanged.
-    #[test]
-    #[ignore]
-    fn every_table_s_map_is_laid_out_as_this_module_writes_it() {
-        let Some((dir, ctx)) = crate::tests::game() else { return };
-        let (mut tables, mut keys) = (0, 0);
-        for a in ctx.archives(&dir).unwrap() {
-            let mut all = Vec::new();
-            ctx.nested_all(a, &mut all);
-            for a in all {
-                for e in a.entries.iter().filter(|e| !a.is_archive(e)) {
-                    let Ok(d) = a.read(&ctx.exe, e) else { continue };
-                    if !is_table(&d) || crate::convert::pso_resource(&d) {
-                        continue;
-                    }
-                    let Ok(Some(l)) = layout(&d) else { continue };
-                    let name = format!("{}/{}", a.label, ctx.name(e));
-                    let (m_at, m_len) = l.map;
-                    assert_eq!(m_len % GROUP, 0, "{name}");
-                    let groups = m_len / GROUP;
-                    assert!(groups.is_power_of_two(), "{name}: {groups} groups");
-                    let map = &d[m_at..m_at + m_len];
-                    let full = |g: usize| !map[GROUP * g..GROUP * g + 16].contains(&0x80);
-                    for g in 0..groups {
-                        for s in 0..16 {
-                            if map[GROUP * g + s] == 0x80 {
-                                continue;
-                            }
-                            let key = rd32(map, GROUP * g + 16 + 16 * s).unwrap();
-                            assert_eq!(map[GROUP * g + s], (key & 0x7F) as u8, "{name}: control byte of 0x{key:08X}");
-                            let home = (key as usize >> 7) & (groups - 1);
-                            let far = (g + groups - home) % groups;
-                            assert!((0..far).all(|j| full((home + j) % groups)), "{name}: 0x{key:08X} past a group with room");
-                            assert!(lookup(map, key).is_some(), "{name}: 0x{key:08X} not found");
-                            keys += 1;
-                        }
-                    }
-                    let root = l.root.unwrap_or_else(|| panic!("{name}: no root"));
-                    let used = (0..groups).map(|g| map[GROUP * g..GROUP * g + 16].iter().filter(|&&c| c != 0x80).count()).sum::<usize>();
-                    assert_eq!((rd32(&d, root), rd32(&d, root + 4)), (Some(groups as u32), Some(used as u32)), "{name}: root");
-                    let n = l.values.2 / 16;
-                    if used + 3 <= groups * 16 * 7 / 8 {
-                        let new: Vec<(u32, String)> = (0..3).map(|i| (vicerpf_core::hash::joaat(&format!("vicerpf_test_label_{i}")), format!("new {i}"))).collect();
-                        let e = apply(&d, &new).unwrap();
-                        let (em, el) = map_of(&e);
-                        for (j, (k, _)) in new.iter().enumerate() {
-                            assert!(lookup(&e[em..em + el], *k).is_some_and(|v| v >= n as u64), "{name}: new label {j}");
-                        }
-                        let before: HashMap<u32, String> = entries(&d).unwrap().unwrap().into_iter().collect();
-                        let after: HashMap<u32, String> = entries(&e).unwrap().unwrap().into_iter().collect();
-                        assert!(before.iter().all(|(k, v)| after.get(k) == Some(v)), "{name}: a label changed");
-                        assert_eq!(after.len(), before.len() + 3, "{name}");
-                        assert_eq!(rd32(&e, layout(&e).unwrap().unwrap().root.unwrap() + 4), Some(used as u32 + 3), "{name}: root count");
-                    }
-                    tables += 1;
-                }
-            }
-        }
-        eprintln!("{tables} tables, {keys} keys");
-        assert!(tables > 1000);
     }
 }

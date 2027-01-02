@@ -47,7 +47,8 @@ struct Elem {
 }
 
 #[derive(Debug, PartialEq)]
-struct Doc {
+#[doc(hidden)]
+pub struct Doc {
     /// the u16 after the 0xFFFB token; None when the file has no such token
     version: Option<u16>,
     root: Elem,
@@ -170,7 +171,7 @@ impl<'a> Rd<'a> {
 }
 
 impl Doc {
-    fn parse(d: &[u8]) -> Result<Doc> {
+    pub fn parse(d: &[u8]) -> Result<Doc> {
         ensure!(d.starts_with(MAGIC), "not an RBF0 file");
         let mut r = Rd { d, p: 4, names: Vec::new(), wide: false, depth: 0 };
         let mut version = None;
@@ -532,12 +533,14 @@ pub fn apply(xml: &str) -> Result<Vec<u8>> {
     Doc { version, root }.bytes()
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
+#[cfg(any(test, feature = "test-data"))]
+#[cfg_attr(not(test), allow(dead_code, unused_imports))]
+#[doc(hidden)]
+pub mod tests {
     use super::*;
 
     /// One of everything, in the 8-byte form: names reused, a long name table slot, binary text.
-    pub(crate) fn sample(version: Option<u16>) -> Vec<u8> {
+    pub fn sample(version: Option<u16>) -> Vec<u8> {
         let mut e = Elem { name: "Root".into(), attrs: vec![("type".into(), Value::Str(b"int:7".to_vec())), ("n".into(), Value::Int(-3)), ("f".into(), Value::Float(0.25)), ("on".into(), Value::Bool(true)), ("off".into(), Value::Bool(false))], kids: vec![] };
         let item = Elem { name: "Item".into(), attrs: vec![("key".into(), Value::Str(b"0".to_vec()))], kids: vec![Item::Text(b"a < b & \"c\"\r\n\0".to_vec())] };
         e.kids.push(Item::Elem(item.clone()));
@@ -632,47 +635,6 @@ pub(crate) mod tests {
         let d = Doc { version: Some(1), root: Elem { name: "R".into(), attrs: vec![], kids } }.bytes().unwrap();
         assert_eq!(Doc::parse(&d).unwrap().root.kids.len(), 4200);
         assert_eq!(apply(&to_xml(&d).unwrap()).unwrap(), d);
-    }
-
-    /// Every RBF0 entry of the package in VICERPF_GAME_DIR, counted by archive: the entries of type zmt
-    /// (decoded, whatever their form) and every other entry stored as is (its first four bytes). Each
-    /// must parse to its last byte, convert and come back byte for byte. Entries of other types that
-    /// are compressed or encrypted are not looked at.
-    #[test]
-    #[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release rbf_entries -- --ignored --nocapture"]
-    fn rbf_entries_of_the_package() {
-        let Some(dir) = std::env::var_os("VICERPF_GAME_DIR").map(std::path::PathBuf::from) else { return };
-        let ctx = crate::Ctx { exe: vicerpf_core::exe::Exe::load(&dir.join("game_scarlett_master.exe")).unwrap(), names: Default::default(), failed: Default::default(), json: false, plugins: Vec::new(), overwrite: Default::default(), models: Default::default() };
-        let (mut seen, mut parsed, mut back) = (0usize, 0usize, 0usize);
-        let mut by = std::collections::BTreeMap::<String, usize>::new();
-        for a in ctx.archives(&dir).unwrap() {
-            for e in a.entries.iter().filter(|e| !a.is_archive(e)) {
-                let zmt = e.ty.is_some_and(|t| ctx.exe.ext(t) == Some("zmt"));
-                let plain = e.cipher.is_none() && e.chunks.is_empty() && e.size <= e.stored;
-                let data = if zmt {
-                    match a.read(&ctx.exe, e) { Ok(d) => d, Err(_) => continue }
-                } else if plain && e.stored >= 4 && a.src.read_at(a.base + e.offset, 4).is_ok_and(|m| m == MAGIC) {
-                    a.read(&ctx.exe, e).unwrap()
-                } else {
-                    continue
-                };
-                if !data.starts_with(MAGIC) { continue }
-                seen += 1;
-                *by.entry(a.label.clone()).or_default() += 1;
-                match Doc::parse(&data) {
-                    Ok(_) => parsed += 1,
-                    Err(err) => eprintln!("{}/{:016x}: {err:#}", a.label, e.name),
-                }
-                match to_xml(&data).and_then(|x| apply(&x)) {
-                    Ok(b) if b == data => back += 1,
-                    Ok(_) => eprintln!("{}/{:016x}: not the same bytes", a.label, e.name),
-                    Err(err) => eprintln!("{}/{:016x}: {err:#}", a.label, e.name),
-                }
-            }
-        }
-        for (k, n) in &by { eprintln!("{n:6} {k}") }
-        eprintln!("{seen} RBF0 entries, {parsed} parse to their last byte, {back} convert and come back byte for byte");
-        assert!(seen > 0 && parsed == seen && back == seen);
     }
 
     /// With VICERPF_RBF_DIR (files, e.g. `vicerpf extract data.rpf -p "*.zmt" -r`): every RBF0 file

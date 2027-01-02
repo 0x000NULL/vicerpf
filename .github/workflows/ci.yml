@@ -74,6 +74,9 @@ jobs:
       # the library with its features off (default-features = false) builds too
       - if: ${{ matrix.part == 'all' }}
         run: cargo check --release -p vicerpf-core --no-default-features
+      # and with the data files (`data`) alone
+      - if: ${{ matrix.part == 'all' }}
+        run: cargo check --release -p vicerpf-core --no-default-features --features data
       - id: count
         run: |
           counts=$(python tools/testparts.py count "$RUNNER_TEMP/tests.log")

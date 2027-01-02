@@ -21,6 +21,7 @@
 //! joaat when the XML has a hash there (`_0x1234ABCD`), so a PSO's names can be written as `convert`
 //! shows them with the executable's names.
 
+use crate::hash::joaat;
 use crate::pso::MapKey;
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::Value;
@@ -28,7 +29,6 @@ use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::path::Path;
 use std::rc::Rc;
-use vicerpf_core::hash::joaat;
 
 pub const SUFFIX: &str = ".patch.json";
 
@@ -47,7 +47,8 @@ enum Node<'x> {
 }
 
 #[derive(Clone, Debug, Default)]
-struct El<'x> {
+#[doc(hidden)]
+pub struct El<'x> {
     name: Cow<'x, str>,
     attrs: Vec<(Cow<'x, str>, Cow<'x, str>)>,
     kids: Vec<Node<'x>>,
@@ -114,7 +115,7 @@ impl<'x> El<'x> {
     }
 
     /// `mark`: with `new="1"` on the items `append` put in maps, as `Adds::Marked` has them.
-    fn write(&self, mark: bool, out: &mut String) {
+    pub fn write(&self, mark: bool, out: &mut String) {
         out.push('<');
         out.push_str(&self.name);
         for (k, v) in &self.attrs {
@@ -316,7 +317,8 @@ impl Want {
 /// An XML document: what comes before its root element (declaration, comments), the root under an
 /// unnamed node (so a path's first step finds it as a child), and what comes after.
 #[derive(Clone)]
-struct Doc<'x> {
+#[doc(hidden)]
+pub struct Doc<'x> {
     head: &'x str,
     top: El<'x>,
     tail: &'x str,
@@ -325,7 +327,7 @@ struct Doc<'x> {
 }
 
 impl<'x> Doc<'x> {
-    fn parse(xml: &'x str) -> Result<Doc<'x>> {
+    pub fn parse(xml: &'x str) -> Result<Doc<'x>> {
         let d = roxmltree::Document::parse(xml).context("reading the XML")?;
         let root = d.root_element();
         let r = root.range();
@@ -343,7 +345,7 @@ impl<'x> Doc<'x> {
         s + self.tail
     }
 
-    fn at(&self, path: &[usize]) -> &El<'x> {
+    pub fn at(&self, path: &[usize]) -> &El<'x> {
         path.iter().fold(&self.top, |e, &i| match &e.kids[i] {
             Node::El(k) => k,
             _ => unreachable!(),
@@ -376,7 +378,8 @@ enum Pred {
     Text(Want),
 }
 
-struct Step {
+#[doc(hidden)]
+pub struct Step {
     deep: bool,
     name: Want,
     preds: Vec<Pred>,
@@ -413,7 +416,8 @@ fn pred(p: &str) -> Result<Pred> {
 }
 
 /// The steps of `path`, and the attribute it ends in.
-fn parse_path(path: &str) -> Result<(Vec<Step>, Option<String>)> {
+#[doc(hidden)]
+pub fn parse_path(path: &str) -> Result<(Vec<Step>, Option<String>)> {
     ensure!(path.starts_with('/'), "{path}: a path starts at the root, with / or //");
     let mut s = path;
     let mut steps = Vec::new();
@@ -479,7 +483,8 @@ fn find<'a, 'x>(e: &'a El<'x>, p: &mut Vec<usize>, s: &Step, out: &mut Vec<(Vec<
 }
 
 /// The elements `steps` find, in document order, as paths of child indices from the top.
-fn select(doc: &Doc, steps: &[Step]) -> Vec<Vec<usize>> {
+#[doc(hidden)]
+pub fn select(doc: &Doc, steps: &[Step]) -> Vec<Vec<usize>> {
     let mut ctx = vec![(Vec::new(), &doc.top)];
     for s in steps {
         let mut next = Vec::new();
@@ -637,7 +642,7 @@ fn lends<F: for<'x> Fn(&'x str, std::ops::Range<usize>, Option<(&[u8], u64)>) ->
 /// what its `sha256` is checked against: the game's entry, or the whole file of a mod that replaces it.
 /// Gives the bytes and their virtual size.
 pub fn apply(file: &Path, original: &[u8], mut bytes: Vec<u8>, mut virt: u64, name: &str) -> Result<(Vec<u8>, u64)> {
-    let text = crate::unconvert::utf8(&std::fs::read(file).with_context(|| format!("reading {}", file.display()))?, file)?;
+    let text = crate::text::utf8(&std::fs::read(file).with_context(|| format!("reading {}", file.display()))?, file)?;
     let p: Value = serde_json::from_str(&text).with_context(|| format!("reading {}", file.display()))?;
     let ops = p["patches"].as_array().with_context(|| format!("{}: no \"patches\" list", file.display()))?;
     let have: String = Sha256::digest(original).iter().map(|b| format!("{b:02x}")).collect();
@@ -655,7 +660,7 @@ pub fn apply(file: &Path, original: &[u8], mut bytes: Vec<u8>, mut virt: u64, na
         let op = &ops[i];
         if !op["xpath"].is_null() {
             // a run of XPath changes: the entry as XML once, all of them, and back
-            let form = if bytes.starts_with(b"PSIN") || crate::convert::pso_resource(&bytes) {
+            let form = if bytes.starts_with(b"PSIN") || crate::texttable::pso_resource(&bytes) {
                 Form::Pso
             } else if bytes.starts_with(crate::rbf::MAGIC) {
                 Form::Rbf
@@ -793,19 +798,21 @@ pub fn apply(file: &Path, original: &[u8], mut bytes: Vec<u8>, mut virt: u64, na
     Ok((bytes, virt))
 }
 
-#[cfg(test)]
-mod tests {
+#[cfg(any(test, feature = "test-data"))]
+#[cfg_attr(not(test), allow(dead_code, unused_imports))]
+#[doc(hidden)]
+pub mod tests {
     use super::*;
 
     const LIST: &str = "<?xml version=\"1.0\"?>\n<!-- a list -->\n<root>\n  <List n=\"1\">\n    <Item type=\"A\"><Name>one</Name></Item>\n  </List>\n  <Other k=\"v\">x</Other>\n</root>\n";
 
-    fn patch(dir: &Path, n: &str, v: Value) -> std::path::PathBuf {
+    pub fn patch(dir: &Path, n: &str, v: Value) -> std::path::PathBuf {
         let p = dir.join(format!("{n}{SUFFIX}"));
         std::fs::write(&p, v.to_string()).unwrap();
         p
     }
 
-    fn tmp(n: &str) -> std::path::PathBuf {
+    pub fn tmp(n: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("vicerpf-patch-{n}-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         d
@@ -1094,53 +1101,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(d);
     }
 
-    /// Two patches add an item to the Brief tab's index list of the map screen (an RBF0 file), through
-    /// unconvert as a mod install applies them (VICERPF_GAME_DIR).
-    #[test]
-    #[ignore]
-    fn two_patches_add_to_a_game_list() {
-        let Some((dir, ctx)) = crate::tests::game() else { return };
-        let (a, e) = ctx.open(&format!("{}/data.rpf/data/ui/ui_content.rpf/map_scripted/screens/map_scripted_main.zmt", dir.display())).unwrap();
-        let data = a.read(&ctx.exe, &e.unwrap()).unwrap();
-        let d = tmp("game");
-        let add = |n: &str, label: &str| {
-            let item = format!("<Item type=\"UIText\"><Name>TXT_{n}</Name><Text>{label}</Text></Item>");
-            patch(&d, n, serde_json::json!({"patches": [{"xpath": "//Item[Name='SP_Index']/Children", "add": item}]}))
-        };
-        let files = vec![(SUFFIX.to_string(), add("a", "PROG_WEAPONS")), (SUFFIX.to_string(), add("b", "PROG_VEHICLES"))];
-        let out = crate::unconvert::entry(&[], &vicerpf_core::platform::XBOX_SERIES, &data, "map_scripted_main.zmt", 0, &files).unwrap();
-        let x = crate::rbf::to_xml(&out).unwrap();
-        let (i, j) = (x.find("<Name>TXT_a</Name>").unwrap(), x.find("<Name>TXT_b</Name>").unwrap());
-        assert!(x.find("BRF_INDX_OBJ").unwrap() < i && i < j, "after the game's own items, in load order");
-        assert_eq!(crate::rbf::to_xml(&data).unwrap().matches("<Item").count() + 2, x.matches("<Item").count());
-        let _ = std::fs::remove_dir_all(d);
-    }
-
-    /// A patch adds a copy of an entity to a map file's entities (a PSO resource's array): the array is one
-    /// longer, `n` says so, and the virtual block grows by the item (VICERPF_GAME_DIR).
-    #[test]
-    #[ignore]
-    fn a_patch_adds_to_a_pso_array() {
-        let Some((dir, ctx)) = crate::tests::game() else { return };
-        let path = "levels.rpf/levels/americas/map/environment/island_01/city/suburbs_south/ss_metadata.rpf/ss_07_hd_11_104_154.zmap";
-        let (a, e) = ctx.open(&format!("{}/{path}", dir.display())).unwrap();
-        let e = e.unwrap();
-        let data = a.read(&ctx.exe, &e).unwrap();
-        let xml = crate::pso::to_xml(&data, e.virt, &crate::psin::Dict(&|_: u32| None)).unwrap().unwrap();
-        let doc = Doc::parse(&xml).unwrap();
-        let (steps, _) = parse_path("/*/_0xCCAB9307/Item[1]").unwrap();
-        let mut item = String::new();
-        doc.at(&select(&doc, &steps)[0]).write(false, &mut item);
-        let d = tmp("pso");
-        let p = patch(&d, "a", serde_json::json!({"patches": [{"xpath": "/*/_0xCCAB9307", "add": item}]}));
-        let out = crate::unconvert::entry(&[], &vicerpf_core::platform::XBOX_SERIES, &data, "ss_07_hd_11_104_154.zmap", e.virt, &[(SUFFIX.to_string(), p)]).unwrap();
-        assert!(out.len() > data.len());
-        let back = crate::pso::to_xml(&out, e.virt + (out.len() - data.len()) as u64, &crate::psin::Dict(&|_: u32| None)).unwrap().unwrap();
-        assert!(xml.contains("<_0xCCAB9307 n=\"30\">") && back.contains("<_0xCCAB9307 n=\"31\">"));
-        assert_eq!(back.matches(item.lines().nth(1).unwrap().trim()).count(), 2, "the copy is there beside the original");
-        let _ = std::fs::remove_dir_all(d);
-    }
-
     /// Each kind of path against a plain reading of what it means, on an XML with lists in lists and names as hashes.
     #[test]
     fn paths_find_the_same_as_a_plain_search() {
@@ -1252,34 +1212,5 @@ mod tests {
         let y = doc.write();
         assert_eq!(y, "<r>\n  <a>1 &lt; 2 &amp;\nmore</a>\n  <b k=\"1\">x</b>\n</r>");
         assert_eq!(Doc::parse(&y).unwrap().write(), y);
-    }
-
-    /// Two mods each add a colour to the UI colour table, a map sorted by joaat: both keys go in at
-    /// their places and the table reads back sorted, with 1,012 colours.
-    #[test]
-    #[ignore]
-    fn two_patches_add_to_the_colour_table() {
-        let Some((dir, ctx)) = crate::tests::game() else { return };
-        let (a, e) = ctx.open(&format!("{}/data.rpf/aeedada88c420773.zmt", dir.display())).unwrap();
-        let e = e.unwrap();
-        let data = a.read(&ctx.exe, &e).unwrap();
-        let xml = crate::pso::to_xml(&data, e.virt, &crate::psin::Dict(&|_: u32| None)).unwrap().unwrap();
-        let doc = Doc::parse(&xml).unwrap();
-        let (steps, _) = parse_path("/*/_0x2B020DDD/Item[1]").unwrap();
-        let mut item = String::new();
-        doc.at(&select(&doc, &steps)[0]).write(false, &mut item);
-        let first = item.lines().nth(1).unwrap().trim().to_string();
-        let d = tmp("colours");
-        let ps: Vec<_> = [0x8000_0001u32, 0x0000_0002].iter().enumerate().map(|(i, k)| {
-            let new = item.replace(&first, &format!("<_0x6098A50E>0x{k:08X}</_0x6098A50E>"));
-            (SUFFIX.to_string(), patch(&d, &format!("m{i}"), serde_json::json!({"patches": [{"xpath": "/*/_0x2B020DDD", "add": new}]})))
-        }).collect();
-        let out = crate::unconvert::entry(&[], &vicerpf_core::platform::XBOX_SERIES, &data, "aeedada88c420773.zmt", e.virt, &ps).unwrap();
-        let back = crate::pso::to_xml(&out, e.virt + (out.len() - data.len()) as u64, &crate::psin::Dict(&|_: u32| None)).unwrap().unwrap();
-        assert!(back.contains("<_0x2B020DDD n=\"1012\">"));
-        let keys: Vec<u32> = back.lines().filter_map(|l| l.trim().strip_prefix("<_0x6098A50E>0x")).map(|k| u32::from_str_radix(&k[..8], 16).unwrap()).collect();
-        assert!(keys.contains(&0x8000_0001) && keys.contains(&2));
-        assert!(keys[..1012].windows(2).all(|w| w[0] < w[1]), "the map's keys are in order");
-        let _ = std::fs::remove_dir_all(d);
     }
 }

@@ -9,7 +9,7 @@ readme = "README.md"
 keywords = ["gta6", "rpf", "rage", "archive", "modding"]
 categories = ["parser-implementations", "game-development"]
 
-# All on by default. Without them the crate still reads archives and writes changed copies, with fewer
+# All but `data` on by default. Without them the crate still reads archives and writes changed copies, with fewer
 # libraries and no threads of its own.
 [features]
 default = ["names", "verify", "plugin", "parallel"]
@@ -21,6 +21,11 @@ verify = ["names", "dep:num-bigint", "dep:sha2"]
 plugin = ["dep:serde_json"]
 # rebuilt entries packed on every core
 parallel = ["dep:rayon"]
+# the game's data files to XML or JSON and back: PSIN and PSO (`psin`, `pso`), text tables (`texttable`) and RBF0
+# (`rbf`), and a mod's `.patch.json` applied to them (`patch`). Off by default
+data = ["dep:roxmltree", "dep:serde_json", "dep:sha2"]
+# the made-up files of the `data` modules' tests, for vicerpf's own tests (not for other programs)
+test-data = ["data"]
 
 [dependencies]
 anyhow = "1"
@@ -28,6 +33,7 @@ flate2 = "1"
 num-bigint = { version = "0.5.1", optional = true }
 sha2 = { version = "0.10.9", optional = true }
 rayon = { version = "1.12.0", optional = true }
+roxmltree = { version = "0.21.2", optional = true }
 serde_json = { version = "1", optional = true }
 # in-place writes: a changed chunk compressed tighter, when zlib's best does not fit its stored length
 zopfli = { version = "0.8", default-features = false, features = ["std", "zlib"] }

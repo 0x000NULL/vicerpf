@@ -2,7 +2,7 @@
 
 ## forge9
 
-`src/psin.rs` is adapted from forge9's `src/rpf9/psin.rs` (https://github.com/nineforge0/forge9), under
+`core/src/psin.rs` is adapted from forge9's `src/rpf9/psin.rs` (https://github.com/nineforge0/forge9), under
 this license:
 
 ```
