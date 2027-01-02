@@ -37,7 +37,7 @@ pub const WOMAN: &str = "a woman";
 pub const MANY_CARS: &str = "{n} cars";
 pub const TRUCK: &str = "Only cars, vans and motorbikes can be converted so far.";
 pub const REPLACES_CAR: &str = "It only has parts of a GTA V car, not a whole car.";
-pub const REPLACES_MODEL: &str = "It changes a building or object that's already in GTA V. Only mods that add a new one work.";
+pub const ONLY_FAR: &str = "It only has the far-away version of a building or object.";
 pub const WEAPON: &str = "It's a weapon. One gun can go in with vicerpf gta5 weapon.";
 pub const MOVES: &str = "It only moves GTA V's own objects around and has no models of its own.";
 pub const CLOTHES: &str = "It only has clothes or hair, not a whole ped.";
@@ -67,6 +67,10 @@ pub const MAP: [&str; 3] = [
 pub const MAP_UNSEEN: &str = "You can walk on about {n} square meters of this map where nothing is drawn, so buildings can seem to float above GTA VI's ground there. It's most likely with a mod that only changes the buildings.";
 pub const MAP_PLAIN: &str = "About {n} square meters of this map's ground are plain gray, because the mod doesn't bring how it looks. It's most likely with a mod that only changes the buildings.";
 pub const MAP_LOST: &str = "This map has collision that vicerpf couldn't place, so you may fall through a floor or walk through a wall.";
+/// For models that no map of the mod places.
+pub const MAP_ROW: &str = "The mod doesn't say where its models go. Each one is a new model at your spot, and GTA VI's own stay as they are.";
+pub const MAP_LEFT_OUT: &str = "The mod's own map was left out, because it doesn't place any of these models.";
+pub const MAP_NO_ROOM: &str = "There was no room for {n} of its models.";
 pub const GRIP: &str = "Grip isn't carried over in full.";
 pub const PLAIN_COLOR: &str = "The mod's own textures, badges and liveries don't come along. It gets one plain color.";
 pub const PARTS_OF: &str = "The wheels and tuning parts are those of the {car}.";
@@ -107,7 +111,7 @@ pub fn all() -> impl Iterator<Item = &'static str> {
         WOMAN,
         TRUCK,
         REPLACES_CAR,
-        REPLACES_MODEL,
+        ONLY_FAR,
         WEAPON,
         MOVES,
         CLOTHES,
@@ -122,6 +126,9 @@ pub fn all() -> impl Iterator<Item = &'static str> {
         MAP_UNSEEN,
         MAP_PLAIN,
         MAP_LOST,
+        MAP_ROW,
+        MAP_LEFT_OUT,
+        MAP_NO_ROOM,
         GRIP,
         PLAIN_COLOR,
         PARTS_OF,

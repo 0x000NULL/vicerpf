@@ -23,7 +23,7 @@ use vicerpf_core::rpf::Archive;
 use vicerpf_core::write;
 
 mod unplaced;
-pub(crate) use unplaced::InARow;
+pub(crate) use unplaced::{InARow, an_object, far};
 
 /// The pack's name: a folder of one letter, as the game's own.
 const PACK: &str = "v";

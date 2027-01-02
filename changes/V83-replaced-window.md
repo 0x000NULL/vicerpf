@@ -1,0 +1,1 @@
+- The window's **Add a GTA V mod** and `gta5 convert` also take a GTA V mod that only changes a prop or a building, without a map. Its models become new ones at your spot, and no model of GTA VI changes. Not tried in the game yet.
