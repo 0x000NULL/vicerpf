@@ -410,7 +410,7 @@ fn differs(w: &Want, came: Option<Came>, lacks: Lacks, row: &mapmod::InARow) -> 
             let mut out = Vec::new();
             if !row.stand.is_empty() {
                 out.push(say::MAP_ROW.into());
-                let is_map = |f: &String| [".ymap", ".ymap.xml"].iter().any(|e| f.to_ascii_lowercase().ends_with(e));
+                let is_map = |f: &String| [".ymap", ".ymap.xml"].iter().any(|e| f.to_ascii_lowercase().ends_with(e)) || gta5mod::may_be_list(f);
                 if matches!(&w.item.from, Source::Map { files } if files.iter().any(is_map)) {
                     out.push(say::MAP_LEFT_OUT.into());
                 }
@@ -1515,9 +1515,10 @@ mod tests {
         // models without a place of their own say so first, then that the mod's map is not in, and how many had no room or can't be converted
         let names = |n: std::ops::Range<u32>| n.map(|i| format!("prop{i}")).collect::<Vec<_>>();
         let (only, with_xml) = (vec![("a_model.ydr", part(165, ""))], vec![("a_model.ydr", part(165, "")), ("Hall.YMAP.XML", xml_map(&["prop_bench"]))]);
+        let with_list = vec![("a_model.ydr", part(165, "")), ("My Park 4.1.xml", format!("<SpoonerPlacements>{}</SpoonerPlacements>", crate::ymap::tests::placed_xml(3, joaat("prop_bench"), "prop_bench", [0.0; 3], [0.0; 3], "")).into_bytes())];
         let (new, left, many, bad) = ("The mod doesn't say where its models go. Each one is a new model at your spot, and GTA VI's own stay as they are.", "The mod's own map was left out, because it doesn't place any of these models.", "There was no room for 5 of its models.", "2 of the mod's models couldn't be converted.");
         for (files, stand, no_room, left_out, says) in [
-            (&only, 0..1, 1..1, 1..1, &[new][..]), (&map(), 0..1, 1..1, 1..1, &[new, left]), (&with_xml, 0..1, 1..1, 1..1, &[new, left]), (&only, 0..20, 20..25, 25..25, &[new, many]),
+            (&only, 0..1, 1..1, 1..1, &[new][..]), (&map(), 0..1, 1..1, 1..1, &[new, left]), (&with_xml, 0..1, 1..1, 1..1, &[new, left]), (&with_list, 0..1, 1..1, 1..1, &[new, left]), (&only, 0..20, 20..25, 25..25, &[new, many]),
             (&only, 0..1, 1..1, 1..3, &[new, bad]), (&map(), 0..20, 20..25, 25..27, &[new, left, many, bad]),
         ] {
             let id = found(&app, files);

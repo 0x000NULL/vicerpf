@@ -185,6 +185,12 @@ fn nearest<'a>(paths: &[&'a str], to: &str) -> Option<&'a str> {
     paths.iter().copied().min_by_key(|p| (std::cmp::Reverse(common(p, to)), in_archive(p)))
 }
 
+/// Whether the file at `path` can be the list of placed things that a mod menu saves: an .xml that is not another file of
+/// the game as XML, such as a model's `.ydr.xml`, which can be large.
+pub(crate) fn may_be_list(path: &str) -> bool {
+    stem(path, ".xml").is_some_and(|s| !s.rsplit_once('.').is_some_and(|(_, e)| e.starts_with('y') && matches!(e.len(), 3 | 4)))
+}
+
 /// The name of the mod in the folder `path`: the one file's or folder's in it, or the first of its files'.
 fn name_of_mod(path: &Path) -> Result<String> {
     let mut all: Vec<_> = std::fs::read_dir(path).with_context(|| path.display().to_string())?.collect::<std::io::Result<_>>()?;
@@ -261,6 +267,9 @@ impl<'a> Mod<'a> {
             out.extend(own.into_iter().map(|(i, s)| (i, s, end)));
             out.extend(twins.into_iter().map(|(i, s)| (i, s, xml)));
         }
+        // the list of placed things that a mod menu saves. Beside a map of its name it is the same map again
+        let lists: Vec<_> = self.of(".xml").filter(|(i, s)| may_be_list(&i.path) && self.bytes.get(&i.path).is_some_and(|b| ymap::is_placed(b)) && !out.iter().any(|(o, n, end)| n == s && end.starts_with(".ymap") && self.reads(o))).collect();
+        out.extend(lists.into_iter().map(|(i, s)| (i, s, ".ymap.xml")));
         out
     }
 
@@ -273,7 +282,7 @@ impl<'a> Mod<'a> {
         let wanted = |i: &gta5::Item| {
             let is = |ends: &[&str]| ends.iter().any(|e| stem(&i.path, e).is_some());
             match i.kind {
-                Kind::File(n) if n <= ymap::MOST_XML && is(&[".ymap.xml", ".ytyp.xml"]) => true,
+                Kind::File(n) if n <= ymap::MOST_XML && is(&[".ymap.xml", ".ytyp.xml"]) || may_be_list(&i.path) => true,
                 Kind::File(n) => (n <= LARGEST_META && is(&[".meta"])) || (n <= LARGEST_PROGRAM && is(&[".asi", ".dll"])),
                 Kind::Resource { version, .. } => version == ymap::MAP && is(&[".ymap", ".ytyp"]),
                 Kind::Archive => false,
@@ -865,6 +874,14 @@ pub(crate) mod tests {
         refused(&[("m/a.ymap", part(2, "nothing"))], DAMAGED);
         row(&[("m/a.ymap.xml", xml_map(&["prop_bench"])), ("m/prop.ydr", part(165, ""))], "m", &["m/a.ymap.xml", "m/prop.ydr"]);
         refused(&[("m/a.ymap.xml", xml_map(&["prop_bench"]))], MOVES);
+        let menu = |more: &str| format!("<SpoonerPlacements>{}{more}</SpoonerPlacements>", ymap::tests::placed_xml(3, joaat("prop_bench"), "prop_bench", [0.0; 3], [0.0; 3], "")).into_bytes();
+        refused(&[("m/My Park 4.1.xml", menu(""))], MOVES);
+        refused(&[("m/My Park 4.1.xml", menu("<Placement />"))], DAMAGED);
+        // the same map often comes as both, and would stand there twice
+        let both = |map| [("m/map.ymap", map), ("m/menu/Map.xml", menu("")), ("m/menu/more.xml", menu("")), ("m/prop.ydr", part(165, ""))];
+        row(&both(ymap_of(&[5])), "m", &["m/map.ymap", "m/menu/more.xml", "m/prop.ydr"]);
+        row(&both(part(2, "nothing")), "m", &["m/map.ymap", "m/menu/Map.xml", "m/menu/more.xml", "m/prop.ydr"]);
+        assert_eq!(["a/My Park 4.1.xml", "a.XML", "a.ydr.xml", "a.ymap.xml", "a.ymap"].map(may_be_list), [true, true, false, false, false]);
         refused(&[("m/a.ymap.xml", b"<CMapData><entities>".to_vec()), ("m/prop.ydr", part(165, ""))], DAMAGED);
     }
 
