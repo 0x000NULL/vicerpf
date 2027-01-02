@@ -137,7 +137,7 @@ With no name list yet, entries show as hashes, and a line at the top offers to b
 nothing. **Build it and add ViceViewerVI's list** also downloads that public list from GitHub. You can go on working meanwhile. With the second
 one the first names are ready after a few seconds, and nearly all of them after about 5 minutes on a fast PC. **Show them** reads them into the
 open window, and each tab starts from the new paths. The job is `names build --quick-first`: after that it reads the archives for the last names, on half the threads and in Windows'
-background mode, and the button comes back once when they are there. Closing the window stops it. A list the build has not finished is marked in a
+background mode. The button comes up after the first names, after nearly all of them, and after the last ones. Closing the window stops it. A list the build has not finished is marked in a
 file beside it (`names.txt.part`), and the next build goes on with it. When only the last names are missing, the next window starts that by itself. Only one build writes the list at a time; a second one waits for it. When a
 build fails, the line says why.
 
