@@ -31,7 +31,7 @@ SOFTWARE.
 
 ## bcpack-rs
 
-`src/texture.rs` ports the Gfx10 mip chain and detiling of bcpack-rs's `src/ttpf.rs`, and vicerpf
+`src/texture.rs` and `core/src/platform.rs` port the detiling and the Gfx10 mip chain of bcpack-rs's `src/ttpf.rs`, and vicerpf
 depends on the bcpack-rs crate for BCPack and BCn decoding (https://github.com/Ahmet-Dedeler/bcpack-rs,
 by Ahmet Dedeler), under the MIT license (it is dual-licensed MIT OR Apache-2.0). Its BCPack BC6H decoding
 is adapted from HolyRoses' gta6x (MIT, Copyright (c) 2026 HolyRoses; bcpack-rs ships it as LICENSE-gta6x):
