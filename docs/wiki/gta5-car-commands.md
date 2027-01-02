@@ -116,7 +116,7 @@ It takes a folder. The files can be anywhere in it:
 A mod that puts its model in the place of one of GTA V's cars has `.yft` files and no `vehicles.meta`. Since 0.13.0, it becomes a new car, and no car of the game is replaced. We tried three in the game: a four-door car, a two-door car and a motorbike. All three drive.
 
 - Only the body comes from the mod. The car drives and seats people like the donor, also when the mod has a `handling.meta`.
-- It takes cars with four wheels and motorbikes, and since 0.19.0 also helicopters, planes, boats, semi trucks and trailers. If you made a trailer, a plane or a helicopter with 0.19.0, [uninstall](install-from-a-command-line.md#see-remove-and-rebuild) it first. Then convert it again with 0.19.1 or newer and install the new one. A quad or a trailer with two axles can't be converted in this version yet, and a truck with two axles has no donor of its own. So the `blazer4`, `mule` and `trailers` are no donors. The command takes a truck with two axles for a car. It doesn't stop, but it isn't made for that. It stops at other trucks with more than two axles.
+- It takes cars with four wheels and motorbikes, and since 0.19.0 also helicopters, planes, boats, semi trucks and trailers. If you made a trailer, a plane or a helicopter with 0.19.0, [uninstall](install-from-a-command-line.md#see-remove-and-rebuild) it first. Then convert it again with 0.19.1 or newer and install the new one. Since next, it takes quads too. A trailer with two axles can't be converted in this version yet, and a truck with two axles has no donor of its own. So the `mule` and `trailers` are no donors. The command takes a truck with two axles for a car. It doesn't stop, but it isn't made for that. It stops at other trucks with more than two axles.
 - The mod can't say if it is a van. Use `--to boxville` for one.
 - The files are named after GTA V's car, so give yours a name with `--name` and `--shown`.
 - A `dlc.rpf` in the folder stops it, because the whole car can be in there. Take its files out with OpenIV, and then move the `dlc.rpf` out of the folder. Any other `.rpf` is skipped, and the result names it.
@@ -212,8 +212,8 @@ On a motorbike, these are different too:
 | Error | What to do |
 |---|---|
 | `no vehicles.meta in it. If the car is a dlc.rpf, take its files out with OpenIV first and give that folder` | Do that. If the mod has no `vehicles.meta` at all, move the `dlc.rpf` out of the folder. See [a mod that replaces a car](#a-mod-that-replaces-a-car). |
-| `... is something else than cars, motorbikes, helicopters, planes, boats, semi trucks and trailers, and only these can be converted yet` | It's a truck with more than two axles that doesn't pull a trailer, or a helicopter, plane or boat with an unusual build, such as two rotors on top. Those don't work yet. |
-| `quads can't be converted yet` | That kind can't be converted in this version. |
+| `... is something else than cars, motorbikes, helicopters, planes, boats, quads, semi trucks and trailers, and only these can be converted yet` | It's a truck with more than two axles that doesn't pull a trailer, or a helicopter, plane or boat with an unusual build, such as two rotors on top. Those don't work yet. |
+| `quads can't be converted yet` | You have an older version. Quads work since next. |
 | `The directory name is invalid. (os error 267)` | You gave a file. Give the folder. |
 | `no coolcar.yft in it, the car's model.` | Copy the `.yft` files to the folder too. |
 | `... have the same name: move one of them out of the folder` | The mod has the car twice. Keep one version in the folder. |
@@ -225,8 +225,8 @@ On a motorbike, these are different too:
 | `the plane has a wheel at its tail and 2 propellers. Only one with a single propeller can be converted yet` | That plane doesn't work yet. |
 | `the plane has no three wheels, with one of them under the nose or at the tail. ...` | It's a plane on floats or skids. It doesn't work yet. |
 | `... Helicopters with two rotors on top can't be converted yet` | That helicopter doesn't work yet. |
-| `what goes on the blazer4 can't be converted yet` | A quad or a trailer with two axles can't be converted in this version yet, and a truck with two axles has no donor of its own. So the `blazer4`, `mule` and `trailers` are no donors. The command takes a truck with two axles for a car. It doesn't stop, but it isn't made for that. |
-| `zion2 can't be the donor of a new car. These can: banshee, feroci and boxville, and double for a motorbike, and maverick for a helicopter, and shamal and duster for a plane, and squalo and seashark for a boat, and hauler for a semi truck, and trailerboats2 for a trailer` | Pick one of those. |
+| `what goes on the trailers can't be converted yet` | A trailer with two axles can't be converted in this version yet, and a truck with two axles has no donor of its own. So the `mule` and `trailers` are no donors. The command takes a truck with two axles for a car. It doesn't stop, but it isn't made for that. |
+| `zion2 can't be the donor of a new car. These can: banshee, feroci and boxville, and double for a motorbike, and maverick for a helicopter, and shamal and duster for a plane, and squalo and seashark for a boat, and blazer4 for a quad, and hauler for a semi truck, and trailerboats2 for a trailer` | Pick one of those. |
 | `"My-Car" can't be a car's name: use 1 to 15 of a-z, 0-9 and _` | Pick another `--name`. |
 | `the game has a car named zion2: use another name` | Pick another `--name`. |
 | `the installed mod mycar already uses the name mycar: use another name, or uninstall that mod first` | Do one of the two. |
@@ -239,9 +239,9 @@ On a motorbike, these are different too:
 
 Puts the body of a GTA V car on a car GTA VI has. You get the three model files and nothing else.
 
-Use it to put a GTA V car's body on one of the game's own cars, or to make models for a new car that you set up yourself. It's new in 0.10.0. The boxville and the double are donors since 0.11.0. The hauler and the trailerboats2 are new in 0.19.0.
+Use it to put a GTA V car's body on one of the game's own cars, or to make models for a new car that you set up yourself. It's new in 0.10.0. The boxville and the double are donors since 0.11.0. The hauler and the trailerboats2 are new in 0.19.0. The blazer4, for quads, is a donor since next.
 
-It takes the car's `.yft`. A car needs four wheels, on the bones `wheel_lf`, `wheel_rf`, `wheel_lr` and `wheel_rr`. A motorbike needs `wheel_lf` and `wheel_lr`. A semi truck needs those four and the hitch, `attach_female`. A trailer needs its hitch, `attach_male`, and `wheel_lr` and `wheel_rr`.
+It takes the car's `.yft`. A car needs four wheels, on the bones `wheel_lf`, `wheel_rf`, `wheel_lr` and `wheel_rr`. A motorbike needs `wheel_lf` and `wheel_lr`. A quad needs the four of a car and `handlebars`. A semi truck needs those four and the hitch, `attach_female`. A trailer needs its hitch, `attach_male`, and `wheel_lr` and `wheel_rr`.
 
 Since 0.19.0 it also takes a helicopter, a plane or a boat. We tried two helicopters, two planes, one boat and one jet ski in the game. They were put in the air or on the water with a pilot, so 0.19.0's tests had no take-off and no landing. If you made a plane or a helicopter with 0.19.0, uninstall it first. Then convert it again with 0.19.1 or newer and install the new one.
 
@@ -266,10 +266,10 @@ In a later test, two helicopters with GTA V's handling flew slower than the game
 | `--game <folder>` | needed | The game folder. |
 | `-o`, `--out <folder>` | needed | The folder for the three files. |
 | `--hi <file>` | none | The car's `_hi.yft`, with the most detailed level. |
-| `--donor <car>` | see below | `banshee`, `zion2`, `feroci`, `boxville`, `double`, `maverick`, `shamal`, `duster`, `squalo`, `seashark`, `hauler` or `trailerboats2`. |
+| `--donor <car>` | see below | `banshee`, `zion2`, `feroci`, `boxville`, `double`, `maverick`, `shamal`, `duster`, `squalo`, `seashark`, `blazer4`, `hauler` or `trailerboats2`. |
 | `--name <name>` | the donor's name | Another name for the files, in small letters, digits and `_`. Without it they replace the donor. |
 
-Without `--donor`, a motorbike goes on the double, and a helicopter, a plane or a boat on the one in the table above. A car with rear doors goes on the feroci. Any other car goes on the banshee or the zion2, whichever has the closer wheelbase. That is the distance between the front and the rear wheels. A semi truck goes on the hauler. A trailer with one axle goes on the trailerboats2. For a van you have to ask for the boxville.
+Without `--donor`, a motorbike goes on the double, and a helicopter, a plane or a boat on the one in the table above. A car with rear doors goes on the feroci. Any other car goes on the banshee or the zion2, whichever has the closer wheelbase. That is the distance between the front and the rear wheels. A quad goes on the blazer4. A semi truck goes on the hauler. A trailer with one axle goes on the trailerboats2. For a van you have to ask for the boxville.
 
 ### Example
 
@@ -329,7 +329,7 @@ With `--name` the last line is `the files have a new name, so the game needs met
 |---|---|
 | `not a .yft of GTA V Legacy (resource version 162)` | Give the car's `.yft`, from the Legacy version of the mod. |
 | `the car has no bone wheel_lf: only cars with four wheels, bikes with two and trailers with a hitch can be fitted` | That is a part, like a bumper, or something without wheels. Give the car's main `.yft`. |
-| `phantom can't be the donor. These can: banshee, zion2, feroci, boxville, double, maverick, shamal, duster, squalo, seashark, hauler, trailerboats2` | Pick one of those. |
+| `phantom can't be the donor. These can: banshee, zion2, feroci, boxville, double, maverick, shamal, duster, squalo, seashark, blazer4, hauler, trailerboats2` | Pick one of those. |
 | `banshee can't be the donor: it is a car, and this is a motorbike. double can take it` | Use `--donor double`. |
 | `double can't be the donor: it is a motorbike, and this is a car. banshee, feroci and boxville can take it` | Pick a car. |
 | `squalo can't be the donor: it is a boat with a hull, and this is a jet ski. seashark can take it` | Use `--donor seashark`. |
@@ -621,6 +621,7 @@ The donor is the GTA VI car that the new one is built on. It gives the wheels, s
 | `feroci` | cars with four doors | `gta5 addon --to`, `gta5 body --donor` | 2.82 m | One car, driven. All four doors opened. |
 | `boxville` | vans | `gta5 addon --to`, `gta5 body --donor` | 3.57 m | One van, driven. Wheels at a van's own places are not tried in the game yet. |
 | `double` | motorbikes | `gta5 addon --to`, `gta5 body --donor` | 1.40 m | Two bikes, driven. An earlier build of one stood on its nose the first time it was spawned. |
+| `blazer4` | quads | `gta5 addon --to`, `gta5 body --donor` | 1.39 m | One, driven about as fast as the game's own. The rider sat right on it. Since next. |
 | `hauler` | semi trucks | `gta5 addon --to`, `gta5 body --donor` | 4.94 m | One, driven without a trailer, about as fast as the game's own. |
 | `trailerboats2` | trailers with one axle | `gta5 addon --to`, `gta5 body --donor` | 6.00 m from the hitch | One stood next to the game's own. We haven't pulled one in the game yet. |
 | `stanier` | nothing yet | `gta5 addon --to`, `gta5 body --donor` | 2.88 m | One test car. It isn't right yet. |
@@ -632,6 +633,7 @@ The donor is the GTA VI car that the new one is built on. It gives the wheels, s
 | `feroci` | In 0.18.0 and older the doors open around its own hinges, and the new car has no plate. |
 | `boxville` | You have to ask for it. The wheels move to the van's own places, but both axles stay where they are. It has no trunk lid, so a car's trunk stays shut. |
 | `double` | The rider's place, the collision and how it leans stay the double's. |
+| `blazer4` | The rider's seat, hands and feet, the collision and the lights are the blazer4's. |
 | `hauler` | The middle axle and the hitch stay the hauler's. On the one we converted all wheels did, 2 to 3 cm off. |
 | `trailerboats2` | The wheels stay the donor's. The trailer sits on them, and the hitch stays at the donor's height. So the front can sit too high or too low on the truck. |
 | `stanier` | The commands take it, but they don't list it. The windows couldn't be seen, and hits move the wheels more than on the game's own car. The banshee looks better. |
@@ -648,6 +650,7 @@ For `gta5 body` without `--name`, write the files to the donor's archive folder.
 | `maverick`, `shamal`, `duster` | `vehicles_flyers.rpf` |
 | `squalo` | `vehicles_boats_speed.rpf` |
 | `seashark` | `vehicles_boats_sports.rpf` |
+| `blazer4` | `vehicles_quads.rpf` |
 | `hauler` | `vehicles_trucks.rpf` |
 | `trailerboats2` | `vehicles_trailers.rpf` |
 | `stanier` | `vehicles_cars_sedan.rpf` |
@@ -667,6 +670,7 @@ With `--body`, `--to` can be other cars too, because you bring your own models. 
 | is a helicopter other than the maverick | `a helicopter can't go on ... yet, only on the maverick: give --to maverick` |
 | is a plane other than the shamal and the duster | `a plane can't go on ... yet, only on the shamal and duster: give --to shamal, or duster for one with a tail wheel` |
 | is a boat other than the squalo and the seashark | `a boat can't go on ... yet, only on the squalo and seashark: give --to squalo, or seashark for a jet ski` |
+| isn't the blazer4, and the add-on is a quad | `a quad can't go on ... yet, only on the blazer4: give --to blazer4` |
 | isn't the hauler, and the add-on is a semi truck | `a semi truck can't go on ... yet, only on the hauler: give --to hauler` |
 | isn't the trailerboats2, and the add-on is a trailer | `a trailer can't go on ... yet, only on the trailerboats2: give --to trailerboats2` |
 | is a trailer, a train or something else | `... is another kind of vehicle and this is a car: give --to a car` |

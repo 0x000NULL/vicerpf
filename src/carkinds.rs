@@ -277,7 +277,7 @@ pub(crate) fn and<S: AsRef<str>>(all: &[S]) -> String {
 }
 
 /// The donors that take no body in this version.
-const SHUT: &[&str] = &["blazer4", "mule", "trailers"];
+const SHUT: &[&str] = &["mule", "trailers"];
 
 /// Whether `donor` is one of them. The tests go on with all donors.
 pub(crate) fn shut(donor: &str) -> bool {

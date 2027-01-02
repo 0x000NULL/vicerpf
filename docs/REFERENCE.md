@@ -1965,7 +1965,9 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   handlebars and swingarm can sit a few cm off. All of the bike's extras show at once, and its badges and decals are
   missing. Two bikes made this way have been driven in the game. An earlier build of one stood on its nose
   the first time it was spawned, and that is not fixed yet.
-- A quad or a trailer with two axles can't be converted in this version yet, and a truck with two axles has no donor of its own. So the `blazer4`, `mule` and `trailers` are no donors. The command takes a truck with two axles for a car. It doesn't stop, but it isn't made for that.
+- A trailer with two axles can't be converted in this version yet, and a truck with two axles has no donor of its own. So the `mule` and `trailers` are no donors. The command takes a truck with two axles for a car. It doesn't stop, but it isn't made for that.
+- A quad goes on the `blazer4`. It needs four wheels and `handlebars`. The rider's seat, hands and feet are in the
+  blazer4's places. One was driven in the game, and the rider sat right on it.
 - A helicopter goes on the `maverick`, a plane on the `shamal` or the `duster`, and a boat on the `squalo` or the
   `seashark`. Two helicopters, two planes, one boat and one jet ski were tried in the game, each put in the air or on the water with a pilot. Take-off and landing haven't been tried yet. They keep their own size. The lights and collision are
   the donor's, badges and decals are missing, and all paint has one colour.
@@ -2543,13 +2545,13 @@ vicerpf mod install <game folder> mymod
 - A mod that replaces one of GTA V's cars has the `.yft` files and no `vehicles.meta`. It becomes a new car too. Only the
   body is the mod's. The handling, seats and everything else but the sound are those of the car that `--to` names, also when the
   mod has a `handling.meta`. Its name is the one of the `.yft`, so give it another with `--name`. The command goes by the
-  bones in the `.yft`: it takes cars with four wheels, motorbikes, helicopters, planes, boats, semi trucks with three axles and trailers with one. It stops at any other count of axles, and at one with front wheels
+  bones in the `.yft`: it takes cars with four wheels, motorbikes, quads, helicopters, planes, boats, semi trucks with three axles and trailers with one. It stops at any other count of axles, and at one with front wheels
   and the hitch of a trailer (`attach_male`). It also stops when there is a `dlc.rpf` in the folder, because the whole car can be in it. Any other
   `.rpf` is skipped, and the result names it. We tried three in the game: a four-door car, a two-door car and a motorbike. All three drive.
-- A quad or a trailer with two axles can't be converted in this version yet, and a truck with two axles has no donor of its own. So the `blazer4`, `mule` and `trailers` are no donors. The command takes a truck with two axles for a car. It doesn't stop, but it isn't made for that.
+- A trailer with two axles can't be converted in this version yet, and a truck with two axles has no donor of its own. So the `mule` and `trailers` are no donors. The command takes a truck with two axles for a car. It doesn't stop, but it isn't made for that.
 - `--to` is the game's car to build on: `banshee` for a car, `feroci` for a car with four doors, `boxville` for a van,
   `double` for a motorbike, `maverick` for a helicopter, `shamal` for a plane, `duster` for a plane with a tail wheel,
-  `squalo` for a boat, `seashark` for a jet ski, `hauler` for a semi truck or `trailerboats2` for a trailer with a single axle. On the `hauler` and `trailerboats2` the body is sized to the donor's axles, and it is refused when it would be
+  `squalo` for a boat, `seashark` for a jet ski, `blazer4` for a quad, `hauler` for a semi truck or `trailerboats2` for a trailer with a single axle. On the `hauler` and `trailerboats2` the body is sized to the donor's axles, and it is refused when it would be
   under 75% or over 135% of its own size. One or two of each kind were tried in the game. The trailer wasn't pulled in 0.19.0's tests. If you made a trailer, a plane or a helicopter with 0.19.0, take it out first, then convert it again with 0.19.1 or newer and install the new one. The feroci's rear doors opened on the one car we tested in the game. `stanier` still works, but it isn't right
   yet (see `gta5 body`). With `--body` it can be any car without a folding roof. Pick the one closest in size then,
   with the same doors.
@@ -2598,8 +2600,7 @@ These don't:
 - flags that go with the stock car's parts, such as the ones for extras and liveries.
 
 A `.meta` file that is broken or over 4 MB is skipped, and the command names it. It stops when the car itself can't be
-read, when two files give the same car different values, and when the add-on is not a car, a motorbike, a helicopter,
-a plane or a boat. It also stops when `--to` is another kind of vehicle than the add-on, like a car for a motorbike.
+read, when two files give the same car different values, and when the add-on is none of these kinds. It also stops when `--to` is another kind of vehicle than the add-on, like a car for a motorbike.
 
 ## New cars
 
