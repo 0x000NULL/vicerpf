@@ -28,6 +28,17 @@ pub(crate) struct InARow {
     pub stand: Vec<String>,
     /// those that the row has no room for
     pub no_room: Vec<String>,
+    /// those that do not read, show nothing or are parts of a car
+    pub left_out: Vec<String>,
+}
+
+impl InARow {
+    /// Adds the names to what `--json` gives. Its `left_out` is how much was left out of the models, by reason.
+    pub(super) fn tell(&self, made: &mut serde_json::Value) {
+        for (key, names) in [("in_a_row", &self.stand), ("no_room", &self.no_room), ("models_left_out", &self.left_out)] {
+            made[key] = serde_json::json!(names);
+        }
+    }
 }
 
 /// What of the mod goes in the row.
@@ -147,10 +158,11 @@ pub(super) fn row(m: &mut Mod, folder: &Path, idle: &[String], empty: &[(String,
     idle.sort();
     let (distant, near): (Vec<String>, Vec<String>) = idle.into_iter().partition(|s| far(s));
     ensure!(!near.is_empty(), "it only has models for far away, and not the ones for close by: {}", some(&distant));
-    let (mut more, mut long) = (Vec::new(), 0.0);
+    let (mut more, mut long, mut left_out) = (Vec::new(), 0.0, Vec::new());
     for stem in near {
         if let Some((_, why)) = empty.iter().find(|x| x.0 == stem) {
             notes.push(format!("{stem} is left out, because nothing of it can be shown: {why}"));
+            left_out.push(stem);
             continue;
         }
         if l.len() == MOST {
@@ -162,6 +174,7 @@ pub(super) fn row(m: &mut Mod, folder: &Path, idle: &[String], empty: &[(String,
             Ok(x) => x,
             Err(e) => {
                 notes.push(format!("{stem} does not read, so it is left out: {e:#}"));
+                left_out.push(stem);
                 continue;
             }
         };
@@ -178,11 +191,15 @@ pub(super) fn row(m: &mut Mod, folder: &Path, idle: &[String], empty: &[(String,
                 }
             }
             Some(_) => parts.push(stem),
-            None => notes.push(format!("{stem} shows nothing, so it is left out")),
+            None => {
+                notes.push(format!("{stem} shows nothing, so it is left out"));
+                left_out.push(stem);
+            }
         }
     }
     if !parts.is_empty() {
         notes.push(format!("these look like parts of a car, so they are left out: {}", some(&parts)));
+        left_out.extend(parts);
     }
     ensure!(!l.is_empty(), "no model of it can stand on its own. {}", notes.join(". "));
 
@@ -230,7 +247,7 @@ pub(super) fn row(m: &mut Mod, folder: &Path, idle: &[String], empty: &[(String,
     if !lost.is_empty() {
         notes.push(format!("this collision is left out, because nothing says which model it is for, so you may walk or fall through one: {}", some(&lost)));
     }
-    Ok(Row { stands, names: InARow { stand: names, no_room: more }, notes, lost: !lost.is_empty() })
+    Ok(Row { stands, names: InARow { stand: names, no_room: more, left_out }, notes, lost: !lost.is_empty() })
 }
 
 #[cfg(test)]
@@ -374,13 +391,20 @@ mod tests {
         let r = of("gate", &[("gate.yft", breaks("default"))]).0.unwrap();
         assert_eq!(r.names.stand, ["gate"]);
         let r = of("part", &[("bench.ydr", a_ydr()), ("spoiler.yft", breaks("vehicle_paint3"))]).0.unwrap();
-        assert_eq!(r.names.stand, ["bench"]);
+        assert_eq!((r.names.stand, r.names.left_out), (vec!["bench".to_string()], vec!["spoiler".to_string()]));
         assert!(r.notes.iter().any(|n| n.contains("parts of a car") && n.ends_with("spoiler")), "{:?}", r.notes);
         let e = why("parts", &[("spoiler.yft", breaks("vehicle_paint3"))]);
         assert!(e.contains("can stand on its own") && e.contains("spoiler"), "{e}");
         // one that does not read says so, and the others go in
         let r = of("bad", &[("a.ydr", b"nothing".to_vec()), ("bench.ydr", a_ydr())]).0.unwrap();
-        assert!(r.names.stand == ["bench"] && r.notes.iter().any(|n| n.starts_with("a does not read")), "{:?}", r.notes);
+        assert!(r.names.stand == ["bench"] && r.names.left_out == ["a"] && r.notes.iter().any(|n| n.starts_with("a does not read")), "{:?}", r.notes);
+    }
+
+    #[test]
+    fn the_names_stand_beside_what_the_json_has() {
+        let mut made = serde_json::json!({ "left_out": { "see-through triangles": 12 } });
+        InARow { stand: vec!["bench".into()], no_room: vec!["wall".into()], left_out: vec!["pane".into()] }.tell(&mut made);
+        assert_eq!(made, serde_json::json!({ "left_out": { "see-through triangles": 12 }, "in_a_row": ["bench"], "no_room": ["wall"], "models_left_out": ["pane"] }));
     }
 
     #[test]
@@ -413,7 +437,7 @@ mod tests {
         // and one that shows nothing leaves its place to the next
         let mut m = Mod::read(&d, &[]).unwrap();
         let r = row(&mut m, &d, &["a".into(), "b".into()], &[("a".into(), "12 triangles of glass".into())]).unwrap();
-        assert_eq!((r.names, r.lost), (InARow { stand: vec!["b".into()], no_room: vec![] }, false));
+        assert_eq!((r.names, r.lost), (InARow { stand: vec!["b".into()], no_room: vec![], left_out: vec!["a".into()] }, false));
         close(r.stands[0].position, [-75.0, -1.5, -16.0]);
         assert!(r.notes.iter().any(|n| n == "a is left out, because nothing of it can be shown: 12 triangles of glass"), "{:?}", r.notes);
         std::fs::remove_dir_all(&d).unwrap();
@@ -457,7 +481,7 @@ mod tests {
         // all glass: it is no part of the row, and the next is the first
         let pane = || ("a_glass.ydr", glass());
         let (a, row) = go("glass", &[pane(), bench()], None, None).unwrap();
-        assert_eq!((a.row.stand, a.go), (vec!["bench".to_string()], Some(g)));
+        assert_eq!((a.row.stand, a.row.left_out, a.go), (vec!["bench".to_string()], vec!["a_glass".to_string()], Some(g)));
         assert!(row == alone, "no gap");
         let e = format!("{:#}", go("only_glass", &[pane()], None, None).err().unwrap());
         assert!(e.contains("a_glass is left out") && e.contains("see-through"), "{e}");

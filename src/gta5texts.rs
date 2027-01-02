@@ -71,6 +71,7 @@ pub const MAP_LOST: &str = "This map has collision that vicerpf couldn't place, 
 pub const MAP_ROW: &str = "The mod doesn't say where its models go. Each one is a new model at your spot, and GTA VI's own stay as they are.";
 pub const MAP_LEFT_OUT: &str = "The mod's own map was left out, because it doesn't place any of these models.";
 pub const MAP_NO_ROOM: &str = "There was no room for {n} of its models.";
+pub const MAP_NOT_CONVERTED: &str = "{n} of the mod's models couldn't be converted.";
 pub const GRIP: &str = "Grip isn't carried over in full.";
 pub const PLAIN_COLOR: &str = "The mod's own textures, badges and liveries don't come along. It gets one plain color.";
 pub const PARTS_OF: &str = "The wheels and tuning parts are those of the {car}.";
@@ -129,6 +130,7 @@ pub fn all() -> impl Iterator<Item = &'static str> {
         MAP_ROW,
         MAP_LEFT_OUT,
         MAP_NO_ROOM,
+        MAP_NOT_CONVERTED,
         GRIP,
         PLAIN_COLOR,
         PARTS_OF,
