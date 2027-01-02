@@ -227,7 +227,7 @@ pub fn chunk_desc(d: u64, fmt: u8) -> Result<Chunk> {
     Ok(match fmt {
         2 => {
             let (pad, total) = ((hi >> 26) & 0xF, ((d >> 28) as u32) & 0xFFF_FFF0);
-            Chunk { stored: total - pad, pad, size: (lo & 0xFF_FFFF) << 4, codec: top >> 6 }
+            Chunk { stored: total.checked_sub(pad).context("chunk padding past its length")?, pad, size: (lo & 0xFF_FFFF) << 4, codec: top >> 6 }
         }
         3 => {
             let stored = 0x10000 - ((d >> 16) as u32 & 0xFFFF);
@@ -235,7 +235,7 @@ pub fn chunk_desc(d: u64, fmt: u8) -> Result<Chunk> {
         }
         4 => {
             let (pad, total) = ((hi >> 20) & 0xF, ((d >> 24) as u32) & 0xFFF_FFF0);
-            Chunk { stored: total - pad, pad, size: lo & 0xFFF_FFFF, codec: top & 3 }
+            Chunk { stored: total.checked_sub(pad).context("chunk padding past its length")?, pad, size: lo & 0xFFF_FFFF, codec: top & 3 }
         }
         _ => bail!("unknown chunk table format {fmt}"),
     })
@@ -1039,5 +1039,36 @@ mod tests {
         let c = chunk_desc(0x3000_0000_ED98_B440, 3).unwrap();
         assert_eq!((c.stored + c.pad, c.size, c.codec), (0x1270, 0x4BC0, 3));
         assert!(chunk_desc(0, 9).is_err());
+        // a padding longer than the chunk's stored and padding bytes together is a damaged table
+        assert!(chunk_desc(0x0400_0000_0000_0000, 2).is_err());
+        assert!(chunk_desc(0x0010_0000_0000_0000, 4).is_err());
+    }
+
+    /// Archives found by fuzzing, minimized: narrow columns, a padding past its chunk, sizes past what the entry holds.
+    /// Each opens and reads to an error at worst.
+    #[test]
+    fn fuzzed_archives_read_without_a_panic() {
+        let files: [&[u8]; 11] = [
+            include_bytes!("fuzzed/crash-1.rpf"),
+            include_bytes!("fuzzed/crash-2.rpf"),
+            include_bytes!("fuzzed/crash-3.rpf"),
+            include_bytes!("fuzzed/crash-4.rpf"),
+            include_bytes!("fuzzed/crash-5.rpf"),
+            include_bytes!("fuzzed/crash-6.rpf"),
+            include_bytes!("fuzzed/crash-7.rpf"),
+            include_bytes!("fuzzed/crash-8.rpf"),
+            include_bytes!("fuzzed/crash-9.rpf"),
+            include_bytes!("fuzzed/oom-10.rpf"),
+            include_bytes!("fuzzed/oom-11.rpf"),
+        ];
+        let exe = Exe::empty();
+        for b in files {
+            let _ = parse_plain(b);
+            let Ok(a) = Archive::open_source(&exe, Arc::new(Mem(b.to_vec())), Path::new(""), 0, b.len() as u64, String::new()) else { continue };
+            let _ = a.raw_toc(&exe);
+            for e in &a.entries {
+                let _ = a.read(&exe, e);
+            }
+        }
     }
 }
