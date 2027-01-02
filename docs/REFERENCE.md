@@ -932,7 +932,8 @@ UTF-8. A refusal names the file and says what to give instead.
   closest place, all its meshes counted, which is a guess, and a note says how many did. 201 of the game's heads are refused, because their vertices also say how the face
   moves. In some other parts the vertices have numbers beside their bones too. What they do isn't known, the new vertices don't have them, and a
   note says how many are gone. A part whose models list a hat's bones (`HatBandRoot`, `HatBandTilt`, `HatBandTip`, `HatBand0` to `HatBand9`) is
-  refused too, which is nearly all hats and some helmets and bandanas: in the game the forehead came through a beanie with a new shape, and why isn't known. In the game on larp, a T-shirt with a new shape was seen from near, once without weights and once with weights from Blender. Its seams stayed closed with the arms down, up and turned. Hair, and
+  refused too, which is nearly all hats and some helmets and bandanas: in the game the forehead came through a beanie with a new shape, and why isn't known. Three hats list none of these bones and still take a new shape, which was not tried in the game yet:
+  `hatbeanie_mk1_000_regular_ws00`, `hatcapcasual_mk1_000_regular_ws00` and `hatcapcasual_mi1_005_regular_ws01`. In the game on larp, a T-shirt with a new shape was seen from near, once without weights and once with weights from Blender. Its seams stayed closed with the arms down, up and turned. Hair, and
   the `+lo` file from far away, were not checked there. A mesh left out or added, another material, another skeleton or
   a moved bone is refused, and the message says what to do.
   Keep the number and the order of a mesh's UV maps, or only the first: a file with one of the others gone is refused.
