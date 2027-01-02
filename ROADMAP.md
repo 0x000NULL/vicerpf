@@ -17,6 +17,11 @@ game. The docs say what hasn't been tried there yet.
 
 ## Next
 
+- The [mod loader](https://github.com/0x000NULL/vicerpf-modloader) in launchers it doesn't know yet. It tries each way to
+  open a modded file, checks it and keeps the one that works. A short list in the log says what works and what doesn't.
+  Stand-in launchers that act in odd ways go into the tests, and each new launcher gets a short real try before we call
+  it supported. A launcher that loads no mods needs the ViceHook loader, and a new game build can still break things in
+  every launcher.
 - Converted GTA V mods that look right: lamps, hinges and the colours of small parts. The known issues in
   the [release notes](https://github.com/0x000NULL/vicerpf/releases) have the list.
 - Whole custom maps. Your own ground and walls from a `.glb`, so a new place is solid, and then one command that packs
