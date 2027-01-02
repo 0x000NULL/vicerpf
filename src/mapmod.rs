@@ -1746,8 +1746,7 @@ fn build(ctx: &Ctx, ask: &Ask, empty: &[(String, String)]) -> Result<Result<Adde
             "floor": floor_sizes(floor.iter().fold([0.0; 3], |a, f| plus(a, f.size))), "refuse": refuse.iter().map(Refuse::json).collect::<Vec<_>>(), "lamps": spots.len(), "lamps_in_rooms": in_rooms, "go": go, "left_out": left, "not_placed": idle.iter().filter(|n| !names.stand.contains(n)).collect::<Vec<_>>(), "not_converted": later, "missing_models": missing, "missing_pictures": lacking, "from_gta5": from_gta5.iter().map(crate::shown).collect::<Vec<_>>(), "notes": &notes,
         });
         if alone {
-            made["in_a_row"] = serde_json::json!(names.stand);
-            made["no_room"] = serde_json::json!(names.no_room);
+            names.tell(&mut made);
         }
         crate::emit(&mut std::io::stdout(), made)?;
     } else {

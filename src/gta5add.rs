@@ -418,6 +418,9 @@ fn differs(w: &Want, came: Option<Came>, lacks: Lacks, row: &mapmod::InARow) -> 
             if !row.no_room.is_empty() {
                 out.push(fill(say::MAP_NO_ROOM, &[("n", &row.no_room.len().to_string())]));
             }
+            if !row.left_out.is_empty() {
+                out.push(fill(say::MAP_NOT_CONVERTED, &[("n", &row.left_out.len().to_string())]));
+            }
             out.extend(own(&say::MAP));
             out.extend(lacks.unseen.map(|m| about(say::MAP_UNSEEN, m)));
             out.extend(lacks.plain.map(|m| about(say::MAP_PLAIN, m)));
@@ -1509,13 +1512,16 @@ mod tests {
         app.g5_undo(&id).unwrap();
         assert_eq!(snapshot(&f.root), one);
 
-        // models without a place of their own say so first, then that the mod's map is not in, and how many had no room
+        // models without a place of their own say so first, then that the mod's map is not in, and how many had no room or can't be converted
         let names = |n: std::ops::Range<u32>| n.map(|i| format!("prop{i}")).collect::<Vec<_>>();
         let (only, with_xml) = (vec![("a_model.ydr", part(165, ""))], vec![("a_model.ydr", part(165, "")), ("Hall.YMAP.XML", xml_map(&["prop_bench"]))]);
-        let (new, left, many) = ("The mod doesn't say where its models go. Each one is a new model at your spot, and GTA VI's own stay as they are.", "The mod's own map was left out, because it doesn't place any of these models.", "There was no room for 5 of its models.");
-        for (files, stand, no_room, says) in [(&only, 0..1, 1..1, &[new][..]), (&map(), 0..1, 1..1, &[new, left]), (&with_xml, 0..1, 1..1, &[new, left]), (&only, 0..20, 20..25, &[new, many]), (&map(), 0..20, 20..25, &[new, left, many])] {
+        let (new, left, many, bad) = ("The mod doesn't say where its models go. Each one is a new model at your spot, and GTA VI's own stay as they are.", "The mod's own map was left out, because it doesn't place any of these models.", "There was no room for 5 of its models.", "2 of the mod's models couldn't be converted.");
+        for (files, stand, no_room, left_out, says) in [
+            (&only, 0..1, 1..1, 1..1, &[new][..]), (&map(), 0..1, 1..1, 1..1, &[new, left]), (&with_xml, 0..1, 1..1, 1..1, &[new, left]), (&only, 0..20, 20..25, 25..25, &[new, many]),
+            (&only, 0..1, 1..1, 1..3, &[new, bad]), (&map(), 0..20, 20..25, 25..27, &[new, left, many, bad]),
+        ] {
             let id = found(&app, files);
-            let row = mapmod::InARow { stand: names(stand), no_room: names(no_room) };
+            let row = mapmod::InARow { stand: names(stand), no_room: names(no_room), left_out: names(left_out) };
             let v = add(&app, &f, &id, true, json!([{ "n": 0 }]), &|d, w| Ok(Made { row: row.clone(), ..a_map(d, w, HELLO)? }));
             let got = v["added"][0]["differs"].as_array().unwrap();
             assert_eq!((&got[..says.len()], &got[says.len()..]), (&says.iter().map(|s| json!(s)).collect::<Vec<_>>()[..], &usual[..]), "{v}");
