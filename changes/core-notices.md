@@ -1,0 +1,1 @@
+- The package of the library `vicerpf-core` now has its license and the ones of the code it uses from bcpack-rs and VicePeds in it. Before, they were only in the repo and the zip.
