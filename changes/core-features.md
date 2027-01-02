@@ -1,0 +1,1 @@
+- For programs that use the library `vicerpf-core`: with `default-features = false` it reads archives and writes changed copies without rayon, sha2, num-bigint and serde_json. `names`, `verify`, `plugin` and `parallel` bring their parts back, and all four are on by default. Thanks to AlphaJack (#40).
