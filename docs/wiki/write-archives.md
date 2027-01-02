@@ -47,7 +47,5 @@ vicerpf diff "D:\Games\GTA6\common.rpf" new.rpf --exe "D:\Games\GTA6\game_scarle
 
 ## Limits
 
-- The game can miss a file you added or renamed with 0.9.9 or earlier. Make the archive again with a newer version.
-- In 0.9.9, `repack` can pick the wrong file when yours is named by its hash and two kinds of file share it. Use names where you have them.
 - A new name isn't in your name list yet, so `ls` and `diff` show it as 16 hex digits.
 - These commands put in the bytes you give them. To turn a PNG or XML back into the game's kind of file, use a mod folder. For one texture, [Textures](textures.md) also has a command.

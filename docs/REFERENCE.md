@@ -3186,14 +3186,14 @@ never replaces the program that is running: you unpack the archive where the old
 `cargo test --release --workspace --exclude vicerpf-py` runs without game files: hashes, chunk formats, the
 cipher (tables built from standard AES-256 for a made-up key, checked against the `aes` crate),
 archives written from nothing and read back, and 20,000 damaged tables that must fail cleanly.
-`fuzz/` holds a cargo-fuzz target for the table parser (`cargo +nightly fuzz run toc`). With
-`VICERPF_GAME_DIR` set, tests also read the real package (`-- --ignored` decodes a sample of every
-archive). The ignored tests also repack 4,041 entries of every storage form from their own contents and
-check that each comes out with the game's table format, chunk sizes, lead bytes and location words, and
-that every chunk descriptor of the 22 archives re-encodes exactly
-(`the_games_entries_come_out_as_they_went_in`); and they serialize every table of the package with no
-change and with one entry replaced, comparing every array and block of the 1,926 archives that have
-array columns (`the_games_arrays_come_out_as_they_went_in`).
+`fuzz/` holds a cargo-fuzz target for the table parser (`cargo +nightly fuzz run toc`).
+
+The tests that need the game are ignored. Set `VICERPF_GAME_DIR` to the game's folder and add `-- --ignored` to run
+them. They decode a sample of every archive. They also repack 4,041 entries of every storage form from their own
+contents and check that each comes out with the game's table format, chunk sizes, lead bytes and location words, and
+that every chunk descriptor of the 22 archives re-encodes exactly (`the_games_entries_come_out_as_they_went_in`); and
+they serialize every table of the package with no change and with one entry replaced, comparing every array and block
+of the 1,926 archives that have array columns (`the_games_arrays_come_out_as_they_went_in`).
 
 Every texture of the package converts as `convert` writes it. `every_store_texture_converts` (run in parts with
 `VICERPF_STORES=<part of a path>`) takes the 57 texture stores: 356,415 PNG and 699 DDS, 1 not read (a store array

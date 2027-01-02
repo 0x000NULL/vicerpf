@@ -661,10 +661,11 @@ mod tests {
         assert!(!permutations(&perm, 0));
     }
 
-    /// The scans find what the fixed addresses of 1.0.2.1 held (VICERPF_GAME_DIR).
+    /// The scans find what the fixed addresses of 1.0.2.1 held.
     #[test]
+    #[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored"]
     fn scans_find_the_1_0_2_1_tables() {
-        let Ok(dir) = std::env::var("VICERPF_GAME_DIR") else { return };
+        let dir = std::env::var("VICERPF_GAME_DIR").expect("VICERPF_GAME_DIR");
         let exe = Exe::load(&Path::new(&dir).join("game_scarlett_master.exe")).unwrap();
         assert_eq!(exe.ext(1), Some("zmf"));
         assert_eq!(exe.ext(0x12), Some("zvert"));

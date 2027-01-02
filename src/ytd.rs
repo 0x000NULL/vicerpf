@@ -797,10 +797,11 @@ pub(crate) mod tests {
     }
 
     /// The game's own `vit_montagne.ztd` written again from its textures: the root, the page map and each header are the
-    /// game's byte for byte, only the pointers aside. Skips without VICERPF_GAME_DIR.
+    /// game's byte for byte, only the pointers aside.
     #[test]
+    #[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored"]
     fn a_written_header_is_the_games_own() {
-        let Some((dir, ctx)) = crate::tests::game() else { return };
+        let (dir, ctx) = crate::tests::game().expect("VICERPF_GAME_DIR");
         let (a, e) = ctx.open(dir.join("data.rpf/data/ui/scaleform/scaleform_vehicle_instruments.rpf/vit_montagne.ztd").to_str().unwrap()).unwrap();
         let e = e.unwrap();
         let (stock, virt) = (a.read(&ctx.exe, &e).unwrap(), e.virt as usize);

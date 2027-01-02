@@ -4706,8 +4706,9 @@ mod tests {
 
     /// Against a real package, when VICERPF_GAME_DIR names one (the folder of game_scarlett_master.exe).
     #[test]
+    #[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored"]
     fn reads_the_real_startup_archive() {
-        let Some((dir, ctx)) = game() else { return };
+        let (dir, ctx) = game().expect("VICERPF_GAME_DIR");
         let a = Archive::open(&ctx.exe, &dir.join("appdata0.rpf")).unwrap();
         assert_eq!(a.entries.len(), 2);
         for e in &a.entries {

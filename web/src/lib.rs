@@ -21,7 +21,7 @@ extern "C" {
     fn js_read(file: u32, off: f64, len: u32, dst: *mut u8) -> u32;
 }
 
-/// For tests outside the browser: a reader standing in for `js_read`.
+// For tests outside the browser: a reader standing in for `js_read`.
 #[cfg(not(target_arch = "wasm32"))]
 thread_local! {
     pub static READER: RefCell<Option<Box<dyn Fn(u32, u64, &mut [u8]) -> usize>>> = RefCell::new(None);
@@ -213,10 +213,11 @@ mod tests {
         assert_eq!(v, serde_json::json!([vicerpf_core::platform::XBOX_SERIES.exe, vicerpf_core::platform::PS5.exe]));
     }
 
-    /// With VICERPF_GAME_DIR: the executable and common.rpf through the same calls the page makes.
+    /// The executable and common.rpf through the same calls the page makes.
     #[test]
+    #[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored"]
     fn reads_an_archive_through_the_reader() {
-        let Some(dir) = std::env::var_os("VICERPF_GAME_DIR") else { return };
+        let dir = std::env::var_os("VICERPF_GAME_DIR").expect("VICERPF_GAME_DIR");
         let dir = std::path::PathBuf::from(dir);
         let files = [std::fs::read(dir.join("game_scarlett_master.exe")).unwrap(), std::fs::read(dir.join("common.rpf")).unwrap()];
         let size = files[1].len() as f64;

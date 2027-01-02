@@ -53,4 +53,4 @@ The game is 209 GB in 22 archives, with 4,373 archives when you count the ones i
 
 ## Limits
 
-- 0.9.9 and older miss two things: damaged textures in a texture store (`.ttpf`), and an archive inside another one whose start is damaged. Use 0.10.0 or newer. For a texture store, give `verify` the `.ttpf` file and `--data`.
+- For a texture store, give `verify` the `.ttpf` file and `--data`.

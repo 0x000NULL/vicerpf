@@ -2016,7 +2016,7 @@ mod tests {
             assert_eq!(snapshot(&f.root), none);
             pack
         });
-        // the same model at the same place, whoever brings it
+        // whoever brings the model, it goes to the same place; the packs need not be the same
         println!("{} and {} bytes, the same: {}", packs[0].len(), packs[1].len(), packs[0] == packs[1]);
         end(app, &f);
     }
