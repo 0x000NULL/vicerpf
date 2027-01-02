@@ -267,8 +267,15 @@ fn read_map(p: &Path, names: &mut HashMap<u32, String>) -> Result<ymap::File> {
 impl Mod {
     /// Adds what a map file has. Whether it reads; one that does not goes to the broken ones.
     fn add_map(&mut self, rel: &str, path: &Path) -> bool {
+        let file = rel.rsplit('/').next().unwrap_or(rel).to_lowercase();
+        let name = joaat(file.split('.').next().unwrap_or(&file));
         match read_map(path, &mut self.names) {
-            Ok(ymap::File::Map(x)) => self.maps.push(x),
+            Ok(ymap::File::Map(mut x)) => {
+                if x.name == 0 {
+                    x.name = name;
+                }
+                self.maps.push(x);
+            }
             Ok(ymap::File::Types(t)) => t.archetypes.into_iter().for_each(|a| {
                 self.types.entry(a.name).or_insert(a);
             }),
@@ -372,7 +379,25 @@ impl Mod {
             };
             bail!("{}: {why}", folder.display());
         }
+        m.near_ones();
         Ok(m)
+    }
+
+    /// Some maps mark their only models as stand-ins for far away. With no full model that belongs to it, GTA V shows
+    /// such a one from close by too, so it counts as a full model. Only the mod's own: one of GTA V's can have its full
+    /// model in a map that is not in the mod.
+    fn near_ones(&mut self) {
+        // an entity's parent is in the parent map, or in its own
+        let parents: HashSet<(u32, u32)> = self.maps.iter().flat_map(|x| x.entities.iter().filter_map(|e| e.parent).flat_map(|p| [(x.name, p), (x.parent, p)])).collect();
+        let mut maps = std::mem::take(&mut self.maps);
+        for x in &mut maps {
+            for (e, i) in x.entities.iter_mut().zip(0u32..) {
+                if !full(e) && e.children == 0 && !parents.contains(&(x.name, i)) && self.models.contains_key(&self.shows(e.archetype)) {
+                    e.level = ALONE;
+                }
+            }
+        }
+        self.maps = maps;
     }
 
     /// Takes what the maps use and the mod does not have from GTA V's files. Gives the files it took, and what to say about
@@ -526,9 +551,12 @@ fn low_stem(p: &Path) -> String {
     p.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default()
 }
 
+/// The level of a full model that has no stand-in.
+const ALONE: u32 = 5;
+
 /// Whether an entity is a full model, and not a stand-in for one that is far away.
 fn full(e: &Entity) -> bool {
-    matches!(e.level, 0 | 5)
+    matches!(e.level, 0 | ALONE)
 }
 
 /// A model of the mod at its place in GTA V, its rotation the way a map stores it.
@@ -2427,6 +2455,21 @@ mod tests {
         assert_eq!(stem("bar", "v_1_wall"), "bar_v_1_wall");
         assert_eq!(stem("bar", "wall (2)"), format!("bar_{:08x}", joaat("wall (2)")));
         assert_eq!(stem("bar", &"x".repeat(60)).len(), 12);
+    }
+
+    #[test]
+    fn a_stand_in_for_no_model_is_a_full_one() {
+        let at = |name: &str, level, parent, children| Entity { parent, children, ..entity(name, [1.0, 2.0, 3.0], [0.0, 0.0, 0.0, 1.0], level) };
+        let first = vec![at("road", 1, None, 0), at("wall_far", 1, None, 2), at("hill_far", 2, None, 0), at("yard_far", 1, Some(2), 0), at("stock_far", 1, None, 0), at("house", 1, None, 0)];
+        let mut m = a_mod(&["road", "wall_far", "hill_far", "yard_far", "wall", "yard"], vec![archetype("house", "wall", None)], first);
+        m.maps[0].name = 7;
+        // its parent is the fourth of the first map
+        m.maps.push(Map { name: 8, parent: 7, entities: vec![at("yard", 0, Some(3), 0)], ..Map::default() });
+        m.near_ones();
+        let mut left = Left::new();
+        let shown: BTreeSet<u32> = stands(&m, &mut left).unwrap().0.iter().map(|s| s.model).collect();
+        assert_eq!(shown, ["road", "wall", "yard"].map(joaat).into());
+        assert_eq!(left.into_iter().collect::<Vec<_>>(), [("stand-ins for models that are far away".to_string(), 4)]);
     }
 
     #[test]

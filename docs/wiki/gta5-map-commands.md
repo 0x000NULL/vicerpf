@@ -136,7 +136,7 @@ my_place is in my_place: 14 new props, placed 42 times, 11 pictures, 1 collision
 - Pictures are read up to 8192x8192 and come out at 2048x2048 at most.
 - Glass, decals, leaves, railings and other see-through parts are left out. So are doors that open, sounds and water, and all lights that don't get [a lamp](#lamps).
 - A `.yft` is a prop that can break, such as a barrier. It is placed with its collision, but it stands still and doesn't break. Not tried in the game yet.
-- Models in a `.ydd`, far stand-ins, models that show only at some hours, and parts of an interior that are off at the start are left out. The command names the `.ydd` files.
+- Models in a `.ydd`, far stand-ins, models that show only at some hours, and parts of an interior that are off at the start are left out. The command names the `.ydd` files. Since next, a model of the mod that its map marks as a far stand-in is placed when no near model belongs to it. Some race tracks are made that way. Not tried in the game yet.
 - An interior comes as models and collision, not as rooms. It is dark without [lamps](#lamps), also by day.
 - GTA V's own models are left out unless you [export them](#files-from-your-own-gta-v). `--json` lists all their numbers. For a model without a `.ytyp` it looks in the `.ytd` with the model's name first, then in the mod's other ones.
 

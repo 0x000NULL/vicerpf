@@ -1,0 +1,1 @@
+- A GTA V map whose own models are all marked as far stand-ins now goes in. Before, vicerpf said that it only moves GTA V's own objects. Some race tracks are made that way. Not tried in the game yet.
