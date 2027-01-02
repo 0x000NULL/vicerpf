@@ -1983,7 +1983,7 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   If you name the other one, it stops with an error. The keel is at the height of the
   donor's. The shape that keeps the water out of a boat is the donor's, stretched to the size of the hull. The wake is the
   donor's. Loose things of the `squalo`, like fishing rods, bags and a small light, hang in the air
-  above the converted boat. It sails fine.
+  above the boat when it is in the squalo's place. A new one made with `gta5 addon` doesn't have them. It sails fine.
 - From far away only the tail lamp of a bike is a lamp, as on the stock `double`. Its other lamps look like glass there.
   The lamps can have 1,000 vertices there. What the tail lamp doesn't use of them goes to the glass.
 - `--name` gives the files a new name, for a car added next to the donor. That car needs metadata of its own, and this
@@ -2584,6 +2584,10 @@ These don't:
 - its own collision, tuning parts and textures. The new car has the stock car's.
 - its own sound. The new car doesn't get the stock car's either, see [New cars](#new-cars).
 - its liveries. The new car has none, and none of the stock car's wraps either.
+- what the stock one wears that is made for its own body: loose things like crates and bags, and parts that have a model. A
+  wrap with a pattern, like camo, goes too. The shop still offers the parts, but not the loose things. Wheels, brakes and
+  number plates stay. In the game two trucks, a trailer and a boat had none of it on. Of the trailer that had camo we only saw
+  the right side. `car copy` keeps everything.
 - on a motorbike, the `double`'s shop parts that have a model, such as mudguards and exhausts. They are made for its own
   body, so the shop doesn't offer them for the new bike.
 - on a motorbike, how it leans, wheelies and stoppies (`SubHandlingData`). Those stay the `double`'s.
