@@ -22,13 +22,13 @@ vicerpf mod loader --mods "%LOCALAPPDATA%\larp\mods"
 
 | Command | What it does |
 |---|---|
-| `vicerpf mod loader` | Downloads the mod loader, checks its hash and puts it in the mods folder. It asks first, `--yes` skips that. `--from` takes a loader file you already have. Since next, it warns you before it replaces a loader it doesn't know, which can be a newer one. With `--yes` it still replaces it. |
+| `vicerpf mod loader` | Downloads the mod loader, checks its hash and puts it in the mods folder. It asks first, `--yes` skips that. `--from` takes a loader file you already have. Since 0.20.0, it warns you before it replaces a loader it doesn't know, which can be a newer one. With `--yes` it still replaces it. |
 
 You can also download `vicerpf_mods.dll` from [its releases](https://github.com/0x000NULL/vicerpf-modloader/releases) and put it in the mods folder yourself.
 
 To get a newer one, run the same command again with the newest vicerpf.
 
-Since next, vicerpf gets mod loader 0.2.11, the newest one. 0.18.0 to 0.19.1 get 0.2.10. If you have one of those, get [the newest vicerpf](install.md#update-vicerpf) and run the command, or put 0.2.11 in by hand:
+Since 0.20.0, vicerpf gets mod loader 0.2.11, the newest one. 0.18.0 to 0.19.1 get 0.2.10. If you have one of those, get [the newest vicerpf](install.md#update-vicerpf) and run the command, or put 0.2.11 in by hand:
 
 1. Close the game.
 2. Download `vicerpf_mods.dll` from [the 0.2.11 release](https://github.com/0x000NULL/vicerpf-modloader/releases/tag/v0.2.11).

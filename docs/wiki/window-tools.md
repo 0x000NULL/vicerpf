@@ -12,7 +12,7 @@ Click a button and the job runs in the background. You can go on using the windo
 | **Build name list** | Finds the names of the game's files. It takes about 9 minutes on a fast PC. | `vicerpf names build` |
 | **Build search index** | Makes the **Text** search work | `vicerpf search` with `build` |
 | **Build reference index** | Makes the **Used by** tab work | `vicerpf refs` with `build` |
-| **Build the map index** | Makes the **Map** tab work. This button is in that tab. Since next. | `vicerpf map build` |
+| **Build the map index** | Makes the **Map** tab work. This button is in that tab. Since 0.20.0. | `vicerpf map build` |
 
 <!-- picture: window-tools | Tools with a finished Verify and its output -->
 

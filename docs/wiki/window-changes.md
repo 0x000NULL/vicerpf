@@ -37,7 +37,7 @@ The usual reasons:
 
 **Add a label…** makes a new one. It asks for a name like `MY_MOD_TITLE` and for the text. Click **Add**, then **Stage edits**.
 
-You can open another file before you stage. Since next, what you typed stays, and the list marks that file with a `*`.
+You can open another file before you stage. Since 0.20.0, what you typed stays, and the list marks that file with a `*`.
 
 ## Edit a data file
 
@@ -81,7 +81,7 @@ Do you want to start another mod? Take the old changes out with the × first. Ot
 | **Uninstall** | Takes the mod out |
 | **Redeploy all** | Builds every mod again, for example after a game update |
 
-Close the game before you use these. Since next, they do nothing while it's open.
+Close the game before you use these. Since 0.20.0, they do nothing while it's open.
 
 Since 0.17.1, mods you turned off are in a line under the list that starts with `Off:`. You turn them on again [under Player](install-a-mod.md#turn-a-mod-off-and-on).
 

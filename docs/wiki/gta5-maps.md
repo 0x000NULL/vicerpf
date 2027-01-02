@@ -25,7 +25,7 @@ The examples use larp and a game in `D:\Games\GTA6`. Put your own folders there.
 
 ## What you need
 
-- **A map mod that places its own models.** It has the files in the table below, or an `.rpf` with them inside. A mod that only changes a prop or a building has no map, and since next it [works too](#a-mod-that-only-changes-a-prop-or-a-building).
+- **A map mod that places its own models.** It has the files in the table below, or an `.rpf` with them inside. A mod that only changes a prop or a building has no map, and since 0.20.0 it [works too](#a-mod-that-only-changes-a-prop-or-a-building).
 - **The version for GTA V Legacy.** Models made for GTA V Enhanced don't work.
 - **About 40 MB of free space** on the drive with your mods folder for a small map. The game files that vicerpf copies for it are 35 MB. The rest is the map itself.
 - **No other converted map in the game.** Only one can be in at a time. If you copy a second one in, it replaces the first one's files. So [take the old one out](#take-it-out-again) first.
@@ -148,7 +148,7 @@ You can give `--skip` more than once. When you skip a `.ybn`, you fall through t
 
 ### A mod that only changes a prop or a building
 
-Such a mod has the new model, but no `.ymap` that says where it stands. GTA V's own map does that. Since next, `gta5 addon-map` puts each of its models at your spot as a new one, next to each other. GTA VI's own models stay as they are. In the game on larp, two boxes of our own, both `.ydr` files, stood in the row in the right place with the right colors. We haven't tried a `.yft` or someone else's mod there yet.
+Such a mod has the new model, but no `.ymap` that says where it stands. GTA V's own map does that. Since 0.20.0, `gta5 addon-map` puts each of its models at your spot as a new one, next to each other. GTA VI's own models stay as they are. In the game on larp, two boxes of our own, both `.ydr` files, stood in the row in the right place with the right colors. We haven't tried a `.yft` or someone else's mod there yet.
 
 - The same command as above works, with a folder that has only the `.ydr` or `.yft` and its `.ytd`.
 - A row has at most 20 models and is up to 200 m long. It goes by name, and the command says which ones have no room. Leave some of the others out with `--skip` to get them.
@@ -228,7 +228,7 @@ To move the map, take it out, convert it again with another `--at`, and put the 
 | It says | What it means | What to do |
 |---|---|---|
 | `'vicerpf' is not recognized as an internal or external command` | The black window is in another folder. | Open it from the folder that has `vicerpf.exe`, as in [Get ready](#get-ready). |
-| `it has no .ymap file, which says where the models stand` | The folder has no map and no model in it. Since next, a folder with only models works. | Look for a `.ymap`, `.ydr` or `.yft` in the mod. |
+| `it has no .ymap file, which says where the models stand` | The folder has no map and no model in it. Since 0.20.0, a folder with only models works. | Look for a `.ymap`, `.ydr` or `.yft` in the mod. |
 | `is a vehicle`, `is a ped` or `is a gun` | The mod has no map, and that model is no prop. | Use the command it names. |
 | `it only has models for far away` | The mod has no model for close by. | Look for the same name without `_lod` or `_slod`. |
 | `it has no .ymap file. Take the files out of its .rpf or .oiv first, and give that folder` | The files are still in an archive. | [Take them out](#1-put-the-mods-files-in-one-folder). |

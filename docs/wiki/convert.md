@@ -27,7 +27,7 @@ vicerpf convert "D:\Games\GTA6\data.rpf\data\lang\american_final.rpf\sfh_taxi.zl
 | Script | C text and `.asm` | No, see [Scripts](scripts.md) |
 | Collision, `.zbn` | glTF, `.glb` | No |
 | Where people can walk, `.znv` | glTF, `.glb`, and JSON | In part: the JSON, [since 0.17.0](#four-more-kinds-since-0170) |
-| Height map, `.zhdat` | PNG | Yes, [after 0.19.1](#more-kinds-after-0191) |
+| Height map, `.zhdat` | PNG | Yes, [since 0.20.0](#more-kinds-since-0200) |
 | Shader file, `.fxdb` | JSON | No |
 
 ## More kinds, since 0.15.0
@@ -60,7 +60,7 @@ You can add items to the audio settings too. Since 0.19.0. Put them at the end o
 
 Any other change stops `mod pack` with an error. What most of the bytes mean isn't known.
 
-## More kinds, after 0.19.1
+## More kinds, since 0.20.0
 
 These go back in too. We tried them in the game on Jan 1. What we saw is under the table.
 

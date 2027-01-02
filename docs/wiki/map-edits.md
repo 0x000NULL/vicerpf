@@ -88,7 +88,7 @@ vicerpf mod install "D:\Games\GTA6" mymod --mods "%LOCALAPPDATA%\larp\mods"
 
 ## A map you can click on
 
-Since next, [the window](window.md) has a map where you move, copy and delete things with buttons.
+Since 0.20.0, [the window](window.md) has a map where you move, copy and delete things with buttons.
 
 1. Click **Map**. The first time, click **Build the map index**. It takes a few minutes. When it's done, click **Try again**.
 2. Find your place. Drag to move and use the wheel to zoom. **Jump to coordinates** takes numbers such as `X, Y` or `X, Y, Z` from the game. **Jump to map file** takes part of a file's name.

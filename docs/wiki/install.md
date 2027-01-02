@@ -47,7 +47,7 @@ Closing the window stops it. If only the last few names are missing, vicerpf goe
 
 If it can't make the list, the line says why. Click the button again.
 
-In 0.19.1 and older, vicerpf starts the list by itself, with the public list in it. There's also a black window there. Leave it open, because vicerpf closes when you close it. Since next, the black window only shows for a moment, when you double-click `vicerpf.exe`.
+In 0.19.1 and older, vicerpf starts the list by itself, with the public list in it. There's also a black window there. Leave it open, because vicerpf closes when you close it. Since 0.20.0, the black window only shows for a moment, when you double-click `vicerpf.exe`.
 
 ## Update vicerpf
 
@@ -57,7 +57,7 @@ Nothing checks for updates by itself. You can look at the [releases](https://git
 2. Type `vicerpf update` and press Enter.
 3. If there's a newer version, it asks before it downloads. Type `y`.
 4. Close vicerpf. Unpack the new zip like the first time.
-5. Use the `vicerpf.exe` in the new folder, and delete the old folder. Since next, the window is a second file, `vicerpf-app.exe`. Keep both in that folder.
+5. Use the `vicerpf.exe` in the new folder, and delete the old folder. Since 0.20.0, the window is a second file, `vicerpf-app.exe`. Keep both in that folder.
 
 Your mods, your game folder pick and your name list stay. They aren't in the vicerpf folder.
 

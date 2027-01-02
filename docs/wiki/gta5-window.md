@@ -78,9 +78,9 @@ Most downloaded maps are still refused. We tried 17, and since 0.14.0, 7 go in a
 - 2 have a floor with nothing under it.
 - 2 have a ground file that is near none of the map's models.
 - 2 are `.xml` files made for a mod menu.
-- 1 changes a building that's already in GTA V. Since next the window takes mods like that, but we haven't tried this one again.
+- 1 changes a building that's already in GTA V. Since 0.20.0 the window takes mods like that, but we haven't tried this one again.
 
-A mod that only changes a prop or a building, and doesn't say where it stands, goes in as new models at your spot. Since next. Up to 20 models stand next to each other, in at most 200 meters, and the last screen says how many had no room. If the mod also has a map that places none of its models, that map is left out, and the last screen says so. GTA VI's own models stay as they are. We've seen two boxes of our own in the game, put in with the command, but haven't tried one from the window yet. [How it works](gta5-maps.md#a-mod-that-only-changes-a-prop-or-a-building) has the rest.
+A mod that only changes a prop or a building, and doesn't say where it stands, goes in as new models at your spot. Since 0.20.0. Up to 20 models stand next to each other, in at most 200 meters, and the last screen says how many had no room. If the mod also has a map that places none of its models, that map is left out, and the last screen says so. GTA VI's own models stay as they are. We've seen two boxes of our own in the game, put in with the command, but haven't tried one from the window yet. [How it works](gta5-maps.md#a-mod-that-only-changes-a-prop-or-a-building) has the rest.
 
 Since 0.19.0 the window also takes a map saved as `.ymap.xml` and `.ytyp.xml`. We haven't tried one in the game yet.
 

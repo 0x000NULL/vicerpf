@@ -116,7 +116,7 @@ It takes a folder. The files can be anywhere in it:
 A mod that puts its model in the place of one of GTA V's cars has `.yft` files and no `vehicles.meta`. Since 0.13.0, it becomes a new car, and no car of the game is replaced. We tried three in the game: a four-door car, a two-door car and a motorbike. All three drive.
 
 - Only the body comes from the mod. The car drives and seats people like the donor, also when the mod has a `handling.meta`.
-- It takes cars with four wheels and motorbikes, and since 0.19.0 also helicopters, planes, boats, semi trucks and trailers. If you made a trailer, a plane or a helicopter with 0.19.0, [uninstall](install-from-a-command-line.md#see-remove-and-rebuild) it first. Then convert it again with 0.19.1 or newer and install the new one. Since next, it takes quads too. A trailer with two axles can't be converted in this version yet, and a truck with two axles has no donor of its own. So the `mule` and `trailers` are no donors. The command takes a truck with two axles for a car. It doesn't stop, but it isn't made for that. It stops at other trucks with more than two axles.
+- It takes cars with four wheels and motorbikes, and since 0.19.0 also helicopters, planes, boats, semi trucks and trailers. If you made a trailer, a plane or a helicopter with 0.19.0, [uninstall](install-from-a-command-line.md#see-remove-and-rebuild) it first. Then convert it again with 0.19.1 or newer and install the new one. Since 0.20.0, it takes quads too. A trailer with two axles can't be converted in this version yet, and a truck with two axles has no donor of its own. So the `mule` and `trailers` are no donors. The command takes a truck with two axles for a car. It doesn't stop, but it isn't made for that. It stops at other trucks with more than two axles.
 - The mod can't say if it is a van. Use `--to boxville` for one.
 - The files are named after GTA V's car, so give yours a name with `--name` and `--shown`.
 - A `dlc.rpf` in the folder stops it, because the whole car can be in there. Take its files out with OpenIV, and then move the `dlc.rpf` out of the folder. Any other `.rpf` is skipped, and the result names it.
@@ -213,7 +213,7 @@ On a motorbike, these are different too:
 |---|---|
 | `no vehicles.meta in it. If the car is a dlc.rpf, take its files out with OpenIV first and give that folder` | Do that. If the mod has no `vehicles.meta` at all, move the `dlc.rpf` out of the folder. See [a mod that replaces a car](#a-mod-that-replaces-a-car). |
 | `... is something else than cars, motorbikes, helicopters, planes, boats, quads, semi trucks and trailers, and only these can be converted yet` | It's a truck with more than two axles that doesn't pull a trailer, or a helicopter, plane or boat with an unusual build, such as two rotors on top. Those don't work yet. |
-| `quads can't be converted yet` | You have an older version. Quads work since next. |
+| `quads can't be converted yet` | You have an older version. Quads work since 0.20.0. |
 | `The directory name is invalid. (os error 267)` | You gave a file. Give the folder. |
 | `no coolcar.yft in it, the car's model.` | Copy the `.yft` files to the folder too. |
 | `... have the same name: move one of them out of the folder` | The mod has the car twice. Keep one version in the folder. |
@@ -239,7 +239,7 @@ On a motorbike, these are different too:
 
 Puts the body of a GTA V car on a car GTA VI has. You get the three model files and nothing else.
 
-Use it to put a GTA V car's body on one of the game's own cars, or to make models for a new car that you set up yourself. It's new in 0.10.0. The boxville and the double are donors since 0.11.0. The hauler and the trailerboats2 are new in 0.19.0. The blazer4, for quads, is a donor since next.
+Use it to put a GTA V car's body on one of the game's own cars, or to make models for a new car that you set up yourself. It's new in 0.10.0. The boxville and the double are donors since 0.11.0. The hauler and the trailerboats2 are new in 0.19.0. The blazer4, for quads, is a donor since 0.20.0.
 
 It takes the car's `.yft`. A car needs four wheels, on the bones `wheel_lf`, `wheel_rf`, `wheel_lr` and `wheel_rr`. A motorbike needs `wheel_lf` and `wheel_lr`. A quad needs the four of a car and `handlebars`. A semi truck needs those four and the hitch, `attach_female`. A trailer needs its hitch, `attach_male`, and `wheel_lr` and `wheel_rr`.
 
@@ -255,11 +255,11 @@ Since 0.19.0 it also takes a helicopter, a plane or a boat. We tried two helicop
 
 These keep their own size. The lights and collision are the donor's. So are a helicopter's seats. A new one made with [`gta5 addon`](#gta5-addon) doesn't get the donor's sound settings. The game gives it its default ones. We haven't checked what they sound like. The front seats of a plane or a boat go to its own places. Wheels under a helicopter are left out.
 
-One thing looks wrong in the game: loose things of the `squalo`, like fishing rods, bags and a small light, hang in the air above the boat when it takes the place of the `squalo`. Since next, a new one made with `gta5 addon` doesn't have them. It sails fine.
+One thing looks wrong in the game: loose things of the `squalo`, like fishing rods, bags and a small light, hang in the air above the boat when it takes the place of the `squalo`. Since 0.20.0, a new one made with `gta5 addon` doesn't have them. It sails fine.
 
-Since next, a rotor with more than two blades has no blur. In older versions the blurred blades of the `maverick` showed over its own.
+Since 0.20.0, a rotor with more than two blades has no blur. In older versions the blurred blades of the `maverick` showed over its own.
 
-With 0.19.1, two helicopters with GTA V's handling flew slower than the game's `maverick`, and slowly lost height with the game's pilot. That came from GTA V's mass. Since next, a new one keeps the game's own mass. We tried one: it was as fast as the game's `maverick` and held its height as well. If you made one with 0.19.1 or before from a mod with a `handling.meta`, uninstall it, convert it again, then install the new one. We haven't tried flying one as the player.
+With 0.19.1, two helicopters with GTA V's handling flew slower than the game's `maverick`, and slowly lost height with the game's pilot. That came from GTA V's mass. Since 0.20.0, a new one keeps the game's own mass. We tried one: it was as fast as the game's `maverick` and held its height as well. If you made one with 0.19.1 or before from a mod with a `handling.meta`, uninstall it, convert it again, then install the new one. We haven't tried flying one as the player.
 
 | Option | Default | What it does |
 |---|---|---|
@@ -452,7 +452,7 @@ It guesses when a GTA VI name begins with the whole GTA V name, if that has 7 le
 
 - The grip curve isn't converted, so the car won't feel exactly like in GTA V.
 - A trailer, a helicopter, a plane and the train keep the game's own `fDriveBiasFront` since 0.19.1.
-- A helicopter keeps the game's own `fMass` too. Since next. We tried that in the game with a new one from `gta5 addon`, but not with this command yet.
+- A helicopter keeps the game's own `fMass` too. Since 0.20.0. We tried that in the game with a new one from `gta5 addon`, but not with this command yet.
 - `fInitialDriveMaxFlatVel` is the speed the game's own drivers aim for. It doesn't cap the car.
 - The car after `--to` needs handling of its own. If it has none, `mod check` says the patch finds nothing.
 - `SubHandlingData`, like how a bike leans, is not converted and not listed.
@@ -622,7 +622,7 @@ The donor is the GTA VI car that the new one is built on. It gives the wheels, s
 | `feroci` | cars with four doors | `gta5 addon --to`, `gta5 body --donor` | 2.82 m | One car, driven. All four doors opened. |
 | `boxville` | vans | `gta5 addon --to`, `gta5 body --donor` | 3.57 m | One van, driven. Wheels at a van's own places are not tried in the game yet. |
 | `double` | motorbikes | `gta5 addon --to`, `gta5 body --donor` | 1.40 m | Two bikes, driven. An earlier build of one stood on its nose the first time it was spawned. |
-| `blazer4` | quads | `gta5 addon --to`, `gta5 body --donor` | 1.39 m | One, driven about as fast as the game's own. The rider sat right on it. Since next. |
+| `blazer4` | quads | `gta5 addon --to`, `gta5 body --donor` | 1.39 m | One, driven about as fast as the game's own. The rider sat right on it. Since 0.20.0. |
 | `hauler` | semi trucks | `gta5 addon --to`, `gta5 body --donor` | 4.94 m | One, driven without a trailer, about as fast as the game's own. |
 | `trailerboats2` | trailers with one axle | `gta5 addon --to`, `gta5 body --donor` | 6.00 m from the hitch | One stood next to the game's own. We haven't pulled one in the game yet. |
 | `stanier` | nothing yet | `gta5 addon --to`, `gta5 body --donor` | 2.88 m | One test car. It isn't right yet. |

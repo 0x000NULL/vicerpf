@@ -8,7 +8,7 @@ Have a GTA V mod? The window can [convert and install it](gta5-window.md). Since
 
 ## Two pages
 
-In 0.19.1 and older, the window has two pages, **Player** and **Files**. Since next, it's a new window, and everything has its own tab at the top:
+In 0.19.1 and older, the window has two pages, **Player** and **Files**. Since 0.20.0, it's a new window, and everything has its own tab at the top:
 
 | Tab | What it's for |
 |---|---|
@@ -132,7 +132,7 @@ A texture store has no **Extract**. Save its textures one at a time with **PNG**
 
 ## Listen to a sound pack
 
-Since next.
+Since 0.20.0.
 
 1. Click **Sound** and type part of a name in the box.
 2. Click a pack. You see its sounds, one line for each.
@@ -144,7 +144,7 @@ A music pack has its instruments in layers. **Play the layers together** plays t
 
 ## Look at one square of the map
 
-Since next. **World** shows one square of the map, 512 m wide. Pick it from the list. It has the collision, the paths people walk on (the navmesh), the lights, the sea and the height map, each in 3D with **Export glTF**.
+Since 0.20.0. **World** shows one square of the map, 512 m wide. Pick it from the list. It has the collision, the paths people walk on (the navmesh), the lights, the sea and the height map, each in 3D with **Export glTF**.
 
 Simple collision shapes such as boxes and balls are counted, not drawn. Rivers and canals aren't in it.
 
