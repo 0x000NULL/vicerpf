@@ -36,19 +36,19 @@
 //! root and the maps were read (earlier builds): it starts at the first block and shows maps as hex,
 //! and is applied that way. A `block` that is not the root's block is refused.
 
-pub(crate) mod build;
-pub(crate) mod resource;
+pub mod build;
+pub mod resource;
 
+use crate::hash::joaat;
 use crate::psin::Dict;
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::rc::Rc;
-use vicerpf_core::hash::joaat;
 
 /// A text of 15 characters was to be put in place, where the game's files keep at most 14.
 #[derive(Debug)]
-pub(crate) struct FifteenInPlace(String);
+pub struct FifteenInPlace(String);
 
 impl std::fmt::Display for FifteenInPlace {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -59,23 +59,25 @@ impl std::fmt::Display for FifteenInPlace {
 impl std::error::Error for FifteenInPlace {}
 
 #[derive(Clone, Copy)]
-struct Member {
+#[doc(hidden)]
+pub struct Member {
     name: u32,
-    off: u32,
-    ty: u8,
+    pub off: u32,
+    pub ty: u8,
     refi: u16,
-    extra: u32,
+    pub extra: u32,
 }
 
-struct Doc<'a> {
+#[doc(hidden)]
+pub struct Doc<'a> {
     d: &'a [u8],
-    structs: HashMap<u32, (u32, Vec<Member>)>,
+    pub structs: HashMap<u32, (u32, Vec<Member>)>,
     enums: HashMap<u32, Vec<(i64, u32)>>,
-    blocks: Vec<(u32, usize, usize)>,
+    pub blocks: Vec<(u32, usize, usize)>,
     /// (type, where it is, block number) of the root struct
-    root: Option<(u32, usize, usize)>,
+    pub root: Option<(u32, usize, usize)>,
     /// the older form: numbers are big-endian
-    be: bool,
+    pub be: bool,
 }
 
 fn rd<const N: usize>(d: &[u8], o: usize) -> Result<[u8; N]> {
@@ -147,26 +149,28 @@ fn width(ty: u8) -> Option<usize> {
 }
 
 /// A value: where it is, its type, its byte length, and its enum (for enums).
-struct Leaf {
+#[doc(hidden)]
+pub struct Leaf {
     at: usize,
-    ty: u8,
+    pub ty: u8,
     len: usize,
     extra: u32,
 }
 
-struct Out<'a> {
+#[doc(hidden)]
+pub struct Out<'a> {
     xml: Option<(String, &'a Dict<'a>)>,
     /// `xml` has the elements and their attributes alone, for a reader of the entry's shape: no value's text is made
     bare: bool,
-    leaves: Vec<Leaf>,
+    pub leaves: Vec<Leaf>,
     /// values and containers walked, plus the values' bytes: arrays and references that repeat one
     /// another (or elements of no size) could otherwise make an XML of any size from a small file
     cost: usize,
     /// as XML without `block` has the values: maps as hex
     old: bool,
     /// where every value and container is, for the survey's blocks reached
-    #[cfg(test)]
-    seen: Vec<usize>,
+    #[cfg(any(test, feature = "test-data"))]
+    pub seen: Vec<usize>,
     /// when collected: every container shown with `n`, in the XML's order (None: a fixed array)
     arrays: Option<Vec<Option<Arr>>>,
     /// with `arrays`: every hash map (117) shown as its pairs, in the XML's order
@@ -286,26 +290,28 @@ impl MapKey {
 
 /// An array (82 or 92) or a map (113) as `apply` grows it: where its count and reference are, its type, count,
 /// reference, element size and element.
-struct Arr {
+#[doc(hidden)]
+pub struct Arr {
     at: usize,
-    ty: u8,
-    count: usize,
-    refr: u64,
-    stride: usize,
-    el: Member,
+    pub ty: u8,
+    pub count: usize,
+    pub refr: u64,
+    pub stride: usize,
+    pub el: Member,
 }
 
 /// A hash map (117): where it is, its key and its value (and, for `paired`, the members of its struct, which its value's
 /// own numbers count in), a key's bytes, a pair's bytes, where in a pair its value is, and where each pair is.
-struct Pairs {
-    at: usize,
-    key: Member,
+#[doc(hidden)]
+pub struct Pairs {
+    pub at: usize,
+    pub key: Member,
     value: Member,
     mems: Vec<Member>,
-    klen: usize,
-    pair: usize,
+    pub klen: usize,
+    pub pair: usize,
     voff: usize,
-    slots: Vec<usize>,
+    pub slots: Vec<usize>,
 }
 
 /// The bytes of a hash map's key, for the types the data has as keys (79 is a 64-bit hash).
@@ -321,7 +327,8 @@ fn key_len(ty: u8) -> Option<usize> {
 
 /// What a hash map places a key by: a hash as it is, a number (its bytes, zeros after) mixed as MurmurHash3's last step
 /// does, in 32 bits or 64. Its low 7 bits are the control byte, the rest modulo the groups the group it goes in.
-fn key_hash(ty: u8, k: u64) -> u64 {
+#[doc(hidden)]
+pub fn key_hash(ty: u8, k: u64) -> u64 {
     match ty {
         17 | 19 | 20 | 21 | 96 | 98 => {
             let mut h = k as u32;
@@ -345,7 +352,8 @@ thread_local! {
     static BEFORE: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 
-fn size(ty: u8) -> Option<usize> {
+#[doc(hidden)]
+pub fn size(ty: u8) -> Option<usize> {
     Some(match ty {
         1 | 16 | 17 | 96 => 1,
         18 | 19 | 32 | 97 => 2,
@@ -383,7 +391,7 @@ fn hex16(t: &str) -> Option<Vec<u8>> {
     unhex(t).filter(|b| b.len() == 16)
 }
 
-pub(crate) fn f16_to_f32(h: u16) -> f32 {
+pub fn f16_to_f32(h: u16) -> f32 {
     let (s, e, m) = ((h >> 15) as u32, ((h >> 10) & 0x1F) as u32, (h & 0x3FF) as u32);
     let bits = match (e, m) {
         (0, 0) => s << 31,
@@ -447,7 +455,7 @@ fn esc(s: &str) -> String {
 
 impl<'a> Doc<'a> {
     /// A PSIN file, or a PSO resource (`virt` bytes of virtual block, then its physical block).
-    fn parse(d: &'a [u8], virt: u64) -> Result<Option<Doc<'a>>> {
+    pub fn parse(d: &'a [u8], virt: u64) -> Result<Option<Doc<'a>>> {
         if !d.starts_with(b"PSIN") && d.get(0x10..0x14) == Some(b"0DRP") {
             return resource::parse(d, virt as usize).map(Some);
         }
@@ -579,7 +587,7 @@ impl<'a> Doc<'a> {
     }
 
     /// A count of `n` bytes at `at`, in the file's byte order.
-    fn num(&self, at: usize, n: usize) -> Result<u64> {
+    pub fn num(&self, at: usize, n: usize) -> Result<u64> {
         let mut v = [0u8; 8];
         v[..n].copy_from_slice(self.d.get(at..at + n).context("PSIN: read past the end")?);
         if self.be {
@@ -589,12 +597,12 @@ impl<'a> Doc<'a> {
     }
 
     /// The reference at `at`. In the older form the game swaps only its first 4 bytes (0x14407C9D0).
-    fn ref_at(&self, at: usize) -> Result<u64> {
+    pub fn ref_at(&self, at: usize) -> Result<u64> {
         Ok(if self.be { self.num(at, 4)? | (u32::from_le_bytes(rd(self.d, at + 4)?) as u64) << 32 } else { self.num(at, 8)? })
     }
 
     /// Whether a value of this type is shown as a value (else as hex).
-    fn decoded(&self, ty: u8) -> bool {
+    pub fn decoded(&self, ty: u8) -> bool {
         size(ty).is_some() && (!self.be || width(ty).is_some())
     }
 
@@ -608,28 +616,28 @@ impl<'a> Doc<'a> {
     }
 
     /// The first block, where XML without `block` starts.
-    fn first(&self) -> Option<(u32, usize)> {
+    pub fn first(&self) -> Option<(u32, usize)> {
         self.blocks.first().filter(|b| self.structs.contains_key(&b.0)).map(|b| (b.0, b.1))
     }
 
     /// The key of a map whose pairs are structs of type `t`: how it is read, and its member.
-    fn map_key(&self, t: u32) -> Option<(MapKey, Member)> {
+    pub fn map_key(&self, t: u32) -> Option<(MapKey, Member)> {
         let m = *self.structs.get(&t)?.1.iter().find(|m| m.name != 0x100)?;
         let values = if matches!(m.ty, 96..=98) { self.enums.get(&m.extra).cloned().unwrap_or_default() } else { Vec::new() };
         Some((MapKey { ty: m.ty, be: self.be, values }, m))
     }
 
     /// The values from the root, or (`old`) as XML without `block` has them (`apply` walks them with its XML).
-    #[cfg(test)]
-    fn walk(&self, old: bool) -> Result<Out<'static>> {
+    #[cfg(any(test, feature = "test-data"))]
+    pub fn walk(&self, old: bool) -> Result<Out<'static>> {
         let (t, at) = if old { self.first() } else { self.root.map(|r| (r.0, r.1)) }.context("this PSIN file is not of the kind whose data converts")?;
-        let mut out = Out { xml: None, bare: false, leaves: Vec::new(), cost: 0, old, #[cfg(test)] seen: Vec::new(), arrays: None, maps: Vec::new(), keys: Vec::new(), links: 0, texts: 0, reads: HashMap::new(), seek: None };
+        let mut out = Out { xml: None, bare: false, leaves: Vec::new(), cost: 0, old, #[cfg(any(test, feature = "test-data"))] seen: Vec::new(), arrays: None, maps: Vec::new(), keys: Vec::new(), links: 0, texts: 0, reads: HashMap::new(), seek: None };
         self.walk_struct(t, at, 0, &mut out)?;
         Ok(out)
     }
 
     /// (block type, where it points, where its block ends), None for null.
-    fn reference(&self, r: u64) -> Result<Option<(u32, usize, usize)>> {
+    pub fn reference(&self, r: u64) -> Result<Option<(u32, usize, usize)>> {
         if r << 8 == 0 {
             return Ok(None);
         }
@@ -721,7 +729,7 @@ impl<'a> Doc<'a> {
     /// are whole structs: the copy of an item 8 bytes off in catalog_sp's 0x102B3CF2 block had its array's
     /// capacity set from the bytes before it, and an archetype 8 bytes off in a .ztyp was never constructed);
     /// else 16.
-    fn unit(&self, bi: usize) -> usize {
+    pub fn unit(&self, bi: usize) -> usize {
         let s = self.blocks.get(bi.wrapping_sub(1)).and_then(|b| self.structs.get(&b.0)).map_or(0, |s| s.0 as usize);
         if s > 0 { s } else { 16 }
     }
@@ -884,7 +892,7 @@ impl<'a> Doc<'a> {
         let d = depth + 1;
         out.cost += 1;
         self.fits(out)?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-data"))]
         out.seen.push(at);
         let name_of = |out: &Out, h: u32| match &out.xml { Some((_, dict)) => xml_name(dict, h), None => String::new() };
         match m.ty {
@@ -986,7 +994,7 @@ impl<'a> Doc<'a> {
     }
 
     /// A value as text (with names when `dict` is given).
-    fn show(&self, at: usize, ty: u8, len: usize, extra: u32, dict: Option<&Dict>) -> String {
+    pub fn show(&self, at: usize, ty: u8, len: usize, extra: u32, dict: Option<&Dict>) -> String {
         let raw = &self.d[at..at + len];
         if !self.decoded(ty) {
             return raw.iter().map(|x| format!("{x:02x}")).collect();
@@ -1216,7 +1224,7 @@ pub fn to_xml_before(d: &[u8], virt: u64, level: u8) -> Result<Option<String>> {
 pub fn to_xml(d: &[u8], virt: u64, dict: &Dict) -> Result<Option<String>> {
     let Some(doc) = Doc::parse(d, virt)? else { return Ok(None) };
     let Some((root, at, block)) = doc.root else { return Ok(None) };
-    let mut out = Out { xml: Some((String::new(), dict)), bare: false, leaves: Vec::new(), cost: 0, old: false, #[cfg(test)] seen: Vec::new(), arrays: None, maps: Vec::new(), keys: Vec::new(), links: 0, texts: 0, reads: HashMap::new(), seek: None };
+    let mut out = Out { xml: Some((String::new(), dict)), bare: false, leaves: Vec::new(), cost: 0, old: false, #[cfg(any(test, feature = "test-data"))] seen: Vec::new(), arrays: None, maps: Vec::new(), keys: Vec::new(), links: 0, texts: 0, reads: HashMap::new(), seek: None };
     let t = xml_name(dict, root);
     if let Some((x, _)) = &mut out.xml {
         let kind = if d.starts_with(b"PSIN") { "PSIN" } else { "PSO resource" };
@@ -1240,7 +1248,7 @@ pub fn items(d: &[u8], virt: u64, dict: &Dict, tags: [&str; 2]) -> Result<Option
     let hash = |t: &str| t.strip_prefix("_0x").and_then(|h| u32::from_str_radix(h, 16).ok()).unwrap_or_else(|| joaat(t));
     let tags = [tags[0], tags[1], "Item"].map(|t| (hash(t), if xml_name(dict, hash(t)) == t { t } else { "" })).to_vec();
     let seek = Some(Seek { dict, tags, found: Vec::new() });
-    let mut out = Out { xml: None, bare: false, leaves: Vec::new(), cost: 0, old: false, #[cfg(test)] seen: Vec::new(), arrays: None, maps: Vec::new(), keys: Vec::new(), links: 0, texts: 0, reads: HashMap::new(), seek };
+    let mut out = Out { xml: None, bare: false, leaves: Vec::new(), cost: 0, old: false, #[cfg(any(test, feature = "test-data"))] seen: Vec::new(), arrays: None, maps: Vec::new(), keys: Vec::new(), links: 0, texts: 0, reads: HashMap::new(), seek };
     doc.walk_struct(root, at, 0, &mut out)?;
     Ok(out.seek.map(|s| s.found))
 }
@@ -1249,7 +1257,7 @@ pub fn items(d: &[u8], virt: u64, dict: &Dict, tags: [&str; 2]) -> Result<Option
 fn reads(d: &[u8], virt: u64) -> Result<()> {
     let Some(doc) = Doc::parse(d, virt)? else { return Ok(()) };
     let Some((root, at, _)) = doc.root else { return Ok(()) };
-    let mut out = Out { xml: None, bare: false, leaves: Vec::new(), cost: 0, old: false, #[cfg(test)] seen: Vec::new(), arrays: None, maps: Vec::new(), keys: Vec::new(), links: 0, texts: 0, reads: HashMap::new(), seek: None };
+    let mut out = Out { xml: None, bare: false, leaves: Vec::new(), cost: 0, old: false, #[cfg(any(test, feature = "test-data"))] seen: Vec::new(), arrays: None, maps: Vec::new(), keys: Vec::new(), links: 0, texts: 0, reads: HashMap::new(), seek: None };
     doc.walk_struct(root, at, 0, &mut out)
 }
 
@@ -1307,25 +1315,27 @@ fn edited(d: &[u8], virt: u64, xml: &str) -> Result<(Vec<u8>, u64)> {
 }
 
 /// The entry's own XML without names, and its arrays in that XML's order.
-fn own_arrays(doc: &Doc) -> Result<(String, Vec<Option<Arr>>)> {
+#[doc(hidden)]
+pub fn own_arrays(doc: &Doc) -> Result<(String, Vec<Option<Arr>>)> {
     own_all(doc, false).map(|(x, a, _)| (x, a))
 }
 
 /// The arrays and hash maps of `own_all` alone: the same walk with every check of it, but no text is made.
 fn own_lists(doc: &Doc) -> Result<(Vec<Option<Arr>>, Vec<Pairs>)> {
     let (t, at, _) = doc.root.context("this PSIN file is not of the kind whose data converts")?;
-    let mut out = Out { xml: None, bare: false, leaves: Vec::new(), cost: 0, old: false, #[cfg(test)] seen: Vec::new(), arrays: Some(Vec::new()), maps: Vec::new(), keys: Vec::new(), links: 0, texts: 0, reads: HashMap::new(), seek: None };
+    let mut out = Out { xml: None, bare: false, leaves: Vec::new(), cost: 0, old: false, #[cfg(any(test, feature = "test-data"))] seen: Vec::new(), arrays: Some(Vec::new()), maps: Vec::new(), keys: Vec::new(), links: 0, texts: 0, reads: HashMap::new(), seek: None };
     doc.walk_struct(t, at, 0, &mut out)?;
     Ok((out.arrays.unwrap(), out.maps))
 }
 
 /// `own_arrays`, and the entry's hash maps in that XML's order. `bare`: the XML has no value's text (`Out::bare`).
-fn own_all(doc: &Doc, bare: bool) -> Result<(String, Vec<Option<Arr>>, Vec<Pairs>)> {
+#[doc(hidden)]
+pub fn own_all(doc: &Doc, bare: bool) -> Result<(String, Vec<Option<Arr>>, Vec<Pairs>)> {
     let none = |_: u32| None;
     let dict = Dict(&none);
     let (t, at, _) = doc.root.context("this PSIN file is not of the kind whose data converts")?;
     let tn = xml_name(&dict, t);
-    let mut out = Out { xml: Some((format!("<{tn} type=\"{tn}\">\n"), &dict)), bare, leaves: Vec::new(), cost: 0, old: false, #[cfg(test)] seen: Vec::new(), arrays: Some(Vec::new()), maps: Vec::new(), keys: Vec::new(), links: 0, texts: 0, reads: HashMap::new(), seek: None };
+    let mut out = Out { xml: Some((format!("<{tn} type=\"{tn}\">\n"), &dict)), bare, leaves: Vec::new(), cost: 0, old: false, #[cfg(any(test, feature = "test-data"))] seen: Vec::new(), arrays: Some(Vec::new()), maps: Vec::new(), keys: Vec::new(), links: 0, texts: 0, reads: HashMap::new(), seek: None };
     doc.walk_struct(t, at, 0, &mut out)?;
     let (mut own, _) = out.xml.unwrap();
     own.push_str(&format!("</{tn}>\n"));
@@ -1964,7 +1974,8 @@ fn place(doc: &Doc, d: &[u8], virt: usize, a: &Arr, items: &[u8]) -> Result<(Vec
 /// `unit` from the region's start): the bytes, the new virtual size, where `extra` starts in the region,
 /// and from where the old bytes moved and by how much. The block is padded for the game's memory once, after the
 /// whole edit (`padded`). A PSIN file: `append_psin`.
-fn append(doc: &Doc, d: &[u8], virt: usize, bi: usize, extra: &[u8], unit: usize) -> Result<(Vec<u8>, usize, usize, (usize, usize))> {
+#[doc(hidden)]
+pub fn append(doc: &Doc, d: &[u8], virt: usize, bi: usize, extra: &[u8], unit: usize) -> Result<(Vec<u8>, usize, usize, (usize, usize))> {
     if d.starts_with(b"PSIN") {
         return append_psin(doc, d, bi, extra, unit);
     }
@@ -2001,10 +2012,11 @@ fn append(doc: &Doc, d: &[u8], virt: usize, bi: usize, extra: &[u8], unit: usize
 /// bytes and the new virtual size. The regions put in are the ones the table says start after the old end; all that
 /// `append` adds, nested structs, arrays, maps and long texts too, is in one. The zeros go after the last of them, so none
 /// moves and every pointer into the block stays right; one into the physical block counts from that block's own start.
-fn padded(d: &[u8], orig: usize, virt: usize) -> Result<(Vec<u8>, usize)> {
+#[doc(hidden)]
+pub fn padded(d: &[u8], orig: usize, virt: usize) -> Result<(Vec<u8>, usize)> {
     let doc = Doc::parse(d, virt as u64)?.context("not a PSO resource")?;
     let pieces: Vec<_> = doc.blocks.iter().filter(|b| (orig..virt).contains(&b.1)).map(|b| (b.1, b.1 + b.2)).collect();
-    let nv = vicerpf_core::write::grown(orig, virt, &pieces);
+    let nv = crate::write::grown(orig, virt, &pieces);
     ensure!(nv <= 0x1000_0000, "the virtual block would pass 256 MiB, the most its pointers reach");
     let mut out = d[..virt].to_vec();
     out.resize(nv, 0);
@@ -2062,7 +2074,7 @@ fn values(d: &[u8], virt: u64, x: &roxmltree::Document) -> Result<Vec<u8>> {
     let dict = Dict(&none);
     let (t, at) = if block.is_none() { doc.first() } else { doc.root.map(|r| (r.0, r.1)) }.context("this PSIN file is not of the kind whose data converts")?;
     let tn = xml_name(&dict, t);
-    let mut out = Out { xml: Some((format!("<{tn} type=\"{tn}\">\n"), &dict)), bare: true, leaves: Vec::new(), cost: 0, old: block.is_none(), #[cfg(test)] seen: Vec::new(), arrays: None, maps: Vec::new(), keys: Vec::new(), links: 0, texts: 0, reads: HashMap::new(), seek: None };
+    let mut out = Out { xml: Some((format!("<{tn} type=\"{tn}\">\n"), &dict)), bare: true, leaves: Vec::new(), cost: 0, old: block.is_none(), #[cfg(any(test, feature = "test-data"))] seen: Vec::new(), arrays: None, maps: Vec::new(), keys: Vec::new(), links: 0, texts: 0, reads: HashMap::new(), seek: None };
     doc.walk_struct(t, at, 0, &mut out)?;
     let (mut own, _) = out.xml.unwrap();
     own.push_str(&format!("</{tn}>\n"));
@@ -2226,7 +2238,7 @@ fn alike(given: roxmltree::Node, own: roxmltree::Node) -> bool {
 /// Rewrites the CHKS section: { u32 BE file length, u32 BE checksum, 0x7A707070 }, the checksum being
 /// joaat over signed bytes, seeded 0x3FAC7125, of the whole file with those two fields zeroed (the
 /// reader 0x14407E700 checks it when asked to, hashing with 0x144DD1900).
-pub(crate) fn checksum(d: &mut [u8]) {
+pub fn checksum(d: &mut [u8]) {
     let Some(i) = d.windows(4).rposition(|w| w == b"CHKS") else { return };
     if i + 16 > d.len() {
         return;
@@ -2246,85 +2258,16 @@ pub(crate) fn checksum(d: &mut [u8]) {
     d[i + 12..i + 16].copy_from_slice(&h.to_be_bytes());
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
+#[cfg(any(test, feature = "test-data"))]
+#[cfg_attr(not(test), allow(dead_code, unused_imports))]
+#[doc(hidden)]
+pub mod tests {
     use super::*;
-    use std::collections::BTreeMap;
-
-    /// With VICERPF_GAME_DIR: every PSIN file of the package (type 11 entries stored as files), by top
-    /// archive: roots that are not the first block; files whose XML leaves blocks unreached (none of
-    /// its values or containers in them), before (from the first block, maps as hex) and after, and
-    /// those blocks; every file that converts comes back byte for byte and an edited value reads back;
-    /// and the values shown as hex, by member type.
-    #[test]
-    #[ignore = "reads every PSIN file of the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
-    fn psin_survey() {
-        let Some((dir, ctx)) = crate::tests::game() else { return };
-        let none = |_: u32| None;
-        let dict = Dict(&none);
-        let cols = ["PSIN files", "with a schema", "binary XML", "root not block 1", "XML before", "files with blocks unreached before", "XML after", "files with blocks unreached after", "back byte for byte", "edited", "blocks unreached before", "after", "older form"];
-        let (mut rows, mut hex, mut failed) = (BTreeMap::<String, [usize; 13]>::new(), BTreeMap::<u8, [usize; 2]>::new(), Vec::new());
-        for a in ctx.archives(&dir).unwrap() {
-            let row = rows.entry(a.label.split('/').next().unwrap().to_string()).or_default();
-            for e in a.entries.iter().filter(|e| e.ty == Some(11) && e.virt == 0 && !a.is_archive(e)) {
-                let what = format!("{}/{:016x}", a.label, e.name);
-                let data = match a.read(&ctx.exe, e) {
-                    Ok(d) => d,
-                    Err(x) => { failed.push(format!("{what}: {x:#}")); continue }
-                };
-                if !data.starts_with(b"PSIN") { continue }
-                row[0] += 1;
-                if crate::psin::PsinContainer::parse(&data).is_ok_and(|c| c.dom.is_some()) { row[2] += 1 }
-                let Some(doc) = Doc::parse(&data, 0).unwrap_or_else(|x| panic!("{what}: {x:#}")) else { continue };
-                row[1] += 1;
-                row[12] += doc.be as usize;
-                row[3] += doc.root.is_some_and(|r| r.1 != doc.blocks[0].1) as usize;
-                for (i, (old, ok)) in [(true, doc.first().is_some() && !doc.be), (false, doc.root.is_some())].into_iter().enumerate() {
-                    if !ok { continue }
-                    let out = doc.walk(old).unwrap_or_else(|x| panic!("{what}: {x:#}"));
-                    // blocks of some bytes that no value or container of the XML is in
-                    let hit: HashSet<usize> = out.seen.iter().map(|&at| doc.blocks.partition_point(|b| b.1 <= at)).collect();
-                    let unreached = (1..=doc.blocks.len()).filter(|&i| doc.blocks[i - 1].2 > 0 && !hit.contains(&i)).count();
-                    row[4 + 2 * i] += 1;
-                    row[5 + 2 * i] += (unreached > 0) as usize;
-                    row[10 + i] += unreached;
-                    for l in out.leaves.iter().filter(|l| !doc.decoded(l.ty)) {
-                        hex.entry(l.ty).or_default()[i] += 1;
-                    }
-                }
-                let Some(x) = to_xml(&data, 0, &dict).unwrap_or_else(|x| panic!("{what}: {x:#}")) else { continue };
-                assert!(apply(&data, 0, &x).unwrap() == data, "{what}");
-                let mut c = data.clone();
-                checksum(&mut c);
-                assert!(c == data, "{what}: checksum");
-                row[8] += 1;
-                // the first 1, changed, reads back
-                if let Some(i) = x.find(">1<") {
-                    let y = format!("{}>2<{}", &x[..i], &x[i + 3..]);
-                    if let Ok(e) = apply(&data, 0, &y) {
-                        assert!(e != data && to_xml(&e, 0, &dict).unwrap().unwrap() == y, "{what}");
-                        row[9] += 1;
-                    }
-                }
-            }
-        }
-        rows.retain(|_, r| r[0] > 0);
-        println!("| archive | {} |\n|---|{}", cols.join(" | "), "---|".repeat(cols.len()));
-        for (a, r) in &rows {
-            println!("| {a} | {} |", r.map(|n| n.to_string()).join(" | "));
-        }
-        println!("\n| member type (0: a reference or container not followed) | values as hex before | after |\n|---|---|---|");
-        for (t, [b, a]) in &hex {
-            println!("| {t} | {b} | {a} |");
-        }
-        for f in &failed { println!("FAILED {f}") }
-        assert!(failed.is_empty() && rows.values().any(|r| r[8] > 0));
-    }
 
     /// A PSIN file: blocks (type, bytes); structs (name, size, members (name, offset, type, ref, extra));
     /// the root's reference in LRSC; a checksum.
     #[allow(clippy::type_complexity)]
-    pub(crate) fn psin(blocks: &[(u32, Vec<u8>)], structs: &[(u32, u32, &[(u32, u32, u8, u16, u32)])], root: u64) -> Vec<u8> {
+    pub fn psin(blocks: &[(u32, Vec<u8>)], structs: &[(u32, u32, &[(u32, u32, u8, u16, u32)])], root: u64) -> Vec<u8> {
         let mut p = b"PSIN\0\0\0\0".to_vec();
         for (t, b) in blocks {
             p.extend(t.to_le_bytes());
@@ -2826,67 +2769,6 @@ pub(crate) mod tests {
         assert_eq!(apply(&d, 0, &old).unwrap(), d);
     }
 
-    /// The package's hash maps (VICERPF_GAME_DIR, one entry in 23) keep each key where `paired` puts one: in its group, or the
-    /// next with room when that is full, its slots taken from the first on, the groups a power of two, 7/8 full at most.
-    #[test]
-    #[ignore]
-    fn the_games_hash_maps_keep_their_keys_in_place() {
-        use rayon::prelude::*;
-        let Some((dir, ctx)) = crate::tests::game() else { return };
-        // a sample of the entries: maps, pairs, maps whose slots skip one, groups not a power of two, pairs past a group with
-        // room, maps over 7/8 full
-        let mut n = [0usize; 6];
-        for a in ctx.archives(&dir).unwrap() {
-            let got: Vec<[usize; 6]> = a.entries.par_iter().filter(|e| !a.is_archive(e) && e.size < 64 << 20 && e.name % 23 == 0).filter_map(|e| {
-                let b = a.read(&ctx.exe, e).ok()?;
-                let doc = Doc::parse(&b, e.virt).ok()??;
-                let mut n = [0; 6];
-                for m in own_all(&doc, false).ok()?.2 {
-                    let groups = doc.num(m.at, 4).unwrap() as usize;
-                    let (_, t, _) = doc.reference(doc.ref_at(m.at + 8).unwrap()).unwrap().unwrap();
-                    let step = 16 + 16 * m.pair;
-                    n[0] += 1;
-                    n[1] += m.slots.len();
-                    n[2] += (0..groups).any(|g| (1..16).any(|k| b[t + g * step + k] != 0x80 && b[t + g * step + k - 1] == 0x80)) as usize;
-                    n[3] += !groups.is_power_of_two() as usize;
-                    let full = |g: usize| (0..16).all(|k| b[t + g * step + k] != 0x80);
-                    for &s in &m.slots {
-                        let (at, home) = ((s - t) / step, (key_hash(m.key.ty, doc.num(s, m.klen).unwrap()) >> 7) as usize % groups);
-                        n[4] += (0..groups).map(|i| (home + i) % groups).take_while(|&g| g != at).any(|g| !full(g)) as usize;
-                    }
-                    n[5] += (m.slots.len() * 8 > groups * 16 * 7) as usize;
-                }
-                Some(n)
-            }).collect();
-            got.iter().for_each(|g| (0..6).for_each(|i| n[i] += g[i]));
-        }
-        println!("maps: {n:?}");
-        assert!(n[0] > 1000 && n[2..] == [0; 4], "{n:?}");
-    }
-
-    /// The mount table (VICERPF_GAME_DIR: appdata0.rpf/install.dat) comes back byte for byte from its own XML, and takes a
-    /// new row: a copy of core_licenses' pack row under another key, in its place, every other row as it was.
-    #[test]
-    #[ignore]
-    fn the_mount_table_gets_a_row() {
-        let Some((dir, ctx)) = crate::tests::game() else { return };
-        let (a, e) = ctx.open(&format!("{}/appdata0.rpf/install.dat", dir.to_string_lossy().replace('\\', "/"))).unwrap();
-        let d = a.read(&ctx.exe, &e.unwrap()).unwrap();
-        let none = |_: u32| None;
-        let xml = |d: &[u8]| to_xml(d, 0, &Dict(&none)).unwrap().unwrap();
-        let x = xml(&d);
-        assert_eq!(apply(&d, 0, &x).unwrap(), d, "unchanged, byte for byte");
-        let i = x.find("    <Item key=\"0x3F79597D\">").unwrap();
-        let j = i + x[i..].find("\n    </Item>\n").unwrap() + "\n    </Item>\n".len();
-        // 0x80: group 1, which has 6 of its 16 places taken
-        let row = x[i..j].replace("0x3F79597D", "0x00000080").replace("0xC296A70A", "0x00000076");
-        let g = apply(&d, 0, &format!("{}{}{}", &x[..j], row.replace("<Item key", "<Item new=\"1\" key"), &x[j..])).unwrap();
-        let y = xml(&g);
-        assert_eq!(y.matches(&row).count(), 1);
-        assert_eq!(y.replacen(&row, "", 1), x);
-        assert_eq!(apply(&g, 0, &y).unwrap(), g);
-    }
-
     /// A PSIN map gets a pair in the middle, as a sorted map needs: the pairs' block (the first) grows
     /// in place and the root after it moves; the file reads back with both pairs, and its checksum holds.
     #[test]
@@ -3060,61 +2942,6 @@ pub(crate) mod tests {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    }
-
-    /// In the game's sorted maps (VICERPF_GAME_DIR, all of them) every key's place among the others is the one it has.
-    #[test]
-    #[ignore]
-    fn the_games_map_keys_go_to_their_own_places() {
-        use rayon::prelude::*;
-        let Some((dir, ctx)) = crate::tests::game() else { return };
-        // maps with items, those in no order, keys looked at, keys whose place is another one, keys with no place
-        let mut n = [0usize; 5];
-        let mut odd = Vec::new();
-        for a in ctx.archives(&dir).unwrap() {
-            let got: Vec<([usize; 5], Vec<String>)> = a.entries.par_iter().filter(|e| !a.is_archive(e) && e.size < 64 << 20).filter_map(|e| {
-                let b = a.read(&ctx.exe, e).ok()?;
-                let doc = Doc::parse(&b, e.virt).ok()??;
-                let (mut n, mut odd) = ([0; 5], Vec::new());
-                for m in own_arrays(&doc).ok()?.1.iter().flatten().filter(|m| m.ty == 113 && m.count > 0) {
-                    let (key, mem) = doc.map_key(m.el.extra).unwrap();
-                    let (_, base, _) = doc.reference(m.refr).unwrap().unwrap();
-                    let len = size(mem.ty).unwrap_or(8);
-                    let keys: Vec<i128> = (0..m.count).map(|i| {
-                        let t = doc.show(base + i * m.stride + mem.off as usize, mem.ty, len, mem.extra, None);
-                        key.read(&t).unwrap_or_else(|| panic!("a key of type {}: {t}", mem.ty))
-                    }).collect();
-                    n[0] += 1;
-                    if key.place(&keys, keys[0]).is_none() {
-                        n[1] += 1;
-                        continue;
-                    }
-                    // up to 64 keys of a map
-                    for i in (0..m.count).step_by(m.count.div_ceil(64)) {
-                        let mut rest = keys.clone();
-                        let k = rest.remove(i);
-                        n[2] += 1;
-                        match key.place(&rest, k) {
-                            // equal ones: after the last
-                            Some(p) if p == i + keys[i + 1..].iter().take_while(|&&x| x == k).count() => {}
-                            Some(_) => {
-                                n[3] += 1;
-                                odd.push(format!("{}/{:016x} type {}: {k} among {:?}", a.label, e.name, mem.ty, &rest[..rest.len().min(6)]));
-                            }
-                            None => n[4] += 1,
-                        }
-                    }
-                }
-                Some((n, odd))
-            }).collect();
-            for (g, o) in got {
-                (0..5).for_each(|i| n[i] += g[i]);
-                odd.extend(o);
-            }
-        }
-        println!("maps: {n:?}");
-        odd.iter().take(40).for_each(|o| println!("{o}"));
-        assert!(n[0] > 1000 && n[3] == 0 && n[4] == 0, "{n:?}");
     }
 
     /// A PSIN array of references (82) gets an item at its end while an array of numbers (92) gets one
@@ -3462,14 +3289,14 @@ pub(crate) mod tests {
     }
 
     /// A value of type 68: in place, or at `at` of block `bi`.
-    pub(crate) fn short(t: &str) -> Vec<u8> {
+    pub fn short(t: &str) -> Vec<u8> {
         let mut b = t.as_bytes().to_vec();
         b.resize(15, 0);
         b.push(0x80 | t.len() as u8);
         b
     }
 
-    pub(crate) fn far(bi: u64, at: u64, n: u16) -> Vec<u8> {
+    pub fn far(bi: u64, at: u64, n: u16) -> Vec<u8> {
         [&(at << 20 | bi).to_le_bytes()[..], &n.to_le_bytes(), &(n + 1).to_le_bytes(), &[1, 0, 0, 0]].concat()
     }
 
@@ -3482,7 +3309,7 @@ pub(crate) mod tests {
     }
 
     /// Blocks: 1 the list, 2 the characters, 3 the root, 4 what comes after. Two values share one text.
-    pub(crate) fn texts() -> Vec<u8> {
+    pub fn texts() -> Vec<u8> {
         let list = [far(2, 0, 21), short("base/a"), far(2, 22, 22), vec![0; 16]].concat();
         psin(&[(0x44, list), (0x10, CHARS.to_vec()), (0xC1, texts_root(&far(2, 0, 21), 4)), (0x4A, u32s(&[1, 2, 3]))], &[(0xC1, 0x20, TEXTS)], 3)
     }
@@ -3715,7 +3542,7 @@ pub(crate) mod tests {
             assert!(if pages == 0 { nv < 0x1_0000 } else { nv == pages * 0x1_0000 }, "{n}: {nv:#x}");
             let doc = Doc::parse(&e, nv as u64).unwrap().unwrap();
             let parts: Vec<_> = doc.blocks.iter().map(|b| (b.1, b.2)).collect();
-            assert_eq!(vicerpf_core::write::cut_part(nv, e.len() - nv, parts), None);
+            assert_eq!(crate::write::cut_part(nv, e.len() - nv, parts), None);
         }
     }
 
@@ -3829,14 +3656,14 @@ pub(crate) mod tests {
     }
 
     /// A long text whose place in the struct has 24 bytes, and a list.
-    pub(crate) fn wide() -> Vec<u8> {
+    pub fn wide() -> Vec<u8> {
         let at: &[_] = &[(0x61, 0, 68, 0, 0), (0xBDA5_F9F5, 24, 92, 2, 0), (0x100, 0, 68, 0, 0)];
         let root = [&far(2, 0, 21)[..], &[0; 8], &[2, 0, 0, 0, 2, 0, 0, 0], &1u64.to_le_bytes()].concat();
         psin(&[(0x44, [far(2, 22, 22), short("base/a")].concat()), (0x10, CHARS.to_vec()), (0xC1, root)], &[(0xC1, 0x28, at)], 3)
     }
 
     /// What vicerpf 0.9.9 wrote for `wide`.
-    pub(crate) const WIDE_099: &str = r#"<?xml version="1.0"?>
+    pub const WIDE_099: &str = r#"<?xml version="1.0"?>
 <!-- PSIN data (vicerpf): values may be edited, items added to an array or a map (copy an <Item>, set n; mark it new="1" to put it in where it is, not at the end) or taken out (<Item delete="1">); references may not change -->
 <_0x000000C1 type="_0x000000C1" block="3">
   <_0x00000061 hex="1">020000000000000015001600010000000000000000000000</_0x00000061>
@@ -3883,21 +3710,21 @@ pub(crate) mod tests {
     }
 
     /// A list of texts and one of hashes, and no block of characters.
-    pub(crate) fn text_and_hashes() -> Vec<u8> {
+    pub fn text_and_hashes() -> Vec<u8> {
         let two: &[_] = &[(0xBDA5_F9F5, 0, 92, 1, 0), (0x100, 0, 68, 0, 0), (0x62, 16, 92, 3, 0), (0x100, 0, 74, 0, 0)];
         let list = |bi: u64| [&[1, 0, 0, 0, 1, 0, 0, 0][..], &bi.to_le_bytes()].concat();
         psin(&[(0x44, short("a")), (0x4A, u32s(&[0x1234_5678])), (0xC1, [list(1), list(2)].concat())], &[(0xC1, 0x20, two)], 3)
     }
 
     /// A list of texts and one of three structs.
-    pub(crate) fn text_and_items() -> Vec<u8> {
+    pub fn text_and_items() -> Vec<u8> {
         let two: &[_] = &[(0xBDA5_F9F5, 0, 92, 1, 0), (0x100, 0, 68, 0, 0), (0x4C, 16, 92, 3, 0), (0x100, 0, 5, 0, 0xA1)];
         let list = |bi: u64, n: u8| [&[n, 0, 0, 0, n, 0, 0, 0][..], &bi.to_le_bytes()].concat();
         psin(&[(0x44, short("a")), (0xA1, u32s(&[10, 20, 30])), (0xC1, [list(1, 1), list(2, 3)].concat())], &[(0xA1, 4, &[(0x62, 0, 21, 0, 0)]), (0xC1, 0x20, two)], 3)
     }
 
     /// A value of type 66 that points at `at` of block `bi`, and a struct of two (0x61, 0x62) and a list of them (0x63).
-    pub(crate) fn to_text(bi: u64, at: u64) -> Vec<u8> {
+    pub fn to_text(bi: u64, at: u64) -> Vec<u8> {
         (at << 20 | bi).to_le_bytes().to_vec()
     }
 
@@ -3909,7 +3736,7 @@ pub(crate) mod tests {
     }
 
     /// Blocks: 1 the list, 2 the characters, 3 the root, 4 what comes after. Three values share one text.
-    pub(crate) fn named() -> Vec<u8> {
+    pub fn named() -> Vec<u8> {
         let list = [to_text(2, 0), to_text(2, 8), to_text(2, 7)].concat();
         psin(&[(0x42, list), (0x10, NAMES.to_vec()), (0xC2, named_root(&to_text(2, 0), 3)), (0x4A, u32s(&[1, 2, 3]))], &[(0xC2, 0x20, NAMED)], 3)
     }

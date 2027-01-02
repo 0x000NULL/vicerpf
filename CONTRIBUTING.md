@@ -46,7 +46,7 @@ Where things are:
 |---|---|
 | `src/` | The commands, the window and every file format |
 | `src/lang/` | The window's translations, one JSON file per language |
-| `core/` | Reading archives, as a library |
+| `core/` | Reading archives, as a library; with its `data` feature, the PSIN, PSO, text table and RBF0 files and their patches |
 | `app/`, `web/`, `py/` | The native app, the web viewer and the Python module |
 | `docs/` | The docs. The wiki's pages are in `docs/wiki/` |
 

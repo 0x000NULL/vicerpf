@@ -230,7 +230,7 @@ impl<'a> Made<'a> {
 
 /// The PSO resource whose values are those of `xml` (as `pso::to_xml` writes it, with any items), with the schemas of
 /// `donor`: its bytes and its virtual size, which is all of it.
-pub(crate) fn build(donor: &[u8], donor_virt: u64, xml: &str) -> Result<(Vec<u8>, u64)> {
+pub fn build(donor: &[u8], donor_virt: u64, xml: &str) -> Result<(Vec<u8>, u64)> {
     ensure!(!donor.starts_with(b"PSIN") && donor.get(0x10..0x14) == Some(b"0DRP"), "the file to start from is not a PSO resource");
     let x = roxmltree::Document::parse(xml).context("reading the XML")?;
     let mut made = Made { doc: super::resource::parse(donor, donor_virt as usize)?, x: &x, regions: Vec::new(), last: HashMap::new(), total: 0 };
@@ -327,19 +327,21 @@ fn layout(donor: &[u8], virt: usize, regions: &[(u32, Vec<u8>)], root: u64) -> R
     Ok((d, size as u64))
 }
 
-#[cfg(test)]
-mod tests {
+#[cfg(any(test, feature = "test-data"))]
+#[cfg_attr(not(test), allow(dead_code, unused_imports))]
+#[doc(hidden)]
+pub mod tests {
     use super::super::resource::tests::resource;
     use super::super::to_xml;
     use super::*;
     use crate::psin::Dict;
 
-    fn xml(d: &[u8], virt: u64) -> String {
+    pub fn xml(d: &[u8], virt: u64) -> String {
         to_xml(d, virt, &Dict(&|_| None)).unwrap().unwrap()
     }
 
     /// The XML without its root's block number, which is the only thing a new layout changes in it.
-    fn values(x: &str) -> String {
+    pub fn values(x: &str) -> String {
         let (a, b) = x.split_once(" block=\"").unwrap();
         format!("{a}{}", b.split_once('"').unwrap().1)
     }
@@ -520,48 +522,5 @@ mod tests {
 
         let three = x.replace("<_0x00000064 n=\"2\">", "<_0x00000064 n=\"3\"><Item>1</Item>");
         assert!(format!("{:#}", build(&d, virt, &three).unwrap_err()).contains("a fixed array of 2"));
-    }
-
-    /// With VICERPF_GAME_DIR: map files, type files and room files of the game built new from their XML, each with
-    /// itself as the donor, give the same XML back; every region is whole structures, in one memory block.
-    #[test]
-    #[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
-    fn the_games_map_files_built_new_hold_the_same() {
-        let Some((dir, ctx)) = crate::tests::game() else { return };
-        use std::collections::BTreeMap;
-        let every: usize = std::env::var("VICERPF_SURVEY_EVERY").ok().and_then(|v| v.parse().ok()).unwrap_or(100);
-        let (mut same, mut why, mut sizes, mut nth) = (BTreeMap::<u8, usize>::new(), BTreeMap::<String, (usize, String)>::new(), [0usize; 2], 0);
-        for a in ctx.archives(&dir).unwrap() {
-            for e in a.entries.iter().filter(|e| e.virt > 0 && matches!(e.ty, Some(11 | 73))) {
-                nth += 1;
-                if nth % every != 0 { continue }
-                let Ok(d) = a.read(&ctx.exe, e) else { continue };
-                if d.get(0x10..0x14) != Some(b"0DRP") || crate::texttable::entries(&d).is_ok_and(|t| t.is_some()) { continue }
-                let Ok(Some(x)) = to_xml(&d, e.virt, &Dict(&|_| None)) else { continue };
-                match build(&d, e.virt, &x) {
-                    Ok((b, virt)) => {
-                        assert_eq!(values(&xml(&b, virt)), values(&x), "{}/{}", a.label, ctx.name(e));
-                        assert_eq!(super::super::resource::cut_region(&b, virt as usize), None);
-                        let doc = super::super::resource::parse(&b, virt as usize).unwrap();
-                        // no kind of block that the game's own file does not have
-                        let was = super::super::resource::parse(&d, e.virt as usize).unwrap();
-                        assert!(doc.blocks.iter().all(|b| was.blocks.iter().any(|w| w.0 == b.0)), "{}/{}", a.label, ctx.name(e));
-                        assert!(doc.blocks.iter().all(|b| doc.structs.get(&b.0).is_none_or(|s| s.0 == 0 || b.2 % s.0 as usize == 0)));
-                        *same.entry(e.ty.unwrap()).or_default() += 1;
-                        sizes[0] += d.len();
-                        sizes[1] += b.len();
-                    }
-                    Err(err) => {
-                        let w = format!("{err:#}").split(' ').filter(|w| !w.starts_with("(line") && !w.ends_with("):")).collect::<Vec<_>>().join(" ");
-                        why.entry(w).or_insert((0, format!("{}/{}", a.label, ctx.name(e)))).0 += 1;
-                    }
-                }
-            }
-        }
-        println!("built the same, by entry type: {same:?}; bytes {sizes:?}");
-        for (w, n) in &why { println!("REFUSED {n:?} {w}") }
-        // what can't be built is a type that is not known well enough, less than a third of the files
-        let (same, not) = (same.values().sum::<usize>(), why.values().map(|n| n.0).sum::<usize>());
-        assert!(same > 100 && not * 3 < same + not, "{same} built, {not} not");
     }
 }

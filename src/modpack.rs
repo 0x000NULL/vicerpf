@@ -11,6 +11,7 @@ use anyhow::{anyhow, bail, ensure, Context, Result};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use vicerpf_core::{platform::Platform, rpf::{self, Archive}, write};
+pub(crate) use vicerpf_core::write::{resource_file, sized};
 
 /// The end of the name of a file that is still being written into a work folder: it is no file of the mod yet.
 pub const PART: &str = ".vicerpf-part";
@@ -349,30 +350,6 @@ fn new_problem(ctx: &Ctx, a: Option<&Archive>, rel: &str, ty: Option<u8>, d: &[u
     let like = a.entries.iter().find(|e| e.virt > 0 && e.ty == ty && ty.is_some())?;
     let k = kind(&a.read(&ctx.exe, like).ok()?)?;
     (kind(d) != Some(k)).then(|| format!("{} of the same type is {k}, the file is not", ctx.name(like)))
-}
-
-/// A sized resource file (VicePeds' `VRES`): `VRES`, u32 1, u32 virtual block bytes, u32 physical block
-/// bytes, then the two blocks. A whole resource does not say where its virtual block ends, so a raw file
-/// of one keeps the entry's physical length; this one says it, so both blocks may have another length
-/// (a model written anew). Gives the virtual size and the blocks, when the header and the length agree.
-pub(crate) fn sized(bytes: &[u8]) -> Option<(u64, &[u8])> {
-    let word = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap()) as u64;
-    if bytes.len() < 16 || &bytes[..4] != b"VRES" || word(4) != 1 {
-        return None;
-    }
-    (16 + word(8) + word(12) == bytes.len() as u64).then(|| (word(8), &bytes[16..]))
-}
-
-/// A file that says where a resource's virtual block ends: a sized resource file (VRES) or a loose resource
-/// (RSC8, as `cat --loose` writes it). Gives that size and the blocks; any other file comes back as it is.
-pub(crate) fn resource_file(bytes: Vec<u8>) -> (Option<u64>, Vec<u8>) {
-    if let Some((v, body)) = sized(&bytes) {
-        return (Some(v), body.to_vec());
-    }
-    match write::read_loose(&bytes) {
-        Ok((v, body)) => (Some(v), body.to_vec()),
-        Err(_) => (None, bytes),
-    }
 }
 
 /// Puts into `edits` the texture list of each model in `changes` whose entry has none, or one without a texture the
