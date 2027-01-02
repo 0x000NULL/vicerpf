@@ -274,6 +274,10 @@ fn esc(s: &str, attr: bool, out: &mut String) {
             b'<' => "&lt;",
             b'>' => "&gt;",
             b'"' if attr => "&quot;",
+            // a reader makes a line feed of this one, and a space of the others
+            b'\r' => "&#13;",
+            b'\n' if attr => "&#10;",
+            b'\t' if attr => "&#9;",
             _ => continue,
         };
         out.push_str(&s[from..i]);
@@ -1211,6 +1215,17 @@ mod tests {
         esc("a\"&", false, &mut s);
         esc("a\"&", true, &mut s);
         assert_eq!(s, "a\"&amp;a&quot;&amp;");
+    }
+
+    /// Line breaks and tabs that an XML file writes as numbers stay what they are, and the ones between elements stay plain.
+    #[test]
+    fn line_breaks_and_tabs_in_values_stay() {
+        let x = "<r k=\"a&#10;b&#9;c&#13;d\">\n\t<b>one\n\ttwo&#13;\n</b>\n</r>";
+        let doc = Doc::parse(x).unwrap();
+        assert_eq!((doc.at(&[0]).attr("k"), doc.at(&[0, 1]).whole()), (Some("a\nb\tc\rd"), "one\n\ttwo\r\n".into()));
+        assert_eq!(doc.write(), x);
+        // typed as they are in an attribute, they are spaces already when the file is read
+        assert_eq!(Doc::parse("<r k=\"a\nb\tc\"/>").unwrap().write(), "<r k=\"a b c\"/>");
     }
 
     /// The items put in maps are marked as they are written, one that is marked already once, and the document stays unmarked.

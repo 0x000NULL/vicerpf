@@ -1,0 +1,1 @@
+A patch on an XML file keeps the line breaks and tabs that the file writes as numbers (`&#10;`, `&#9;`, `&#13;`). Before, they were written plain, so in an attribute they read back as spaces, also in values the patch doesn't touch.
