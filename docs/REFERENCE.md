@@ -138,7 +138,7 @@ nothing. **Build it and add ViceViewerVI's list** also downloads that public lis
 one the first names are ready after a few seconds, and nearly all of them after about 5 minutes on a fast PC. **Show them** reads them into the
 open window, and each tab starts from the new paths. The job is `names build --quick-first`: after that it reads the archives for the last names, on half the threads and in Windows'
 background mode, and the button comes back once when they are there. Closing the window stops it. A list the build has not finished is marked in a
-file beside it (`names.txt.part`), and the next build goes on with it. Only one build writes the list at a time; a second one waits for it. When a
+file beside it (`names.txt.part`), and the next build goes on with it. When only the last names are missing, the next window starts that by itself. Only one build writes the list at a time; a second one waits for it. When a
 build fails, the line says why.
 
 **The tabs.** The window opens on Player the first time, and after that on Player if you left it there, else on Browse.

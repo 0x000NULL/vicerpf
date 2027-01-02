@@ -43,7 +43,7 @@ With the second one, nearly all the names were there after about 5 minutes on a 
 
 Click **Show them** when the line says that new names are ready. With the second button, vicerpf then looks for the last few names, and **Show them** comes back once when it has them.
 
-Closing the window stops it. If you hadn't seen **Show them** yet, click the same button again next time. If you had, only the last few names are missing, and the window doesn't ask again. To get them, click **Tools**, then **Build name list**. That makes the whole list again, which took about 9 minutes on our PC.
+Closing the window stops it. If you hadn't seen **Show them** yet, click the same button again next time. If you had, only the last few names are missing, and vicerpf goes on with them by itself the next time you open it.
 
 If it can't make the list, the line says why. Click the button again.
 
