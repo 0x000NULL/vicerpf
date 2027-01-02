@@ -39,8 +39,15 @@ pub(super) struct Row {
     pub lost: bool,
 }
 
+/// Whether the `.yft` of these bytes is an object that can break: it reads, and it is no vehicle, no part of one and no ped.
+pub(crate) fn an_object(d: &[u8], stem: &str) -> bool {
+    let skeleton = || yft::bones(d).is_ok_and(|b| b.iter().any(|b| b.name.to_ascii_uppercase().starts_with("SKEL_")));
+    matches!(carbody::by_wheels(d), Ok(None)) && !skeleton()
+        && ydr::read_prop(d, stem).is_ok_and(|m| !m.shaders.iter().flatten().any(|s| yft::of_a_car(s.name)))
+}
+
 /// Whether this is the name of a model for far away: `x_lod`, `x_slod`, `x_slod2`.
-fn far(stem: &str) -> bool {
+pub(crate) fn far(stem: &str) -> bool {
     let plain = stem.trim_end_matches(|c: char| c.is_ascii_digit());
     plain.ends_with("_lod") || plain.ends_with("_slod")
 }

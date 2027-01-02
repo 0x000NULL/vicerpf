@@ -399,15 +399,26 @@ fn want(item: &Item, a: &Value) -> Result<Want> {
 }
 
 /// What is known not to be as in GTA V, for the page's last screen. `came` is how a car's body came over, `lacks`
-/// what a map has too little of.
-fn differs(w: &Want, came: Option<Came>, lacks: Lacks) -> Vec<String> {
+/// what a map has too little of, `row` the models that no map places.
+fn differs(w: &Want, came: Option<Came>, lacks: Lacks, row: &mapmod::InARow) -> Vec<String> {
     let own = |all: &[&str]| all.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let percent = |part: f64| format!("{:.0}", part * 100.0);
     match w.item.kind {
         "ped" => own(&say::PED),
         "map" => {
             let about = |text, m: f32| fill(text, &[("n", &format!("{:.0}", (m / 10.0).round() * 10.0))]);
-            let mut out = own(&say::MAP);
+            let mut out = Vec::new();
+            if !row.stand.is_empty() {
+                out.push(say::MAP_ROW.into());
+                let is_map = |f: &String| [".ymap", ".ymap.xml"].iter().any(|e| f.to_ascii_lowercase().ends_with(e));
+                if matches!(&w.item.from, Source::Map { files } if files.iter().any(is_map)) {
+                    out.push(say::MAP_LEFT_OUT.into());
+                }
+            }
+            if !row.no_room.is_empty() {
+                out.push(fill(say::MAP_NO_ROOM, &[("n", &row.no_room.len().to_string())]));
+            }
+            out.extend(own(&say::MAP));
             out.extend(lacks.unseen.map(|m| about(say::MAP_UNSEEN, m)));
             out.extend(lacks.plain.map(|m| about(say::MAP_PLAIN, m)));
             if lacks.lost {
@@ -928,7 +939,7 @@ impl App<'_> {
             }
         }
         let go = (w.item.kind == "map").then(|| typed(made.go.unwrap_or_else(|| beside(w.at))));
-        Ok((json!({ "kind": w.item.kind, "title": w.item.title, "name": made.name, "base": w.base, "differs": differs(w, made.came, made.lacks), "row": made.row.stand, "no_room": made.row.no_room, "go": go }), dir))
+        Ok((json!({ "kind": w.item.kind, "title": w.item.title, "name": made.name, "base": w.base, "differs": differs(w, made.came, made.lacks, &made.row), "row": made.row.stand, "no_room": made.row.no_room, "go": go }), dir))
     }
 
     /// The converted map in the mods folder, copied so that it can go back.
@@ -1077,7 +1088,7 @@ fn one_map(name: &str) -> anyhow::Error {
 mod tests {
     use super::super::tests::{fake_loader, get, post, window};
     use super::*;
-    use crate::gta5mod::tests::{part, vehicles, ymap_of};
+    use crate::gta5mod::tests::{part, vehicles, xml_map, ymap_of};
     use crate::mods::tests::{a_mod, snapshot, Field};
     use vicerpf_core::hash::joaat;
 
@@ -1497,6 +1508,20 @@ mod tests {
         assert_eq!(more[usual.len() + 2], "This map has collision that vicerpf couldn't place, so you may fall through a floor or walk through a wall.");
         app.g5_undo(&id).unwrap();
         assert_eq!(snapshot(&f.root), one);
+
+        // models without a place of their own say so first, then that the mod's map is not in, and how many had no room
+        let names = |n: std::ops::Range<u32>| n.map(|i| format!("prop{i}")).collect::<Vec<_>>();
+        let (only, with_xml) = (vec![("a_model.ydr", part(165, ""))], vec![("a_model.ydr", part(165, "")), ("Hall.YMAP.XML", xml_map(&["prop_bench"]))]);
+        let (new, left, many) = ("The mod doesn't say where its models go. Each one is a new model at your spot, and GTA VI's own stay as they are.", "The mod's own map was left out, because it doesn't place any of these models.", "There was no room for 5 of its models.");
+        for (files, stand, no_room, says) in [(&only, 0..1, 1..1, &[new][..]), (&map(), 0..1, 1..1, &[new, left]), (&with_xml, 0..1, 1..1, &[new, left]), (&only, 0..20, 20..25, &[new, many]), (&map(), 0..20, 20..25, &[new, left, many])] {
+            let id = found(&app, files);
+            let row = mapmod::InARow { stand: names(stand), no_room: names(no_room) };
+            let v = add(&app, &f, &id, true, json!([{ "n": 0 }]), &|d, w| Ok(Made { row: row.clone(), ..a_map(d, w, HELLO)? }));
+            let got = v["added"][0]["differs"].as_array().unwrap();
+            assert_eq!((&got[..says.len()], &got[says.len()..]), (&says.iter().map(|s| json!(s)).collect::<Vec<_>>()[..], &usual[..]), "{v}");
+            app.g5_undo(&id).unwrap();
+            assert_eq!(snapshot(&f.root), one);
+        }
         end(app, &f);
     }
 
@@ -1790,7 +1815,7 @@ mod tests {
 
     #[test]
     fn a_car_says_how_it_drives_and_how_its_body_came_over() {
-        let of = |meta, came| differs(&want(&item(Source::Vehicle { meta, handling: None, yft: String::new(), hi: None, model: "car".into() }), &json!({ "base": "boxville" })).unwrap(), came, Lacks::default());
+        let of = |meta, came| differs(&want(&item(Source::Vehicle { meta, handling: None, yft: String::new(), hi: None, model: "car".into() }), &json!({ "base": "boxville" })).unwrap(), came, Lacks::default(), &Default::default());
         let (body, whole) = (of(None, None), of(Some(String::new()), None));
         assert_eq!(body.iter().filter(|l| !whole.contains(l)).collect::<Vec<_>>(), ["It drives like the boxville. A handling file in the mod isn't used."]);
         // one that had to grow or shrink a lot says so, also when it is a whole car
@@ -1805,14 +1830,14 @@ mod tests {
         // the rear doors open only on the one that has some
         let shut = |base: &str| {
             let car = item(Source::Vehicle { meta: None, handling: None, yft: String::new(), hi: None, model: "car".into() });
-            differs(&want(&car, &json!({ "base": base })).unwrap(), None, Lacks::default()).iter().any(|l| l == "The rear doors of a 4-door car don't open.")
+            differs(&want(&car, &json!({ "base": base })).unwrap(), None, Lacks::default(), &Default::default()).iter().any(|l| l == "The rear doors of a 4-door car don't open.")
         };
         assert_eq!(["banshee", "feroci", "boxville"].map(shut), [true, false, true]);
         // a bike has no rear doors, and its lamps aren't talked about
         let mut bike = item(Source::Vehicle { meta: None, handling: None, yft: String::new(), hi: None, model: "bike".into() });
         assert!(whole.iter().any(|l| l == say::LAMPS));
         bike.kind = "bike";
-        let bike = differs(&want(&bike, &json!({})).unwrap(), None, Lacks::default());
+        let bike = differs(&want(&bike, &json!({})).unwrap(), None, Lacks::default(), &Default::default());
         assert_eq!(bike, [say::PLAIN_COLOR, "The wheels and tuning parts are those of the banshee.", "It drives like the banshee. A handling file in the mod isn't used."]);
     }
 
