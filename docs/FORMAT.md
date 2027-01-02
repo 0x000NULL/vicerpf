@@ -329,7 +329,7 @@ whole 64 KiB part is broken. vicerpf up to 0.9.9 could write one when it added i
 archetypes of such a `.ztyp` lay across 0xF0000, and the game, which constructs them one after the other
 (0x144E95360), stopped at a write past the first block's end (0x144E95778, from its crash dump, 2026-12-21).
 Now the block is padded to a whole 64 KiB then, and `verify --deep`, `mod check` and `mod pack` name a region
-that lies across two blocks (src/pso/resource.rs `cut_region`).
+that lies across two blocks (core/src/pso/resource.rs `cut_region`).
 
 The two crashes of 2026-12-02 were in the texture dictionary's place function 0x1423C5540 (handler
 vtable 0x1461CF7C0, object vtable 0x146623780; root: +0x08 page map, +0x20 hash array, +0x30 pointer
@@ -2213,7 +2213,7 @@ against: an address of the executable where the game's own code was read, or the
 The sources other than the executable:
 
 - forge9 by nineforge0 (https://github.com/nineforge0/forge9, `src/rpf9/psin.rs`, MIT): the PSIN section
-  chain and the reader of the binary-XML kind; vicerpf's src/psin.rs is adapted from it. Its node layout
+  chain and the reader of the binary-XML kind; vicerpf's core/src/psin.rs is adapted from it. Its node layout
   is, by its own comment, from the rage9-re format notes.
 - bcpack-rs by Ahmet Dedeler (https://github.com/Ahmet-Dedeler/bcpack-rs, `src/ttpf.rs`, MIT OR
   Apache-2.0): the RDS5 store, BCPack, the BCn decoders, and the Gfx10 mip chain and tile order. Its own
@@ -2558,7 +2558,7 @@ Read back: the DX10 header, or a legacy header whose FourCC names the format (`D
 map, volume or array, and no pixel format given by masks. How a dictionary and a store take a DDS: their
 parts above.
 
-### Text tables and other PSO resources (types 111, 11, 73, 108 and more; src/texttable.rs, src/pso/resource.rs)
+### Text tables and other PSO resources (types 111, 11, 73, 108 and more; core/src/texttable.rs, core/src/pso/resource.rs)
 
 A PSO resource holds structures laid out by schemas it carries. It is the object the game makes from a
 PSIN file when it reads one (0x1420ACB90, PSIN below), and the same structure-walking functions read
@@ -2591,7 +2591,7 @@ The regions of a text table (`data/lang`):
   36,819 of 36,888 labels are in their home group, 66 one group on and 3 two groups on, each past full
   groups only. A slot ending in 5 rather than 1 (`index << 24 | 5`; 50 of the 362 slots of one table)
   does not point at a string value. The ignored test
-  `texttable::tests::every_table_s_map_is_laid_out_as_this_module_writes_it` checks all of this on
+  `datatests::texttable::every_table_s_map_is_laid_out_as_this_module_writes_it` checks all of this on
   every text table of the package: 61,022 tables (every language), 15,066,894 slots, each table then
   taking three new labels that the lookup finds.
 - 0x99331089: the root, `{ u32 groups, u32 slots in use, u32 string pages, u32 0 }` (`global`: 4,096,
@@ -2665,7 +2665,7 @@ Checked against:
   against the executable. Every label of every table reads back, and an edited table read by the game
   showed its texts in memory (Writing).
 
-Other PSO resources (vicerpf, src/pso/resource.rs). A resource that is not a text table is converted as
+Other PSO resources (vicerpf, core/src/pso/resource.rs). A resource that is not a text table is converted as
 a PSIN file's data (PSIN, below): the schemas at +0x28 and +0x30, the regions at +0x38 as the blocks,
 the root at +0x20, the same member types, XML and writing back (values in place; no checksum). The
 pointers of the root and of the schema and region tables point into the virtual block (0x50000000 +
@@ -2713,7 +2713,7 @@ full. A pair that would pass that puts the map in a new table of twice the group
 pair is placed again by its key, and the old table stays as an empty one. The game ran with the mount table grown that way: 59 pairs,
 and the props, map and peds of its three added packs were there.
 
-The PSO resources of the package (`pso_resource_survey` in src/pso/resource.rs; every resource of the
+The PSO resources of the package (`pso_resource_survey` in src/datatests.rs; every resource of the
 types below read whole, and the first 20 of each archive of every other resource type, 85,992 in all,
 none of which has `0DRP` at +0x10):
 
@@ -2758,7 +2758,7 @@ table of structures, the code that reads them) was not found: the executable hol
 the two structure records above and no rip-relative instruction addresses them. Converting does not need
 it: each resource carries its schemas.
 
-A new resource (src/pso/build.rs). `build` makes a resource from XML with nothing in it but what the XML says, on the
+A new resource (core/src/pso/build.rs). `build` makes a resource from XML with nothing in it but what the XML says, on the
 schemas of a file of the game (the donor). It keeps the donor's header, schemas, name tables (+0x40) and the list
 of 16-byte IDs (+0x50), and lays the regions out anew. These rules are from the game's own files:
 
@@ -2777,7 +2777,7 @@ of 16-byte IDs (+0x50), and lays the regions out anew. These rules are from the 
 Checked by building files of the game again from their own XML, with themselves as the donor: 1,370 hold the same
 values after it, and 574 were refused with a reason, such as a member type it can't write.
 
-### PSIN (`.zmt` stored as a file, type 11; src/psin.rs, src/pso.rs)
+### PSIN (`.zmt` stored as a file, type 11; core/src/psin.rs, core/src/pso.rs)
 
 Not every `.zmt` file is PSIN. Of data.rpf's 5,321 `.zmt` entries, 2,573 are PSIN files (they start
 with `PSIN`), 1,462 start with `RBF0` and 1,286 are resources (`0DRP` at +0x10); vicerpf converts the
@@ -2917,7 +2917,7 @@ the values that go over it with `hex="1"`. They can still be changed to text.
 
 Other types are not decoded; vicerpf shows their bytes as hex. What the game does with them, from the
 structure-walking functions named below (values: the members of these types in the XML of every PSIN
-file of the package, from the survey `psin_survey` in src/pso.rs):
+file of the package, from the survey `psin_survey` in src/datatests.rs):
 
 | Type | Bytes 0x145B4C5B0 swaps | Reference in 0x140C0F8E0's list | Values |
 |---|---|---|---|
@@ -3055,7 +3055,7 @@ Checked against:
   files of both forms; not the 1,012 binary-XML documents of script.rpf, which are not written back;
   `psin_survey`).
 
-### RBF0 (`.zmt` stored as a file, type 11; src/rbf.rs)
+### RBF0 (`.zmt` stored as a file, type 11; core/src/rbf.rs)
 
 The game's binary XML: a tree of named elements with attributes, values and text. 1,493 entries of the
 package begin with the four bytes `RBF0` (a survey of the zmt entries of every archive and of every
@@ -3164,7 +3164,7 @@ Checked against:
   that the same name is used with several types (a name's type is the token's, not fixed at its first
   use). That source was read for the layout; no code was taken;
 - all 1,493 entries parse to their last byte and come back byte for byte from their XML (the surveys in
-  src/rbf.rs).
+  core/src/rbf.rs).
 
 ### Models (`.zdr`, `.zdd`, `.zft`, types 2, 4, 3; src/model.rs) and `.zvert` (type 18)
 
@@ -3786,7 +3786,7 @@ Each is a PSO resource (Text tables and other PSO resources), read as follows:
 
 - Structure schemas (+0x28, count u16 +0x48), 32 bytes each: `{ u64 name, 8 bytes, u64 pointer to the
   members, u32 size, u16, u16 member count }`. Members, 16 bytes each: `{ joaat of the name, u32 offset,
-  u8 type, u8, u16, u32 }`, the types and the element member 0x100 as in PSIN (src/pso.rs). Regions
+  u8 type, u8, u16, u32 }`, the types and the element member 0x100 as in PSIN (core/src/pso.rs). Regions
   (+0x38, count u16 +0x4C), `{ u32 kind, u32 bytes, u64 pointer }`: a region whose kind is the low 32
   bits of a structure's name holds objects of that structure one after the other. A reference is a u64:
   the region's number from 1 in the low 12 bits, the offset in it from bit 20. The root (+0x20, a region

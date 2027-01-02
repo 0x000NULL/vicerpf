@@ -12,7 +12,7 @@ exclude = ["fuzz"]
 default-members = [".", "core"]
 
 [dependencies]
-vicerpf-core = { path = "core", version = "0.19.1" }
+vicerpf-core = { path = "core", version = "0.19.1", features = ["data"] }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 rayon = "1.12.0"
@@ -37,6 +37,10 @@ claxon = "0.4.3"
 puremp3 = "0.1.0"
 # other tools' packages: forge9's mod.toml
 toml = "1"
+
+# the made-up files of the tests of vicerpf-core's `data` modules, which tests here use too
+[dev-dependencies]
+vicerpf-core = { path = "core", features = ["test-data"] }
 
 # two paths to one folder or file (Unix has the device and inode numbers in std)
 [target.'cfg(windows)'.dependencies]
