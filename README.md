@@ -55,7 +55,7 @@ already runs in your launcher. That's VIctory, larp, darner or VODKA.
 If the mod was made for another game version, the window asks first. Click Cancel and look for a newer version of the
 mod. If there isn't one, you can click "Install it anyway", but the game may not start with it.
 
-**A mod made for GTA V:** click "Add a GTA V mod", drop the mod and press "Add to GTA VI". It takes cars, vans, bikes,
+**A mod made for GTA V:** click Player, then "Add a GTA V mod...", drop the mod and press "Add to GTA VI". It takes cars, vans, bikes,
 peds and handling. Most downloaded maps are refused in this version. Not everything comes over.
 [The guide](https://vicehook.com/vicerpf/wiki/gta5-window.html) says what's different.
 
@@ -67,7 +67,7 @@ mods again from the updated game. If the game still stops when it starts, uninst
 runs. The last one you removed needs a new version from its author.
 
 If the update is in a new folder and you kept the old one, vicerpf still opens the old one. Close vicerpf, delete
-`%LOCALAPPDATA%\vicerpf\gui-folder.txt`, and start it again. Then it asks for the folder.
+`app.json` and `gui-folder.txt` in `%LOCALAPPDATA%\vicerpf`, and start it again. Then it asks for the folder.
 
 If a mod's page says it needs ViceHook, or the download is an `.asi` or `.lua` file, it isn't for vicerpf. Follow the
 steps on the mod's page.

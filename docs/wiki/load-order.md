@@ -19,7 +19,7 @@ A new mod goes last, unless its author asked for another place. A mod you [turn 
 
 ## Change the order
 
-In the window, click **Files**, then **Changes**. Under **Installed mods** each mod has the buttons **↑** and **↓**. The mod at the bottom wins.
+In the window, click **Changes**. In 0.17.1 to 0.19.1, click **Files** first. Under **Installed mods** each mod has the buttons **↑** and **↓**. The mod at the bottom wins.
 
 From a command line, give the game folder, the mod's name and its new place. 1 is first, so it loses to all the others:
 

@@ -22,21 +22,21 @@ You do this once.
 3. Open `C:\vicerpf` in File Explorer, and the folder inside it, until you see `vicerpf.exe`.
 4. Double-click `vicerpf.exe`. If Windows shows a blue window, read [Windows protected your PC](check-your-download.md#windows-protected-your-pc) first.
 
-You should see a black window with text, and a window that asks for the GTA VI game folder.
+You should see vicerpf's window. It asks for the GTA VI game folder.
 
-5. Pick the folder with `game_scarlett_master.exe` in it, such as `D:\Games\GTA6`.
+5. Click **Browse…**, pick the folder with `game_scarlett_master.exe` in it, such as `D:\Games\GTA6`, and click **Open**.
 
-Then vicerpf's own window opens on the page **Player**. This page is for people who play with mods. The other page, **Files**, is for making them. The two buttons are at the top left.
+The window opens on **Player**. That's the tab for people who play with mods. Most of the other tabs are for making them.
 
-The Player page is new since 0.17.1. In 0.17.0 and older, click **Changes** at the top wherever this guide says **Player**. The buttons have the same names there, but there is no switch to turn a mod off.
+A line at the top offers to make a list of file names. You don't need that to install a mod.
 
-The first time, vicerpf also gets the names of the game's files. You don't have to wait for that. Go on with the next step. The black window goes out of the way by itself. If you still see it in the taskbar, leave it open. vicerpf closes when you close it.
+**In 0.19.1 and older** there's a black window with text too. Leave it open, because vicerpf closes when you close it. The game folder is asked for in a window of its own there, and the list of names starts by itself. In 0.17.0 and older, click **Changes** at the top wherever this guide says **Player**. The buttons have the same names there, but there is no switch to turn a mod off.
 
 ## Pick your launcher and get the mod loader
 
 You do this once for each launcher.
 
-1. Click **Player** at the top left.
+1. Click **Player** at the top.
 2. It asks **Which launcher do you play with?** Click yours. It says **(found)** next to the ones it sees on your PC. For VODKA, a folder window opens. Pick the folder with `vodka.exe` in it.
 
    You should see `Launcher:` and its name. Further down it says `The mods are in` and a folder. That is your mods folder. For larp it's `%LOCALAPPDATA%\larp\mods`.
@@ -62,7 +62,7 @@ If you got the mod loader a while ago, get it again before you install a new car
 
 6. Start the game in your launcher like normal.
 
-<!-- picture: window-install-a-mod | The Player page with the launcher picked and one mod installed -->
+<!-- picture: window-install-a-mod | The Player tab with the launcher picked and one mod installed -->
 
 You can drop more than one zip. They're installed one after another, and that's their load order too, unless a mod asks for another place. When two mods change the same thing, the later one wins.
 
@@ -166,7 +166,7 @@ The window only has the download button when the mod loader is missing. It doesn
 A mod is built from the game's files. When the game changes, the mods have to be made again.
 
 1. Get [the newest vicerpf](install.md#update-vicerpf).
-2. Open it and click **Files**, then **Changes**.
+2. Open it and click **Changes**. In 0.17.1 to 0.19.1, click **Files** first.
 3. Click **Redeploy all**.
 
 Get [the newest mod loader](#get-a-newer-mod-loader) too.
@@ -242,13 +242,13 @@ The window puts `was not installed:` and the reason after the zip's name. The co
 | `this is an OpenIV package, made for an older game` | It doesn't work in GTA VI. |
 | `this zip has a password` | Unpack it with the password from the mod's page. Zip the folder again without one. |
 | `was made for game version` | See [The mod is for another game version](#the-mod-is-for-another-game-version). On the command line it says `is for game version`. |
-| `Nothing was changed:` | The Player page did nothing, and the rest of the line says why. Most of the time the game or a launcher is still open. Close it and try again. |
+| `Nothing was changed:` | Nothing was done, and the rest of the line says why. Most of the time the game or a launcher is still open. Close it and try again. |
 | `a game file is open in another program` | The game is most likely still running. Close it and try again. |
 | `the mod loader (vicerpf_mods.dll) is not in` | A warning. The mod is installed, but the game doesn't use it yet. Click **Download the mod loader**. |
 | `is too old for a mod that adds a car` or `is too old for a mod that adds a pack of its own` | A warning. Don't start the game yet. [Get a newer mod loader](#get-a-newer-mod-loader) first. |
 | `already adds a car named` | Two mods add a car with the same name. Uninstall the other one first. |
 | `the game has room for 350 cars` | Uninstall a mod that adds a car first. |
-| `is not the game folder` | In the black window, at the first start. Start vicerpf again and pick the folder with `game_scarlett_master.exe` in it. |
+| `is not the game folder` | At the start. Pick the folder with `game_scarlett_master.exe` in it. In 0.19.1 and older it's in the black window, and you start vicerpf again first. |
 
 Does the game stop when it starts, or does the mod do nothing? [A mod doesn't work](mod-problems.md) goes through that step by step, and has more messages.
 

@@ -9,12 +9,12 @@ You need vicerpf, the game folder and a launcher that already runs the game. [In
 Do you play with VIctory? Then start with step 1. In 0.9.9 and older the window uses VIctory's mods folder, so for another launcher [start it with that launcher's name](launchers.md#in-the-window). Since 0.10.0, the window asks which launcher you play with.
 
 1. Start `vicerpf.exe`. If it asks, pick your game folder.
-2. Click **Files** at the top left, then **Changes**. 0.17.0 and older have no **Files** button. Click **Changes** there.
+2. Click **Changes** at the top. In 0.17.1 to 0.19.1, click **Files** first.
 3. If it warns that the mod loader is missing, click **Download the mod loader**.
-4. Type `pausemenu_textures` in the search box and open the texture dictionary.
+4. Click **Browse**. In 0.19.1 and older you're there already. Type `pausemenu_textures` in the search box and open the texture dictionary.
 5. Find `index_brief` and click its **PNG** button to save it.
 6. Paint on the picture and save it. Keep it 64 x 64, the size it has.
-7. Drop your PNG on the texture's picture in vicerpf. Changes now shows 1.
+7. Drop your PNG on the texture's picture in vicerpf. **Changes** has it in the list now.
 8. In Changes, give the mod a name and click **Build and install**.
 
 ## See it

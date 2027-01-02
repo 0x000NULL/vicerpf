@@ -141,7 +141,7 @@ background mode, and the button comes back once when they are there. Closing the
 file beside it (`names.txt.part`), and the next build goes on with it. Only one build writes the list at a time; a second one waits for it. When a
 build fails, the line says why.
 
-**The tabs.** The window opens on Player the first time, and after that on the tab you were on last.
+**The tabs.** The window opens on Player the first time, and after that on Player if you left it there, else on Browse.
 
 - **Player**: one list of the mods in your mods folder, each with a switch.
   - Archive mods, which vicerpf installed. The switch does what `mod off` and `mod on` do (below), and **Uninstall** what

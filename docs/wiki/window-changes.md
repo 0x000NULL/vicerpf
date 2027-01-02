@@ -4,19 +4,21 @@ How to replace and edit files in [the window](window.md), and turn them into a m
 
 ## Replace a file
 
-Click **Files** at the top left. Open the file and drop yours on it. Which file fits depends on what you open:
+Click **Browse** at the top. In 0.19.1 and older it's **Files**. Open the file and drop yours on it, or use the button. Which file fits depends on what you open:
 
-| Open | Drop | Or |
+| Open | Your file | How |
 |---|---|---|
-| One texture | A PNG or DDS on its picture | **Replace...** under it |
-| One sound | A WAV or Opus file on its card | **Replace...** on it |
-| A text table | Its edited `.json` in the zone at the bottom | Type in the window |
-| A data or menu file | Its edited `.xml` in the zone at the bottom | Type in the window |
-| Anything else | The new file in the zone at the bottom | **Replace...** at the top |
+| One texture | A PNG or DDS | Drop it on the picture, or click **Replace…** under it |
+| One sound | A WAV or Opus file | Drop it on its line, or click **Replace…** on it |
+| A text table | Its edited `.json` | Drop it, click **Replace…** at the top, or type in the window |
+| A data or menu file | Its edited `.xml` | Drop it, click **Replace…** at the top, or type in the window |
+| Anything else | The new file | Drop it, or click **Replace…** at the top |
+
+On Linux and macOS, a drop always counts for the whole file. So use **Replace…** for one texture or one sound there.
 
 An edited model (`.glb`) doesn't go in here. Use the command on [Models](models.md).
 
-vicerpf looks at the file right away. **Staged** and the path means it took it. **Not staged** comes with the reason, and nothing has changed then.
+vicerpf looks at the file right away. **Staged:** and the path means it took it. **Not staged:** comes with the reason, and nothing has changed then.
 
 The usual reasons:
 
@@ -33,7 +35,9 @@ The usual reasons:
 3. Click the text and change it.
 4. Click **Stage edits**.
 
-**Add a label...** makes a new one. It asks for a name like `MY_MOD_TITLE`, then for the text.
+**Add a label…** makes a new one. It asks for a name like `MY_MOD_TITLE` and for the text. Click **Add**, then **Stage edits**.
+
+You can open another file before you stage. Since next, what you typed stays, and the list marks that file with a `*`.
 
 ## Edit a data file
 
@@ -45,7 +49,7 @@ To add an item to a list, copy its last `<Item>` and raise the list's `n` by one
 
 ## Build the mod
 
-Click **Changes**. The number on the button is how many files you changed, and the panel lists them. The ✕ takes one out.
+Click **Changes**. **Staged changes** lists the files you changed. Click one to open it. The × takes it out.
 
 1. Give the mod a name. Version, author and description can stay empty.
 2. Click **Check**. It looks for mistakes and builds nothing.
@@ -53,9 +57,9 @@ Click **Changes**. The number on the button is how many files you changed, and t
 4. Click **Build and install**.
 5. Start the game in your launcher.
 
-<!-- picture: window-changes | The Changes panel with three staged changes and a mod name -->
+<!-- picture: window-changes | Changes with three staged files and a mod name -->
 
-In 0.9.9 and older the mod goes into VIctory's folder, unless you start the window with another one. [Launchers](launchers.md#in-the-window) shows how.
+The first time it asks which launcher you play with. [Launchers](launchers.md#in-the-window) has more about that.
 
 If it warns about the mod loader, click **Download the mod loader**. [The mod loader](mod-loader.md) says why the game needs it.
 
@@ -63,9 +67,9 @@ If the build fails, it says why, and your installed mods stay the way they were.
 
 ## Change it again
 
-Your changes stay in the panel after a build, also when you close vicerpf. Change more, keep the same mod name, and click **Build and install** again. It replaces the first one.
+Your changes stay in the list after a build, also when you close vicerpf. Change more, keep the same mod name, and click **Build and install** again. It replaces the first one.
 
-Do you want to start another mod? Take the old changes out with the ✕ first. Otherwise they go into the new one too.
+Do you want to start another mod? Take the old changes out with the × first. Otherwise they go into the new one too.
 
 ## Your installed mods
 
@@ -77,9 +81,9 @@ Do you want to start another mod? Take the old changes out with the ✕ first. O
 | **Uninstall** | Takes the mod out |
 | **Redeploy all** | Builds every mod again, for example after a game update |
 
-Close the game before you use these.
+Close the game before you use these. Since next, they do nothing while it's open.
 
-Since 0.17.1, mods you turned off are in a line under the list that starts with `Off:`. You turn them on again [on the Player page](install-a-mod.md#turn-a-mod-off-and-on).
+Since 0.17.1, mods you turned off are in a line under the list that starts with `Off:`. You turn them on again [under Player](install-a-mod.md#turn-a-mod-off-and-on).
 
 ## See changes while the game runs
 

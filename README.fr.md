@@ -61,7 +61,7 @@ Si le mod a été fait pour une autre version du jeu, la fenêtre te pose d'abor
 (Annuler) et cherche une version plus récente du mod. S'il n'y en a pas, tu peux cliquer sur « Install it anyway »
 (Installer quand même), mais le jeu risque de ne pas démarrer avec.
 
-**Un mod fait pour GTA V :** clique sur « Add a GTA V mod » (Ajouter un mod GTA V), dépose le mod et appuie sur « Add to
+**Un mod fait pour GTA V :** clique sur « Player », puis sur « Add a GTA V mod... » (Ajouter un mod GTA V), dépose le mod et appuie sur « Add to
 GTA VI » (Ajouter à GTA VI). Il accepte les voitures, les vans, les motos, les personnages (peds) et la conduite
 (handling). La plupart des cartes téléchargées sont refusées dans cette version. Tout n'est pas repris.
 [Le guide](https://vicehook.com/vicerpf/wiki/gta5-window.html) dit ce qui change.
@@ -76,7 +76,7 @@ démarrage, désinstalle les mods un par un jusqu'à ce qu'il tourne. Le dernier
 version de son auteur.
 
 Si la mise à jour est dans un nouveau dossier et que tu as gardé l'ancien, vicerpf ouvre toujours l'ancien. Ferme vicerpf,
-supprime `%LOCALAPPDATA%\vicerpf\gui-folder.txt` et relance-le. Il demande alors le dossier.
+supprime `app.json` et `gui-folder.txt` dans `%LOCALAPPDATA%\vicerpf` et relance-le. Il demande alors le dossier.
 
 Si la page d'un mod dit qu'il a besoin de ViceHook, ou si le téléchargement est un fichier `.asi` ou `.lua`, il n'est pas
 pour vicerpf. Suis les étapes de la page du mod.

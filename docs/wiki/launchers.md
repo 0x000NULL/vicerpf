@@ -43,7 +43,7 @@ The other commands take `--mods` too.
 
 ## In the window
 
-Since 0.10.0, the window asks **Which launcher do you play with?** the first time. Since 0.17.1, it asks on the page **Player**. Before that, you click **Changes** first. It says **(found)** next to the ones it sees on your PC. For VODKA, a folder window opens. Pick the folder with `vodka.exe` in it. On Linux and macOS, type the folder and click **Use this folder** instead. It remembers your pick, and **Change** lets you pick another one.
+Since 0.10.0, the window asks **Which launcher do you play with?** the first time. Since 0.17.1, it asks on **Player**, and since next in **Changes** too. Before 0.17.1, you click **Changes** first. It says **(found)** next to the ones it sees on your PC. For VODKA, a folder window opens. Pick the folder with `vodka.exe` in it. In 0.19.1 and older on Linux and macOS, type the folder and click **Use this folder** instead. It remembers your pick, and **Change** lets you pick another one.
 
 In 0.9.9 and older the window uses VIctory's folder. For another launcher you start it from [a command line](install-from-a-command-line.md#open-a-command-line):
 

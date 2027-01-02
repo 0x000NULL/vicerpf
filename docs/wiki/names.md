@@ -17,13 +17,13 @@ Type the commands on this page in the vicerpf folder. [Open a command line](inst
 
 ## Build the list
 
-The window builds the list the first time it starts. In a terminal you do it yourself:
+In the window, [a button at the top](install.md#the-first-start) builds the list. In 0.19.1 and older it starts by itself. In a terminal you type:
 
 ```bat
 vicerpf names build "D:\Games\GTA6"
 ```
 
-It took about 9 minutes on our PC. The window makes the same list, but in two steps. You can use nearly all of the names after about 5 minutes, and it finds the last ones behind the window. The list goes to `%LOCALAPPDATA%\vicerpf\names.txt`. Build it again after a game update.
+It took about 9 minutes on our PC. The window's button that adds ViceViewerVI's list makes the same one, but in two steps. You can use nearly all of the names after about 5 minutes, and it finds the last ones behind the window. The list goes to `%LOCALAPPDATA%\vicerpf\names.txt`. Build it again after a game update.
 
 The names come from three places:
 
