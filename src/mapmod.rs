@@ -264,6 +264,13 @@ fn read_map(p: &Path, names: &mut HashMap<u32, String>) -> Result<ymap::File> {
     ymap::read_named(&std::fs::read(p)?, names)
 }
 
+/// Whether a file is the list of placed things that a mod menu saves.
+fn is_placed(p: &Path) -> bool {
+    use std::io::Read;
+    let mut start = Vec::new();
+    std::fs::File::open(p).is_ok_and(|f| f.take(4096).read_to_end(&mut start).is_ok()) && ymap::is_placed(&start)
+}
+
 impl Mod {
     /// Adds what a map file has. Whether it reads; one that does not goes to the broken ones.
     fn add_map(&mut self, rel: &str, path: &Path) -> bool {
@@ -318,6 +325,11 @@ impl Mod {
                     twins.push((named(&low), rel, path));
                     continue;
                 }
+            }
+            if low.ends_with(".xml") && is_placed(&path) {
+                m.add_map(&rel, &path);
+                m.counts[2] += 1;
+                continue;
             }
             let Some((stem, ext)) = low.rsplit('/').next().and_then(|n| n.rsplit_once('.')) else { continue };
             let hash = joaat(stem);
@@ -621,6 +633,10 @@ fn stands(m: &Mod, left: &mut Left) -> Result<(Vec<Stand>, Vec<Room>, BTreeSet<u
         ensure!(asked <= MOST_PLACED, TooLarge(format!("the maps place more than {MOST_PLACED} things: leave some out with --skip")));
         Ok(())
     };
+    // what a mod menu's list has besides objects
+    for (what, n) in m.maps.iter().flat_map(|x| &x.other).filter(|o| ymap::OF_A_MENU.contains(o.0)) {
+        *left.entry(format!("{what}s")).or_default() += n;
+    }
     for e in m.maps.iter().flat_map(|x| &x.entities) {
         more(1)?;
         let Some((a, i)) = m.types.get(&e.archetype).and_then(|a| Some((a, a.interior.as_ref()?))) else {
@@ -2506,6 +2522,27 @@ mod tests {
         // one that is too large is not read, and says so
         std::fs::File::create(d.join("large.ymap.xml")).unwrap().set_len(ymap::MOST_XML + 1).unwrap();
         assert_eq!(Mod::read(&d, &[]).unwrap().broken, [("large.ymap.xml".to_string(), "it is larger than 64 MB: that is no map".to_string())]);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_mod_menus_list_places_things() {
+        let d = std::env::temp_dir().join(format!("vicerpf-mapmod-menu-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let thing = |kind, name: &str, at, lean| ymap::tests::placed_xml(kind, joaat(name), name, at, lean, "");
+        let all = [thing(3, "my_ramp", [5.0, 6.0, 7.0], [0.0, 0.0, 90.0]), thing(3, "prop_x", [0.0; 3], [0.0; 3]), thing(2, "a_car", [0.0; 3], [0.0; 3])].concat();
+        std::fs::write(d.join("My Park 4.1.xml"), format!("<SpoonerPlacements>{all}</SpoonerPlacements>")).unwrap();
+        std::fs::write(d.join("content.xml"), "<CDataFileMgr__ContentsOfDataFileXml />").unwrap();
+        std::fs::write(d.join("my_ramp.ydr"), "").unwrap();
+        let m = Mod::read(&d, &[]).unwrap();
+        assert_eq!((m.counts, m.broken.len(), m.maps.len()), ([1, 0, 1, 0, 0, 0], 0, 1));
+        let mut left = Left::new();
+        let (stand, _, foreign, _) = stands(&m, &mut left).unwrap();
+        assert_eq!((stand.len(), stand[0].position, foreign), (1, [5.0, 6.0, 7.0], [joaat("prop_x")].into()));
+        // the model's front points along -x after a quarter turn to the left
+        near(&place::turned(stand[0].rotation, [0.0, 1.0, 0.0]), &[-1.0, 0.0, 0.0]);
+        assert_eq!(left["vehicles"], 1);
         std::fs::remove_dir_all(&d).unwrap();
     }
 

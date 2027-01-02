@@ -482,7 +482,78 @@ fn text_of(d: &[u8]) -> Result<Cow<'_, str>> {
         return Ok(text.context("the UTF-16 text in it is damaged")?.into());
     }
     let d = d.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(d);
-    Ok(std::str::from_utf8(d).ok().context("its text is not UTF-8: save it as UTF-8")?.into())
+    if let Ok(t) = std::str::from_utf8(d) {
+        return Ok(t.into());
+    }
+    // one byte a letter, when its first line says so
+    let first = d.split(|&b| b == b'>').next().unwrap_or(d).to_ascii_lowercase();
+    ensure!(first.starts_with(b"<?xml") && first.windows(10).any(|w| w == b"iso-8859-1"), "its text is not UTF-8: save it as UTF-8");
+    Ok(d.iter().map(|&b| char::from(b)).collect::<String>().into())
+}
+
+/// How the list of placed things that a mod menu saves starts.
+const PLACED: &str = "SpoonerPlacements";
+
+/// What is counted in such a list and can't be placed.
+pub const OF_A_MENU: [&str; 5] = ["ped", "vehicle", "marker", "hidden thing", "colour choice"];
+
+/// Whether a file is the list of placed things of a mod menu. `d` can be only the first few KB of it.
+pub fn is_placed(d: &[u8]) -> bool {
+    let d = &d[..d.len().min(4096)];
+    is_xml(d) && d.windows(PLACED.len() + 1).any(|w| w[0] == b'<' && &w[1..] == PLACED.as_bytes())
+}
+
+/// The list of placed things that a mod menu saves, as a map. Only objects can stand in one.
+fn placed(root: Node, names: &mut HashMap<u32, String>) -> Result<Map> {
+    let (mut entities, mut other) = (Vec::new(), BTreeMap::new());
+    let mut add = |what| *other.entry(what).or_insert(0usize) += 1;
+    root.children().filter(|c| c.has_tag_name("Marker")).for_each(|_| add("marker"));
+    for (i, p) in root.children().filter(|c| c.has_tag_name("Placement")).enumerate() {
+        let said = |name: &str| child(p, name).map(text_in).unwrap_or_default();
+        let kind = said("Type");
+        match &*kind {
+            "1" => add("ped"),
+            "2" => add("vehicle"),
+            "3" if said("IsVisible") == "false" || said("OpacityLevel") == "0" => add("hidden thing"),
+            "3" => {
+                let archetype = hash_of(&said("ModelHash"));
+                ensure!(archetype != 0, "placement {i} does not say which model it is");
+                let name = said("HashName").to_lowercase();
+                if vicerpf_core::hash::joaat(&name) == archetype {
+                    names.insert(archetype, name);
+                }
+                let at = child(p, "PositionRotation").with_context(|| format!("placement {i} does not say where it stands"))?;
+                let number = |name: &str| real(name, child(at, name).map(text_in).as_deref()).with_context(|| format!("placement {i}"));
+                let lod = child(p, "LodDistance").and_then(|n| text_in(n).parse().ok()).filter(|l: &f32| l.is_finite() && *l > 0.0);
+                if child(p, "ObjectProperties").and_then(|o| child(o, "TextureVariation")).is_some_and(|v| text_in(v) != "0") {
+                    add("colour choice");
+                }
+                entities.push(Entity {
+                    archetype,
+                    position: [number("X")?, number("Y")?, number("Z")?],
+                    rotation: from_angles([number("Pitch")?, number("Roll")?, number("Yaw")?]),
+                    scale: [1.0; 2],
+                    flags: 0,
+                    parent: None,
+                    lod: lod.unwrap_or(-1.0),
+                    child_lod: -1.0,
+                    level: 5,
+                    children: 0,
+                    extensions: 0,
+                    interior: None,
+                });
+            }
+            _ => bail!("placement {i} is of the kind \"{kind}\": a ped is 1, a vehicle 2 and an object 3"),
+        }
+    }
+    Ok(Map { entities, other, ..Map::default() })
+}
+
+/// The turn from the world to a model that leans by these degrees: pitch about its x axis, roll about y and yaw about z.
+/// The model's own turn is the roll first, then the pitch, then the yaw, as the game's scripts give it.
+fn from_angles(degrees: [f32; 3]) -> [f32; 4] {
+    let [(sx, cx), (sy, cy), (sz, cz)] = degrees.map(|a| (f64::from(a).to_radians() / 2.0).sin_cos());
+    crate::place::unit([-(cz * sx * cy - sz * cx * sy), -(cz * cx * sy + sz * sx * cy), -(sz * cx * cy + cz * sx * sy), cz * cx * cy - sz * sx * sy])
 }
 
 /// One thing that stands somewhere: in the world, or in an interior by the interior's own axes.
@@ -727,6 +798,9 @@ pub fn read_named(d: &[u8], names: &mut HashMap<u32, String>) -> Result<File> {
         ensure!(text.split('<').all(|t| t.bytes().filter(|&b| b == b'=').count() <= MOST_ATTRIBUTES), "one element in it has more than {MOST_ATTRIBUTES} attributes: that is no map");
         let doc = Document::parse_with_options(&text, ParsingOptions { nodes_limit: MOST_NODES, ..Default::default() }).context("the XML in it is damaged")?;
         let root = doc.root_element();
+        if root.has_tag_name(PLACED) {
+            return Ok(File::Map(placed(root, names)?));
+        }
         for n in root.descendants().filter(|n| ["archetypeName", "assetName"].contains(&n.tag_name().name())) {
             let name = text_in(n).to_lowercase();
             let hash = hash_of(&name);
@@ -1347,6 +1421,59 @@ pub mod tests {
     /// Everything that is read from a file.
     fn all_of(d: &[u8]) -> String {
         format!("{:?}", read(d).unwrap())
+    }
+
+    /// One thing of a mod menu's list.
+    pub fn placed_xml(kind: u32, hash: u32, name: &str, [x, y, z]: [f32; 3], [pitch, roll, yaw]: [f32; 3], more: &str) -> String {
+        format!("<Placement><ModelHash>0x{hash:08x}</ModelHash><Type>{kind}</Type><HashName>{name}</HashName><LodDistance>300</LodDistance>{more}<PositionRotation><X>{x}</X><Y>{y}</Y><Z>{z}</Z><Pitch>{pitch}</Pitch><Roll>{roll}</Roll><Yaw>{yaw}</Yaw></PositionRotation><Attachment isAttached=\"false\" /></Placement>")
+    }
+
+    #[test]
+    fn a_mod_menus_list_is_a_map() {
+        let hash = vicerpf_core::hash::joaat;
+        let list = |of: &str| format!("<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>\n<SpoonerPlacements><Note>caf\u{e9}</Note><Marker><Type>28</Type></Marker>{of}</SpoonerPlacements>");
+        let thing = |kind, name: &str, more: &str| placed_xml(kind, hash(name), name, [1.0, 2.0, 3.0], [0.0; 3], more);
+        let text = list(&[
+            placed_xml(3, hash("my_tube"), "My_Tube", [1.0, -2.5, 3.0], [0.0, 24.0, 138.44], "<ObjectProperties><TextureVariation>4</TextureVariation></ObjectProperties>"),
+            placed_xml(3, 0x12AB, "another name", [0.0; 3], [0.0; 3], ""),
+            thing(2, "a_car", ""),
+            thing(1, "a_ped", ""),
+            thing(3, "a_hoop", "<OpacityLevel>0</OpacityLevel>"),
+            thing(3, "a_wall", "<IsVisible>false</IsVisible>"),
+        ].concat());
+        // as the menu writes it, one byte a letter
+        let bytes: Vec<u8> = text.chars().map(|c| c as u8).collect();
+        assert!(is_placed(&bytes) && !is_placed(a_map_xml("").as_bytes()));
+        let mut names = HashMap::new();
+        let File::Map(m) = read_named(&bytes, &mut names).unwrap() else { panic!() };
+        assert_eq!(names, HashMap::from([(hash("my_tube"), "my_tube".to_string())]));
+        assert_eq!(m.other, BTreeMap::from([("marker", 1), ("vehicle", 1), ("ped", 1), ("hidden thing", 2), ("colour choice", 1)]));
+        let [a, b] = &m.entities[..] else { panic!() };
+        assert_eq!((a.archetype, a.position, a.lod, a.level, b.archetype), (hash("my_tube"), [1.0, -2.5, 3.0], 300.0, 5, 0x12AB));
+        assert_eq!(b.rotation.map(f32::abs), [0.0, 0.0, 0.0, 1.0]);
+        for (bad, why) in [(thing(3, "x", "").replace("<X>1</X>", "<X>nan</X>"), "not a number"), (thing(3, "x", "").replace("<X>1</X>", ""), "lacks a number"), (thing(7, "x", ""), "kind \"7\""), (placed_xml(3, 0, "", [0.0; 3], [0.0; 3], ""), "which model")] {
+            let e = format!("{:#}", read(list(&bad).as_bytes()).unwrap_err());
+            assert!(e.contains(why), "{e}");
+        }
+    }
+
+    /// Where the model's own axes point, for a lean with all three angles: about y first, then x, then z.
+    #[test]
+    fn a_lean_turns_the_axes() {
+        let about = |k: usize, a: f32, v: [f32; 3]| {
+            let (s, c) = a.to_radians().sin_cos();
+            let (i, j) = ((k + 1) % 3, (k + 2) % 3);
+            let mut o = v;
+            (o[i], o[j]) = (c * v[i] - s * v[j], s * v[i] + c * v[j]);
+            o
+        };
+        let lean = [-44.0, 31.0, 168.0];
+        let q = from_angles(lean);
+        for v in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] {
+            let want = about(2, lean[2], about(0, lean[0], about(1, lean[1], v)));
+            let got = crate::place::turned(q, v);
+            assert!(want.iter().zip(got).all(|(a, b)| (a - b).abs() < 1e-5), "{want:?} {got:?}");
+        }
     }
 
     #[test]

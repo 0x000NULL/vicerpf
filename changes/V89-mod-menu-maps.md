@@ -1,0 +1,1 @@
+Maps that are a mod menu's `.xml` list (it starts with `<SpoonerPlacements>`) are read by `gta5 addon-map` and `gta5 map`. They only place GTA V's own objects, so you need those models from your own game, in the folder for `--gta5`. Vehicles, peds and markers are left out. Not tried in the game yet.

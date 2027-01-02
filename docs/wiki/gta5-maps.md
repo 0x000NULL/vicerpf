@@ -41,7 +41,7 @@ The examples use larp and a game in `D:\Games\GTA6`. Put your own folders there.
 
 These don't work this way:
 
-- Other files saved as `.xml`, such as a model's `.ydr.xml`. Only `.ymap.xml` and `.ytyp.xml` are read.
+- Other files saved as `.xml`, such as a model's `.ydr.xml`. Only `.ymap.xml`, `.ytyp.xml` and, since next, [a mod menu's list](gta5-map-commands.md#lists-from-a-mod-menu) are read.
 - Models in `.ydd` files. The rest of the map still converts, and the command names the ones it left out.
 
 Look at the mod's license first. Many authors don't allow you to share a converted copy.

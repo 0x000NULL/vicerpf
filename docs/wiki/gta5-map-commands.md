@@ -40,7 +40,7 @@ Turns a GTA V map mod into one more place in GTA VI, as a pack and a package. Si
 vicerpf gta5 addon-map my-map --game "D:\Games\GTA6" --name my_place --at=-2436,-5771,3.2 -o my_place
 ```
 
-**Input:** a folder with the mod's `.ymap`, `.ytyp`, `.ydr`, `.yft`, `.ytd` and `.ybn` files. Folders in it are read too. When two files have the same name, the first one counts. Since 0.19.0 it also reads `.ymap.xml` and `.ytyp.xml`, up to 64 MB each. When the same file is there in both forms, the `.xml` one is left out. Since next, it's used when the other one doesn't read. It doesn't look inside an `.rpf` or `.oiv`.
+**Input:** a folder with the mod's `.ymap`, `.ytyp`, `.ydr`, `.yft`, `.ytd` and `.ybn` files. Folders in it are read too. When two files have the same name, the first one counts. Since 0.19.0 it also reads `.ymap.xml` and `.ytyp.xml`, up to 64 MB each. When the same file is there in both forms, the `.xml` one is left out. Since next, it's used when the other one doesn't read. Since next it also reads the `.xml` list that a mod menu saves, see [below](#lists-from-a-mod-menu). It doesn't look inside an `.rpf` or `.oiv`.
 
 Since next, the folder doesn't need a map. Without one, the models stand in a row at `--at`, along the x axis before `--turn`. [The guide](gta5-maps.md#a-mod-that-only-changes-a-prop-or-a-building) has the limits. `--from` doesn't work then, and `--json` has the models' names under `in_a_row`, under `no_room` those that the row has no room for, and under `models_left_out` those that couldn't be converted.
 
@@ -57,6 +57,16 @@ Since next, the folder doesn't need a map. Without one, the models stand in a ro
 | `--lamp <x,y,z>` | see [Lamps](#lamps) | Hangs one of the game's ceiling lamps at a point of GTA VI, in place of the ones the command finds a spot for. Can be given more than once. |
 | `--no-lamps` | off | Hangs no lamps. Since 0.12.0. |
 | `--whole-ground` | off | Keeps all of the mod's ground, also far from its models. See [Ground](#ground). Since 0.14.0. |
+
+### Lists from a mod menu
+
+Some maps are only an `.xml` file for a mod menu of GTA V. The file starts with `<SpoonerPlacements>`. It lists things of GTA V and where each one stands.
+
+- The models are GTA V's own, so you have to [export them](#files-from-your-own-gta-v) and give the folder with `--gta5`. Without it nothing can be placed, and the command names the models.
+- Only objects are placed. Vehicles, peds, markers and things that are set to not show are left out, and the command says how many.
+- Some stunt pieces come in more than one colour. The file's choice isn't read.
+
+Since next. Not tried in the game yet. Files of other tools with another start aren't read.
 
 ### Ground
 
