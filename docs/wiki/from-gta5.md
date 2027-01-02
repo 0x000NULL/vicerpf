@@ -51,7 +51,7 @@ In 0.9.9 an `.oiv` that also edits one of the game's own files stops with `an <a
 | `.yft` files and no `vehicles.meta` | a car that replaces one of GTA V's. `gta5 addon` makes a new car with its body. Everything else is the GTA VI car's. Since 0.13.0. We tried three in the game: a four-door car, a two-door car and a motorbike. All three drive. [Car commands](gta5-car-commands.md#a-mod-that-replaces-a-car) has more. |
 | `.ydd` and `.ytd` files | a ped, or only clothes for one |
 | `.ymap` or `.ymap.xml` files, with `.ydr` or `.ybn` | a map |
-| `.ydr` files, or the `.yft` of an object that can break, and no map | a prop or a building that the mod changes in GTA V. It becomes a new model at your spot, and GTA VI's own stay as they are. Since next. We haven't tried one in the game yet. [Map mods](gta5-maps.md#a-mod-that-only-changes-a-prop-or-a-building) has more. |
+| `.ydr` files, or the `.yft` of an object that can break, and no map | a prop or a building that the mod changes in GTA V. It becomes a new model at your spot, and GTA VI's own stay as they are. Since next. Two boxes of our own, both `.ydr`, were seen in the game on larp. We haven't tried a `.yft` or someone else's mod there yet. [Map mods](gta5-maps.md#a-mod-that-only-changes-a-prop-or-a-building) has more. |
 | only a `handling.meta` | handling |
 | `.asi`, `.dll`, `.lua` or `.cs` | a script |
 

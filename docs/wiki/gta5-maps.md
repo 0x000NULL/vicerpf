@@ -148,7 +148,7 @@ You can give `--skip` more than once. When you skip a `.ybn`, you fall through t
 
 ### A mod that only changes a prop or a building
 
-Such a mod has the new model, but no `.ymap` that says where it stands. GTA V's own map does that. Since next, `gta5 addon-map` puts each of its models at your spot as a new one, next to each other. GTA VI's own models stay as they are. This isn't tried in the game yet.
+Such a mod has the new model, but no `.ymap` that says where it stands. GTA V's own map does that. Since next, `gta5 addon-map` puts each of its models at your spot as a new one, next to each other. GTA VI's own models stay as they are. In the game on larp, two boxes of our own, both `.ydr` files, stood in the row in the right place with the right colors. We haven't tried a `.yft` or someone else's mod there yet.
 
 - The same command as above works, with a folder that has only the `.ydr` or `.yft` and its `.ytd`.
 - A row has at most 20 models and is up to 200 m long. It goes by name, and the command says which ones have no room. Leave some of the others out with `--skip` to get them.
