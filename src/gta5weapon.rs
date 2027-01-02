@@ -415,11 +415,14 @@ impl Round {
                 let turn = (to - from + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
                 let (low, high) = if turn < 0.0 { (from + turn, from) } else { (from, from + turn) };
                 let side = std::f32::consts::TAU / 64.0;
-                for i in (low / side).ceil() as i32..=(high / side).floor() as i32 {
+                // a side that goes right through the corner of two lines is on both, whichever way the machine rounds
+                const EDGE: f32 = 0.001;
+                let most = a[0].hypot(a[1]).max(b[0].hypot(b[1]));
+                for i in (low / side - EDGE).ceil() as i32..=(high / side + EDGE).floor() as i32 {
                     let (s, c) = (i as f32 * side).sin_cos();
                     let (d, e) = ([b[0] - a[0], b[1] - a[1]], c * (b[1] - a[1]) - s * (b[0] - a[0]));
                     if e.abs() > 1e-12 {
-                        let far = (a[0] * d[1] - a[1] * d[0]) / e;
+                        let far = ((a[0] * d[1] - a[1] * d[0]) / e).min(most);
                         let at = &mut out[i.rem_euclid(64) as usize];
                         *at = at.max(far);
                     }
@@ -1521,6 +1524,25 @@ mod tests {
         let high = [0.0, 0.0, 0.0248];
         assert!(near.covers(high, along, size, GAP) && !two.covers(high, along, size, GAP));
         assert!(two.covers(two.nearest(high, along, size).unwrap(), along, size, GAP));
+    }
+
+    #[test]
+    fn a_corner_between_two_sides_is_no_hole() {
+        // one of the 64 sides goes right through a corner of the tube, and on some machines both walls missed it
+        let along = [1.0, 0.0, 0.0];
+        let mut holes = Vec::new();
+        for sides in [4, 8, 12, 16, 32, 64] {
+            for i in 0..400 {
+                let (y, z, wide) = (i as f32 * 0.00013, 0.0243 + i as f32 * 0.00037, 0.006 + i as f32 * 0.00001);
+                let barrel = tube([-0.02, 0.1], [y, z], wide, sides);
+                let room = barrel.round([0.0, y, z], along, 0.03).room([0.0; 2], 0.0);
+                let flat = wide * (std::f32::consts::PI / sides as f32).cos();
+                if room < flat - 2e-5 || room > wide + 2e-5 {
+                    holes.push((sides, i, room, flat));
+                }
+            }
+        }
+        assert!(holes.is_empty(), "{} holes, the first {:?}", holes.len(), holes[0]);
     }
 
     #[test]
