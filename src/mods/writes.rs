@@ -23,7 +23,7 @@ impl Written {
 }
 
 /// Every file `mod install` of the mod folder `src` would write, replace, move or remove in the mods folder `root` as it is
-/// now, by path, but not vicerpf's own lists (`mods.json`, `loose.json` and `modpack::SIGNED`). The archives come from what
+/// now, by path, but not vicerpf's own lists (`mods.json`, `loose.json`, `files.txt` and `modpack::SIGNED`). The archives come from what
 /// `deploy` picks them with (`Going`, `modpack::would_build`), and nothing is written. An error says why it can't be told, or
 /// why the install would fail. `made`, `zip`, `beside`: as in `As`.
 pub(crate) fn writes(ctx: &Ctx, game: &Path, root: &Path, src: &Path, made: bool, zip: bool, beside: bool) -> Result<Vec<Written>> {
@@ -169,7 +169,7 @@ mod tests {
     fn as_told(root: &Path, (before, w): Told) -> Vec<String> {
         let w = w.unwrap();
         let after = with_times(root);
-        let mut lists = vec!["vicerpf/lock", "vicerpf/mods.json", "vicerpf/loose.json"];
+        let mut lists = vec!["vicerpf/lock", "vicerpf/mods.json", "vicerpf/loose.json", "vicerpf/files.txt"];
         let signed = format!("rpf/{}", modpack::SIGNED);
         lists.push(&signed);
         // (what a command that did not finish left is cleared by every command)

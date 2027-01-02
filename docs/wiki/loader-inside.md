@@ -66,6 +66,7 @@ It can't see VIctory's DirectStorage reads. For those, start the game with `vict
 
 - With two copies in the mods folder, the second does nothing and writes `vicerpf_mods-second-copy.log` (since v0.2.5).
 - With `or_loader.dll` in the same folder both work. If both have the same file, the game reads or_loader's. `vicerpf mod list --game "D:\Games\GTA6"` names those files.
+- At each start the loader writes `mods\vicerpf_mods-files.json`, the list of the game's files your mods change (after v0.2.11). Another loader or a mod manager can read it. [The README](https://github.com/0x000NULL/vicerpf-modloader#the-list-of-files) has the format.
 
 ## Limits
 
