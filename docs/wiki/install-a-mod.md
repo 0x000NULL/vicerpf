@@ -242,13 +242,15 @@ The window puts `was not installed:` and the reason after the zip's name. The co
 | `this is an OpenIV package, made for an older game` | It doesn't work in GTA VI. |
 | `this zip has a password` | Unpack it with the password from the mod's page. Zip the folder again without one. |
 | `was made for game version` | See [The mod is for another game version](#the-mod-is-for-another-game-version). On the command line it says `is for game version`. |
-| `Nothing was changed:` | Nothing was done, and the rest of the line says why. Most of the time the game or a launcher is still open. Close it and try again. |
-| `a game file is open in another program` | The game is most likely still running. Close it and try again. |
+| `was not installed:` | The mod isn't in, and the rest of the line says why. Most of the time the game or a launcher is still open. Close it and try again. In 0.19.1 and older it's `Nothing was changed:`. |
+| `Not done:` | The same, when you turn a mod on or off, move it or uninstall it. |
+| `file is open in another program` | The game is most likely still running. Close it and try again. |
 | `the mod loader (vicerpf_mods.dll) is not in` | A warning. The mod is installed, but the game doesn't use it yet. Click **Download the mod loader**. |
 | `is too old for a mod that adds a car` or `is too old for a mod that adds a pack of its own` | A warning. Don't start the game yet. [Get a newer mod loader](#get-a-newer-mod-loader) first. |
 | `already adds a car named` | Two mods add a car with the same name. Uninstall the other one first. |
 | `the game has room for 350 cars` | Uninstall a mod that adds a car first. |
-| `is not the game folder` | At the start. Pick the folder with `game_scarlett_master.exe` in it. In 0.19.1 and older it's in the black window, and you start vicerpf again first. |
+| `or a folder above it: pick the game folder` | At the start, when you picked another folder. Pick the one with `game_scarlett_master.exe` in it. |
+| `is not the game folder` | The same in 0.19.1 and older. It's in the black window. Start vicerpf again and pick the right folder. |
 
 Does the game stop when it starts, or does the mod do nothing? [A mod doesn't work](mod-problems.md) goes through that step by step, and has more messages.
 

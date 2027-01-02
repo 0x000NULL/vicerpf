@@ -41,7 +41,9 @@ With no list yet, the window asks at the top:
 
 With the second one, nearly all the names were there after about 5 minutes on a fast PC. You do this once. Until then files show as codes. You can go on working, and even install a mod.
 
-Click **Show them** when the line says that new names are ready. vicerpf then looks for the last few names, and the button comes back once when it has them. If you close the window before that, it stops. The next time you click one of the two buttons, it goes on from there.
+Click **Show them** when the line says that new names are ready. With the second button, vicerpf then looks for the last few names, and **Show them** comes back once when it has them.
+
+Closing the window stops it. If you hadn't seen **Show them** yet, click the same button again next time. If you had, only the last few names are missing, and the window doesn't ask again. To get them, click **Tools**, then **Build name list**. That makes the whole list again, which took about 9 minutes on our PC.
 
 If it can't make the list, the line says why. Click the button again.
 
