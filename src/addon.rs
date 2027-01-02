@@ -1089,7 +1089,8 @@ mod tests {
         let (own, v, h) = own(&s, &donor, "vrnew", Some(0xFFC8_1E1E), None).unwrap();
         assert_eq!((v.done, h.unwrap().left[0].0.as_str()), (pairs(&[("steerWheelMult", "0.5")]), "fMystery"));
         assert_eq!((own.without.as_slice(), own.colour), (&[joaat("roof")][..], Some(0xFFC8_1E1E)));
-        assert!(!own.bare);
+        // the donor's loads and parts don't fit the mod's body
+        assert!(!own.bare && own.other_shape);
         let p = newcar::package(&donor, "vrnew", "New", Some(&own)).unwrap();
         let info = p.files.iter().find(|f| f.0.ends_with("vrnew/vehicleinfo.zmt")).unwrap().1;
         assert_eq!(fields_of(info, "vrnew")["_0xDF187C80"], "0.5");
