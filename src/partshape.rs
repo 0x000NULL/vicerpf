@@ -1,10 +1,12 @@
-//! Another shape in the place of a mesh of a stock `.zdd`: clothes, a hat, hair. Like `newshape`, which does it for a prop,
+//! Another shape in the place of a mesh of a stock `.zdd`: clothes, hair. Like `newshape`, which does it for a prop,
 //! but the vertices of a part follow bones, by the hashes its model lists. The other meshes of the
 //! part keep their bytes, and so do the lists of bones.
 //!
 //! A vertex brings its own bones where the file has weights for it. One without any gets what the stock part has at the
 //! closest place, which is a guess: what hung loose in the game's part hangs loose here too. The closest place of all its
 //! meshes, not of the one that goes: a sleeve and a front guess the same at their seam, or it opens when the arm goes up.
+//!
+//! A hat is refused: in the game the forehead came through the crown of one with a new shape, and why isn't known yet.
 
 use crate::carwrite::{self, Nearest};
 use crate::levels::Tree;
@@ -14,6 +16,7 @@ use crate::{pedwrite, thin};
 use anyhow::{ensure, Context, Result};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
+use vicerpf_core::hash::joaat;
 
 /// The bones of a vertex: the joaat of each one's name and its weight.
 pub(crate) type Bones = Vec<(u32, f64)>;
@@ -67,6 +70,19 @@ fn read(r: &R, drawable: usize, of: &Stock) -> Result<(usize, Geometry, Vec<Bone
     let own = model::geometry(r, g, of.shader)?;
     let bones = own.joints.iter().zip(&own.weights).map(|(j, w)| j.iter().zip(w).filter(|x| *x.1 > 0).map(|(&j, &w)| Ok((*listed.get(j as usize).context("a bone past the model's list")?, w as f64))).collect()).collect::<Result<Vec<Bones>>>()?;
     Ok((g, own, bones, listed))
+}
+
+/// Whether a model of the part, on any level, lists one of the bones that fit a hat to a head.
+fn hat(r: &R, drawable: usize) -> Result<bool> {
+    let band: BTreeSet<u32> = ["Root", "Tilt", "Tip"].map(String::from).into_iter().chain((0..10).map(|k| k.to_string())).map(|s| joaat(&format!("HatBand{s}"))).collect();
+    for level in 0..4 {
+        for m in carwrite::model_list(r, drawable, level)?.unwrap_or_default() {
+            if pedwrite::bone_list(r, m)?.iter().any(|b| band.contains(b)) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 impl Skin {
@@ -141,6 +157,7 @@ pub(crate) fn put(data: &[u8], was: &[u8], virt: usize, n: usize, shape: &Geomet
     ensure!(bones.is_empty() || bones.len() == shape.positions.len(), "it has bones for {} of its {} vertices", bones.len(), shape.positions.len());
     let (r, old, mut notes) = (R { d: data, virt }, R { d: was, virt }, Vec::new());
     let drawable = pedwrite::drawable(&r)?;
+    ensure!(!hat(&r, drawable)?, "it follows the bones that fit a hat to a head (HatBand), and in the game the forehead came through a hat with a new shape");
     let near = stock(&r, drawable, 0)?;
     let own = near.get(n).with_context(|| format!("the model has {} meshes, no mesh {n}", near.len()))?;
     let (whole, turned) = mesh(shape, own.tangents)?;
@@ -310,6 +327,9 @@ mod tests {
                     }
                 }
                 count("parts", 1);
+                if hat(&r, at).unwrap() {
+                    count("parts with the bones of a hat", 1);
+                }
                 if heads > 0 {
                     count("parts of a head", 1);
                     if heads != meshes {

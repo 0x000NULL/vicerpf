@@ -14,7 +14,7 @@
 //!   that the edit doesn't fit stays as the entry has it.
 //!
 //! A mesh of a prop (`.zdr`) with other triangles is a new shape: it goes in the place of the stock one, in every level
-//! (`newshape`). So does one of a ped's part (a `.zdd` of clothes, a hat, hair), with the weights the file has for it
+//! (`newshape`). So does one of a ped's part (a `.zdd` of clothes or hair, not a hat), with the weights the file has for it
 //! (`partshape`). In another `.zdd` and in a `.zft` it is refused.
 //!
 //! What is refused, with what to do: a missing or an added mesh, another material, another skeleton. Bone numbers and weights, tangents and
@@ -342,7 +342,7 @@ fn identify(p: &Prim, ds: &[Drawable], taken: &BTreeSet<(usize, usize)>, shared:
 fn order(p: &Prim, old: &model::Geometry, what: &str) -> Result<Vec<Option<usize>>> {
     ensure!(
         p.indices.len() == old.indices.len(),
-        "{what}: it has {} triangles, and the entry's has {}. Only a prop (.zdr) and a ped's part (.zdd: clothes, a hat, hair) take another number of triangles for now: move, sculpt and paint vertices, but do not add or delete faces (in Blender: no loop cuts, no extrude, no deleting faces, no remove doubles)",
+        "{what}: it has {} triangles, and the entry's has {}. Only a prop (.zdr) and a ped's part (.zdd: clothes, hair) take another number of triangles for now: move, sculpt and paint vertices, but do not add or delete faces (in Blender: no loop cuts, no extrude, no deleting faces, no remove doubles)",
         p.indices.len() / 3,
         old.indices.len() / 3
     );
@@ -1971,6 +1971,30 @@ pub(crate) mod tests {
         assert!(said(&notes).is_empty() && out != head && out[at..at + 16 * n] == head[at..at + 16 * n], "{notes:?}");
     }
 
+    /// Another shape in a part with the bones of a hat is refused, also where only another mesh or another level follows them.
+    /// With the game's triangles it goes in.
+    #[test]
+    fn a_hat_keeps_its_triangles() {
+        let (stock, virt) = crate::pedwrite::tests::made();
+        let new = |d: &[u8]| apply(d, virt, &glb_of(d, virt, |ds| ds[0].geometries[0] = on_a_bone(ds, 30)));
+        assert!(new(&stock).is_ok());
+        let r = R { d: &stock, virt };
+        for (level, last) in [(0, 700), (1, 9)] {
+            let m = crate::carwrite::model_list(&r, crate::pedwrite::drawable(&r).unwrap(), level).unwrap().unwrap()[0];
+            let bones = crate::pedwrite::bone_list(&r, m).unwrap();
+            assert_eq!(bones.last(), Some(&last), "level {level}");
+            let at = r.v(m + 0x28).unwrap() + 4 * (bones.len() - 1);
+            for bone in ["HatBandRoot", "HatBandTilt", "HatBandTip", "HatBand0", "HatBand9"] {
+                let mut hat = stock.clone();
+                hat[at..at + 4].copy_from_slice(&vicerpf_core::hash::joaat(bone).to_le_bytes());
+                let e = format!("{:#}", new(&hat).unwrap_err());
+                assert!(e.contains("(HatBand)") && e.contains("With the faces as they were exported it can go in"), "{bone}: {e}");
+                let moved = apply(&hat, virt, &glb_of(&hat, virt, |ds| ds[0].geometries[0].positions.iter_mut().for_each(|p| p[2] += 0.05))).unwrap();
+                assert!(moved != hat);
+            }
+        }
+    }
+
     /// Two new shapes in one part, and a new shape beside a mesh that only moved.
     #[test]
     fn a_ped_part_takes_more_than_one_edit() {
@@ -2046,7 +2070,7 @@ pub(crate) mod tests {
         let (mut d, virt) = crate::pedwrite::tests::made();
         put(&mut d, 0x28, &[0]);
         let e = format!("{:#}", apply(&d, virt, &glb_of(&d, virt, |ds| ds[0].geometries[0] = on_a_bone(ds, 30))).unwrap_err());
-        assert!(e.contains("Only a prop (.zdr) and a ped's part (.zdd: clothes, a hat, hair) take another number of triangles"), "{e}");
+        assert!(e.contains("Only a prop (.zdr) and a ped's part (.zdd: clothes, hair) take another number of triangles"), "{e}");
     }
 
     /// How far the faces look the way their normals do: 1 all of them, -1 none.

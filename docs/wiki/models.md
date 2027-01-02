@@ -27,7 +27,8 @@ It writes `mint_sign_biohazard_01a.zdr.glb`, in the same folders as in the game.
 Don't add or remove a mesh, a material or a bone, and don't move the bones. vicerpf refuses a model like that and says what's wrong.
 
 - **Props (`.zdr`):** since 0.19.0, a mesh can have any triangles you like. So you can use loop cuts, extrude, delete and merge, or [put in another model](#use-a-new-shape). In the game on larp, two props with a new shape, a ring and a letter F, were seen from both sides and from 68 and 75 m. They stood right, with light and their own picture on them.
-- **Ped parts (`.zdd`), such as clothes, hats and hair:** since 0.20.0, the same goes for these. [Put in your own](#use-your-own-clothes-hat-or-hair). We haven't tried this in the game yet.
+- **Ped parts (`.zdd`), such as clothes and hair:** since 0.20.0, the same goes for these. [Put in your own](#use-your-own-clothes-or-hair). A T-shirt with a new shape was seen in the game, from near.
+- **Hats (`.zdd`):** keep the same triangles for now, as with cars. vicerpf refuses a hat with other ones.
 - **Cars (`.zft`):** keep the same triangles in the same order. So don't use loop cuts, extrude, delete or merge. In 0.19.1 and older that goes for ped parts too, and in 0.18.0 and older for props.
 
 To change its textures, use the PNG files from [Textures](textures.md). The pictures inside the `.glb` don't go back in.
@@ -52,7 +53,7 @@ Since 0.19.0, a prop (`.zdr`) takes your own model as it is, with any number of 
 - A prop with bones doesn't take a new shape.
 - In the game on larp, two props with a new shape, a ring and a letter F, were seen from both sides and from 68 and 75 m. They stood right, with light and their own picture on them.
 
-### Use your own clothes, hat or hair
+### Use your own clothes or hair
 
 Since 0.20.0, a ped part (`.zdd`) takes your own model too. Do the same steps, with these differences.
 
@@ -60,11 +61,12 @@ Since 0.20.0, a ped part (`.zdd`) takes your own model too. Do the same steps, w
 - **No weights:** a vertex without weights gets those the game's model has at the closest place. Meshes of one part that meet get the same ones there. That is a guess, and `mod pack` says for how many vertices it guessed. Look at how it bends in the game. Give all meshes that meet weights, or none of them.
 - **Bones:** your model can only follow bones the game's part follows. A weight for another bone doesn't count.
 - **Three files:** most parts have a `+hi` and a `+lo` file next to them, for near and far. Change those too, or the game's shape comes back at another distance.
+- **Hats:** they have to keep their triangles for now. We tried a beanie with a new shape in the game, and the forehead came through it. We don't know why yet. `mod pack` refuses any part that follows the bones of a hat band: nearly all hats, and some helmets and bandanas.
 - **Heads:** 201 of the game's heads have to keep their triangles. Each of their vertices also says how the face moves, and a new one can't. `mod pack` tells you when it's one of those. The other heads take your model, but the game keeps a face shape made for the old one, so the face can look wrong.
 - **Other numbers beside the bones:** some parts have them in the game's file, and we don't know what they do. Your vertices don't have them. `mod pack` says when that's so, so look at the part in the game.
 - **Limits:** the same as for a prop, and texture coordinates have to lie between -4 and 4.
 
-We haven't tried this in the game yet.
+In the game on larp, a T-shirt with a new shape was seen from near, once without weights and once with weights from Blender. Its seams stayed closed with the arms down, up and turned. Hair and the `+lo` file from far away we haven't checked in the game yet.
 
 ### Use fit
 
