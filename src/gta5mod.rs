@@ -5,7 +5,7 @@ use crate::gta5::{self, Kind};
 use crate::gta5texts::*;
 use crate::pedmod::{self, of_a_mac, split, stem};
 use crate::carbody::{self, Wheels};
-use crate::{addon, handling, newcar, ydd, ymap, ytd};
+use crate::{addon, handling, mapmod, newcar, ydd, ymap, ytd};
 use anyhow::{Context, Result};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Read;
@@ -77,6 +77,9 @@ pub(crate) enum From {
     Handling { meta: String, car: Option<String> },
 }
 
+/// What `Mod::map` says when no map of the mod places a model of it. Nobody gets to see it.
+const NO_PLACE: &str = "no place";
+
 /// Where a map goes: an open lawn, with room for a house.
 pub(crate) const PLACE_AT: &str = "-2426.2 -5771.2 3.12";
 const COLOUR: &str = "#c81e1e";
@@ -114,9 +117,9 @@ pub(crate) fn find(path: &Path) -> Result<Found> {
     // a body that no vehicles.meta names and no ped has: the mod puts it in the place of one of GTA V's cars
     let of_peds: HashSet<&str> = all_peds.iter().filter_map(|p| p.yft.as_deref()).collect();
     let replaces = mod_.of(".yft").any(|(i, _)| ours(i, crate::yft::YFT) && !of_peds.contains(i.path.as_str()));
-    let mut unread = None;
+    let (mut unread, mut objects) = (None, false);
     if out.is_empty() && replaces {
-        (out, unread) = mod_.bodies(&of_peds, &mut taken)?;
+        (out, unread, objects) = mod_.bodies(&of_peds, &mut taken)?;
     }
     if out.is_empty() && !replaces {
         out = mod_.handlings(&mut taken);
@@ -132,15 +135,21 @@ pub(crate) fn find(path: &Path) -> Result<Found> {
     let says = |what: &str| left_out.iter().any(|e| format!("{e:#}").contains(what));
     let models: Vec<_> = mod_.of(".ydr").filter(|(i, _)| ours(i, crate::ydr::YDR)).collect();
     let (scripts, others) = mod_.programs();
+    let gun = models.iter().any(|(_, s)| s.starts_with("w_"));
+    // models that no map of the mod places: they become new ones next to each other at the spot (mapmod/unplaced.rs)
+    let placeless = no_map.is_none_or(|why| why == NO_PLACE || (objects && why == MOVES));
+    if placeless && !gun && if replaces { objects } else { !models.is_empty() } {
+        let near = models.iter().any(|(_, s)| !mapmod::far(s)) || mod_.of(".yft").any(|(i, s)| ours(i, crate::yft::YFT) && !mapmod::far(&s));
+        return Ok(if near { Found::Items(vec![mod_.map_item(None, &mut taken)]) } else { Found::No(ONLY_FAR.into()) });
+    }
     if let Some(why) = no_map.filter(|_| !replaces) {
-        return Ok(Found::No(why.into()));
+        return Ok(Found::No(if why == NO_PLACE { WEAPON } else { why }.into()));
     }
     let why = match unread {
         // one that can't be read could be the whole car
         Some(why) => why,
         _ if replaces => REPLACES_CAR,
-        _ if models.iter().any(|(_, s)| s.starts_with("w_")) => WEAPON,
-        _ if !models.is_empty() => REPLACES_MODEL,
+        _ if gun => WEAPON,
         _ if clothes => CLOTHES,
         _ if other_cars || mod_.enhanced() => ENHANCED,
         _ if says("assword") => PASSWORD,
@@ -340,12 +349,12 @@ impl<'a> Mod<'a> {
 
     /// The cars of a mod that only has bodies to put in the place of GTA V's. The wheels say what each one is, and it
     /// becomes a new car. One that can't be read, and a tuning part, is none. Also why, when one couldn't be read.
-    fn bodies(&self, of_peds: &HashSet<&str>, taken: &mut BTreeSet<String>) -> Result<(Vec<Item>, Option<&'static str>)> {
+    fn bodies(&self, of_peds: &HashSet<&str>, taken: &mut BTreeSet<String>) -> Result<(Vec<Item>, Option<&'static str>, bool)> {
         let mut all: Vec<_> = self.of(".yft").filter(|(i, _)| ours(i, crate::yft::YFT) && !of_peds.contains(i.path.as_str())).map(|(i, s)| (i.path.as_str(), s)).collect();
         all.sort_by_key(|(p, _)| in_archive(p));
         let mut seen = HashSet::new();
         let cars: Vec<_> = all.iter().filter(|(_, s)| !s.ends_with("_hi") && seen.insert(s)).collect();
-        let (mut out, mut whole, mut unreadable) = (Vec::new(), 0, false);
+        let (mut out, mut whole, mut unreadable, mut objects) = (Vec::new(), 0, false, 0);
         self.each_body(cars.iter().enumerate().map(|(n, c)| (n, c.0.to_string())).collect(), |n, b| {
             let wheels = carbody::by_wheels(b);
             if wheels.is_err() && ytd::blocks(b).is_err() {
@@ -353,7 +362,10 @@ impl<'a> Mod<'a> {
             }
             whole += 1;
             unreadable |= wheels.is_err();
-            let Ok(Some(wheels)) = wheels else { return };
+            let Ok(Some(wheels)) = wheels else {
+                objects += usize::from(mapmod::an_object(b, &cars[n].1));
+                return;
+            };
             let (kind, base, bases): (_, _, &[&str]) = match wheels {
                 Wheels::Bike => ("bike", "double", &[]),
                 Wheels::Car { base, rear } => ("car", carbody::closest(base, &[if rear { carbody::FOUR_DOORS } else { CARS[0] }, "boxville"]).unwrap_or(CARS[0]), CARS),
@@ -366,7 +378,7 @@ impl<'a> Mod<'a> {
             out.push(Item { kind, title: title(s), name: free(&name_of_car(s), 15, taken), shown: title(s), base: base.into(), bases, colour: Some(COLOUR), secs: 18, why: (wheels == Wheels::Other).then_some(TRUCK), from });
         })?;
         let damaged = whole < cars.len();
-        Ok((out, damaged.then_some(DAMAGED).or(unreadable.then_some(UNREADABLE))))
+        Ok((out, damaged.then_some(DAMAGED).or(unreadable.then_some(UNREADABLE)), !cars.is_empty() && objects == cars.len()))
     }
 
     /// A truck can say it is a car. Its body has wheels in the middle, which no vehicle it could be built on has. A car
@@ -487,15 +499,21 @@ impl<'a> Mod<'a> {
         }
         if !own {
             return (None, Some(match () {
-                _ if !models.is_empty() => REPLACES_MODEL,
+                _ if !models.is_empty() => NO_PLACE,
                 _ if self.enhanced() => ENHANCED,
                 _ => MOVES,
             }));
         }
+        maps.sort();
+        (Some(self.map_item(Some(&maps[0].1), taken)), None)
+    }
+
+    /// The item of a map. `first` is the name of its first map file, and None for models that no map places.
+    fn map_item(&self, first: Option<&str>, taken: &mut BTreeSet<String>) -> Item {
         // one file of each name: a map that is there twice would stand there twice. One that reads goes before one that does
         // not, and a loose one before one in an archive
         let mut files: BTreeMap<String, &gta5::Item> = BTreeMap::new();
-        let places = placing.into_iter().filter(|(i, ..)| matches!(i.kind, Kind::File(_)) || ours(i, ymap::MAP));
+        let places = self.placing().into_iter().filter(|(i, ..)| matches!(i.kind, Kind::File(_)) || ours(i, ymap::MAP));
         let others = [(".ydr", crate::ydr::YDR), (".ydd", crate::ydr::YDR), (".yft", crate::yft::YFT), (".ybn", crate::zbn::YBN), (".ytd", ytd::YTD)]
             .into_iter()
             .flat_map(|(end, version)| self.of(end).filter(move |(i, _)| ours(i, version)).map(move |(i, s)| (i, s, end)));
@@ -506,15 +524,14 @@ impl<'a> Mod<'a> {
                 *had = i;
             }
         }
-        maps.sort();
         let given = plain(&self.name, 24);
-        let base = if given.is_empty() || given == "dlc" { &maps[0].1 } else { &self.name };
+        let base = first.filter(|_| given.is_empty() || given == "dlc").unwrap_or(&self.name);
         let mut name = plain(base, 24);
         if name.is_empty() {
             name = "map".into();
         }
         let from = From::Map { files: files.into_values().map(|i| i.path.clone()).collect() };
-        (Some(Item { kind: "map", title: title(&name), name: free(&name, 24, taken), shown: String::new(), base: String::new(), bases: &[], colour: None, secs: 5, why: None, from }), None)
+        Item { kind: "map", title: title(&name), name: free(&name, 24, taken), shown: String::new(), base: String::new(), bases: &[], colour: None, secs: 5, why: None, from }
     }
 
     /// The handling of a mod that has nothing else.
@@ -672,7 +689,7 @@ pub(crate) mod tests {
     }
 
     /// A map as the XML that tools write, with these models.
-    fn xml_map(models: &[&str]) -> Vec<u8> {
+    pub(crate) fn xml_map(models: &[&str]) -> Vec<u8> {
         let one = |m: &&str| format!("<Item type=\"CEntityDef\"><archetypeName>{m}</archetypeName><position x=\"1\" y=\"2\" z=\"3\" /><rotation x=\"0\" y=\"0\" z=\"0\" w=\"1\" /></Item>");
         format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<CMapData><entities>{}</entities></CMapData>", models.iter().map(one).collect::<String>()).into_bytes()
     }
@@ -842,12 +859,43 @@ pub(crate) mod tests {
     #[test]
     fn a_map_without_a_new_model_is_refused() {
         refused(&[("m/a.ymap", ymap_of(&[5]))], MOVES);
-        refused(&[("m/a.ymap", ymap_of(&[5])), ("m/prop.ydr", part(165, ""))], REPLACES_MODEL);
+        row(&[("m/a.ymap", ymap_of(&[5])), ("m/prop.ydr", part(165, ""))], "m", &["m/a.ymap", "m/prop.ydr"]);
+        refused(&[("m/a.ymap", ymap_of(&[5])), ("m/w_pi_pistol.ydr", part(165, ""))], WEAPON);
         refused(&[("m/a.ymap", ymap_of(&[joaat("prop")])), ("m/prop.ydr", part(159, ""))], ENHANCED);
         refused(&[("m/a.ymap", part(2, "nothing"))], DAMAGED);
-        refused(&[("m/a.ymap.xml", xml_map(&["prop_bench"])), ("m/prop.ydr", part(165, ""))], REPLACES_MODEL);
+        row(&[("m/a.ymap.xml", xml_map(&["prop_bench"])), ("m/prop.ydr", part(165, ""))], "m", &["m/a.ymap.xml", "m/prop.ydr"]);
         refused(&[("m/a.ymap.xml", xml_map(&["prop_bench"]))], MOVES);
         refused(&[("m/a.ymap.xml", b"<CMapData><entities>".to_vec()), ("m/prop.ydr", part(165, ""))], DAMAGED);
+    }
+
+    /// Whether these files give one map, of this name and made from `from`.
+    fn row(files: &[(&str, Vec<u8>)], name: &str, from: &[&str]) {
+        let got = items(files);
+        assert!(matches!(&got[..], [Item { kind: "map", name: n, from: From::Map { files }, why: None, .. }] if n == name && files == from), "{got:?}");
+    }
+
+    #[test]
+    fn a_model_without_a_map_comes_last() {
+        let prop = ("m/prop_bench.ydr", part(165, ""));
+        row(&[prop.clone(), ("m/prop_bench.ytd", part(13, "")), ("m/prop_bench_lod.ydr", part(165, ""))], "m", &["m/prop_bench.ydr", "m/prop_bench.ytd", "m/prop_bench_lod.ydr"]);
+        row(&[("prop_bench.ydr", part(165, ""))], "prop_bench", &["prop_bench.ydr"]);
+        let many: Vec<_> = (0..25).map(|i| (format!("m/p{i:02}.ydr"), part(165, ""))).collect();
+        let many: Vec<_> = many.iter().map(|(p, b)| (p.as_str(), b.clone())).collect();
+        row(&many, "m", &many.iter().map(|m| m.0).collect::<Vec<_>>());
+        // a prop that can break, and not a part of a car or a file that can't be read
+        let (mut v, p) = ytd::blocks(&crate::yft::tests::see_through_in_part()).unwrap();
+        for (a, b) in [(b"wheel_".to_vec(), b"board_".to_vec()), (joaat("vehicle_paint1").to_le_bytes().to_vec(), joaat("default").to_le_bytes().to_vec())] {
+            let at: Vec<usize> = (0..v.len() - a.len()).filter(|&i| v[i..].starts_with(&a)).collect();
+            at.iter().for_each(|&i| v[i..i + b.len()].copy_from_slice(&b));
+        }
+        row(&[("m/lamp.yft", ytd::resource(crate::yft::YFT, v, p))], "m", &["m/lamp.yft"]);
+        refused(&[("m/bumper.yft", body(&[], 0.0)), prop.clone()], REPLACES_CAR);
+        assert!(matches!(found(&[("m/lamp.yft", part(162, "nothing")), prop.clone()]), Found::No(_)));
+        // what else the mod has goes first
+        let kinds = |files: &[(&str, Vec<u8>)]| items(files).iter().map(|i| i.kind).collect::<Vec<_>>();
+        assert_eq!(kinds(&[prop.clone(), ("m/a.yft", body(&FOUR, 2.75))]), ["car"]);
+        assert_eq!(kinds(&[prop.clone(), ("m/handling.meta", handling_of(&["CAR0".to_string()]))]), ["handling"]);
+        refused(&[prop, ("m/a.ymap", part(2, "nothing"))], DAMAGED);
     }
 
     #[test]
@@ -866,7 +914,7 @@ pub(crate) mod tests {
     fn what_cannot_be_added_says_why() {
         refused(&[("m/oldcar.yft", body(&[], 0.0)), ("m/oldcar.ytd", part(13, ""))], REPLACES_CAR);
         refused(&[("m/w_pi_pistol.ydr", part(165, ""))], WEAPON);
-        refused(&[("m/prop_bench.ydr", part(165, ""))], REPLACES_MODEL);
+        refused(&[("m/house_lod.ydr", part(165, ""))], ONLY_FAR);
         refused(&[("m/vehicles.meta", vehicles(&[("coolcar", "", CAR, "VC_SPORT")])), ("m/coolcar.yft", part(171, ""))], ENHANCED);
         let mut locked = rpf(&[("a.txt", vec![1; 20])]);
         locked[12..16].copy_from_slice(&0x0FFF_FFF9u32.to_le_bytes());
