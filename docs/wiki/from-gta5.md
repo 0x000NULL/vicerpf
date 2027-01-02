@@ -58,7 +58,7 @@ In 0.9.9 an `.oiv` that also edits one of the game's own files stops with `an <a
 
 ## What you lose
 
-- **Cars, vans and bikes:** the sound, tuning parts, liveries and wraps. The new car has the tuning parts of the GTA VI car it's built on, but not its sound settings. The game gives it its default ones. We haven't checked what they sound like. The lamps of cars and vans are much dimmer than on the game's own, and some stay dark.
+- **Cars, vans and bikes:** the sound, tuning parts, liveries and wraps. The new car has the tuning parts of the GTA VI car it's built on, but not its sound settings. The game gives it its default ones. We haven't checked what they sound like. For a new bike, the shop doesn't offer parts that have a model, like mudguards and exhausts. The lamps of cars and vans are much dimmer than on the game's own, and some stay dark.
 - **Peds:** hats and glasses. Hair that is see-through in GTA V is cut along its strands, since 0.12.0. Before that it's solid. A cap logo has no see-through parts.
 - **Maps:** see-through parts, decals, most lights, doors that open, sounds and water. Since 0.12.0, an interior gets plain ceiling lamps where the mod has a light under the ceiling. Since 0.14.0, rooms that are still dark get some too. Models that are GTA V's own aren't in the mod, so they're left out until you add them.
 - **Weapons:** the finishes other than the normal one, glass and decals. The slide and other parts don't move when it fires. Sights and silencers are the GTA VI ones.

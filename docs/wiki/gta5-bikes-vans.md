@@ -188,7 +188,6 @@ What was tried: one van on the `boxville` and two motorbikes on the `double` hav
 
 Both:
 
-- The tuning parts are the donor's.
 - The sound is probably not the donor's. A copied car, boat, helicopter and plane got the game's default sound settings. We haven't checked a bike.
 - The collision is the donor's too. That is the shape the game uses when something hits it. You can walk through some places, or bump into nothing.
 - Badges, decals, dials and liveries are missing, and all paint has one color.
@@ -199,6 +198,7 @@ Both:
 
 A van:
 
+- The tuning parts are the boxville's.
 - The wheels look like the boxville's, at the places and in the sizes of your van's. We haven't driven a van with its wheels moved like that yet.
 - Since 0.19.0 the doors open around the van's own hinges. We tried that in the game on two cars, not on a van. In 0.18.0 and older they open around the boxville's, and on our test van the front doors were about 9 cm off.
 - One van we made with an older version had no plate and blue streaks in its windows. Its big head lamps and its round tail lamps stayed dark at night. In 0.19.0's test the head lamps of a van lit up, and it had a plate. Its lamps are much dimmer than on the game's own vans.
@@ -206,6 +206,7 @@ A van:
 A motorbike:
 
 - The wheels are the double's, and they can't be moved. The whole bike gets bigger or smaller instead, so that it fits on them.
+- The shop doesn't offer the double's parts that have a model, like mudguards and exhausts. They're made for the double's own body.
 - The rider sits where they sit on the double. Hands and feet can miss the handlebars and the pegs.
 - The handlebars and the swingarm turn around the double's points. On our test bike they were 6.5 and 7 cm off.
 - How it leans, and its wheelies and stoppies, are the double's.

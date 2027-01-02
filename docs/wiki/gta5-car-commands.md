@@ -613,7 +613,7 @@ Put it in the game with: vicerpf mod install "D:\Games\GTA6" "mymod"
 
 ## Which cars you can build on
 
-The donor is the GTA VI car that the new one is built on. It gives the wheels, seats, collision and tuning parts. It doesn't give its sound: the game uses its default sound settings for a new name.
+The donor is the GTA VI car that the new one is built on. It gives the wheels, seats, collision and tuning parts. It doesn't give its sound: the game uses its default sound settings for a new name. For anything but a car or van, the shop doesn't offer the donor's parts that have a model. They're made for the donor's own body.
 
 | Donor | For | Option | Wheelbase | What was tried in the game |
 |---|---|---|---|---|
