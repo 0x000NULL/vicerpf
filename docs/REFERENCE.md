@@ -2629,7 +2629,8 @@ vicerpf mod install <game folder> mycar
 - It also stops for a stock car it can't copy, such as one with no kit. The message says why. Pick another one then.
 - Game version 1.0.2.1 has room for 350 cars, which is 23 more than it has. `mod install` counts them in the list it would write,
   whichever way the mods change it, and refuses the mod that goes past 350.
-- `mod install` rebuilds `data.rpf` (481 MB) for the car's text and handling. The game's lists of cars are one small archive
+- `mod install` rebuilds `data.rpf` (481 MB) for the car's handling. Its name goes into a copy of the language, see
+  **Languages** under `mod install`. The game's lists of cars are one small archive
   in `packs.rpf`. `mod install` puts a copy of it, with your cars added, in `script.rpf` as `vicerpf/addon/vehicle_metadata.rpf`.
   Then it changes the one line of `common.rpf`'s `changesets/ccs_core_vehicle.meta` that names the game's own. `packs.rpf`
   (4.8 GB) stays as it is, and so does `levels.rpf`.
@@ -2986,6 +2987,18 @@ copy, it asks you to start `mod live` again.
 
 Tried in the game with larp: one prop, one building and one car. With VODKA: one prop, one sign and one car. Those were edited models. Added files
 and edited map data in a copy were not tried.
+
+**Languages.** The game's 13 languages are archives in `data.rpf`'s `data/lang`, 11 to 12 MB each. A mod that changes texts goes the same
+way: `mod install` puts a copy of that one language in `script.rpf` and changes its line in `common.rpf`'s
+`changesets/ccs_core_language.meta`. It writes about 22 MB then and not the 481 MB of `data.rpf`. Another file that a mod changes
+in `data.rpf` still needs the whole of it, and then the texts are only in the copy. When a mod or a game update has changed
+the line, or a mod names the language's archive another way, the texts go into `data.rpf` as before and `mod install` says so.
+
+An older vicerpf doesn't know the copies of languages. Its `mod list` says that the mods were built from another game version,
+and its next `mod install`, `mod uninstall` or `mod redeploy` builds every archive again, with the texts in `data.rpf`.
+
+Tried in the game with larp: one changed text in `american_final.rpf`, in a copy that was put together by hand the same way.
+An install made by vicerpf itself, another language and VODKA were not tried yet.
 
 Windows does not let vicerpf delete an archive that the game has open. The archive then stays, and the game still reads
 it. The command warns you and names the file, and `mod list` names it until it is gone. Close the game and run

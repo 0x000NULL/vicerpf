@@ -916,15 +916,19 @@ struct Packing {
 const SMALL_MARK: &str = " (cars in script.rpf)";
 /// The same for archives of `levels.rpf`, after that one: a vicerpf that knows only the cars' way builds them all again too.
 const LEVELS_MARK: &str = " (levels in script.rpf)";
+/// The same for languages, after those two.
+const LANGUAGES_MARK: &str = " (languages in script.rpf)";
 
 /// The game version `build` with the marks of `small`.
 fn marked(build: &str, small: &Small) -> String {
-    format!("{build}{}{}", if small.cars { SMALL_MARK } else { "" }, if small.levels.is_empty() { "" } else { LEVELS_MARK })
+    let mark = |home: &str, mark| if small.levels.iter().any(|x| modpack::home(x) == home) { mark } else { "" };
+    format!("{build}{}{}{}", if small.cars { SMALL_MARK } else { "" }, mark(modpack::LEVELS, LEVELS_MARK), mark(modpack::DATA, LANGUAGES_MARK))
 }
 
 /// `marked` read back. `levels`: the list of them that is saved beside it.
 fn unmarked(s: &str, levels: &Value) -> (String, Small) {
-    let (s, some) = s.strip_suffix(LEVELS_MARK).map_or((s, false), |s| (s, true));
+    let (s, languages) = s.strip_suffix(LANGUAGES_MARK).map_or((s, false), |s| (s, true));
+    let (s, some) = s.strip_suffix(LEVELS_MARK).map_or((s, languages), |s| (s, true));
     let (s, cars) = s.strip_suffix(SMALL_MARK).map_or((s, false), |s| (s, true));
     let levels = levels.as_array().into_iter().flatten().filter(|_| some).filter_map(|x| x.as_str().map(String::from)).collect();
     (s.to_string(), Small { cars, levels })
@@ -943,7 +947,7 @@ struct State {
     /// the game version they were built from
     built_for: String,
     /// what the mods' files are in copies of, in `SCRIPT`, which `CHANGES` names: they are not in the archive the game has it
-    /// in. mods.json has it as `SMALL_MARK`, and `LEVELS_MARK` with the list `levels`
+    /// in. mods.json has it as `SMALL_MARK`, and `LEVELS_MARK` and `LANGUAGES_MARK` with the list `levels`
     small: Small,
     /// the mods' files that name a game entry whole though they end as a converted form does (the game's
     /// own `w_fog.xml`), as the last deploy found them in the game
@@ -2008,7 +2012,7 @@ fn archives_of(game: &Path, m: &Value, small: &Small) -> BTreeSet<String> {
     paths_of(m).flat_map(|f| archives_for(game, f, small)).collect()
 }
 
-/// What of `files` can go into copies (`State::small`): the car lists, and the archives in `levels.rpf` that a file goes
+/// What of `files` can go into copies (`State::small`): the car lists, and the archives in `levels.rpf` and the languages that a file goes
 /// into. Not one that a file replaces, takes out or names another way, and none when a file replaces a whole archive that
 /// this way needs.
 pub(crate) fn goes_small(files: &[(String, PathBuf)]) -> Small {
@@ -2018,7 +2022,7 @@ pub(crate) fn goes_small(files: &[(String, PathBuf)]) -> Small {
     }
     let (packs, inner) = newcar::METADATA.split_once('/').unwrap();
     let cars = files.iter().any(|(f, _)| car_file(f)) && !whole(packs);
-    let levels: BTreeSet<String> = if whole(modpack::LEVELS) { BTreeSet::new() } else { files.iter().filter_map(|(f, _)| modpack::level_of(f)).collect() };
+    let levels: BTreeSet<String> = files.iter().filter_map(|(f, _)| modpack::level_of(f)).filter(|x| !whole(modpack::home(x))).collect();
     // each one by its path without the extension and by the hash of that, as a mod file can name it
     let names = |x: &str| {
         let name = x.trim_end_matches(".rpf").to_ascii_lowercase();
@@ -2032,7 +2036,7 @@ pub(crate) fn goes_small(files: &[(String, PathBuf)]) -> Small {
     let mut odd = Small::default();
     for (f, _) in files {
         let f = f.to_ascii_lowercase();
-        let Some((archive, rest)) = f.split_once('/').filter(|(a, _)| [packs, modpack::LEVELS].contains(a)) else { continue };
+        let Some((archive, rest)) = f.split_once('/').filter(|(a, _)| [packs, modpack::LEVELS, modpack::DATA].contains(a)) else { continue };
         let goes_in = if archive == packs { car_file(&f).then(|| inner.to_ascii_lowercase()) } else { modpack::level_of(&f) };
         for i in rest.match_indices('/').map(|(i, _)| i).chain([rest.len()]) {
             let run = &rest[..i];
@@ -2222,9 +2226,7 @@ impl Going {
                 o.extend([modpack::SCRIPT, modpack::CHANGES].map(String::from));
             }
             // one that goes the other way now goes out of the archive it was in, or comes back into it
-            if st.small.levels.symmetric_difference(&small.levels).any(|x| levels.contains(x) && had_levels.contains(x)) {
-                o.insert(modpack::LEVELS.to_string());
-            }
+            o.extend(st.small.levels.symmetric_difference(&small.levels).filter(|x| levels.contains(*x) && had_levels.contains(*x)).map(|x| modpack::home(x).to_string()));
             o
         });
         let left = leftovers(st);
@@ -2275,8 +2277,8 @@ fn in_the_way(was: &State, built: &[String]) -> (Vec<(String, bool)>, Vec<(Strin
     (own, moved)
 }
 
-/// Says which of `files`, the ones that are built now, go into a copy of a whole big archive: once for the car lists and once
-/// for `LEVELS`, also when `deploy` starts over.
+/// Says which of `files`, the ones that are built now, go into a copy of a whole big archive: once for the car lists, once for
+/// `LEVELS` and once for a language, also when `deploy` starts over.
 fn tell_whole(files: &[(String, PathBuf)], small: &Small, notes: &mut Vec<String>) {
     let mut tell = |what: String, whole: &str| {
         let goes = format!(" a copy of the game's whole {whole}, which takes longer and more room");
@@ -2289,11 +2291,11 @@ fn tell_whole(files: &[(String, PathBuf)], small: &Small, notes: &mut Vec<String
     }
     // (also a whole archive in there, and a file in none)
     let whole = |f: &str| match modpack::level_of(f) {
-        Some(x) => (!small.levels.contains(&x)).then(|| format!("what changes {}/{x}", modpack::LEVELS)),
-        None => f.split_once('/').filter(|p| p.0.eq_ignore_ascii_case(modpack::LEVELS)).map(|_| f.to_string()),
+        Some(x) => (!small.levels.contains(&x)).then(|| (modpack::home(&x), format!("what changes {}/{x}", modpack::home(&x)))),
+        None => f.split_once('/').filter(|p| p.0.eq_ignore_ascii_case(modpack::LEVELS)).map(|_| (modpack::LEVELS, f.to_string())),
     };
-    if let Some(what) = files.iter().find_map(|f| whole(&f.0)) {
-        tell(what + " goes into", modpack::LEVELS);
+    for (home, what) in files.iter().filter_map(|f| whole(&f.0)) {
+        tell(what + " goes into", home);
     }
 }
 
@@ -3654,7 +3656,7 @@ pub(crate) fn place_of(target: &str, small: &Small) -> Option<String> {
     }
     let (copy, was) = if car_file(target) { (modpack::COPY.to_string(), newcar::METADATA.len()) } else {
         let x = modpack::level_of(target)?;
-        (modpack::copy_path(&x), modpack::LEVELS.len() + 1 + x.len())
+        (modpack::copy_path(&x), modpack::home(&x).len() + 1 + x.len())
     };
     Some(format!("{}/{copy}{}", modpack::SCRIPT, &target[was..]))
 }
@@ -3830,7 +3832,7 @@ fn stock_of_copies(ctx: &Ctx, game: &Path, small: &Small) -> BTreeMap<u64, vicer
     let name = |path: &str| vicerpf_core::hash::name64(path.trim_end_matches(".rpf"));
     let (packs, lists) = newcar::METADATA.split_once('/').unwrap();
     let cars = small.cars.then(|| (packs, lists, modpack::COPY.to_string()));
-    let all = cars.into_iter().chain(small.levels.iter().map(|x| (modpack::LEVELS, x.as_str(), modpack::copy_path(x))));
+    let all = cars.into_iter().chain(small.levels.iter().map(|x| (modpack::home(x), x.as_str(), modpack::copy_path(x))));
     let mut out = BTreeMap::new();
     let mut open: Option<(&str, vicerpf_core::rpf::Archive)> = None;
     for (archive, at, copy) in all {
@@ -3956,9 +3958,12 @@ pub(crate) mod tests {
         })
     }
 
-    /// Copies a mods folder, the files' times too, without the lock.
+    /// Copies a mods folder, the files' times too, without the lock. Its folder is there: a command that is stopped leaves it.
     fn copy_as_it_is(root: &Path, to: &Path) {
         std::fs::create_dir_all(to).unwrap();
+        if root.join("vicerpf/lock").exists() {
+            std::fs::create_dir_all(to.join("vicerpf")).unwrap();
+        }
         for (rel, p) in crate::modpack::files(root).unwrap_or_default().into_iter().filter(|f| f.0 != "vicerpf/lock") {
             let q = to.join(&rel);
             std::fs::create_dir_all(q.parent().unwrap()).unwrap();
@@ -8932,35 +8937,44 @@ pub(crate) mod tests {
     const RIDES: &str = "levels/americas/vehicles/rides.rpf";
     const UNNAMED: &str = "levels/americas/odd/unnamed.rpf";
     const TWICE: &str = "levels/americas/odd/twice.rpf";
+    /// Languages, which are in `data.rpf`: one that `LANGUAGES` names, one that no list names and one that is named twice.
+    const ENGLISH: &str = "data/lang/american_final.rpf";
+    const UNNAMED_LANGUAGE: &str = "data/lang/korean_final.rpf";
+    const TWICE_LANGUAGE: &str = "data/lang/french_final.rpf";
+    const LANGUAGES: &str = "changesets/ccs_core_language.meta";
+    const ALL: [&str; 8] = [PROPS, MAP, RIDES, UNNAMED, TWICE, ENGLISH, UNNAMED_LANGUAGE, TWICE_LANGUAGE];
     pub(crate) const LISTS: [&str; 2] = ["data/levels/americas/props.meta", "data/levels/americas/area.meta"];
 
-    /// `small_game` with a `levels.rpf`, and lists in `common.rpf` that name its archives.
+    /// `small_game` with a `levels.rpf` and languages in its `data.rpf`, and lists in `common.rpf` that name those archives.
     pub(crate) fn level_game(dir: &Path) -> (Ctx, PathBuf) {
         let (mut ctx, g) = small_game(dir, 1);
-        for x in [PROPS, MAP, RIDES, UNNAMED, TWICE] {
+        for x in ALL {
             ctx.names.add(x.trim_end_matches(".rpf"));
             ctx.names.add(modpack::copy_path(x).trim_end_matches(".rpf"));
         }
-        for n in LISTS.iter().chain(&["levels/readme.txt", "hello.txt", "keep.txt", "added.txt", "w.xml"]) {
+        for n in LISTS.iter().chain(&[LANGUAGES, "data.txt", "levels/readme.txt", "hello.txt", "keep.txt", "added.txt", "w.xml"]) {
             ctx.names.add(n);
         }
         level_files(&ctx, dir, &g, "stock");
-        level_lists(&ctx, &g, &[(PROPS, 1), (MAP, 1), (RIDES, 1), (TWICE, 2)]);
+        level_lists(&ctx, &g, &[(PROPS, 1), (MAP, 1), (RIDES, 1), (TWICE, 2), (ENGLISH, 1), (TWICE_LANGUAGE, 2)]);
         (ctx, g)
     }
 
-    /// The game's `levels.rpf`, each file with `text` in it.
+    /// The game's `levels.rpf` and `data.rpf`, each file of their archives with `text` in it.
     fn level_files(ctx: &Ctx, dir: &Path, g: &Path, text: &str) {
         use crate::modpack::tests::archive;
         use vicerpf_core::rpf::{COL_LOC, COL_NAME};
         let (cols, inner) = ([(COL_LOC, 24), (COL_NAME, 8)], dir.join("x.rpf"));
         let mut all = vec![("levels/readme.txt", None, format!("{text} readme").into_bytes())];
-        for x in [PROPS, MAP, RIDES, UNNAMED, TWICE] {
+        let mut data = vec![("data.txt", None, b"data.txt".to_vec())];
+        for x in ALL {
             let file = |n: &str| format!("{text} {n} of {x}").into_bytes();
             archive(ctx, &inner, &cols, vec![("hello.txt", None, file("hello")), ("keep.txt", None, file("keep")), ("w.xml", None, b"<w><a>1</a></w>".to_vec())]);
-            all.push((x.trim_end_matches(".rpf"), Some(0), std::fs::read(&inner).unwrap()));
+            let to = if modpack::home(x) == "data.rpf" { &mut data } else { &mut all };
+            to.push((x.trim_end_matches(".rpf"), Some(0), std::fs::read(&inner).unwrap()));
         }
         archive(ctx, &g.join("levels.rpf"), &cols, all);
+        archive(ctx, &g.join("data.rpf"), &cols, data);
     }
 
     /// The game's `common.rpf`, whose lists name each archive so many times. `RIDES` is in the change set, behind the car lists.
@@ -8971,7 +8985,8 @@ pub(crate) mod tests {
         let set = format!("<a>\n  <Item>{LINE}</Item>\n{}</a>\n", lines(&[RIDES], "$(target)/"));
         let props = format!("<b>\n  <Item>platform:/levels/americas/props/am_props_2.rpf</Item>\n{}</b>\n", lines(&[PROPS, UNNAMED, TWICE], "platform:/"));
         let area = format!("<c>\n{}</c>\n", lines(&[MAP], "platform:/"));
-        let files = vec![("common.txt", None, b"c".to_vec()), (modpack::CHANGE_SET, None, set.into_bytes()), (LISTS[0], None, props.into_bytes()), (LISTS[1], None, area.into_bytes())];
+        let languages = format!("<d>\n{}</d>\n", lines(&[ENGLISH, UNNAMED_LANGUAGE, TWICE_LANGUAGE], "$(target)/"));
+        let files = vec![("common.txt", None, b"c".to_vec()), (modpack::CHANGE_SET, None, set.into_bytes()), (LANGUAGES, None, languages.into_bytes()), (LISTS[0], None, props.into_bytes()), (LISTS[1], None, area.into_bytes())];
         archive(ctx, &g.join("common.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], files);
     }
 
@@ -8996,14 +9011,14 @@ pub(crate) mod tests {
         }
     }
 
-    /// The bytes of the archive `x` of `levels.rpf` that the game would open: by the line that names it, in the mods folder
+    /// The bytes of the archive `x` of `levels.rpf` or `data.rpf` that the game would open: by the line that names it, in the mods folder
     /// or else in the game's. And whether that is a copy.
     fn level_bytes(ctx: &Ctx, g: &Path, root: &Path, x: &str) -> (Vec<u8>, bool) {
         use vicerpf_core::{hash::name64, rpf::Archive};
         let at = |rel: &str| Some(root.join("rpf").join(rel)).filter(|p| p.is_file()).unwrap_or_else(|| g.join(rel));
         let copy = modpack::copy_path(x);
         let small = list_texts(ctx, &at("common.rpf")).iter().any(|(_, t)| t.contains(&format!("/{copy}<")));
-        let (file, name) = if small { ("script.rpf", copy.as_str()) } else { ("levels.rpf", x) };
+        let (file, name) = if small { ("script.rpf", copy.as_str()) } else { (modpack::home(x), x) };
         let a = Archive::open(&ctx.exe, &at(file)).unwrap();
         let e = a.entries.iter().find(|e| e.name == name64(name.trim_end_matches(".rpf"))).unwrap();
         (a.read(&ctx.exe, e).unwrap(), small)
@@ -9021,7 +9036,7 @@ pub(crate) mod tests {
 
     /// A mod with `text` as the file `name` of each of `xs`.
     pub(crate) fn a_level_mod(dir: &Path, mod_name: &str, xs: &[&str], name: &str, text: &str) -> PathBuf {
-        let paths: Vec<String> = xs.iter().map(|x| format!("levels.rpf/{x}/{name}")).collect();
+        let paths: Vec<String> = xs.iter().map(|x| format!("{}/{x}/{name}", modpack::home(x))).collect();
         a_mod(dir, mod_name, &paths.iter().map(|p| (p.as_str(), text.as_bytes())).collect::<Vec<_>>())
     }
 
@@ -9041,23 +9056,24 @@ pub(crate) mod tests {
     const TWO: [&str; 2] = ["common.rpf", "script.rpf"];
 
     /// What changes an archive in `levels.rpf` goes into a copy of that one archive, byte for byte what it would be in the
-    /// rebuilt `levels.rpf`, and only the line that names it is changed. The game's `levels.rpf` is left alone.
+    /// rebuilt `levels.rpf`, and only the line that names it is changed. The game's `levels.rpf` is left alone. The same for a
+    /// language in `data.rpf`.
     #[test]
     fn an_archive_of_levels_goes_into_a_copy() {
         let dir = std::env::temp_dir().join(format!("vicerpf-level-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let (ctx, g) = level_game(&dir);
         let game = snapshot(&g);
-        for (i, x) in [PROPS, MAP, RIDES].into_iter().enumerate() {
-            let root = dir.join(format!("mods{i}"));
-            let src = a_mod(&dir, &format!("m{i}"), &[(&format!("levels.rpf/{x}/hello.txt"), b"new"), (&format!("levels.rpf/{x}/added.txt"), b"added"), (&format!("levels.rpf/{x}/w.xml.patch.json"), br#"{"patches":[{"xpath":"/w/a","set":"2"}]}"#)]);
+        for (i, x) in [PROPS, MAP, RIDES, ENGLISH].into_iter().enumerate() {
+            let (root, home) = (dir.join(format!("mods{i}")), modpack::home(x));
+            let src = a_mod(&dir, &format!("m{i}"), &[(&format!("{home}/{x}/hello.txt"), b"new"), (&format!("{home}/{x}/added.txt"), b"added"), (&format!("{home}/{x}/w.xml.patch.json"), br#"{"patches":[{"xpath":"/w/a","set":"2"}]}"#)]);
             SAID.take();
             install(&ctx, &g, &root, &src, false).unwrap();
             let said = SAID.take();
             assert!(!said.iter().any(|s| s.contains("more room")), "{x}");
             // the archives that are written are named as rebuilt, the game's `levels.rpf` is not
             let rebuilt: Vec<_> = said.iter().filter(|s| s.contains("is rebuilt")).collect();
-            assert!(rebuilt.iter().any(|s| s.contains("so script.rpf is rebuilt")) && !rebuilt.iter().any(|s| s.contains("levels.rpf")), "{x}: {rebuilt:?}");
+            assert!(rebuilt.iter().any(|s| s.contains("so script.rpf is rebuilt")) && !rebuilt.iter().any(|s| s.contains(home)), "{x}: {rebuilt:?}");
             assert_eq!(archives_there(&root), TWO, "{x}");
             for (name, text) in [("hello.txt", "new"), ("added.txt", "added"), ("keep.txt", &format!("stock keep of {x}"))] {
                 assert_eq!(level_file(&ctx, &g, &root, x, name), (text.to_string(), true), "{x}");
@@ -9066,17 +9082,17 @@ pub(crate) mod tests {
             // the way without copies writes the same archive
             let files = crate::modpack::files(&src).unwrap().into_iter().filter(|f| f.0 != MANIFEST).collect();
             let old = dir.join(format!("old{i}"));
-            assert_eq!(modpack::pack_files(&ctx, &g, files, &old.join("rpf")).unwrap(), ["levels.rpf"]);
+            assert_eq!(modpack::pack_files(&ctx, &g, files, &old.join("rpf")).unwrap(), [home]);
             let (was, now) = (level_bytes(&ctx, &g, &old, x), level_bytes(&ctx, &g, &root, x));
             assert_eq!((was.1, now.1), (false, true));
-            assert!(was.0 == now.0, "{x}: {} bytes, {} in levels.rpf", now.0.len(), was.0.len());
+            assert!(was.0 == now.0, "{x}: {} bytes, {} in {home}", now.0.len(), was.0.len());
             // one line of one list
             let (stock, lists) = (list_texts(&ctx, &g.join("common.rpf")), list_texts(&ctx, &root.join("rpf/common.rpf")));
             assert_eq!(stock.len(), lists.len());
             let changed: Vec<_> = stock.iter().filter(|s| !lists.contains(s)).collect();
             assert_eq!(changed.len(), 1);
             assert!(lists.contains(&(changed[0].0, changed[0].1.replace(x, &modpack::copy_path(x)))), "{x}");
-            for y in [PROPS, MAP, RIDES, UNNAMED, TWICE].into_iter().filter(|y| *y != x) {
+            for y in ALL.into_iter().filter(|y| *y != x) {
                 assert_eq!(level_file(&ctx, &g, &root, y, "hello.txt"), (format!("stock hello of {y}"), false));
             }
             uninstall(&ctx, &g, &root, &format!("m{i}")).unwrap();
@@ -9101,7 +9117,7 @@ pub(crate) mod tests {
         // (a mod with a file in the same two archives, too)
         put(&a_mod(&dir, "plain", &[("script.rpf/scripts.txt", b"s"), ("common.rpf/common.txt", b"n")]));
         let plain = unlocked(&root);
-        let (one, two, map) = (a_level_mod(&dir, "one", &[PROPS], "hello.txt", "one"), a_level_mod(&dir, "two", &[PROPS], "keep.txt", "two"), a_level_mod(&dir, "map", &[MAP, RIDES], "hello.txt", "map"));
+        let (one, two, map) = (a_level_mod(&dir, "one", &[PROPS], "hello.txt", "one"), a_level_mod(&dir, "two", &[PROPS], "keep.txt", "two"), a_level_mod(&dir, "map", &[MAP, RIDES, ENGLISH], "hello.txt", "map"));
         at_every_stop(&ctx, &root, &dir, "one", || put(&one));
         assert_eq!((hello(PROPS), keep(PROPS)), (("one".to_string(), true), (format!("stock keep of {PROPS}"), true)));
         let with_one = unlocked(&root);
@@ -9110,13 +9126,13 @@ pub(crate) mod tests {
         at_every_stop(&ctx, &root, &dir, "two", || put(&two));
         assert_eq!((hello(PROPS), keep(PROPS)), (("one".to_string(), true), ("two".to_string(), true)));
         at_every_stop(&ctx, &root, &dir, "map", || put(&map));
-        assert_eq!((hello(PROPS).0, keep(PROPS).0, hello(MAP), hello(RIDES)), ("one".into(), "two".into(), ("map".to_string(), true), ("map".to_string(), true)));
+        assert_eq!((hello(PROPS).0, keep(PROPS).0, hello(MAP), hello(RIDES), hello(ENGLISH)), ("one".into(), "two".into(), ("map".to_string(), true), ("map".to_string(), true), ("map".to_string(), true)));
         assert_eq!(archives_there(&root), TWO);
         let with_all = unlocked(&root);
         redeploy(&ctx, &g, &root).unwrap();
         same_but_the_list(&unlocked(&root), &with_all, "redeploy");
         at_every_stop(&ctx, &root, &dir, "map out", || out("map"));
-        assert_eq!((hello(PROPS).0, keep(PROPS).0, hello(MAP).1, hello(RIDES).1), ("one".into(), "two".into(), false, false));
+        assert_eq!((hello(PROPS).0, keep(PROPS).0, hello(MAP).1, hello(RIDES).1, hello(ENGLISH).1), ("one".into(), "two".into(), false, false, false));
         at_every_stop(&ctx, &root, &dir, "two out", || out("two"));
         assert_eq!((hello(PROPS), keep(PROPS)), (("one".to_string(), true), (format!("stock keep of {PROPS}"), true)));
         same_but_the_list(&unlocked(&root), &with_one, "two is out again");
@@ -9278,6 +9294,61 @@ pub(crate) mod tests {
         SAID.take();
         install(&ctx, &g, &dir.join("both"), &both, false).unwrap();
         assert_eq!(SAID.take().iter().filter(|s| s.contains("a copy of the game's whole levels.rpf")).count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A language that a list names once has a copy, also beside another file for `data.rpf`, which is then rebuilt without
+    /// the language's changes. One that no list names, or that is named twice, goes into the whole `data.rpf` and the person
+    /// is told. A file in no language says nothing, as before.
+    #[test]
+    fn a_language_has_a_copy_and_the_rest_of_data_has_none() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-language-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (ctx, g) = level_game(&dir);
+        let told = || SAID.take().iter().filter(|s| s.contains("a copy of the game's whole data.rpf")).count();
+        let (data, three) = (["data.rpf".to_string()], ["common.rpf", "data.rpf", "script.rpf"]);
+        for (i, x) in [UNNAMED_LANGUAGE, TWICE_LANGUAGE].into_iter().enumerate() {
+            let root = dir.join(format!("mods{i}"));
+            SAID.take();
+            install(&ctx, &g, &root, &a_level_mod(&dir, "whole", &[x], "hello.txt", "new"), false).unwrap();
+            assert_eq!((told(), archives_there(&root)), (1, data.to_vec()), "{x}");
+            assert_eq!(level_file(&ctx, &g, &root, x, "hello.txt"), ("new".into(), false), "{x}");
+            // one that has a copy, beside it: `data.rpf` stays
+            let was = std::fs::read(root.join("rpf/data.rpf")).unwrap();
+            at_every_stop(&ctx, &root, &dir, x, || install(&ctx, &g, &root, &a_level_mod(&dir, "text", &[ENGLISH], "hello.txt", "text"), false).map(drop).unwrap());
+            assert_eq!((told(), archives_there(&root)), (0, three.map(String::from).to_vec()), "{x}");
+            assert!(std::fs::read(root.join("rpf/data.rpf")).unwrap() == was, "{x}");
+            assert_eq!(level_file(&ctx, &g, &root, ENGLISH, "hello.txt"), ("text".into(), true), "{x}");
+            uninstall(&ctx, &g, &root, "whole").unwrap();
+            assert_eq!(archives_there(&root), TWO, "{x}");
+            uninstall(&ctx, &g, &root, "text").unwrap();
+            assert_eq!(snapshot(&root), []);
+        }
+        // one mod with both: the copy has the text, the rebuilt `data.rpf` has only the other file
+        let root = dir.join("mods");
+        let both = a_mod(&dir, "both", &[("data.rpf/data.txt", b"new"), (&format!("data.rpf/{ENGLISH}/hello.txt"), b"text")]);
+        at_every_stop(&ctx, &root, &dir, "both", || install(&ctx, &g, &root, &both, false).map(drop).unwrap());
+        assert_eq!((told(), archives_there(&root)), (0, three.map(String::from).to_vec()));
+        assert_eq!(level_file(&ctx, &g, &root, ENGLISH, "hello.txt"), ("text".into(), true));
+        assert_eq!(reads_entry(&ctx, &root.join("rpf/data.rpf"), "data.txt").unwrap(), b"new");
+        let old = dir.join("old");
+        modpack::pack_files(&ctx, &g, vec![("data.rpf/data.txt".into(), both.join("data.rpf/data.txt"))], &old).unwrap();
+        assert!(std::fs::read(old.join("data.rpf")).unwrap() == std::fs::read(root.join("rpf/data.rpf")).unwrap());
+        uninstall(&ctx, &g, &root, "both").unwrap();
+        assert_eq!(snapshot(&root), []);
+        // a game that names it no more, then again: it goes over and comes back
+        let text = a_level_mod(&dir, "text", &[ENGLISH], "hello.txt", "text");
+        let hello = || level_file(&ctx, &g, &root, ENGLISH, "hello.txt");
+        level_lists(&ctx, &g, &[]);
+        install(&ctx, &g, &root, &text, false).unwrap();
+        assert_eq!((archives_there(&root), hello(), told()), (data.to_vec(), ("text".into(), false), 1));
+        level_lists(&ctx, &g, &[(ENGLISH, 1)]);
+        at_every_stop(&ctx, &root, &dir, "the copy", || redeploy(&ctx, &g, &root).map(drop).unwrap());
+        assert_eq!((archives_there(&root), hello()), (TWO.map(String::from).to_vec(), ("text".into(), true)));
+        // mods.json says so, and is read back. Without this mark an older vicerpf would leave the text out
+        let was = std::fs::read_to_string(root.join("vicerpf/mods.json")).unwrap();
+        assert!(was.contains(LANGUAGES_MARK) && !was.contains(LEVELS_MARK), "{was}");
+        assert_eq!(State::load(&root).unwrap().small.levels, BTreeSet::from([ENGLISH.to_string()]));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -9480,7 +9551,7 @@ pub(crate) mod tests {
         let (ctx, g) = level_game(&dir);
         let one = a_level_mod(&dir, "one", &[PROPS], "hello.txt", "one");
         let own = a_mod(&dir, "own", &[(&format!("common.rpf/{}", LISTS[0]), b"<a/>")]);
-        let lives = [("the same archive", a_level_mod(&dir, "same", &[PROPS], "keep.txt", "live")), ("another", a_level_mod(&dir, "map", &[MAP], "hello.txt", "live")), ("the installed one", one.clone()), ("the old way", own), ("a car", a_car_mod(&dir, "vrone"))];
+        let lives = [("the same archive", a_level_mod(&dir, "same", &[PROPS], "keep.txt", "live")), ("another", a_level_mod(&dir, "map", &[MAP], "hello.txt", "live")), ("a language", a_level_mod(&dir, "text", &[ENGLISH], "hello.txt", "live")), ("the installed one", one.clone()), ("the old way", own), ("a car", a_car_mod(&dir, "vrone"))];
         let files = |r: &Path| unlocked(r).into_iter().filter(|f| f.0 != "vicerpf/mods.json" && !f.0.ends_with(modpack::SIGNED)).collect::<Vec<_>>();
         for (n, car) in [false, true].into_iter().enumerate() {
             let root = dir.join(format!("mods{n}"));
@@ -9572,7 +9643,7 @@ pub(crate) mod tests {
     #[test]
     fn the_copies_are_in_the_list_of_the_mods() {
         let small = |cars: bool, levels: &[&str]| Small { cars, levels: levels.iter().map(|x| x.to_string()).collect() };
-        for s in [small(false, &[]), small(true, &[]), small(false, &[PROPS]), small(true, &[MAP, PROPS])] {
+        for s in [small(false, &[]), small(true, &[]), small(false, &[PROPS]), small(true, &[MAP, PROPS]), small(false, &[ENGLISH]), small(true, &[ENGLISH]), small(true, &[ENGLISH, PROPS])] {
             assert_eq!(unmarked(&marked("1.0.2.1", &s), &json!(s.levels)), ("1.0.2.1".to_string(), s));
         }
         assert_eq!(unmarked("1.0.2.1", &Value::Null), ("1.0.2.1".into(), Small::default()));
@@ -9580,6 +9651,11 @@ pub(crate) mod tests {
         // a vicerpf that knows only the cars' way takes each list with a level for another version of the game
         for s in [small(false, &[PROPS]), small(true, &[PROPS])] {
             assert!(!marked("1.0.2.1", &s).ends_with(SMALL_MARK) && marked("1.0.2.1", &s) != "1.0.2.1");
+        }
+        // and one that knows the levels, too, does so with each list with a language
+        for s in [small(false, &[ENGLISH]), small(true, &[ENGLISH]), small(true, &[ENGLISH, PROPS])] {
+            let m = marked("1.0.2.1", &s);
+            assert!(!m.ends_with(SMALL_MARK) && !m.ends_with(LEVELS_MARK) && m != "1.0.2.1", "{m}");
         }
     }
 }

@@ -66,5 +66,6 @@ You can't add a new language. You change one the game has.
 
 ## Limits
 
+- In 0.19.1 and older, a changed text makes `mod install` write all of `data.rpf` again, 481 MB. In newer versions it writes about 22 MB: a copy of that one language, in `script.rpf`, and the list in `common.rpf` that names it. We tried one American text that way in the game, with files put together by hand. An install made by vicerpf itself hasn't been tried in the game yet.
 - Text archives don't work as [loose files](loose-files.md). The game crashes at start. Install the mod the normal way.
 - A table has to stay under 32 MiB.

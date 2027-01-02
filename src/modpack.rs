@@ -1619,6 +1619,9 @@ pub const CHANGE_SET: &str = "changesets/ccs_core_vehicle.meta";
 
 /// The game's biggest archive. It is a folder of whole archives, and the lists in `CHANGES` name nearly every one of them.
 pub const LEVELS: &str = "levels.rpf";
+/// The archive with the game's languages, and their folder in it. Each one is an archive of its own.
+pub const DATA: &str = "data.rpf";
+const LANGUAGES: &str = "data/lang/";
 /// The folder of the copies in `SCRIPT`.
 const COPIES: &str = "vicerpf/addon/";
 
@@ -1628,7 +1631,7 @@ const COPIES: &str = "vicerpf/addon/";
 pub struct Small {
     /// the car lists (`newcar::METADATA`), as `COPY`
     pub cars: bool,
-    /// archives in `LEVELS`: their paths in it, in lower case. Each one's copy is at `copy_path`
+    /// archives in `LEVELS`, and languages in `DATA`: their paths in it (`home`), in lower case. Each one's copy is at `copy_path`
     pub levels: BTreeSet<String>,
 }
 
@@ -1662,23 +1665,29 @@ impl Small {
     }
 }
 
-/// Where the copy of the archive `x` of `LEVELS` goes in `SCRIPT`.
+/// The archive of the game that `x`, one of `Small::levels`, is in.
+pub fn home(x: &str) -> &'static str {
+    if x.starts_with(LANGUAGES) { DATA } else { LEVELS }
+}
+
+/// Where the copy of `x`, one of `Small::levels`, goes in `SCRIPT`.
 pub fn copy_path(x: &str) -> String {
     format!("{COPIES}{}", x.rsplit('/').next().unwrap_or(x))
 }
 
-/// The archive in `LEVELS` that a file with the path `parts` in it goes into: how many of the parts name it, and its path
-/// in lower case. None for a file that is in no archive there, or replaces one.
-fn level_in<S: AsRef<str>>(parts: &[S]) -> Option<(usize, String)> {
+/// The archive in `archive` (`LEVELS`, or the languages in `DATA`) that a file with the path `parts` in it goes into: how many
+/// of the parts name it, and its path in lower case. None for a file that is in no such archive, or replaces one.
+fn level_in<S: AsRef<str>>(archive: &str, parts: &[S]) -> Option<(usize, String)> {
     let n = 1 + parts.iter().position(|p| p.as_ref().to_ascii_lowercase().ends_with(".rpf"))?;
     let path = parts[..n].iter().map(|p| p.as_ref().to_ascii_lowercase()).collect::<Vec<_>>().join("/");
-    (n < parts.len()).then_some((n, path))
+    (n < parts.len() && home(&path).eq_ignore_ascii_case(archive)).then_some((n, path))
 }
 
 /// `level_in` of the mod file `f`.
 pub fn level_of(f: &str) -> Option<String> {
     let parts: Vec<&str> = f.split('/').collect();
-    Some(level_in(parts.split_first().filter(|p| p.0.eq_ignore_ascii_case(LEVELS))?.1)?.1)
+    let (archive, parts) = parts.split_first()?;
+    Some(level_in(archive, parts)?.1)
 }
 
 /// These can't go into copies: `CHANGES` does not name each of them exactly once, or something a copy needs is not as in
@@ -1691,7 +1700,7 @@ impl std::fmt::Display for NoLine {
         if self.0.cars {
             return write!(f, "{CHANGES}/{CHANGE_SET} does not name {} exactly once, or a mod has a file where its copy goes", crate::newcar::METADATA);
         }
-        let x = self.0.levels.iter().map(|x| format!("{LEVELS}/{x}")).collect::<Vec<_>>().join(", ");
+        let x = self.0.levels.iter().map(|x| format!("{}/{x}", home(x))).collect::<Vec<_>>().join(", ");
         write!(f, "{CHANGES} does not name {x} exactly once, or a mod has a file where the copy goes")
     }
 }
@@ -1733,10 +1742,12 @@ fn point_at_copy(ctx: &Ctx, a: &Archive, changes: &mut Vec<(String, write::Chang
 /// Where `text` names one of `levels`: which one, at which byte, and whether as the game's lists do
 /// (`<Name>platform:/levels/...rpf</Name>`), so that another path can stand there.
 fn named_in<'a>(text: &[u8], levels: &'a BTreeSet<String>) -> Vec<(&'a str, usize, bool)> {
-    const FOLDER: &[u8] = b"levels";
+    // what their paths start with (`levels`, `data`)
+    let folders: BTreeSet<&[u8]> = levels.iter().filter_map(|x| Some(x.split_once('/')?.0.as_bytes())).collect();
+    let starts = |t: &[u8]| folders.iter().any(|f| matches!(t.get(f.len()), Some(b'/' | b'\\')) && t[..f.len()].eq_ignore_ascii_case(f));
     let mut out = Vec::new();
-    for (i, w) in text.windows(FOLDER.len() + 1).enumerate() {
-        if !matches!(w[0], b'l' | b'L') || !matches!(w[FOLDER.len()], b'/' | b'\\') || !w[..FOLDER.len()].eq_ignore_ascii_case(FOLDER) {
+    for i in 0..text.len() {
+        if !starts(&text[i..]) {
             continue;
         }
         let len = text[i..].iter().position(|c| !c.is_ascii_graphic() || b"<>\"'".contains(c)).unwrap_or(text.len() - i);
@@ -1803,15 +1814,17 @@ fn take_cars(plan: &mut Plan) -> Vec<(Vec<String>, PathBuf)> {
 /// Takes the files that go into one of `levels` out of `plan`: by that archive, their paths in it.
 fn take_levels(plan: &mut Plan, levels: &BTreeSet<String>) -> BTreeMap<String, Vec<(Vec<String>, PathBuf)>> {
     let mut out: BTreeMap<String, Vec<_>> = BTreeMap::new();
-    let Some(all) = plan.get_mut(LEVELS) else { return out };
-    for (parts, file) in std::mem::take(&mut all.2) {
-        match level_in(&parts).filter(|(_, x)| levels.contains(x)) {
-            Some((n, x)) => out.entry(x).or_default().push((parts[n..].to_vec(), file)),
-            None => all.2.push((parts, file)),
+    for archive in [LEVELS, DATA] {
+        let Some(all) = plan.get_mut(archive) else { continue };
+        for (parts, file) in std::mem::take(&mut all.2) {
+            match level_in(archive, &parts).filter(|(_, x)| levels.contains(x)) {
+                Some((n, x)) => out.entry(x).or_default().push((parts[n..].to_vec(), file)),
+                None => all.2.push((parts, file)),
+            }
         }
-    }
-    if all.2.is_empty() {
-        plan.remove(LEVELS);
+        if all.2.is_empty() {
+            plan.remove(archive);
+        }
     }
     out
 }
@@ -1850,9 +1863,9 @@ fn stock_cars(ctx: &Ctx, game: &Path) -> Result<(Archive, usize)> {
     Ok((packs, i))
 }
 
-/// The archive `x` in the game's `LEVELS`, which is open as `stock`.
-fn level_entry<'a>(ctx: &Ctx, stock: Option<&'a Archive>, x: &str) -> Option<(&'a Archive, &'a rpf::Entry)> {
-    let a = stock?;
+/// The archive `x`, one of `Small::levels`, in the game's own that it is in (`home`): `stock` has those open.
+fn level_entry<'a>(ctx: &Ctx, stock: &'a BTreeMap<&str, Archive>, x: &str) -> Option<(&'a Archive, &'a rpf::Entry)> {
+    let a = stock.get(home(x))?;
     Some((a, a.entries.iter().find(|e| ctx.names_entry(x, e) && a.is_archive(e))?))
 }
 
@@ -1862,13 +1875,13 @@ struct Parts {
     plan: Plan,
     /// what is left out, and why
     left: Vec<String>,
-    /// the files that go into a copy of the car lists, and those that go into copies of archives in `LEVELS`
+    /// the files that go into a copy of the car lists, and those that go into the copies of `Small::levels`
     cars: Vec<(Vec<String>, PathBuf)>,
     levels: BTreeMap<String, Vec<(Vec<String>, PathBuf)>>,
     /// what those copies are of
     copies: Small,
-    /// the game's `LEVELS`, when there is a copy from it
-    stock: Option<Archive>,
+    /// the game's archives that the second ones are from
+    stock: BTreeMap<&'static str, Archive>,
 }
 
 fn parts(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, small: &Small) -> Result<Parts> {
@@ -1883,11 +1896,12 @@ fn parts(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, small: &Small) -
             plan.entry(x.to_string()).or_insert_with(|| (game.join(x), x.to_string(), Vec::new()));
         }
     }
-    let stock = if levels.is_empty() { None } else { Some(Archive::open(&ctx.exe, &game.join(LEVELS))?) };
+    let homes: BTreeSet<&str> = levels.keys().map(|x| home(x)).collect();
+    let stock = homes.into_iter().map(|h| Ok((h, Archive::open(&ctx.exe, &game.join(h))?))).collect::<Result<BTreeMap<_, _>>>()?;
     // (before the long part, as the lines in `CHANGES`)
     // (two of one name would be one copy)
     let alone = |x: &str| copy_path(x) != COPY && levels.keys().filter(|y| copy_path(y) == copy_path(x)).count() == 1;
-    let no: BTreeSet<String> = levels.keys().filter(|x| level_entry(ctx, stock.as_ref(), x).is_none() || !alone(x)).cloned().collect();
+    let no: BTreeSet<String> = levels.keys().filter(|x| level_entry(ctx, &stock, x).is_none() || !alone(x)).cloned().collect();
     ensure!(no.is_empty(), NoLine(Small { cars: false, levels: no }));
     Ok(Parts { plan, left, cars, levels, copies, stock })
 }
@@ -1907,7 +1921,7 @@ pub fn would_build(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, small:
                 let (packs, i) = stock_cars(ctx, game)?;
                 r.add.push(as_copy(ctx, &packs.entries[i], COPY, Vec::new()));
             }
-            r.add.extend(levels.keys().filter_map(|x| Some(as_copy(ctx, level_entry(ctx, stock.as_ref(), x)?.1, &copy_path(x), Vec::new()))));
+            r.add.extend(levels.keys().filter_map(|x| Some(as_copy(ctx, level_entry(ctx, &stock, x)?.1, &copy_path(x), Vec::new()))));
         }
         // (what is wrong with the files themselves is for `check_own`)
         rebuild(ctx, &Archive::open(&ctx.exe, archive)?, files.clone(), None, &mut r)?;
@@ -1939,7 +1953,7 @@ fn settled(last: &mut Option<std::thread::ScopedJoinHandle<Result<()>>>) -> Resu
 fn build_from(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, stored: bool, goes: Dest, small: &Small, real: Option<&Path>) -> Result<Vec<Built>> {
     let folders = folders(&files);
     let Parts { mut plan, left, mut cars, mut levels, copies, stock } = parts(ctx, game, files, small)?;
-    let in_stock = |x: &str| level_entry(ctx, stock.as_ref(), x);
+    let in_stock = |x: &str| level_entry(ctx, &stock, x);
     print_warnings(&Report { warnings: left, ..Report::default() });
     let mut built: Vec<Built> = Vec::new();
     let mut made: Vec<PathBuf> = Vec::new();
