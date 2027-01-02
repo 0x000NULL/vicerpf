@@ -24,6 +24,8 @@ mod clothback;
 mod motion;
 mod map;
 mod convert;
+#[cfg(test)]
+mod datatests;
 mod dav;
 mod decompile;
 mod face;
@@ -92,10 +94,7 @@ mod place;
 mod plainground;
 mod player;
 mod plugins;
-mod psin;
-mod pso;
 mod raytrace;
-mod rbf;
 mod refs;
 mod rig;
 mod rooms;
@@ -107,7 +106,6 @@ mod strands;
 mod surfacemask;
 mod tables;
 mod texlabels;
-mod texttable;
 mod texture;
 mod thin;
 mod things;
@@ -129,7 +127,7 @@ mod zasd;
 mod zbn;
 mod ztdnew;
 
-use vicerpf_core::{exe, hash, names, rpf, verify, write};
+use vicerpf_core::{exe, hash, names, psin, pso, rbf, rpf, texttable, verify, write};
 
 use anyhow::{bail, ensure, Context, Result};
 use clap::{Parser, Subcommand};

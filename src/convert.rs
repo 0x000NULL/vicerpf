@@ -1,11 +1,11 @@
 //! `vicerpf convert`: entries to formats other tools read, with decoders that exist already.
 //!
-//! - PSIN (compiled game data) to XML, with forge9's parser (src/psin.rs): the document when the
+//! - PSIN (compiled game data) to XML, with forge9's parser (core/src/psin.rs): the document when the
 //!   entry is a binary-XML DOM, else its schema (structs, members, enums). Names are resolved through
 //!   the joaat hashes of the executable's strings.
-//! - RBF0 files (menu and HUD layouts, credits) to XML (src/rbf.rs).
-//! - Text tables (data/lang) to JSON: label hash -> text (src/texttable.rs); other PSO resources
-//!   (`0DRP` at +0x10) to XML as PSIN data (src/pso.rs).
+//! - RBF0 files (menu and HUD layouts, credits) to XML (core/src/rbf.rs).
+//! - Text tables (data/lang) to JSON: label hash -> text (core/src/texttable.rs); other PSO resources
+//!   (`0DRP` at +0x10) to XML as PSIN data (core/src/pso.rs).
 //! - Texture dictionaries (`.ztd`) to one PNG per texture, or a DDS of every level for the formats without
 //!   a PNG form (BC2, BC6H, the floats DXGI 10 and 41) and with `--dds` (src/texture.rs, with bcpack-rs);
 //!   RDS5 texture stores (`.ttpf`, loose files) likewise, through src/ttpf.rs and bcpack-rs, one texture
@@ -28,6 +28,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+pub use vicerpf_core::texttable::pso_resource;
 use vicerpf_core::{hash, names, rpf::Archive};
 
 /// joaat -> string, for every string of the executable that could be a name.
@@ -73,11 +74,6 @@ pub fn psin_xml(data: &[u8], dict: &Dict) -> Result<String> {
     }
     x.push_str("</psin>\n");
     Ok(x)
-}
-
-/// Whether `data` is a PSO resource that is not a text table: `convert` writes its data as XML.
-pub fn pso_resource(data: &[u8]) -> bool {
-    texttable::is_table(data) && !matches!(texttable::entries(data), Ok(Some(_)))
 }
 
 /// An error for what vicerpf does not read (a limit the README states): `convert` says it as not

@@ -11,7 +11,7 @@
 //! the members 16 bytes each as in `LSCH`; +0x30 the enum schemas, 24 bytes each { u32 name, u32,
 //! u64 values, u32 count, 4 bytes }, the values 16 bytes each { s64 value, u64 name } as in `LENM`;
 //! +0x38 the regions, 16 bytes each { u32 type, u32 size, u64 pointer }; u16 counts at +0x48, +0x4A
-//! and +0x4C (src/texttable.rs, docs/FORMAT.md).
+//! and +0x4C (core/src/texttable.rs, docs/FORMAT.md).
 
 use super::{member, rd, Doc};
 use anyhow::{ensure, Context, Result};
@@ -19,7 +19,7 @@ use std::collections::HashMap;
 
 /// The resource `d` (its decoded bytes: `virt` bytes of virtual block, then the physical block) as a
 /// document.
-pub(super) fn parse(d: &[u8], virt: usize) -> Result<Doc<'_>> {
+pub fn parse(d: &[u8], virt: usize) -> Result<Doc<'_>> {
     let u16_ = |o: usize| -> Result<usize> { Ok(u16::from_le_bytes(rd(d, o)?) as usize) };
     let u32_ = |o: usize| -> Result<u32> { Ok(u32::from_le_bytes(rd(d, o)?)) };
     // a pointer: 0x50000000 + an offset into the virtual block, or 0x60000000 + one into the physical
@@ -72,27 +72,28 @@ pub(super) fn parse(d: &[u8], virt: usize) -> Result<Doc<'_>> {
 
 /// Why the game would not read the PSO resource `d` as it is written: a region across two of its memory blocks,
 /// as vicerpf up to 0.9.9 could leave an array it grew. None when there is none, or `d` is not one that reads.
-pub(crate) fn cut_region(d: &[u8], virt: usize) -> Option<String> {
+pub fn cut_region(d: &[u8], virt: usize) -> Option<String> {
     if !crate::texttable::is_table(d) {
         return None;
     }
     let doc = parse(d, virt).ok()?;
-    let (i, cut) = vicerpf_core::write::cut_part(virt, d.len().checked_sub(virt)?, doc.blocks.iter().map(|b| (b.1, b.2)))?;
+    let (i, cut) = crate::write::cut_part(virt, d.len().checked_sub(virt)?, doc.blocks.iter().map(|b| (b.1, b.2)))?;
     let (ty, at, len) = doc.blocks[i];
     Some(format!("region {} (type {ty:08x}, 0x{len:x} bytes at 0x{at:x}) lies across two of the game's memory blocks, which part at 0x{cut:x}: the game can crash on it. Builds up to 0.9.9 wrote this when they added items: make the file again from its XML", i + 1))
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
+#[cfg(any(test, feature = "test-data"))]
+#[cfg_attr(not(test), allow(dead_code, unused_imports))]
+#[doc(hidden)]
+pub mod tests {
     use super::super::{apply, to_xml};
     use crate::psin::Dict;
-    use std::collections::BTreeMap;
 
     /// A resource and its virtual size: schemas (name, size, members (name, offset, type, ref, extra)),
     /// one enum, regions (type, bytes), the root's reference; laid out as the game's are (root, then
     /// schemas, then data), the last region in the physical block.
     #[allow(clippy::type_complexity)]
-    pub(crate) fn resource(structs: &[(u32, u32, &[(u32, u32, u8, u16, u32)])], en: (u32, &[(i64, u32)]), regions: &[(u32, Vec<u8>)], root: u64) -> (Vec<u8>, u64) {
+    pub fn resource(structs: &[(u32, u32, &[(u32, u32, u8, u16, u32)])], en: (u32, &[(i64, u32)]), regions: &[(u32, Vec<u8>)], root: u64) -> (Vec<u8>, u64) {
         let p = |o: usize| (0x5000_0000 + o as u64).to_le_bytes();
         let mut d = vec![0u8; 0x60];
         d[0x10..0x15].copy_from_slice(b"0DRP\x7a");
@@ -162,7 +163,7 @@ pub(crate) mod tests {
         let mut root = [0xDEAD_BEEFu32.to_le_bytes(), 2u32.to_le_bytes()].concat();
         root.extend(1u64.to_le_bytes());
         root.extend([2, 0, 2, 0, 0, 0, 0, 0]);
-        let two = vicerpf_core::hash::joaat("two");
+        let two = crate::hash::joaat("two");
         let (d, virt) = resource(&[(0xA1, 8, rec), (0xB2, 0x18, top)], (0xE1, &[(1, 0x71), (2, two)]), &[(0xA1, recs), (0xB2, root)], 2);
         let names = |h: u32| (h == two).then(|| "two".to_string());
         let x = to_xml(&d, virt, &Dict(&names)).unwrap().unwrap();
@@ -383,40 +384,6 @@ pub(crate) mod tests {
         assert!(format!("{e:#}").contains("pass 256 MiB"), "{e:#}");
     }
 
-    /// With VICERPF_GAME_DIR: no region of the package's PSO resources lies across two memory blocks, and many
-    /// resources have two, so the rule `cut_region` checks is the game's own. Then the longest region of each one
-    /// up to 4 MiB is grown by a little and past the next 64 KiB: still none does, with no more blocks than before.
-    #[test]
-    #[ignore = "reads the PSO resources of the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
-    fn no_region_of_the_game_lies_across_two_memory_blocks() {
-        let Some((dir, ctx)) = crate::tests::game() else { return };
-        let (mut read, mut two, mut grown, mut padded, mut bad) = (0usize, 0usize, 0usize, 0usize, Vec::new());
-        let parts = |n: usize| (n & 0x7FFF_0000 != 0) as usize + (n & 0xFFF0 != 0) as usize;
-        for a in ctx.archives(&dir).unwrap() {
-            for e in a.entries.iter().filter(|e| e.virt > 0 && e.ty.is_some_and(|t| [11u8, 73, 74, 87, 93, 94, 108, 111, 113, 115].contains(&t))) {
-                let Ok(d) = a.read(&ctx.exe, e) else { continue };
-                let virt = e.virt as usize;
-                if d.get(0x10..0x14) != Some(b"0DRP") || super::parse(&d, virt).is_err() { continue }
-                read += 1;
-                two += [virt, d.len() - virt].iter().any(|&n| n > 0x1_0000 && n % 0x1_0000 != 0) as usize;
-                bad.extend(super::cut_region(&d, virt).map(|w| format!("{}/{}: {w}", a.label, ctx.name(e))));
-                let doc = super::parse(&d, virt).unwrap();
-                let Some((i, len)) = doc.blocks.iter().enumerate().filter(|(_, b)| b.1 < virt && b.2 > 0).map(|(i, b)| (i, b.2)).max_by_key(|x| x.1) else { continue };
-                if d.len() > 4 << 20 { continue }
-                for extra in [0x10, (virt + len).next_multiple_of(0x1_0000) - (virt + len) + 0x4010] {
-                    let (out, nv, _, _) = super::super::append(&doc, &d, virt, i + 1, &vec![0; extra], doc.unit(i + 1)).unwrap();
-                    let (out, nv) = super::super::padded(&out, virt, nv).unwrap();
-                    grown += 1;
-                    padded += (nv - virt >= len + extra + 0x1000) as usize;
-                    let why = super::cut_region(&out, nv).or((parts(nv) > parts(virt)).then(|| format!("0x{nv:x} bytes take more blocks than 0x{virt:x}")));
-                    bad.extend(why.map(|w| format!("{}/{} grown by 0x{extra:x}: {w}", a.label, ctx.name(e))));
-                }
-            }
-        }
-        println!("{read} resources read, {two} with a block in two parts, {grown} grown ones made, {padded} of them padded, {} with a region across", bad.len());
-        assert!(two > 1000 && padded > 1000 && bad.is_empty(), "{:?}", bad.iter().take(5).collect::<Vec<_>>());
-    }
-
     /// An item added to an array of references (as a map file's entities are): the struct the last
     /// item points at is copied into its region, the new item points at the copy, and the old item and
     /// its struct read as before.
@@ -504,109 +471,5 @@ pub(crate) mod tests {
         let at = u64::from_le_bytes(e[rg + 8..rg + 16].try_into().unwrap()) as usize - 0x5000_0000 + (r >> 20 & 0xF_FFFF_FFFF) as usize;
         assert!(at >= virt as usize && at < nv, "the pairs are in the copy at the end of the virtual block");
         assert_eq!(e[at..at + 16], [0x71u32.to_le_bytes(), 1.5f32.to_le_bytes(), 0x80u32.to_le_bytes(), (-3f32).to_le_bytes()].concat());
-    }
-
-    /// With VICERPF_GAME_DIR: the PSO resources of the package (`0DRP` at +0x10), by top archive and
-    /// entry type. Read whole: every resource of the types whose stores are PSO stores (11, 73, 87, 93,
-    /// 94, 108, 111, 113, 115; docs/FORMAT.md, Entry types) and of type 74 (a first pass found all of its
-    /// resources sampled to be PSO); of every other resource type the first 20 of each archive, to show
-    /// they hold none. Each is a text table (stays JSON), or converts whole
-    /// (no value as hex), or in part (values as hex, counted by member type), or not at all (why); every
-    /// one that converts comes back byte for byte, and an edited value reads back. With
-    /// VICERPF_SURVEY_EVERY=n only every n-th resource of the PSO types of each top archive and type is
-    /// read (the first of each among them), and no other type.
-    #[test]
-    #[ignore = "reads the PSO resources of the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
-    fn pso_resource_survey() {
-        let Some((dir, ctx)) = crate::tests::game() else { return };
-        let none = |_: u32| None;
-        let pso = [11u8, 73, 74, 87, 93, 94, 108, 111, 113, 115];
-        let cols = ["resources read", "0DRP", "text tables", "whole", "in part", "not at all", "back byte for byte", "edited"];
-        let (mut rows, mut hex, mut why, mut sampled) = (BTreeMap::<(String, u8), [usize; 8]>::new(), BTreeMap::<u8, usize>::new(), BTreeMap::<String, usize>::new(), BTreeMap::<u8, [usize; 2]>::new());
-        let mut failed = Vec::new();
-        // what one entry gave: 0 not 0DRP, 1 text table, 2 whole, 3 in part, 4 not at all (why), 5 a read
-        // failure; back byte for byte; edited; values as hex by member type
-        type Got = (u8, String, bool, bool, Vec<u8>);
-        let one = |data: &[u8], virt: u64, what: &str| -> Got {
-            let dict = Dict(&none);
-            if data.get(0x10..0x14) != Some(b"0DRP") || data.starts_with(b"PSIN") { return (0, String::new(), false, false, Vec::new()) }
-            if crate::texttable::entries(data).is_ok_and(|t| t.is_some()) { return (1, String::new(), false, false, Vec::new()) }
-            let x = match to_xml(data, virt, &dict) {
-                Ok(Some(x)) => x,
-                Ok(None) => return (4, "no root structure".into(), false, false, Vec::new()),
-                // the reason without its numbers, so that alike ones count together
-                Err(err) => return (4, format!("{err:#}").split(' ').map(|w| if w.contains("0x") { "N" } else { w }).collect::<Vec<_>>().join(" "), false, false, Vec::new()),
-            };
-            let doc = super::super::Doc::parse(data, virt).unwrap().unwrap();
-            let hex: Vec<u8> = doc.walk(false).unwrap().leaves.iter().filter(|l| !doc.decoded(l.ty)).map(|l| l.ty).collect();
-            assert!(apply(data, virt, &x).unwrap() == data, "{what}");
-            let mut edited = false;
-            if let Some(i) = x.find(">1<") {
-                let y = format!("{}>2<{}", &x[..i], &x[i + 3..]);
-                if let Ok(e) = apply(data, virt, &y) {
-                    assert!(e != data && to_xml(&e, virt, &dict).unwrap().unwrap() == y, "{what}");
-                    edited = true;
-                }
-            }
-            (if hex.is_empty() { 2 } else { 3 }, String::new(), true, edited, hex)
-        };
-        let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
-        let t0 = std::time::Instant::now();
-        let every: usize = std::env::var("VICERPF_SURVEY_EVERY").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
-        let mut seen = BTreeMap::<(String, u8), usize>::new();
-        for a in ctx.archives(&dir).unwrap() {
-            use rayon::prelude::*;
-            let top = a.label.split('/').next().unwrap().to_string();
-            let mut per = BTreeMap::<u8, usize>::new();
-            let mut todo: Vec<_> = a.entries.iter().filter(|e| e.virt > 0 && !a.is_archive(e)).filter(|e| {
-                let Some(ty) = e.ty else { return false };
-                if every > 1 {
-                    let s = seen.entry((top.clone(), ty)).or_default();
-                    *s += 1;
-                    return pso.contains(&ty) && (*s - 1) % every == 0;
-                }
-                let k = per.entry(ty).or_default();
-                *k += 1;
-                pso.contains(&ty) || *k <= 20
-            }).collect();
-            todo.sort_by_key(|e| e.offset);
-            let got: Vec<(u8, Result<Got, String>)> = pool.install(|| todo.par_iter().map(|e| {
-                let what = format!("{}/{:016x}", a.label, e.name);
-                let t = std::time::Instant::now();
-                let g = a.read(&ctx.exe, e).map(|d| one(&d, e.virt, &what)).map_err(|x| format!("{what}: {x:#}"));
-                if t.elapsed().as_secs() >= 10 { eprintln!("slow: {what} {:?}", t.elapsed()) }
-                (e.ty.unwrap(), g)
-            }).collect());
-            for (ty, g) in got {
-                let (k, w, back, edited, hx) = match g { Ok(g) => g, Err(f) => { failed.push(f); continue } };
-                if !pso.contains(&ty) {
-                    let s = sampled.entry(ty).or_default();
-                    s[0] += 1;
-                    s[1] += (k > 0) as usize;
-                }
-                let row = rows.entry((top.clone(), ty)).or_default();
-                row[0] += 1;
-                if k == 0 { continue }
-                row[1] += 1;
-                row[k as usize + 1] += 1;
-                row[6] += back as usize;
-                row[7] += edited as usize;
-                if k == 4 { *why.entry(w).or_default() += 1 }
-                hx.into_iter().for_each(|t| *hex.entry(t).or_default() += 1);
-            }
-            if !todo.is_empty() { eprintln!("{:?} {} {}", t0.elapsed(), a.label, todo.len()) }
-        }
-        rows.retain(|_, r| r[1] > 0);
-        println!("| archive | type | {} |\n|---|---|{}", cols.join(" | "), "---|".repeat(cols.len()));
-        for ((a, t), r) in &rows {
-            println!("| {a} | {t} | {} |", r.map(|n| n.to_string()).join(" | "));
-        }
-        println!("\n| member type | values as hex |\n|---|---|");
-        for (t, n) in &hex { println!("| {t} | {n} |") }
-        println!("\n| not converted, why | resources |\n|---|---|");
-        for (w, n) in &why { println!("| {w} | {n} |") }
-        println!("\nother resource types, read / with 0DRP (the first 20 of each archive): {sampled:?}");
-        for f in &failed { println!("FAILED {f}") }
-        assert!(failed.is_empty() && rows.values().any(|r| r[6] > 0));
     }
 }
