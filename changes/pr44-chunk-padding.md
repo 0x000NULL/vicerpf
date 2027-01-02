@@ -1,0 +1,1 @@
+- A damaged archive whose table gives a chunk more padding than the chunk is long now stops with an error that says so when it opens. Thanks to AlphaJack (#44).
