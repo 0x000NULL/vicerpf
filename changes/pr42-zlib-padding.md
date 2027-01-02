@@ -1,0 +1,1 @@
+- A file in a mod's archive whose compressed data runs a few bytes into the padding after it now reads. Before, vicerpf stopped with an error. Thanks to AlphaJack (#42).

@@ -422,7 +422,10 @@ impl Archive {
                 0 => out.extend_from_slice(&piece[..(c.size as usize).min(piece.len())]),
                 3 => {
                     let before = out.len();
-                    flate2::read::ZlibDecoder::new(piece).take(c.size as u64 + 1).read_to_end(&mut out).with_context(|| {
+                    // with the padding after it: zlib ends where its stream does, and a chunk of a mod's archive was seen to
+                    // run 5 bytes past its stored length into it
+                    let padded = data.get(pos..pos + (c.stored + c.pad) as usize).unwrap_or(piece);
+                    flate2::read::ZlibDecoder::new(padded).take(c.size as u64 + 1).read_to_end(&mut out).with_context(|| {
                         format!("zlib chunk at +{pos} ({} -> {} bytes)", c.stored, c.size)
                     })?;
                     ensure!(out.len() - before == c.size as usize, "zlib chunk inflated to another size");
@@ -939,6 +942,24 @@ mod tests {
         assert!(a.read(&Exe::empty(), &e).unwrap() == text);
         let (a, e) = one(&z, z.len() as u64, text.len() as u64, vec![Chunk { size: 7, ..chunk }]);
         assert!(a.read(&Exe::empty(), &e).is_err());
+    }
+
+    /// A zlib chunk whose stream runs past its stored length into its padding reads, as one that ends before it does.
+    #[test]
+    fn a_zlib_chunk_may_run_into_its_padding() {
+        // the stream's last 5 bytes in the padding: a length whose padding has room for them
+        let over = 5;
+        let (text, z) = (40..80)
+            .map(|n| b"a chunk that ends in its padding ".repeat(n))
+            .map(|t| { let z = deflated(&t, true); (t, z) })
+            .find(|(_, z)| (16 - (z.len() - over) % 16) % 16 >= over)
+            .unwrap();
+        let stored = z.len() - over;
+        let pad = stored.next_multiple_of(16) - stored;
+        let data = [&z[..], &vec![0; pad - over]].concat();
+        let chunk = Chunk { stored: stored as u32, pad: pad as u32, size: text.len() as u32, codec: 3 };
+        let (a, e) = one(&data, data.len() as u64, text.len() as u64, vec![chunk]);
+        assert!(a.read(&Exe::empty(), &e).unwrap() == text);
     }
 
     #[test]
