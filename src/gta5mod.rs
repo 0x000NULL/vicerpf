@@ -282,7 +282,7 @@ impl<'a> Mod<'a> {
         let wanted = |i: &gta5::Item| {
             let is = |ends: &[&str]| ends.iter().any(|e| stem(&i.path, e).is_some());
             match i.kind {
-                Kind::File(n) if n <= ymap::MOST_XML && is(&[".ymap.xml", ".ytyp.xml"]) || may_be_list(&i.path) => true,
+                Kind::File(n) if n <= ymap::MOST_XML && (is(&[".ymap.xml", ".ytyp.xml"]) || may_be_list(&i.path)) => true,
                 Kind::File(n) => (n <= LARGEST_META && is(&[".meta"])) || (n <= LARGEST_PROGRAM && is(&[".asi", ".dll"])),
                 Kind::Resource { version, .. } => version == ymap::MAP && is(&[".ymap", ".ytyp"]),
                 Kind::Archive => false,
@@ -877,6 +877,10 @@ pub(crate) mod tests {
         let menu = |more: &str| format!("<SpoonerPlacements>{}{more}</SpoonerPlacements>", ymap::tests::placed_xml(3, joaat("prop_bench"), "prop_bench", [0.0; 3], [0.0; 3], "")).into_bytes();
         refused(&[("m/My Park 4.1.xml", menu(""))], MOVES);
         refused(&[("m/My Park 4.1.xml", menu("<Placement />"))], DAMAGED);
+        // one too large for a list is not read
+        let mut large = menu("");
+        large.resize(ymap::MOST_XML as usize + 1, b' ');
+        refused(&[("m/My Park 4.1.xml", large)], NOTHING);
         // the same map often comes as both, and would stand there twice
         let both = |map| [("m/map.ymap", map), ("m/menu/Map.xml", menu("")), ("m/menu/more.xml", menu("")), ("m/prop.ydr", part(165, ""))];
         row(&both(ymap_of(&[5])), "m", &["m/map.ymap", "m/menu/more.xml", "m/prop.ydr"]);
