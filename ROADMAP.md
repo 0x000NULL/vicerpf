@@ -12,15 +12,20 @@ game. The docs say what hasn't been tried there yet.
   entries, and builds a mod from them. [Limits](docs/wiki/limits.md) says what doesn't come back.
 - Installs mods from the window, also ragetools', LML and forge9 packages. The
   [mod loader](https://github.com/0x000NULL/vicerpf-modloader) lets the game open them.
-- Turns cars, bikes, peds, props and some maps from GTA V mods into GTA VI ones.
+- Turns cars, bikes, trucks, boats, aircraft, guns, peds, props and some maps from GTA V mods into GTA VI ones.
 - Comes as a window, a command-line tool, a Rust crate, a Python module and an MCP server.
 
 ## Next
 
-- Converted GTA V mods that look right: tail lamps, plates, doors and the colours of small parts. The known issues in
+- Converted GTA V mods that look right: lamps, hinges and the colours of small parts. The known issues in
   the [release notes](https://github.com/0x000NULL/vicerpf/releases) have the list.
+- Whole custom maps. Your own ground and walls from a `.glb`, so a new place is solid, and then one command that packs
+  it. You can't make solid ground from your own model yet.
 - More of the GTA V maps people download. Most are still refused.
-- The native app in place of the other window. It's in the zip as a preview, `vicerpf-app`, and a few things are still missing.
+- GTA V guns with the muzzle flash, the silencer and the sights at the new gun's own places.
+- Small installs for weapon values, languages and clothes. A small mod then doesn't rebuild an archive of several GB.
+- Mods with choices. One mod brings a few versions, like calm or hard police, and you pick one in the menu.
+- Custom shaders that a mod brings itself.
 
 ## Later
 
